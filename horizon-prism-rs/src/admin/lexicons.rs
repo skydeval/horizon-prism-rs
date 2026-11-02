@@ -66,14 +66,14 @@ mod tests {
         ("tools/cairn/appview/listPrivatePosts.json", "a5e92155b20efb0dab148a49366a7938d10bce142fa61b10fca11b48fd0ea87f"),
     ];
 
-    /// The SHA-256 cairn publishes for each of its lexicon files, filled in
-    /// once it publishes them. `None` is not yet published; each `Some`
-    /// must equal the vendored copy's hash.
+    /// The SHA-256 of each lexicon file as cairn publishes it (cairn-mod
+    /// commit f5d8967). `None` is not yet published; each `Some` must equal
+    /// the vendored copy's hash.
     const CAIRN_PUBLISHED_SHA256: [(&str, Option<&str>); 4] = [
-        ("tools/cairn/appview/defs.json", None),
-        ("tools/cairn/appview/getMemberships.json", None),
-        ("tools/cairn/appview/getRecordVersions.json", None),
-        ("tools/cairn/appview/listPrivatePosts.json", None),
+        ("tools/cairn/appview/defs.json", Some("497a3e16595c3e6c6a6b4791e3e0a4c19168465c7cb54a18c39882d8c486d0f2")),
+        ("tools/cairn/appview/getMemberships.json", Some("940f8cf5c60b4d5dab7f4f982fb4117b8fefb9146ea5578063f3a5f174c7d2e7")),
+        ("tools/cairn/appview/getRecordVersions.json", Some("e8d9962b51f9fcd9c5eff1efeceecd176f13edd76f5436efea85974b5560515d")),
+        ("tools/cairn/appview/listPrivatePosts.json", Some("a5e92155b20efb0dab148a49366a7938d10bce142fa61b10fca11b48fd0ea87f")),
     ];
 
     fn sha256_hex(text: &str) -> String {
