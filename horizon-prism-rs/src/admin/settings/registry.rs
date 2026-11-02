@@ -245,9 +245,12 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         section(
             PageId::Labels,
             "Moderation services",
-            "Moderation services. Each service named here may check memberships through Prism's moderation methods. Prism reads their labels and hides what they take down, suspend or hide, in every indexing mode, and refuses a taken-down account's own requests. What they take down, Prism removes and fetches again when the takedown ends. One DID per line. Changes apply after a restart.",
+            "Moderation services, by DID, one per line. A service in the first list may check memberships through Prism's moderation methods; Prism applies its labels to accounts and public records, and refuses a taken-down account's own requests. A service in the second list labels kryphocron records only; Prism reads its labels with its own service token; it calls none of Prism's moderation methods. Prism hides what they take down, suspend or hide, removes what they take down, and fetches it again when the takedown ends, in every indexing mode. A DID belongs in one list. Moving a service between the lists ends the takedowns it made under the other, and its labels are read again from the start. Changes apply after a restart.",
             false,
-            vec![Field { typed: Typed::Growing("moderation"), ..field("moderation.services", "Moderation services", Kind::Dids) }],
+            vec![
+                Field { typed: Typed::Growing("moderation"), ..field("moderation.services", "Moderation services", Kind::Dids) },
+                Field { typed: Typed::Growing("moderation"), ..field("moderation.kryphocron_services", "Kryphocron moderation services", Kind::Dids) },
+            ],
         ),
         // Blocks.
         section(
@@ -874,7 +877,7 @@ mod tests {
             ],
         );
         add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst"]);
-        add(PageId::Labels, false, &["moderation.services"]);
+        add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Indexing, false, &["indexing.fill_max_wait_hours"]);
@@ -927,7 +930,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 98);
+        assert_eq!(want.len(), 99);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -1035,5 +1038,11 @@ mod tests {
         assert_eq!(typed_word(&f, &json!([a, b]), &json!([b])), None);
         assert_eq!(typed_word(&f, &json!([a, b]), &json!([b, a])), None);
         assert_eq!(typed_word(&f, &json!([a]), &json!([])), None);
+        // The kryphocron list beside it, the same way.
+        let (k_section, k) = lookup("moderation.kryphocron_services", &ctx.networks).expect("key");
+        assert_eq!(k_section.title, section.title);
+        assert_eq!(k.kind, Kind::Dids);
+        assert_eq!(typed_word(&k, &json!([]), &json!([a])), Some("moderation"));
+        assert_eq!(typed_word(&k, &json!([a]), &json!([])), None);
     }
 }

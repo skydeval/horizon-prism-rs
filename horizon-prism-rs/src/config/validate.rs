@@ -255,20 +255,29 @@ fn plural(cfg: &FileConfig, out: &mut Vec<String>) {
     }
 }
 
-/// `[moderation]`: each of `services` is a DID, and not this Prism's own
-/// service DID. Each bad entry is its own problem, naming its index, so a
-/// lenient start sets aside that entry alone. They are listed from the last
-/// index back, so setting one aside never moves the index of another.
+/// `[moderation]`: each entry of `services` and `kryphocron_services` is a
+/// DID, not this Prism's own service DID, and not a repeat of an earlier
+/// entry of its list; a `kryphocron_services` entry is not also in
+/// `services`. Each bad entry is its own problem, naming its index and no
+/// other entry's, so a lenient start sets aside that entry alone. One pass
+/// per list, from the last index back, each index with at most one problem,
+/// so setting one aside never moves the index of another.
 fn moderation(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
     let own = format!("did:web:{public_hostname}");
-    for (i, did) in cfg.moderation.services.iter().enumerate().rev() {
-        if !proto_blue::syntax::Did::is_valid(did) {
-            out.push(format!("moderation.services[{i}] = {did:?} is not a DID"));
-        } else if *did == own {
-            out.push(format!("moderation.services[{i}] = {did:?} is this Prism's own service DID"));
+    let m = &cfg.moderation;
+    for (key, list) in [("kryphocron_services", &m.kryphocron_services), ("services", &m.services)] {
+        for (i, did) in list.iter().enumerate().rev() {
+            if !proto_blue::syntax::Did::is_valid(did) {
+                out.push(format!("moderation.{key}[{i}] = {did:?} is not a DID"));
+            } else if *did == own {
+                out.push(format!("moderation.{key}[{i}] = {did:?} is this Prism's own service DID"));
+            } else if list[..i].contains(did) {
+                out.push(format!("moderation.{key}[{i}] = {did:?} is listed twice"));
+            } else if key == "kryphocron_services" && m.services.contains(did) {
+                out.push(format!("moderation.{key}[{i}] = {did:?} is also listed as a public moderation service; it keeps its public role"));
+            }
         }
     }
-    let m = &cfg.moderation;
     if m.restore_wait_hours == 0 {
         out.push("moderation.restore_wait_hours must be at least 1".to_string());
     }

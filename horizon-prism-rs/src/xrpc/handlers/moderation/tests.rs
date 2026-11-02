@@ -167,6 +167,29 @@ async fn refusals_come_before_any_lookup() {
     assert_eq!((status, v["error"].as_str()), (500, Some("InternalServerError")), "{v}");
 }
 
+/// A kryphocron service (`moderation.kryphocron_services`), bare or in the
+/// labeler form, is refused on `getMemberships` before anything is resolved
+/// or read; the same token from a public service is accepted. Its list is
+/// kept apart from the public one. (The other moderation methods answer
+/// 501 to everyone until they ship.)
+#[tokio::test]
+async fn a_kryphocron_service_is_refused_here() {
+    let pool = dead_pool();
+    let fetcher = fetcher();
+    let (mut s, _d) = state(&pool, fetcher.clone(), &[SERVICE]);
+    s.membership = s.membership.clone().with_kryphocron_services(&[OTHER.to_string()]);
+    assert_eq!(&*s.membership.moderation_services, [SERVICE.to_string()]);
+    assert_eq!(&*s.membership.kryphocron_services, [OTHER.to_string()]);
+    let base = serve(s).await;
+    for t in [token(OTHER, GET_MEMBERSHIPS), mint(&signing_key(20), OTHER, &aud(), Some(GET_MEMBERSHIPS))] {
+        let (status, _, v) = call(&base, GET_MEMBERSHIPS, "", Some(&t)).await;
+        assert_eq!((status, v["error"].as_str()), (401, Some("InvalidToken")));
+    }
+    assert_eq!(fetcher.calls.load(Ordering::SeqCst), 0, "nothing resolved for a kryphocron service");
+    let (status, _, _) = call(&base, GET_MEMBERSHIPS, "", Some(&token(SERVICE, GET_MEMBERSHIPS))).await;
+    assert_eq!(status, 200, "the public service is accepted");
+}
+
 /// A labeler-form token from a configured DID is refused on the core
 /// routes, `getTimeline` and `getMembership`.
 #[tokio::test]
@@ -360,7 +383,7 @@ async fn a_taken_down_caller_is_refused() {
         return;
     };
     let p = &db.pool;
-    crate::moderation::sources::sync(p, &[SERVICE.to_string()]).await.expect("bind");
+    crate::moderation::sources::sync(p, &crate::moderation::sources::public(&[SERVICE])).await.expect("bind");
     let fetcher = fetcher();
     fetcher.set_key(READY, signing_key(4));
     let (s, _d) = state(p, fetcher, &[SERVICE]);

@@ -144,11 +144,14 @@ A link that is not `https:` is set aside. The page names no relay, only how many
 ```toml
 [moderation]
 services = ["did:plc:…"]
+kryphocron_services = ["did:web:…"]
 ```
 
-An entry that is not a DID, or is this Prism's own DID, is set aside alone. It applies at restart. It can also be set on the admin Labels page, where adding a service asks you to type `moderation`. Calls are limited by `[rate_limits] moderation` (20/s, burst 100, per service).
+`kryphocron_services` lists the moderation services that label [kryphocron](https://github.com/skydeval/kryphocron) records. Horizon-Prism reads their labels with its service token and applies them to kryphocron records only (`tools.kryphocron.*`); a `services` entry's labels apply to accounts and every other record. A label for a subject its list does not take is dropped and counted. A `kryphocron_services` entry calls none of the moderation methods.
 
-Horizon-Prism also reads each service's labels, from the `#atproto_labeler` endpoint (it must be `https`) and the `#atproto_label` key in the service's DID document, and enforces its takedowns, suspensions and hides in every indexing mode (see the [API guide](api.md#their-labels)). A service taken off the list stops applying at the next start; its stored labels are kept, so adding it back reads nothing again.
+In either list, an entry that is not a DID, is this Prism's own DID, or repeats an earlier one, is set aside alone. A DID in both lists keeps its `services` entry; its `kryphocron_services` entry is set aside. Moving a service between the lists ends the takedowns it made under the other, and its labels are read again from the start. Both apply at restart. They can also be set on the admin Labels page, where adding a service asks you to type `moderation`. Calls are limited by `[rate_limits] moderation` (20/s, burst 100, per service).
+
+Horizon-Prism also reads each service's labels, from the `#atproto_labeler` endpoint (it must be `https`) and the `#atproto_label` key in the service's DID document, and enforces its takedowns, suspensions and hides in every indexing mode (see the [API guide](api.md#their-labels)). A service taken off its list stops applying at the next start; its stored labels are kept, so adding it back reads nothing again.
 
 What a service takes down, Horizon-Prism removes, and fetches again from the PDS when the takedown ends. Two keys, in the file only, say how long that fetch keeps trying:
 

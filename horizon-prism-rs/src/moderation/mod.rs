@@ -185,6 +185,8 @@ pub async fn gate(pool: &PgPool, subject: &str, refract: RefractView<'_>) -> Res
 #[cfg(test)]
 mod enforced_tests;
 #[cfg(test)]
+mod role_tests;
+#[cfg(test)]
 mod takedown_tests;
 
 #[cfg(test)]

@@ -19,7 +19,7 @@
 //!   they hide through the gate.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -28,6 +28,7 @@ use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+use super::sources::{BOUND_ROLE, KRYPHOCRON_SUBJECT};
 use crate::aggregations::ScopeState;
 use crate::db::locks::uri_author;
 use crate::firehose::feed::FeedTap;
@@ -163,12 +164,16 @@ pub async fn load(pool: &PgPool) -> Result<Takedowns, sqlx::Error> {
     Ok(Takedowns::of(subjects))
 }
 
-/// The bound services' verified `!takedown` labels in force, with the
-/// services that hold each.
-const WANTED: &str = "SELECT e.uri, array_agg(DISTINCT e.src) FROM external_labels e JOIN moderation_sources m ON m.did = e.src \
-     WHERE e.val = '!takedown' AND NOT e.neg AND e.verified AND (e.exp IS NULL OR e.exp > now()) \
-       AND ($1::text[] IS NULL OR e.uri = ANY($1)) \
-     GROUP BY e.uri";
+/// The bound services' verified `!takedown` labels in force on subjects
+/// their roles take, with the services that hold each.
+static WANTED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT e.uri, array_agg(DISTINCT e.src) FROM external_labels e JOIN moderation_sources m ON m.did = e.src \
+         WHERE e.val = '!takedown' AND NOT e.neg AND e.verified AND (e.exp IS NULL OR e.exp > now()) AND {BOUND_ROLE} \
+           AND ($1::text[] IS NULL OR e.uri = ANY($1)) \
+         GROUP BY e.uri"
+    )
+});
 
 /// What a flip writes besides the state: a fresh start.
 const FLIP: &str = "turn = takedowns.turn + 1, attempts = 0, not_before = now(), last_error = NULL, last_answer = NULL, \
@@ -299,7 +304,7 @@ impl Reconciler {
         let mut out = Reconciled::default();
         let mut sets = self.scope.write_guard().await;
         let mut tx = self.pool.begin().await?;
-        let rows: Vec<(String, Vec<String>)> = sqlx::query_as(WANTED).bind(only).fetch_all(&mut *tx).await?;
+        let rows: Vec<(String, Vec<String>)> = sqlx::query_as(WANTED.as_str()).bind(only).fetch_all(&mut *tx).await?;
         let mut wanted: Vec<String> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         for (subject, srcs) in rows {
@@ -355,10 +360,10 @@ impl Reconciler {
 
     /// The soonest `exp` of a bound service's takedown in force.
     async fn next_exp(&self) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-        sqlx::query_scalar(
+        sqlx::query_scalar(&format!(
             "SELECT min(e.exp) FROM external_labels e JOIN moderation_sources m ON m.did = e.src \
-             WHERE e.val = '!takedown' AND NOT e.neg AND e.verified AND e.exp > now()",
-        )
+             WHERE e.val = '!takedown' AND NOT e.neg AND e.verified AND e.exp > now() AND {BOUND_ROLE}"
+        ))
         .fetch_one(&self.pool)
         .await
     }
@@ -474,6 +479,19 @@ pub struct Figures {
     pub abandoned: Vec<(String, DateTime<Utc>, Option<String>)>,
     /// The longest-waiting row in work: subject, since, last error.
     pub oldest: Option<(String, DateTime<Utc>, Option<String>)>,
+    /// The part of each figure on kryphocron records.
+    pub kryphocron: KryphocronFigures,
+}
+
+/// The part of the takedowns' figures on kryphocron records: a kryphocron
+/// service's, since only those take kryphocron records.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KryphocronFigures {
+    pub active: i64,
+    pub removing: i64,
+    pub restoring: i64,
+    pub waiting: i64,
+    pub abandoned: i64,
 }
 
 type Entry = (String, DateTime<Utc>, Option<String>);
@@ -484,11 +502,14 @@ type Entry = (String, DateTime<Utc>, Option<String>);
 ///
 /// Database errors.
 pub async fn figures(pool: &PgPool) -> Result<Figures, sqlx::Error> {
-    let (active, removing, restoring, waiting): (i64, i64, i64, i64) = sqlx::query_as(
+    let k = KRYPHOCRON_SUBJECT;
+    let (active, removing, restoring, waiting, ka, km, kr, kw): (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(&format!(
         "SELECT count(*) FILTER (WHERE state = 'active'), count(*) FILTER (WHERE state = 'removing'), \
-                count(*) FILTER (WHERE state = 'restoring'), count(*) FILTER (WHERE state = 'restoring' AND waiting_since IS NOT NULL) \
-         FROM takedowns",
-    )
+                count(*) FILTER (WHERE state = 'restoring'), count(*) FILTER (WHERE state = 'restoring' AND waiting_since IS NOT NULL), \
+                count(*) FILTER (WHERE state = 'active' AND {k}), count(*) FILTER (WHERE state = 'removing' AND {k}), \
+                count(*) FILTER (WHERE state = 'restoring' AND {k}), count(*) FILTER (WHERE state = 'restoring' AND waiting_since IS NOT NULL AND {k}) \
+         FROM takedowns"
+    ))
     .fetch_one(pool)
     .await?;
     let abandoned: Vec<Entry> = sqlx::query_as(
@@ -502,13 +523,23 @@ pub async fn figures(pool: &PgPool) -> Result<Figures, sqlx::Error> {
     )
     .fetch_optional(pool)
     .await?;
-    Ok(Figures { active, removing, restoring, waiting, abandoned, oldest })
+    let ka_abandoned = i64::try_from(abandoned.iter().filter(|(s, _, _)| super::subscriber::kryphocron_subject(s)).count()).unwrap_or(i64::MAX);
+    let kryphocron = KryphocronFigures { active: ka, removing: km, restoring: kr, waiting: kw, abandoned: ka_abandoned };
+    Ok(Figures { active, removing, restoring, waiting, abandoned, oldest, kryphocron })
 }
 
 /// Rows in work longer than an hour that are not waiting on a PDS: what
 /// Health fails on.
 pub const OVERDUE_SQL: &str =
     "SELECT count(*) FROM takedowns WHERE state IN ('removing', 'restoring') AND waiting_since IS NULL AND changed_at < now() - interval '1 hour'";
+
+/// [`OVERDUE_SQL`] for one role's subjects: kryphocron records for a
+/// kryphocron service, the rest for a public one.
+#[must_use]
+pub fn overdue_sql(role: super::subscriber::Role) -> String {
+    let not = if role == super::subscriber::Role::Kryphocron { "" } else { "NOT " };
+    format!("{OVERDUE_SQL} AND {not}{KRYPHOCRON_SUBJECT}")
+}
 
 #[cfg(test)]
 pub(crate) mod testing;

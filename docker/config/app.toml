@@ -239,9 +239,12 @@ enabled = true
 
 # Moderation services, by DID: each may call this Prism's moderation methods
 # (tools.cairn.appview.*), with a service token from its DID, bare or as
-# <did>#atproto_labeler. Empty refuses every caller. Restart to apply.
+# <did>#atproto_labeler. Empty refuses every caller. kryphocron_services label
+# kryphocron records only; Prism reads their streams with its service token.
+# A DID belongs in one list. Restart to apply.
 [moderation]
 services = []
+kryphocron_services = []
 
 # Repo-head check for tracked DIDs (design §6.11.3). head_max_age_secs is at
 # most 600; a larger value is set aside.

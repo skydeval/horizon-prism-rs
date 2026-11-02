@@ -28,7 +28,7 @@ use super::auth::Banners;
 use crate::db::schema_backfill::SchemaStatus;
 use crate::farsight::Farsight;
 use crate::firehose::consumer::ConsumerStatus;
-use crate::moderation::subscriber::{Connection, SourceStatus, Statuses};
+use crate::moderation::subscriber::{Connection, Role, SourceStatus, Statuses};
 use crate::serve::health::{AuditLatch, PROBE_TIMEOUT, probe_db, probe_redis};
 
 /// How often the ring takes a snapshot.
@@ -468,41 +468,58 @@ pub struct Inputs {
     pub moderation: Option<ModerationInputs>,
 }
 
-/// What the Moderation labels check reads.
+/// What the two moderation label checks read.
 #[derive(Debug, Clone, Default)]
 pub struct ModerationInputs {
+    /// Every source, of both roles.
     pub sources: Vec<SourceStatus>,
     /// Per service, unverified labels stored in the last 24 hours; `None`
     /// when the count did not finish.
     pub unverified_day: Option<Vec<(String, i64)>>,
-    /// Takedowns removing or restoring for over an hour that are not
+    /// Takedowns of subjects public services take (accounts and public
+    /// records) removing or restoring for over an hour that are not
     /// waiting on a PDS; `None` when the count did not finish.
     pub overdue: Option<i64>,
+    /// The same for kryphocron records.
+    pub overdue_kryphocron: Option<i64>,
 }
 
-/// A service disconnected this long fails the check.
+/// A service disconnected, or behind its stream's head, this long fails
+/// its check.
 pub const MODERATION_DISCONNECTED_MAX: TimeDelta = TimeDelta::minutes(5);
 
-/// The Moderation labels check: it fails while a service's stream is stuck
-/// on a frame, has been disconnected over 5 minutes, or brought a label
-/// whose signature did not verify in the last 24 hours, or while a takedown
-/// has been removing or restoring for over an hour without waiting on its
-/// PDS.
+/// The moderation label check of one role's services ("Moderation labels"
+/// for `moderation.services`, "Kryphocron moderation labels" for
+/// `moderation.kryphocron_services`): it fails while one of them is stuck
+/// on a frame, has been disconnected over 5 minutes, has been behind its
+/// stream's head over 5 minutes (counted from when it fell behind, so time
+/// disconnected counts), brought a label whose signature did not verify or
+/// for a subject its list does not take in the last 24 hours, or while a
+/// takedown of the role's subjects has been removing or restoring for over
+/// an hour without waiting on its PDS.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
-pub fn moderation_check(m: Option<&ModerationInputs>, now: DateTime<Utc>) -> Check {
-    const NAME: &str = "Moderation labels";
+pub fn moderation_check(m: Option<&ModerationInputs>, role: Role, now: DateTime<Utc>) -> Check {
+    let (name, which) = match role {
+        Role::Public => ("Moderation labels", "moderation service"),
+        Role::Kryphocron => ("Kryphocron moderation labels", "kryphocron moderation service"),
+    };
     let Some(m) = m else {
-        return Check::no_data(NAME, "the label streams are not connected to these pages.");
+        return Check::no_data(name, "the label streams are not connected to these pages.");
     };
     let mut problems = Vec::new();
-    if let Some(n) = m.overdue.filter(|n| *n > 0) {
+    let overdue = match role {
+        Role::Public => m.overdue,
+        Role::Kryphocron => m.overdue_kryphocron,
+    };
+    if let Some(n) = overdue.filter(|n| *n > 0) {
         problems.push(format!("{n} takedown{} removing or restoring for over an hour.", if n == 1 { " has been" } else { "s have been" }));
     }
-    if m.sources.is_empty() && problems.is_empty() {
-        return Check::new(NAME, Level::Ok, "No moderation service is configured.");
+    let sources: Vec<&SourceStatus> = m.sources.iter().filter(|s| s.role == role).collect();
+    if sources.is_empty() && problems.is_empty() {
+        return Check::new(name, Level::Ok, format!("No {which} is configured."));
     }
-    for s in &m.sources {
+    for s in sources {
         if let Connection::Stuck { cursor } = s.connection {
             problems.push(format!("{} is stuck at cursor {cursor}: a frame it sent does not decode.", s.did));
         } else if let Some(since) = s.disconnected_since.filter(|t| now - *t > MODERATION_DISCONNECTED_MAX) {
@@ -511,17 +528,27 @@ pub fn moderation_check(m: Option<&ModerationInputs>, now: DateTime<Utc>) -> Che
                 _ => String::new(),
             };
             problems.push(format!("{} has not been connected for {}{why}.", s.did, minutes((now - since).num_seconds() as f64)));
+        } else if let Some(since) = s.behind_since.filter(|t| s.disconnected_since.is_none() && now - *t > MODERATION_DISCONNECTED_MAX) {
+            let what = match role {
+                Role::Public => "",
+                Role::Kryphocron => ": a takedown it has issued may not apply yet",
+            };
+            problems.push(format!("{} has been behind for {}{what}.", s.did, minutes((now - since).num_seconds() as f64)));
         }
         let stored = m.unverified_day.as_ref().and_then(|u| u.iter().find(|(d, _)| *d == s.did)).is_some_and(|(_, n)| *n > 0);
         let heard = s.last_rejected_at.is_some_and(|t| now - t <= TimeDelta::hours(24));
         if stored || heard {
             problems.push(format!("{} sent a label whose signature did not verify in the last 24 hours.", s.did));
         }
+        if s.last_misrouted_at.is_some_and(|t| now - t <= TimeDelta::hours(24)) {
+            let n = s.misrouted;
+            problems.push(format!("{} sent {n} label{} for subjects its list does not take: check that it is in the right list.", s.did, if n == 1 { "" } else { "s" }));
+        }
     }
     if problems.is_empty() {
-        Check::new(NAME, Level::Ok, "Every moderation service's label stream is working.").link("/admin/labels", "Labels")
+        Check::new(name, Level::Ok, format!("Every {which}'s label stream is working.")).link("/admin/labels", "Labels")
     } else {
-        Check::new(NAME, Level::Red, problems.join(" ")).link("/admin/labels", "Labels")
+        Check::new(name, Level::Red, problems.join(" ")).link("/admin/labels", "Labels")
     }
 }
 
@@ -628,8 +655,9 @@ const TWO_MIN: Duration = Duration::from_secs(120);
 const FIFTEEN_MIN: Duration = Duration::from_secs(900);
 const HOUR: Duration = Duration::from_secs(3600);
 
-/// Prometheus' `+Inf` and a relay never heard from.
-fn minutes(secs: f64) -> String {
+/// A duration in minutes, in words.
+#[must_use]
+pub fn minutes(secs: f64) -> String {
     let m = (secs / 60.0).round();
     if m <= 1.0 { "about a minute".to_string() } else { format!("{m:.0} minutes") }
 }
@@ -848,7 +876,8 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
         Held::No => Check::new("Farsight fallback", Level::Ok, "The Farsight fallback is off, or ready when needed."),
     });
 
-    out.push(moderation_check(i.moderation.as_ref(), Utc::now()));
+    out.push(moderation_check(i.moderation.as_ref(), Role::Public, Utc::now()));
+    out.push(moderation_check(i.moderation.as_ref(), Role::Kryphocron, Utc::now()));
 
     out.push(match latest.as_ref().and_then(|s| s.sum(crate::indexing::public_sweep::METRIC_STALLED)) {
         None => Check::no_data("Public data clean-up", "nothing is being deleted, or it has not been measured yet."),
@@ -1030,7 +1059,8 @@ pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
     let statuses = state.health.moderation.as_ref()?;
     let sources = statuses.all();
     let dids: Vec<String> = sources.iter().map(|s| s.did.clone()).collect();
-    let overdue = timed_count(&state.pool, crate::moderation::takedowns::OVERDUE_SQL).await;
+    let (public_sql, kryphocron_sql) = (crate::moderation::takedowns::overdue_sql(Role::Public), crate::moderation::takedowns::overdue_sql(Role::Kryphocron));
+    let (overdue, overdue_kryphocron) = tokio::join!(timed_count(&state.pool, &public_sql), timed_count(&state.pool, &kryphocron_sql));
     let unverified_day = if dids.is_empty() {
         Some(Vec::new())
     } else {
@@ -1054,7 +1084,7 @@ pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
             }
         }
     };
-    Some(ModerationInputs { sources, unverified_day, overdue })
+    Some(ModerationInputs { sources, unverified_day, overdue, overdue_kryphocron })
 }
 
 /// The checks now: the probes and the two counts run at once, the rest is

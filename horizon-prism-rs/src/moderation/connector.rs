@@ -1,6 +1,13 @@
 //! The label streams' connections: dialled through a transport's guarded
 //! resolver, so the outbound address rules apply to them as to every HTTP
 //! call, then TLS with the web's roots and the WebSocket handshake.
+//!
+//! A connection is opened ([`GuardedConnector::open`]: the guard, TCP, TLS)
+//! and then upgraded ([`upgrade`]: the request and the handshake). Only the
+//! upgrade can add an `authorization` header, so a token is minted after
+//! TLS, leaving its whole lifetime for the handshake. [`AuthedConnector`]
+//! mints a fresh service token for every connect; the header is marked
+//! sensitive and never logged.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,13 +15,17 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::{SinkExt, StreamExt};
 use proto_blue::ws::{WebSocketConnector, WebSocketTransport, WsError, WsFrame};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+use crate::kryphocron_glue::ServiceKey;
 use crate::net::Transport;
 
 /// Each step of a connection (TCP, TLS, the handshake) is bounded by this.
@@ -23,6 +34,9 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 fn failed(e: impl std::fmt::Display) -> WsError {
     WsError::Transport(e.to_string())
 }
+
+/// What makes an `authorization` header's value, called once per upgrade.
+pub type Auth<'a> = &'a (dyn Fn() -> String + Sync);
 
 /// Dials `wss://` URLs only, to an address the guard allows.
 pub struct GuardedConnector {
@@ -46,11 +60,10 @@ impl GuardedConnector {
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Self { transport, tls: TlsConnector::from(Arc::new(tls)), user_agent: user_agent.to_string() })
     }
-}
 
-#[async_trait]
-impl WebSocketConnector for GuardedConnector {
-    async fn connect(&self, url: &str) -> Result<Box<dyn WebSocketTransport>, WsError> {
+    /// The guard, TCP and TLS. Takes no header: nothing secret is made
+    /// before the stream is open.
+    async fn open(&self, url: &str) -> Result<TlsStream<TcpStream>, WsError> {
         let parsed = url::Url::parse(url).map_err(failed)?;
         if parsed.scheme() != "wss" {
             return Err(failed("only wss:// is dialled"));
@@ -72,25 +85,100 @@ impl WebSocketConnector for GuardedConnector {
         }
         let tcp = tcp.ok_or_else(|| failed(last))?;
         let name = rustls::pki_types::ServerName::try_from(host).map_err(failed)?;
-        let tls = tokio::time::timeout(STEP_TIMEOUT, self.tls.connect(name, tcp)).await.map_err(|_| failed("TLS timed out"))?.map_err(failed)?;
-        let mut request = url.into_client_request().map_err(failed)?;
-        if let Ok(agent) = self.user_agent.parse() {
-            request.headers_mut().insert("user-agent", agent);
-        }
-        let (ws, _) = tokio::time::timeout(STEP_TIMEOUT, tokio_tungstenite::client_async(request, tls))
-            .await
-            .map_err(|_| failed("handshake timed out"))?
-            .map_err(failed)?;
-        Ok(Box::new(Stream { ws }))
+        tokio::time::timeout(STEP_TIMEOUT, self.tls.connect(name, tcp)).await.map_err(|_| failed("TLS timed out"))?.map_err(failed)
+    }
+
+    /// Open `url`, then upgrade it, with an `authorization` header from
+    /// `auth` when given.
+    ///
+    /// # Errors
+    ///
+    /// The connection or the handshake failed; a refused upgrade's error
+    /// names its HTTP status.
+    pub async fn dial(&self, url: &str, auth: Option<Auth<'_>>) -> Result<Box<dyn WebSocketTransport>, WsError> {
+        let stream = self.open(url).await?;
+        upgrade(stream, url, auth, &self.user_agent).await
     }
 }
 
-struct Stream {
-    ws: WebSocketStream<TlsStream<TcpStream>>,
+#[async_trait]
+impl WebSocketConnector for GuardedConnector {
+    async fn connect(&self, url: &str) -> Result<Box<dyn WebSocketTransport>, WsError> {
+        self.dial(url, None).await
+    }
+}
+
+/// The upgrade request for `url`: the user agent, and `auth`'s header,
+/// marked sensitive so no `Debug` of the request prints it.
+fn request(url: &str, auth: Option<Auth<'_>>, user_agent: &str) -> Result<Request, String> {
+    let mut request = url.into_client_request().map_err(|e| e.to_string())?;
+    if let Ok(agent) = user_agent.parse() {
+        request.headers_mut().insert("user-agent", agent);
+    }
+    if let Some(auth) = auth {
+        let mut value = HeaderValue::from_str(&auth()).map_err(|_| "the authorization header is not a header value".to_string())?;
+        value.set_sensitive(true);
+        request.headers_mut().insert("authorization", value);
+    }
+    Ok(request)
+}
+
+/// The WebSocket handshake over an open `stream`. A refused upgrade's
+/// error carries the response's status, never the request.
+///
+/// # Errors
+///
+/// The handshake failed or timed out.
+pub async fn upgrade<S>(stream: S, url: &str, auth: Option<Auth<'_>>, user_agent: &str) -> Result<Box<dyn WebSocketTransport>, WsError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
+{
+    let request = request(url, auth, user_agent).map_err(failed)?;
+    let (ws, _) = tokio::time::timeout(STEP_TIMEOUT, tokio_tungstenite::client_async(request, stream))
+        .await
+        .map_err(|_| failed("handshake timed out"))?
+        .map_err(failed)?;
+    Ok(Box::new(Stream { ws }))
+}
+
+/// A kryphocron labeler's connector: every connect carries a fresh service
+/// token (`aud` the labeler's bare DID, `lxm` the stream's method), never
+/// reused or cached.
+pub struct AuthedConnector {
+    inner: Arc<GuardedConnector>,
+    key: ServiceKey,
+    aud: String,
+}
+
+impl AuthedConnector {
+    #[must_use]
+    pub fn new(inner: Arc<GuardedConnector>, key: ServiceKey, aud: &str) -> Self {
+        Self { inner, key, aud: aud.to_string() }
+    }
+
+    /// A fresh `Bearer` header value.
+    fn authorization(&self) -> String {
+        let token = crate::appview_clients::jwt::mint(&self.key, &self.aud, super::subscriber::SUBSCRIBE_LABELS, chrono::Utc::now().timestamp());
+        format!("Bearer {token}")
+    }
 }
 
 #[async_trait]
-impl WebSocketTransport for Stream {
+impl WebSocketConnector for AuthedConnector {
+    async fn connect(&self, url: &str) -> Result<Box<dyn WebSocketTransport>, WsError> {
+        self.inner.dial(url, Some(&|| self.authorization())).await
+    }
+}
+
+struct Stream<S> {
+    ws: WebSocketStream<S>,
+}
+
+#[async_trait]
+impl<S> WebSocketTransport for Stream<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
+{
     async fn recv(&mut self) -> Result<Option<WsFrame>, WsError> {
         loop {
             let message = match self.ws.next().await {
@@ -127,17 +215,4 @@ impl WebSocketTransport for Stream {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::net::Transports;
-
-    /// Only `wss://` is dialled, and only to an address the guard allows:
-    /// a loopback literal is refused before any connection.
-    #[tokio::test]
-    async fn the_guard_applies_before_any_connection() {
-        let c = GuardedConnector::new(Transports::loopback_for_tests().internal().clone(), "test").expect("tls");
-        for url in ["ws://labeler.example/xrpc/x", "https://labeler.example/", "wss://127.0.0.1/xrpc/x", "wss://[::1]:8443/xrpc/x", "wss://labeler.example/xrpc/x"] {
-            assert!(c.connect(url).await.is_err(), "{url}");
-        }
-    }
-}
+mod tests;

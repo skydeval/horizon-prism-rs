@@ -185,6 +185,7 @@ fn service_row(l: crate::moderation::sources::ServiceLabel) -> LabelRow {
         when: when(l.cts),
         note: l.applies.err().map(|why| format!("Not applied: {why}.")).unwrap_or_default(),
         source: l.src,
+        source_role: l.role.map(|r| r.as_str().to_string()).unwrap_or_default(),
         removable: false,
         subject: l.subject,
         val: l.val,

@@ -15,6 +15,8 @@ use super::*;
 use crate::moderation::sources;
 use crate::test_support::fresh_db;
 
+mod roles;
+
 const SRC: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
 const OTHER: &str = "did:plc:oooooooooooooooooooooooo";
 const X: &str = "did:plc:xxxxxxxxxxxxxxxxxxxxxxxx";
@@ -88,6 +90,7 @@ fn info_frame(name: &str) -> Vec<u8> {
 #[derive(Clone)]
 enum Step {
     Frame(Vec<u8>),
+    Pong,
     Wait(Duration),
     Close,
 }
@@ -108,6 +111,10 @@ impl WebSocketTransport for Scripted {
                 Some(Step::Frame(bytes)) => {
                     self.steps.pop_front();
                     return Ok(Some(WsFrame::Binary(bytes)));
+                }
+                Some(Step::Pong) => {
+                    self.steps.pop_front();
+                    return Ok(Some(WsFrame::Pong(Vec::new())));
                 }
                 Some(Step::Close) => {
                     self.steps.pop_front();
@@ -138,8 +145,12 @@ impl WebSocketTransport for Scripted {
 struct Stream {
     scripts: Mutex<VecDeque<Vec<Step>>>,
     urls: Mutex<Vec<String>>,
+    /// When each connect that was not refused opened.
+    opened: Mutex<Vec<Instant>>,
     /// Refuse this many connects first.
     refuse: AtomicUsize,
+    /// What a refused connect fails with; "refused" when unset.
+    refusal: Mutex<Option<String>>,
 }
 
 impl Stream {
@@ -150,6 +161,10 @@ impl Stream {
     fn urls(&self) -> Vec<String> {
         self.urls.lock().expect("lock").clone()
     }
+
+    fn opened(&self) -> Vec<Instant> {
+        self.opened.lock().expect("lock").clone()
+    }
 }
 
 #[async_trait]
@@ -158,8 +173,10 @@ impl WebSocketConnector for Stream {
         self.urls.lock().expect("lock").push(url.to_string());
         if self.refuse.load(Ordering::SeqCst) > 0 {
             self.refuse.fetch_sub(1, Ordering::SeqCst);
-            return Err(WsError::Transport("refused".into()));
+            let why = self.refusal.lock().expect("lock").clone().unwrap_or_else(|| "refused".into());
+            return Err(WsError::Transport(why));
         }
+        self.opened.lock().expect("lock").push(Instant::now());
         let steps = self.scripts.lock().expect("lock").pop_front().unwrap_or_default();
         Ok(Box::new(Scripted { steps: steps.into(), until: None }))
     }
@@ -208,13 +225,15 @@ impl Reconcile for Seen {
     }
 }
 
-/// Short pauses: batches of 5 or 40 ms, the idle tip after 600 ms.
+/// Short pauses: batches of 5 or 40 ms, the idle tip after 600 ms, a first
+/// read's after 1.5 s.
 fn fast() -> Timing {
     Timing {
         batch_labels: 5,
         batch_wait: Duration::from_millis(40),
         tip_age: Duration::from_secs(300),
         idle: Duration::from_millis(600),
+        first_idle: Duration::from_millis(1500),
         ping: Duration::from_secs(10),
         silent: Duration::from_secs(30),
         backoff_first: Duration::from_millis(20),
@@ -237,8 +256,13 @@ impl Drop for Run {
 }
 
 fn start(pool: &PgPool, docs: &Arc<Docs>, stream: Arc<Stream>, timing: Timing) -> Run {
+    start_as(pool, docs, stream, timing, Role::Public)
+}
+
+/// [`start`], the source in `role`.
+fn start_as(pool: &PgPool, docs: &Arc<Docs>, stream: Arc<Stream>, timing: Timing, role: Role) -> Run {
     let seen = Arc::new(Seen::default());
-    let statuses = Statuses::new(&[SRC.to_string()]);
+    let statuses = Statuses::new(&[(SRC.to_string(), role)]);
     let handle = Subscriber::new(
         pool.clone(),
         SRC,
@@ -247,6 +271,7 @@ fn start(pool: &PgPool, docs: &Arc<Docs>, stream: Arc<Stream>, timing: Timing) -
         Arc::clone(&seen) as Arc<dyn Reconcile>,
         statuses.clone(),
     )
+    .with_role_for_tests(role)
     .with_timing(timing)
     .spawn();
     Run { seen, statuses, handle }
@@ -291,7 +316,7 @@ async fn stored(pool: &PgPool) -> Stored {
 
 async fn db(test: &str) -> Option<crate::test_support::TestDb> {
     let db = fresh_db(test).await?;
-    sources::sync(&db.pool, &[SRC.to_string()]).await.expect("bind");
+    sources::sync(&db.pool, &crate::moderation::sources::public(&[SRC])).await.expect("bind");
     Some(db)
 }
 
@@ -471,7 +496,11 @@ async fn frames_skipped_dropped_or_stuck() {
     let s = sources[0].clone();
     assert_eq!(s.connection, Connection::Stuck { cursor: 3 });
     assert_eq!(s.dropped, 5, "one forged src, one oversize, three subjects");
-    let check = crate::admin::health::moderation_check(Some(&crate::admin::health::ModerationInputs { sources, unverified_day: Some(Vec::new()), overdue: Some(0) }), Utc::now());
+    let check = crate::admin::health::moderation_check(
+        Some(&crate::admin::health::ModerationInputs { sources, unverified_day: Some(Vec::new()), overdue: Some(0), overdue_kryphocron: Some(0) }),
+        Role::Public,
+        Utc::now(),
+    );
     assert_eq!(check.level, crate::admin::health::Level::Red);
     assert!(check.text.contains("stuck at cursor 3"), "{}", check.text);
     assert_eq!(rows(p).await, 2, "X's takedown and Y's hide only");
@@ -588,10 +617,11 @@ async fn collected_subjects_outlive_a_reconnect() {
     db.drop_db().await;
 }
 
-/// A source slow to send its first frame has no idle tip before it; the
-/// idle rule counts from the task's last frame across a reconnect, so a
-/// stream that drops after its last frame and then sends nothing reaches
-/// its tip about the idle time after that frame.
+/// A first read slow to send its first frame has no idle tip before it
+/// (under `first_idle`); the idle rule counts from the later of the task's
+/// last frame and the connection's open, so a stream that drops after its
+/// last frame, reconnects at once and then sends nothing reaches its tip
+/// about the idle time after that frame.
 #[tokio::test]
 async fn the_idle_rule_counts_from_the_tasks_last_frame() {
     let Some(db) = db("labels_idle").await else { return };
@@ -708,7 +738,11 @@ async fn labels_must_verify() {
     assert!(refused);
     let status = run.statuses.get(SRC).expect("status");
     assert_eq!(status.rejected, 2);
-    let check = crate::admin::health::moderation_check(Some(&crate::admin::health::ModerationInputs { sources: vec![status], unverified_day: None, overdue: None }), Utc::now());
+    let check = crate::admin::health::moderation_check(
+        Some(&crate::admin::health::ModerationInputs { sources: vec![status], unverified_day: None, overdue: None, overdue_kryphocron: None }),
+        Role::Public,
+        Utc::now(),
+    );
     assert!(check.level == crate::admin::health::Level::Red && check.text.contains("did not verify"), "{check:?}");
     drop(run);
 

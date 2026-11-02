@@ -1,0 +1,265 @@
+//! The role binding at read time (rows stored however they came apply only
+//! under the role that takes their subject), the Rust and SQL forms
+//! agreeing, migration 0064 over a database at 0063, and no client path
+//! reading the services' stored labels.
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+
+use super::sources::{self, BOUND_ROLE};
+use super::subscriber::{Role, kryphocron_subject};
+use super::takedowns::Reconciler;
+use crate::aggregations::{ScopeSets, ScopeState};
+use crate::config::ScopePolicy;
+use crate::test_support::fresh_db;
+
+const PUBLIC: &str = "did:plc:pppppppppppppppppppppppp";
+const KRYPHOCRON: &str = "did:web:private-labeler.example";
+const A: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+const B: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn post(did: &str) -> String {
+    format!("at://{did}/app.bsky.feed.post/3kaaaaaaaaaa2")
+}
+
+fn kpost(did: &str, rkey: &str) -> String {
+    format!("at://{did}/tools.kryphocron.feed.postPrivate/{rkey}")
+}
+
+/// A verified row written directly, as no stream would now.
+async fn put(pool: &PgPool, src: &str, uri: &str, val: &str, exp: &str) {
+    sqlx::query(&format!("INSERT INTO external_labels (src, uri, val, neg, cts, exp, verified, seq) VALUES ($1, $2, $3, false, now(), {exp}, true, 1)"))
+        .bind(src)
+        .bind(uri)
+        .bind(val)
+        .execute(pool)
+        .await
+        .expect("label");
+}
+
+async fn enforced(pool: &PgPool, subject: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT val FROM enforced_labels WHERE subject = $1 ORDER BY val").bind(subject).fetch_all(pool).await.expect("view")
+}
+
+fn reconciler(pool: &PgPool) -> Reconciler {
+    Reconciler::new(pool.clone(), ScopeState::new(ScopeSets::default(), ScopePolicy::MembersAndOneHop, 10_000))
+}
+
+/// `Role::takes` and `BOUND_ROLE` agree on every kind of subject, and the
+/// view holds the same fragment.
+#[tokio::test]
+async fn the_rust_and_sql_bindings_agree() {
+    let Some(db) = fresh_db("moderation_role_forms").await else { return };
+    let p = &db.pool;
+    let subjects = [
+        A.to_string(),
+        "did:web:someone.example".to_string(),
+        post(A),
+        format!("at://{A}/app.bsky.actor.profile/self"),
+        format!("at://{A}/app.bsky.feed.like/3kaaaaaaaaaa2"),
+        kpost(A, "3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocron.feed.postPublic/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocron.feed.like/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocron.feed.repost/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocron.feed.threadgate/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocron.graph.block/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocron.graph.mute/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocron.policy.audience/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocronx.feed.post/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocro.feed.post/3kaaaaaaaaaa2"),
+        format!("at://{A}/tools.kryphocron/3kaaaaaaaaaa2"),
+    ];
+    for subject in &subjects {
+        for role in [Role::Public, Role::Kryphocron] {
+            let sql: bool = sqlx::query_scalar(&format!("SELECT {BOUND_ROLE} FROM (SELECT $1::text AS uri) e, (SELECT $2::text AS role) m"))
+                .bind(subject)
+                .bind(role.as_str())
+                .fetch_one(p)
+                .await
+                .expect("binding");
+            assert_eq!(sql, role.takes(subject), "{subject} under {role:?}");
+        }
+    }
+    assert!(kryphocron_subject(&kpost(A, "x")) && !kryphocron_subject(A) && !kryphocron_subject(&format!("at://{A}/tools.kryphocronx.feed.post/x")));
+    let migration = include_str!("../../migrations/0064_moderation_roles.sql");
+    assert!(migration.contains(&BOUND_ROLE[1..BOUND_ROLE.len() - 1]), "the view holds the same rule");
+    db.drop_db().await;
+}
+
+/// Rows of each misrouted kind, under each role, written directly: not in
+/// the view, not wanted by the takedowns, not counted in force, not the
+/// `exp` timer's next wake, and named so by Look up; the allowed kinds are.
+/// A service no longer configured reads as such, with no role.
+#[tokio::test]
+async fn rows_apply_only_under_the_role_that_takes_them() {
+    let Some(db) = fresh_db("moderation_role_read").await else { return };
+    let p = &db.pool;
+    sources::sync(p, &[(PUBLIC.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)]).await.expect("bind");
+    put(p, PUBLIC, A, "!takedown", "NULL").await;
+    put(p, PUBLIC, &post(A), "!hide", "NULL").await;
+    put(p, PUBLIC, &kpost(A, "3kaaaaaaaaaa2"), "!takedown", "NULL").await;
+    put(p, PUBLIC, &kpost(A, "3kbbbbbbbbbb2"), "!hide", "NULL").await;
+    put(p, KRYPHOCRON, B, "!takedown", "NULL").await;
+    put(p, KRYPHOCRON, B, "!suspend", "NULL").await;
+    put(p, KRYPHOCRON, &post(B), "!takedown", "now() + interval '10 minutes'").await;
+    put(p, KRYPHOCRON, &kpost(B, "3kaaaaaaaaaa2"), "!takedown", "NULL").await;
+    put(p, KRYPHOCRON, &kpost(B, "3kbbbbbbbbbb2"), "!hide", "NULL").await;
+
+    assert_eq!(enforced(p, A).await, ["!takedown"]);
+    assert_eq!(enforced(p, &post(A)).await, ["!hide"]);
+    assert!(enforced(p, &kpost(A, "3kaaaaaaaaaa2")).await.is_empty());
+    assert!(enforced(p, &kpost(A, "3kbbbbbbbbbb2")).await.is_empty());
+    assert!(enforced(p, B).await.is_empty());
+    assert!(enforced(p, &post(B)).await.is_empty());
+    assert_eq!(enforced(p, &kpost(B, "3kaaaaaaaaaa2")).await, ["!takedown"]);
+    assert_eq!(enforced(p, &kpost(B, "3kbbbbbbbbbb2")).await, ["!hide"]);
+
+    let figures = sources::figures(p, &[PUBLIC.to_string(), KRYPHOCRON.to_string()]).await.expect("figures");
+    assert_eq!((figures[0].1.in_force, figures[1].1.in_force), (2, 2));
+    assert_eq!(sources::takedowns_of(p, A).await.expect("takedowns"), (false, vec![PUBLIC.to_string()]));
+    assert_eq!(sources::takedowns_of(p, B).await.expect("takedowns"), (false, vec![]));
+
+    let on_a = sources::labels_on(p, A, 50).await.expect("labels");
+    let k = on_a.iter().find(|l| l.subject == kpost(A, "3kaaaaaaaaaa2")).expect("row");
+    assert_eq!((k.role, k.applies), (Some(Role::Public), Err("not a subject this service's list takes")));
+    assert_eq!(on_a.iter().find(|l| l.subject == A).map(|l| l.applies), Some(Ok(())));
+    let on_b = sources::labels_on(p, B, 50).await.expect("labels");
+    assert_eq!(on_b.iter().find(|l| l.subject == B && l.val == "!takedown").map(|l| l.applies), Some(Err("not a subject this service's list takes")));
+    let kb = on_b.iter().find(|l| l.subject == kpost(B, "3kaaaaaaaaaa2")).expect("row");
+    assert_eq!((kb.role, kb.applies), (Some(Role::Kryphocron), Ok(())));
+
+    // The takedowns want only what each role takes, and the misrouted
+    // `exp` is not the timer's next wake.
+    let r = reconciler(p);
+    let mut entered = r.reconcile_all(&[]).await.expect("reconcile").entered;
+    entered.sort();
+    assert_eq!(entered, [kpost(B, "3kaaaaaaaaaa2"), A.to_string()]);
+    assert!(r.timer_pass().await.expect("timer") > Duration::from_secs(1800), "no wake for a label that does not apply");
+
+    // A service taken off the lists: Look up still reads, with no role.
+    sources::sync(p, &[(PUBLIC.to_string(), Role::Public)]).await.expect("unbind");
+    let on_b = sources::labels_on(p, B, 50).await.expect("labels");
+    assert!(!on_b.is_empty());
+    assert!(on_b.iter().all(|l| l.role.is_none() && l.applies == Err("the service is no longer configured")), "{on_b:?}");
+    db.drop_db().await;
+}
+
+/// The takedowns' figures name their part on kryphocron records, and the
+/// overdue counts split the same way.
+#[tokio::test]
+async fn takedown_figures_split_by_subject_kind() {
+    let Some(db) = fresh_db("moderation_role_figures").await else { return };
+    let p = &db.pool;
+    for (subject, state) in [
+        (A.to_string(), "active"),
+        (kpost(A, "3kaaaaaaaaaa2"), "active"),
+        (kpost(A, "3kbbbbbbbbbb2"), "restoring"),
+        (post(A), "removing"),
+        (kpost(B, "3kaaaaaaaaaa2"), "abandoned"),
+    ] {
+        sqlx::query("INSERT INTO takedowns (subject, state, changed_at) VALUES ($1, $2, now() - interval '2 hours')").bind(subject).bind(state).execute(p).await.expect("takedown");
+    }
+    let f = super::takedowns::figures(p).await.expect("figures");
+    assert_eq!((f.active, f.removing, f.restoring, f.abandoned.len()), (2, 1, 1, 1));
+    assert_eq!(f.kryphocron, super::takedowns::KryphocronFigures { active: 1, removing: 0, restoring: 1, waiting: 0, abandoned: 1 });
+    let count = |sql: String| async move { sqlx::query_scalar::<_, i64>(&sql).fetch_one(p).await.expect("count") };
+    assert_eq!(count(super::takedowns::overdue_sql(Role::Public)).await, 1);
+    assert_eq!(count(super::takedowns::overdue_sql(Role::Kryphocron)).await, 1);
+    db.drop_db().await;
+}
+
+/// 0062's view, before roles.
+const VIEW_0062: &str = "CREATE OR REPLACE VIEW enforced_labels AS \
+  SELECT subject, val FROM labels WHERE val IN ('!takedown', '!hide') \
+  UNION ALL \
+  SELECT e.uri, CASE e.val WHEN '!suspend' THEN '!takedown' ELSE e.val END \
+  FROM external_labels e JOIN moderation_sources m ON m.did = e.src \
+  WHERE NOT e.neg AND e.verified AND (e.exp IS NULL OR e.exp > now()) \
+    AND ((e.val = '!takedown') OR (e.val = '!suspend' AND left(e.uri, 4) = 'did:') OR (e.val = '!hide' AND left(e.uri, 5) = 'at://'))";
+
+async fn exec(pool: &PgPool, sql: &str) {
+    sqlx::query(sql).execute(pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+/// 0064 over a database at 0063 with a public source's two takedowns, of a
+/// public post and of a kryphocron post: every source reads public, the
+/// view keeps the first and not the second, and the first start restores
+/// the second. Applied again it changes nothing (one constraint), and with
+/// its record removed the earlier release's migrations are consistent.
+#[tokio::test]
+async fn migration_0064_over_0063() {
+    let Some(db) = fresh_db("moderation_migration_0064").await else { return };
+    let p = &db.pool;
+    exec(p, VIEW_0062).await;
+    exec(p, "ALTER TABLE moderation_sources DROP COLUMN role").await;
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 64").await;
+    let kryphocron_post = kpost(A, "3kaaaaaaaaaa2");
+    sqlx::query("INSERT INTO moderation_sources (did) VALUES ($1)").bind(PUBLIC).execute(p).await.expect("source");
+    for subject in [post(A), kryphocron_post.clone()] {
+        put(p, PUBLIC, &subject, "!takedown", "NULL").await;
+        sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&subject).execute(p).await.expect("takedown");
+    }
+    assert_eq!(enforced(p, &kryphocron_post).await, ["!takedown"], "before 0064 it applied");
+
+    crate::db::migrations::MIGRATOR.run(p).await.expect("0064 applies");
+    let roles: Vec<String> = sqlx::query_scalar("SELECT role FROM moderation_sources").fetch_all(p).await.expect("roles");
+    assert_eq!(roles, ["public"]);
+    assert_eq!(enforced(p, &post(A)).await, ["!takedown"]);
+    assert!(enforced(p, &kryphocron_post).await.is_empty());
+    let left = reconciler(p).reconcile_all(&[]).await.expect("start").left;
+    assert_eq!(left, std::slice::from_ref(&kryphocron_post));
+    let state = |s: String| async move { sqlx::query_scalar::<_, String>("SELECT state FROM takedowns WHERE subject = $1").bind(s).fetch_one(p).await.expect("state") };
+    assert_eq!(state(post(A)).await, "active");
+    assert_eq!(state(kryphocron_post).await, "restoring");
+
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 64").await;
+    crate::db::migrations::MIGRATOR.run(p).await.expect("0064 again");
+    let checks: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_constraint WHERE conrelid = 'moderation_sources'::regclass AND contype = 'c'")
+        .fetch_one(p)
+        .await
+        .expect("constraints");
+    assert_eq!(checks, 1);
+
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 64").await;
+    let earlier: Vec<_> = crate::db::migrations::known_migrations(&crate::db::migrations::MIGRATOR).into_iter().filter(|m| m.version < 64).collect();
+    let plan = crate::db::migrations::plan(&earlier, &crate::db::migrations::applied_migrations(p).await.expect("applied"));
+    assert!(!plan.is_inconsistent() && plan.pending.is_empty(), "{plan:?}");
+    db.drop_db().await;
+}
+
+/// No client path reads the services' stored labels: outside the
+/// moderation and admin modules, no code but tests names
+/// `external_labels`; clients read the gate's `enforced_labels`, which
+/// carries no source.
+#[test]
+fn only_moderation_and_admin_read_external_labels() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
+    let mut found = Vec::new();
+    for path in files {
+        let rel = path.strip_prefix(&src).expect("under src").to_string_lossy().replace('\\', "/");
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let test_file = rel.split('/').any(|c| c == "tests") || name.ends_with("tests.rs") || name == "testing.rs" || name == "test_support.rs";
+        if test_file || rel.starts_with("moderation/") || rel.starts_with("admin/") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("read");
+        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+        if code.contains("external_labels") {
+            found.push(rel);
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
+}

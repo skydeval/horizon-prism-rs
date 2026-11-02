@@ -10,9 +10,18 @@ use crate::test_support::noted::Noted;
 
 const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
 
-/// A moderation service's verified label on `subject`, the service bound.
+/// A moderation service's verified label on `subject`, the service bound in
+/// the role that takes the subject: kryphocron for a kryphocron record,
+/// public otherwise.
 async fn service_label(pool: &PgPool, subject: &str, val: &str) {
-    sources::sync(pool, &[SERVICE.to_string()]).await.expect("bind");
+    use crate::moderation::subscriber::{Role, kryphocron_subject};
+    let role = if kryphocron_subject(subject) { Role::Kryphocron } else { Role::Public };
+    service_label_as(pool, subject, val, role).await;
+}
+
+/// [`service_label`], the service bound as `role`.
+async fn service_label_as(pool: &PgPool, subject: &str, val: &str, role: crate::moderation::subscriber::Role) {
+    sources::sync(pool, &[(SERVICE.to_string(), role)]).await.expect("bind");
     sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, $3, false, now(), true, 1) ON CONFLICT DO NOTHING")
         .bind(SERVICE)
         .bind(subject)
@@ -83,6 +92,15 @@ async fn service_labels_hide_in(test: &str, public: PublicMode, layout: Layout) 
     }
     service_label(&pool, BOB, "!hide").await;
     w.expect("service !hide on an account", DAVE, &rb, true).await;
+    clear_labels(&pool).await;
+    // Bound to the list that does not take the subject, a service hides
+    // nothing: a public service on a kryphocron post, a kryphocron service
+    // on its author.
+    service_label_as(&pool, &rb, "!takedown", crate::moderation::subscriber::Role::Public).await;
+    w.expect("a public service on a kryphocron post", DAVE, &rb, true).await;
+    clear_labels(&pool).await;
+    service_label_as(&pool, BOB, "!takedown", crate::moderation::subscriber::Role::Kryphocron).await;
+    w.expect("a kryphocron service on an account", DAVE, &rb, true).await;
     clear_labels(&pool).await;
     // A service that is no longer bound hides nothing.
     service_label(&pool, &rb, "!takedown").await;
@@ -271,7 +289,7 @@ async fn the_label_view_is_probed_by_index_inside_the_walk() {
     }
     w.f.ready_all().await;
     let pool = w.f.pool.clone();
-    sources::sync(&pool, &[SERVICE.to_string()]).await.expect("bind");
+    sources::sync(&pool, &crate::moderation::sources::public(&[SERVICE])).await.expect("bind");
     exec(
         &pool,
         "INSERT INTO labels (subject, val) SELECT 'at://did:plc:filler' || g || '/app.bsky.feed.post/3k' || g, '!hide' FROM generate_series(1, 5000) g",

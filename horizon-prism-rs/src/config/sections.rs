@@ -620,8 +620,17 @@ impl Default for PrivateAnyPdsConfig {
 /// `services` names them by DID. Each one may call the
 /// `tools.cairn.appview.*` methods, with a service token from its DID,
 /// bare or in the labeler form (`<did>#atproto_labeler`). Empty by default:
-/// those methods then refuse every caller. An entry that is not a DID, or
-/// is this Prism's own service DID, is set aside. A restart applies it.
+/// those methods then refuse every caller. An entry that is not a DID, is
+/// this Prism's own service DID, or repeats an earlier one, is set aside. A
+/// restart applies it.
+///
+/// `kryphocron_services`: kryphocron moderation services by DID. Prism
+/// reads their label streams with its service token and applies their
+/// labels to kryphocron records only. They call none of Prism's moderation
+/// methods. Set aside like `services`, and also when
+/// the DID is in `services`, where it keeps its public role. Moving a
+/// service between the lists ends the takedowns it made under the other,
+/// and its stream is read again from the start.
 ///
 /// When a service's takedown ends, Prism fetches what it removed again.
 /// `restore_wait_hours` is how long it keeps trying while the PDS still
@@ -632,13 +641,23 @@ impl Default for PrivateAnyPdsConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ModerationConfig {
     pub services: Vec<String>,
+    pub kryphocron_services: Vec<String>,
     pub restore_wait_hours: u32,
     pub restore_notfound_hours: u32,
 }
 
 impl Default for ModerationConfig {
     fn default() -> Self {
-        Self { services: Vec::new(), restore_wait_hours: 24, restore_notfound_hours: 1 }
+        Self { services: Vec::new(), kryphocron_services: Vec::new(), restore_wait_hours: 24, restore_notfound_hours: 1 }
+    }
+}
+
+impl ModerationConfig {
+    /// Every configured service with its role, public first.
+    #[must_use]
+    pub fn sources(&self) -> Vec<(String, crate::moderation::subscriber::Role)> {
+        use crate::moderation::subscriber::Role;
+        self.services.iter().map(|d| (d.clone(), Role::Public)).chain(self.kryphocron_services.iter().map(|d| (d.clone(), Role::Kryphocron))).collect()
     }
 }
 

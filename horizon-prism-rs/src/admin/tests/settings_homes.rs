@@ -373,6 +373,15 @@ async fn labels_holds_the_moderation_services() {
     let fewer = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/labels"), ("moderation.services", b), ("version:moderation.services", "1")]).await;
     assert_eq!(fewer.status, 303, "{}", fewer.body);
     assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": "moderation.services", "value": [b], "base_version": 1}]})));
+
+    // The kryphocron list beside it: adding asks the same word, with its
+    // own words for what the change does.
+    let both = &body[body.find("id=\"s-moderation-services\"").expect("card")..];
+    assert!(both.contains("name=\"moderation.kryphocron_services\"") && both.contains("Kryphocron moderation services"), "{both}");
+    let k = "did:web:private-labeler.example";
+    let ask = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/labels"), ("moderation.kryphocron_services", k), ("version:moderation.kryphocron_services", "0")]).await;
+    assert_eq!(ask.status, 200, "{}", ask.body);
+    assert!(ask.body.contains("<code>moderation</code>") && ask.body.contains("A new kryphocron moderation service is added after the next restart."), "{}", ask.body);
     h.db.drop_db().await;
 }
 

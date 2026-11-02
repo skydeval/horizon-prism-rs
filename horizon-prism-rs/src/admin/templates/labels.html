@@ -27,12 +27,12 @@ who uses this Prism.</p>
 </div>
 </div>
 
-{% if !services.is_empty() || takedowns.is_some() %}
+{% if !groups.is_empty() || takedowns.is_some() %}
 <h2>Moderation services</h2>
 <p class="muted">Prism reads each service's labels and enforces its takedowns, suspensions and hides as it does its own.
 What a service takes down, Prism removes, and fetches again when the takedown ends. They are not listed below.</p>
-<div class="grid">
 {% if let Some(t) = takedowns %}
+<div class="grid">
 <div class="card">
 <h3>Takedowns</h3>
 <div class="fact"><span class="l">In force</span><span class="v">{{ t.active }}</span></div>
@@ -40,23 +40,30 @@ What a service takes down, Prism removes, and fetches again when the takedown en
 <div class="fact"><span class="l">Restoring</span><span class="v">{{ t.restoring }}</span></div>
 <div class="fact"><span class="l">Waiting on the PDS</span><span class="v">{{ t.waiting }}</span></div>
 <div class="fact"><span class="l">Oldest in work</span><span class="v">{{ t.oldest }}</span></div>
-<div class="fact"><span class="l">Restores abandoned, last 24 hours</span><span class="v">{{ t.abandoned.len() }}</span></div>
+<div class="fact"><span class="l">Restores abandoned, last 24 hours</span><span class="v">{{ t.abandoned_count }}</span></div>
 {% for a in t.abandoned %}<p class="muted"><code>{{ a.subject }}</code> {{ a.when }}: {{ a.error }}</p>
 {% endfor %}
 </div>
+</div>
 {% endif %}
-{% for s in services %}
+{% for g in groups %}
+<h3>{{ g.heading }}</h3>
+<div class="grid">
+{% for s in g.rows %}
 <div class="card">
 <h3><code>{{ s.did }}</code></h3>
 <div class="fact"><span class="l">Label stream</span><span class="v">{{ s.connection }}</span></div>
+<div class="fact"><span class="l">Stream head</span><span class="v">{{ s.head }}</span></div>
 <div class="fact"><span class="l">Last position read</span><span class="v">{{ s.last_seq }}</span></div>
-<div class="fact"><span class="l">Behind by</span><span class="v">{{ s.lag }}</span></div>
+<div class="fact"><span class="l">Newest label's age at the last read</span><span class="v">{{ s.label_age }}</span></div>
 <div class="fact"><span class="l">Labels in force</span><span class="v">{{ s.in_force }}</span></div>
 <div class="fact"><span class="l">Signature did not verify</span><span class="v">{{ s.unverified }}</span></div>
 <div class="fact"><span class="l">Dropped since the start</span><span class="v">{{ s.dropped }}</span></div>
+{% if let Some(m) = s.last_misrouted %}<div class="fact"><span class="l">Last misrouted label</span><span class="v">{{ m }}</span></div>{% endif %}
 </div>
 {% endfor %}
 </div>
+{% endfor %}
 {% endif %}
 
 <h2>Labels in use</h2>

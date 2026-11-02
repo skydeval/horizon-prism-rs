@@ -294,3 +294,21 @@ fn waiting_for_a_restart() {
     let c = store::counts(&rows, &running, &running, &[]);
     assert_eq!((c.waiting, c.set_aside), (1, 1));
 }
+
+/// A save that puts one DID in both moderation lists is refused with the
+/// problem's text; a kryphocron service on its own is saved.
+#[tokio::test]
+async fn a_did_in_both_moderation_lists_is_refused() {
+    let did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    let Some(f) = fixture("settings_moderation_lists", &format!("[moderation]\nservices = [\"{did}\"]\n")).await else {
+        return;
+    };
+    let (p, env) = (f.pool(), env(false, false));
+    let both = store::set(p, &f.path, &env, &[set("moderation.kryphocron_services", json!([did]), 0)], "cli", None).await.expect("db");
+    assert!(both.as_ref().is_err_and(|e| e.contains("is also listed as a public moderation service")), "{both:?}");
+    assert_eq!(row(p, "moderation.kryphocron_services").await, None);
+    let other = "did:web:private-labeler.example";
+    let saved = store::set(p, &f.path, &env, &[set("moderation.kryphocron_services", json!([other]), 0)], "cli", None).await.expect("db").expect("saved");
+    assert_eq!(saved.candidate.moderation.kryphocron_services, [other]);
+    f.finish().await;
+}

@@ -21,9 +21,20 @@ pub(crate) const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
 /// A second one.
 pub(crate) const SERVICE_2: &str = "did:plc:nnnnnnnnnnnnnnnnnnnnnnnn";
 
-/// Bind both services.
+/// A kryphocron service: [`label`] and [`negate`] use it for kryphocron
+/// records, which a public service's labels do not reach.
+pub(crate) const KRYPHOCRON_SERVICE: &str = "did:web:private-labeler.example";
+
+/// Bind the two public services and the kryphocron one.
 pub(crate) async fn bind(pool: &PgPool) {
-    crate::moderation::sources::sync(pool, &[SERVICE.to_string(), SERVICE_2.to_string()]).await.expect("bind");
+    use crate::moderation::subscriber::Role;
+    let sources = [(SERVICE.to_string(), Role::Public), (SERVICE_2.to_string(), Role::Public), (KRYPHOCRON_SERVICE.to_string(), Role::Kryphocron)];
+    crate::moderation::sources::sync(pool, &sources).await.expect("bind");
+}
+
+/// The service whose list takes `subject`.
+fn service_for(subject: &str) -> &'static str {
+    if crate::moderation::subscriber::kryphocron_subject(subject) { KRYPHOCRON_SERVICE } else { SERVICE }
 }
 
 /// `src`'s verified label `val` on `subject`, in force.
@@ -41,9 +52,9 @@ pub(crate) async fn label_from(pool: &PgPool, src: &str, subject: &str, val: &st
     .expect("label");
 }
 
-/// The service's verified label `val` on `subject`.
+/// The verified label `val` on `subject` of the service whose list takes it.
 pub(crate) async fn label(pool: &PgPool, subject: &str, val: &str) {
-    label_from(pool, SERVICE, subject, val).await;
+    label_from(pool, service_for(subject), subject, val).await;
 }
 
 /// `src`'s negation of its `val` on `subject`.
@@ -57,9 +68,10 @@ pub(crate) async fn negate_from(pool: &PgPool, src: &str, subject: &str, val: &s
         .expect("negate");
 }
 
-/// The service's negation of its `!takedown` on `subject`.
+/// The negation of its `!takedown` on `subject` by the service whose list
+/// takes it.
 pub(crate) async fn negate(pool: &PgPool, subject: &str) {
-    negate_from(pool, SERVICE, subject, "!takedown").await;
+    negate_from(pool, service_for(subject), subject, "!takedown").await;
 }
 
 /// A PDS in memory: records by URI, one rev for every repo, and answers set

@@ -11,6 +11,32 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Added
 
+- **Kryphocron moderation services.** `[moderation] kryphocron_services`
+  names moderation services by DID (also on the admin Labels page, typed
+  word `moderation`; applied at restart) that label
+  [kryphocron](https://github.com/skydeval/kryphocron) records. Prism reads
+  their label streams with its service token, a fresh one per connect, and
+  applies their labels to `tools.kryphocron.*` records only; a
+  `services` entry's labels now apply only to accounts and other records.
+  A label for a subject its list does not take is dropped and counted as
+  misrouted. Neither list's labels are served to clients. A
+  `kryphocron_services` entry may not call `getMemberships`. In either
+  list a repeated DID is set aside; a DID in both keeps its public role.
+  Moving a service between the lists ends the takedowns it made under the
+  other and reads its stream again from the start. Labels shows the two
+  groups apart, each service's last connect error, how long it has been
+  behind its head and its misrouted labels, and the takedowns' part on
+  kryphocron records; Health has a second check, "Kryphocron moderation
+  labels", and both now fail on a service behind its head over 5 minutes
+  or a misrouted label in the last 24 hours; Look up shows each service's
+  list. New gauge `moderation_labels_at_head{src, role}`. **Upgrade:**
+  start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0064). Every
+  configured service reads as public; a public service's stored labels on
+  kryphocron records stop applying, and the takedowns they made are
+  fetched again at that start. **Going back** to an earlier release needs
+  the 0064 row removed from `_sqlx_migrations` (the column and view it
+  added can stay); that release unbinds the kryphocron services, so what
+  they took down is fetched again and served while it runs.
 - **Moderation services' takedowns remove.** A configured service's
   verified `!takedown` now removes what Prism stores of its subject: the
   record (whatever its CID), or every record of the account, public and
@@ -249,6 +275,13 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Fixed
 
+- **Moderation label streams:** a label stream whose sequence restarted
+  could end its replay before the service resent its labels, restoring their
+  takedowns; a replay now ends by silence only after a frame of its own. A
+  Prism restarted mid-replay no longer waits for a new label to end it. A
+  reconnect after an outage no longer reads as at the stream's head before
+  the backlog arrives, and a first read of a service with no labels yet
+  reaches its head after 2 minutes.
 - **Thread Lens:** a parent the ordinary thread view reports as blocked, but
   that is deleted or missing, reads as `deleted` or `not-found`, not
   `blocked`. When the chain stops at such a post, the thread's root comes

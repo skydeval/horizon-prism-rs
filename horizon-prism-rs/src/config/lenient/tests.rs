@@ -92,6 +92,47 @@ fn a_bad_moderation_service_is_set_aside_alone() {
     assert!(loaded.cfg.file.moderation.services.is_empty());
 }
 
+/// Both lists: a non-DID, Prism's own DID and a repeat are each set aside
+/// alone, in either list, every other entry kept in order; a DID in both
+/// lists keeps its public entry and loses its kryphocron one.
+#[test]
+fn both_moderation_lists_set_aside_entry_by_entry() {
+    let a = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    let b = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+    let c = "did:web:private-labeler.example";
+    let d = "did:plc:dddddddddddddddddddddddd";
+    let own = "did:web:appview.example.com";
+    let loaded = loads(&format!(
+        "[moderation]\nservices = [\"{a}\", \"nope\", \"{b}\", \"{a}\", \"{own}\", \"{d}\"]\n\
+         kryphocron_services = [\"{c}\", \"not a did\", \"{b}\", \"{c}\", \"{own}\", \"{d}\"]\n"
+    ));
+    let mut aside = keys(&loaded);
+    aside.sort_unstable();
+    assert_eq!(
+        aside,
+        [
+            "moderation.kryphocron_services[1]",
+            "moderation.kryphocron_services[2]",
+            "moderation.kryphocron_services[3]",
+            "moderation.kryphocron_services[4]",
+            "moderation.kryphocron_services[5]",
+            "moderation.services[1]",
+            "moderation.services[3]",
+            "moderation.services[4]",
+        ]
+    );
+    let problem = |key: &str| loaded.set_aside.iter().find(|s| s.key == key).map(|s| s.problem.clone()).unwrap_or_default();
+    assert!(problem("moderation.services[3]").contains("is listed twice"));
+    assert!(problem("moderation.kryphocron_services[2]").contains("is also listed as a public moderation service; it keeps its public role"));
+    assert!(problem("moderation.kryphocron_services[4]").contains("is this Prism's own service DID"));
+    let m = &loaded.cfg.file.moderation;
+    assert_eq!(m.services, [a, b, d]);
+    assert_eq!(m.kryphocron_services, [c]);
+    let sources = m.sources();
+    assert_eq!(sources.len(), 4);
+    assert_eq!(sources[3], (c.to_string(), crate::moderation::subscriber::Role::Kryphocron));
+}
+
 #[test]
 fn a_bad_feature_url_turns_the_feature_off() {
     let loaded = loads("[private_push]\nurl = \"http://push.example.net\"\nservice_did = \"did:web:push.example.net\"\n");

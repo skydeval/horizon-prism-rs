@@ -345,17 +345,25 @@ pub async fn run() -> Result<Stopped, StartupError> {
     .map_err(|e| StartupError::new(1, format!("refract startup: {e}")))?;
     // The moderation services bound at this start, before the first read
     // of the gate: their labels apply from here on.
-    let moderation_services = cfg.file.moderation.services.clone();
-    crate::moderation::sources::sync(&pool, &moderation_services)
+    // Each with its role: public (`services`) or kryphocron
+    // (`kryphocron_services`).
+    let moderation_sources = cfg.file.moderation.sources();
+    let moderation_dids: Vec<String> = moderation_sources.iter().map(|(d, _)| d.clone()).collect();
+    crate::moderation::sources::sync(&pool, &moderation_sources)
         .await
         .map_err(|e| StartupError::new(1, format!("binding the moderation services: {e}")))?;
-    let moderation_statuses = crate::moderation::subscriber::Statuses::new(&moderation_services);
+    // A service that moved between the lists is read again from the start
+    // under its new role; lost here, the move would be lost for good.
+    crate::moderation::subscriber::adopt_roles(&pool, &moderation_sources)
+        .await
+        .map_err(|e| StartupError::new(1, format!("moving moderation services between the lists: {e}")))?;
+    let moderation_statuses = crate::moderation::subscriber::Statuses::new(&moderation_sources);
     // Their takedowns, reconciled before any writer runs: a takedown issued
     // while Prism was down is removed, and one that ended, or whose service
     // left the list, is fetched again. A subject only a replaying service
     // wants waits for that service's tip.
     let takedown_reconciler = crate::moderation::takedowns::Reconciler::new(pool.clone(), scope.clone());
-    let mut takedowns_at_start = crate::moderation::takedowns::at_startup(&takedown_reconciler, &moderation_services)
+    let mut takedowns_at_start = crate::moderation::takedowns::at_startup(&takedown_reconciler, &moderation_dids)
         .await
         .map_err(|e| StartupError::new(1, format!("reconciling moderation takedowns: {e}")))?;
     // Rule 4 (§4.3): the applier runs list phases and releases.
@@ -403,29 +411,6 @@ pub async fn run() -> Result<Stopped, StartupError> {
 
     let mut tasks = Vec::new();
     tasks.extend(setup_reprint);
-    // One label stream per moderation service.
-    if !moderation_services.is_empty() {
-        let connector = crate::moderation::connector::GuardedConnector::new(nets.internal().clone(), &crate::net::user_agent(&cfg.env.public_hostname))
-            .map_err(|e| StartupError::new(1, format!("label stream TLS: {e}")))?;
-        let connector: Arc<dyn proto_blue::ws::WebSocketConnector> = Arc::new(connector);
-        let docs: Arc<dyn crate::moderation::subscriber::LabelerDocs> = Arc::new(crate::refract::labels::Labelers::new(resolver.clone()));
-        let reconcile: Arc<dyn crate::moderation::subscriber::Reconcile> =
-            Arc::new(crate::moderation::takedowns::TakedownReconcile(takedown_reconciler.clone()));
-        for did in &moderation_services {
-            tasks.push(
-                crate::moderation::subscriber::Subscriber::new(
-                    pool.clone(),
-                    did,
-                    Arc::clone(&docs),
-                    Arc::clone(&connector),
-                    Arc::clone(&reconcile),
-                    moderation_statuses.clone(),
-                )
-                .with_collected(takedowns_at_start.skipped.remove(did).unwrap_or_default())
-                .spawn(),
-            );
-        }
-    }
     // The `exp` timer ends a takedown when its label expires.
     tasks.push(takedown_reconciler.clone().spawn_timer());
     if let Some(hub) = &live_hub {
@@ -560,6 +545,40 @@ pub async fn run() -> Result<Stopped, StartupError> {
     let (glue, issuer_drainer) = GlueContext::new(&cfg, resolver.with_intent(Intent::Public), auth_budget)
         .map_err(|e| StartupError::new(EXIT_CONFIG, format!("config_error: {e}")))?;
     tasks.push(issuer_drainer);
+
+    // One label stream per moderation service, of either list. Here, after
+    // the service key exists: a kryphocron service's stream carries a
+    // fresh service token on every connect.
+    if !moderation_sources.is_empty() {
+        let connector = crate::moderation::connector::GuardedConnector::new(nets.internal().clone(), &crate::net::user_agent(&cfg.env.public_hostname))
+            .map_err(|e| StartupError::new(1, format!("label stream TLS: {e}")))?;
+        let connector = Arc::new(connector);
+        let docs: Arc<dyn crate::moderation::subscriber::LabelerDocs> = Arc::new(crate::refract::labels::Labelers::new(resolver.clone()));
+        let reconcile: Arc<dyn crate::moderation::subscriber::Reconcile> =
+            Arc::new(crate::moderation::takedowns::TakedownReconcile(takedown_reconciler.clone()));
+        for (did, role) in &moderation_sources {
+            let subscriber = match role {
+                crate::moderation::subscriber::Role::Public => crate::moderation::subscriber::Subscriber::new(
+                    pool.clone(),
+                    did,
+                    Arc::clone(&docs),
+                    Arc::clone(&connector) as Arc<dyn proto_blue::ws::WebSocketConnector>,
+                    Arc::clone(&reconcile),
+                    moderation_statuses.clone(),
+                ),
+                crate::moderation::subscriber::Role::Kryphocron => crate::moderation::subscriber::Subscriber::kryphocron(
+                    pool.clone(),
+                    did,
+                    Arc::clone(&docs),
+                    Arc::clone(&connector),
+                    glue.service_key.clone(),
+                    Arc::clone(&reconcile),
+                    moderation_statuses.clone(),
+                ),
+            };
+            tasks.push(subscriber.with_collected(takedowns_at_start.skipped.remove(did).unwrap_or_default()).spawn());
+        }
+    }
 
     // Purges interrupted by a crash resume first (§6.11.7).
     {
@@ -1049,7 +1068,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .with_reindex_retry(cfg.file.community.reindex_retry_secs)
             .with_plural_read(cfg.file.plural.enabled)
             .with_system_accounts_serving(system_accounts.serving_flag())
-            .with_moderation_services(&cfg.file.moderation.services),
+            .with_moderation_services(&cfg.file.moderation.services)
+            .with_kryphocron_services(&cfg.file.moderation.kryphocron_services),
     };
     let private_state = PrivateState::new(
         app.clone(),

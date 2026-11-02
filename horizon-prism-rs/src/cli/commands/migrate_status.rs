@@ -160,6 +160,8 @@ mod tests {
             "0062_moderation_labels",
             // Their takedowns.
             "0063_takedowns",
+            // Their roles: public and kryphocron services.
+            "0064_moderation_roles",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

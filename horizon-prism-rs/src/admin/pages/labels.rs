@@ -3,9 +3,9 @@
 //! six values of `LABEL_VALUES`, each explained) and remove one. Adding
 //! `!takedown` and removing any label are typed (the account's handle),
 //! since a removal deletes a stored row. With moderation services
-//! configured, a card for each: its label stream and its stored labels in
-//! figures. Then the page's settings: the moderation services
-//! (`moderation.services`).
+//! configured, a card for each, public and kryphocron apart: its label
+//! stream and its stored labels in figures. Then the page's settings: the
+//! moderation services (`moderation.services`, `moderation.kryphocron_services`).
 //!
 //! An account or post is typed as a handle, a DID, an `at://` address or a
 //! post's link (`https://<app>/profile/<handle-or-did>/post/<id>`). A link
@@ -30,6 +30,7 @@ use crate::admin::settings::view::{self, Place, SettingsBlock};
 use crate::admin_executor::AdminCommand;
 use crate::admin_executor::commands::LABEL_VALUES;
 use crate::db::locks::uri_author;
+use crate::moderation::subscriber::{Role, SourceStatus};
 
 /// Labels per page.
 pub const PAGE: i64 = 100;
@@ -143,6 +144,9 @@ pub struct LabelRow {
     pub when: String,
     /// Who applied it: this Prism, or a moderation service's DID.
     pub source: String,
+    /// A moderation service's list ("public" or "kryphocron"); empty for
+    /// this Prism's own, and for a service no longer configured.
+    pub source_role: String,
     /// An operator's own label, which the page can remove.
     pub removable: bool,
     /// Why a service's label does not apply, when it does not.
@@ -200,6 +204,7 @@ pub async fn labels_of(state: &AdminState, filter: Option<&Subject>, val: Option
                 subject,
                 val,
                 source: "This Prism".to_string(),
+                source_role: String::new(),
                 removable: true,
                 note: String::new(),
             }
@@ -241,8 +246,9 @@ struct LabelsPage {
     next: Option<String>,
     /// The moderation services.
     settings: SettingsBlock,
-    /// Each moderation service's label stream, when any is configured.
-    services: Vec<ServiceRow>,
+    /// Each moderation service's label stream, public and kryphocron apart,
+    /// each group only when its list is not empty.
+    groups: Vec<ServiceGroup>,
     /// The services' takedowns, when any service is configured or any
     /// takedown is stored.
     takedowns: Option<TakedownsCard>,
@@ -256,6 +262,8 @@ pub struct TakedownsCard {
     pub waiting: String,
     /// The longest-waiting row in work, with its last error.
     pub oldest: String,
+    /// How many restores were abandoned in the last 24 hours, in words.
+    pub abandoned_count: String,
     pub abandoned: Vec<Abandoned>,
 }
 
@@ -266,9 +274,11 @@ pub struct Abandoned {
     pub error: String,
 }
 
-/// The takedowns card, or `None` with no service and nothing stored.
+/// The takedowns card, or `None` with no service (of either list) and
+/// nothing stored. With a kryphocron service configured, or a kryphocron
+/// record among them, each figure names its part on kryphocron records.
 #[allow(clippy::cast_precision_loss)]
-async fn takedowns_card(state: &AdminState, services: bool) -> Result<Option<TakedownsCard>, sqlx::Error> {
+async fn takedowns_card(state: &AdminState, services: bool, kryphocron: bool) -> Result<Option<TakedownsCard>, sqlx::Error> {
     use crate::admin::health::count;
 
     let f = crate::moderation::takedowns::figures(&state.pool).await?;
@@ -276,6 +286,11 @@ async fn takedowns_card(state: &AdminState, services: bool) -> Result<Option<Tak
     if !services && !stored {
         return Ok(None);
     }
+    let k = &f.kryphocron;
+    let split = kryphocron || k.active + k.removing + k.restoring + k.abandoned > 0;
+    let figure = |all: i64, part: i64| {
+        if split { format!("{} ({} on kryphocron records)", count(all as f64), count(part as f64)) } else { count(all as f64) }
+    };
     let oldest = match &f.oldest {
         None => "none".to_string(),
         Some((subject, since, error)) => {
@@ -284,10 +299,11 @@ async fn takedowns_card(state: &AdminState, services: bool) -> Result<Option<Tak
         }
     };
     Ok(Some(TakedownsCard {
-        active: count(f.active as f64),
-        removing: count(f.removing as f64),
-        restoring: count(f.restoring as f64),
-        waiting: count(f.waiting as f64),
+        active: figure(f.active, k.active),
+        removing: figure(f.removing, k.removing),
+        restoring: figure(f.restoring, k.restoring),
+        waiting: figure(f.waiting, k.waiting),
+        abandoned_count: figure(i64::try_from(f.abandoned.len()).unwrap_or(i64::MAX), k.abandoned),
         oldest,
         abandoned: f
             .abandoned
@@ -297,16 +313,39 @@ async fn takedowns_card(state: &AdminState, services: bool) -> Result<Option<Tak
     }))
 }
 
+/// One list's moderation services on the Labels page.
+pub struct ServiceGroup {
+    pub heading: &'static str,
+    pub rows: Vec<ServiceRow>,
+}
+
 /// One moderation service on the Labels page.
 pub struct ServiceRow {
     pub did: String,
-    /// How its label stream stands, in words.
+    pub role: Role,
+    /// How its label stream stands, in words, with the last connect error.
     pub connection: String,
+    /// At its stream's head, or behind for how long.
+    pub head: String,
     pub last_seq: String,
-    pub lag: String,
+    /// The newest label's age at the last read.
+    pub label_age: String,
     pub in_force: String,
     pub unverified: String,
+    /// Dropped, with the misrouted part named.
     pub dropped: String,
+    /// When the last misrouted label came, when one has.
+    pub last_misrouted: Option<String>,
+}
+
+/// Whether a source is at its head, or behind and for how long.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn head_words(s: &SourceStatus, now: DateTime<Utc>) -> String {
+    match s.behind_since {
+        None => "at its head".to_string(),
+        Some(since) => format!("behind for {}", crate::admin::health::minutes((now - since).num_seconds() as f64)),
+    }
 }
 
 /// A label stream's state in words.
@@ -328,8 +367,8 @@ pub fn connection_words(s: &crate::moderation::subscriber::SourceStatus) -> Stri
     }
 }
 
-/// The moderation services' rows: the streams' state and the stored
-/// labels' figures.
+/// The moderation services' rows, of both lists: the streams' state and the
+/// stored labels' figures.
 #[allow(clippy::cast_precision_loss)]
 async fn service_rows(state: &AdminState) -> Result<Vec<ServiceRow>, sqlx::Error> {
     use crate::admin::health::count;
@@ -343,18 +382,33 @@ async fn service_rows(state: &AdminState) -> Result<Vec<ServiceRow>, sqlx::Error
     }
     let dids: Vec<String> = sources.iter().map(|s| s.did.clone()).collect();
     let figures = crate::moderation::sources::figures(&state.pool, &dids).await?;
+    let now = Utc::now();
     Ok(sources
         .iter()
         .map(|s| {
             let f = figures.iter().find(|(d, _)| *d == s.did).map(|(_, f)| f.clone()).unwrap_or_default();
+            let connection = match &s.last_error {
+                Some(error) if s.disconnected_since.is_some() => format!("{}; the last connect failed: {error}", connection_words(s)),
+                _ => connection_words(s),
+            };
+            let dropped = if s.misrouted > 0 {
+                format!("{} dropped, {} misrouted", count(s.dropped as f64), count(s.misrouted as f64))
+            } else {
+                count(s.dropped as f64)
+            };
             ServiceRow {
                 did: s.did.clone(),
-                connection: connection_words(s),
+                role: s.role,
+                connection,
+                head: head_words(s, now),
                 last_seq: s.last_seq.map_or_else(|| "none yet".to_string(), |n| n.to_string()),
-                lag: s.lag_secs.map_or_else(|| "unknown".to_string(), |n| format!("{} s", count(n as f64))),
+                label_age: s.lag_secs.map_or_else(|| "unknown".to_string(), |n| format!("{} s", count(n as f64))),
                 in_force: count(f.in_force as f64),
                 unverified: format!("{} ({} in the last 24 hours)", count(f.unverified as f64), count(f.unverified_day as f64)),
-                dropped: count(s.dropped as f64),
+                dropped,
+                last_misrouted: s
+                    .last_misrouted_at
+                    .map(|t| format!("{} ago", crate::admin::health::minutes((now - t).num_seconds() as f64))),
             }
         })
         .collect())
@@ -410,14 +464,19 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
-    let services = match service_rows(&state).await {
-        Ok(s) => s,
+    let (kryphocron_services, services): (Vec<ServiceRow>, Vec<ServiceRow>) = match service_rows(&state).await {
+        Ok(s) => s.into_iter().partition(|r| r.role == Role::Kryphocron),
         Err(e) => return super::internal_error(&state, &e),
     };
-    let takedowns = match takedowns_card(&state, !services.is_empty()).await {
+    let takedowns = match takedowns_card(&state, !services.is_empty() || !kryphocron_services.is_empty(), !kryphocron_services.is_empty()).await {
         Ok(t) => t,
         Err(e) => return super::internal_error(&state, &e),
     };
+    let groups: Vec<ServiceGroup> = [("Public moderation services", services), ("Kryphocron moderation services", kryphocron_services)]
+        .into_iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(heading, rows)| ServiceGroup { heading, rows })
+        .collect();
     let has_next = rows.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
     let val = val.unwrap_or_default();
@@ -439,7 +498,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             prev: (page > 0).then(|| page_link(&text, val, page - 1)),
             next: has_next.then(|| page_link(&text, val, page + 1)),
             settings,
-            services,
+            groups,
             takedowns,
         },
     )

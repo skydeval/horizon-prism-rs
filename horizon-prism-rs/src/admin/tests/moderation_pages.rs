@@ -3,9 +3,10 @@
 
 use super::*;
 use crate::admin::health::HealthInputs;
-use crate::moderation::subscriber::{Connection, Statuses};
+use crate::moderation::subscriber::{Connection, Role, Statuses};
 
 const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
+const KRYPHOCRON: &str = "did:web:private-labeler.example";
 
 /// A page past the ten-pages-a-second limit.
 async fn get(b: &Browser, url: &str) -> Page {
@@ -15,7 +16,7 @@ async fn get(b: &Browser, url: &str) -> Page {
 
 #[tokio::test]
 async fn labels_health_and_look_up_show_the_services() {
-    let statuses = Statuses::new(&[SERVICE.to_string()]);
+    let statuses = Statuses::new(&[(SERVICE.to_string(), Role::Public)]);
     let inputs = HealthInputs { moderation: Some(statuses.clone()), ..HealthInputs::default() };
     let Some(h) = harness_full("admin_moderation_pages", quick(), true, inputs).await else {
         return;
@@ -23,7 +24,7 @@ async fn labels_health_and_look_up_show_the_services() {
     let p = h.pool();
     let alice = complete_setup(&h, ALICE).await;
     let url = |path: &str| format!("{}{path}", h.base);
-    crate::moderation::sources::sync(p, &[SERVICE.to_string()]).await.expect("bind");
+    crate::moderation::sources::sync(p, &crate::moderation::sources::public(&[SERVICE])).await.expect("bind");
     for (uri, val, verified) in [(CAROL, "!takedown", true), (format!("at://{CAROL}/app.bsky.feed.post/3kp").as_str(), "!hide", false)] {
         sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, $3, false, now(), $4, 7)")
             .bind(SERVICE)
@@ -38,6 +39,7 @@ async fn labels_health_and_look_up_show_the_services() {
     statuses.set_for_tests(SERVICE, |s| {
         s.connection = Connection::Connected;
         s.disconnected_since = None;
+        s.behind_since = None;
         s.last_seq = Some(7);
         s.lag_secs = Some(3);
         s.dropped = 2;
@@ -51,9 +53,11 @@ async fn labels_health_and_look_up_show_the_services() {
     assert!(card < body.find("<h2>Labels in use</h2>").expect("labels"), "above Labels in use");
     for text in [
         &format!("<code>{SERVICE}</code>"),
+        "<h3>Public moderation services</h3>",
         "Label stream</span><span class=\"v\">connected",
+        "Stream head</span><span class=\"v\">at its head",
         "Last position read</span><span class=\"v\">7",
-        "Behind by</span><span class=\"v\">3 s",
+        "Newest label's age at the last read</span><span class=\"v\">3 s",
         "Labels in force</span><span class=\"v\">1",
         "Signature did not verify</span><span class=\"v\">1 (1 in the last 24 hours)",
         "Dropped since the start</span><span class=\"v\">2",
@@ -120,12 +124,80 @@ async fn labels_health_and_look_up_show_the_services() {
     assert_eq!(look.status, 200, "{}", look.body);
     for text in [
         "<th class=\"name\">Source</th>",
-        &format!("<td class=\"name\"><code>{SERVICE}</code></td>"),
+        &format!("<td class=\"name\"><code>{SERVICE}</code><br><span class=\"muted\">public</span></td>"),
         "<td class=\"name\">This Prism</td>",
         "Taken down here</span><span class=\"v\">yes, by the moderation service",
     ] {
         assert!(look.body.contains(text), "{text}: {}", look.body);
     }
     assert_eq!(look.body.matches("Remove…").count(), 1, "only the operator's own label: {}", look.body);
+    h.db.drop_db().await;
+}
+
+/// With only a kryphocron service configured: its own group on Labels, the
+/// Takedowns card shown with nothing stored and split by subject kind, its
+/// refused connect, how long it has been behind and its misrouted labels;
+/// its own Health check; and Look up naming its role.
+#[tokio::test]
+async fn a_kryphocron_service_stands_apart() {
+    let statuses = Statuses::new(&[(KRYPHOCRON.to_string(), Role::Kryphocron)]);
+    let inputs = HealthInputs { moderation: Some(statuses.clone()), ..HealthInputs::default() };
+    let Some(h) = harness_full("admin_moderation_kryphocron", quick(), true, inputs).await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let url = |path: &str| format!("{}{path}", h.base);
+    crate::moderation::sources::sync(p, &[(KRYPHOCRON.to_string(), Role::Kryphocron)]).await.expect("bind");
+
+    let labels = get(&alice, &url("/admin/labels")).await;
+    assert_eq!(labels.status, 200, "{}", labels.body);
+    for text in ["<h3>Takedowns</h3>", "<h3>Kryphocron moderation services</h3>", "In force</span><span class=\"v\">0 (0 on kryphocron records)"] {
+        assert!(labels.body.contains(text), "{text}: {}", labels.body);
+    }
+    assert!(!labels.body.contains("<h3>Public moderation services</h3>"));
+
+    let now = chrono::Utc::now();
+    statuses.set_for_tests(KRYPHOCRON, |s| {
+        s.connection = Connection::Reconnecting;
+        s.disconnected_since = Some(now - chrono::TimeDelta::minutes(6));
+        s.behind_since = Some(now - chrono::TimeDelta::minutes(6));
+        s.last_error = Some("HTTP error: 401 Unauthorized".into());
+        s.dropped = 12;
+        s.misrouted = 3;
+        s.last_misrouted_at = Some(now);
+    });
+    let post = format!("at://{CAROL}/tools.kryphocron.feed.postPrivate/3kp");
+    sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&post).execute(p).await.expect("takedown");
+    sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, '!takedown', false, now(), true, 7)")
+        .bind(KRYPHOCRON)
+        .bind(&post)
+        .execute(p)
+        .await
+        .expect("label");
+    let labels = get(&alice, &url("/admin/labels")).await;
+    for text in [
+        "the last connect failed: HTTP error: 401 Unauthorized",
+        "Stream head</span><span class=\"v\">behind for 6 minutes",
+        "Dropped since the start</span><span class=\"v\">12 dropped, 3 misrouted",
+        "Last misrouted label</span>",
+        "Labels in force</span><span class=\"v\">1",
+        "In force</span><span class=\"v\">1 (1 on kryphocron records)",
+    ] {
+        assert!(labels.body.contains(text), "{text}: {}", labels.body);
+    }
+
+    let health = get(&alice, &url("/admin/health")).await;
+    for text in [
+        "Kryphocron moderation labels",
+        "has not been connected for 6 minutes",
+        "sent 3 labels for subjects its list does not take",
+        "No moderation service is configured.",
+    ] {
+        assert!(health.body.contains(text), "{text}: {}", health.body);
+    }
+
+    let look = get(&alice, &url(&format!("/admin/lookup?q={CAROL}"))).await;
+    assert!(look.body.contains(&format!("<code>{KRYPHOCRON}</code><br><span class=\"muted\">kryphocron</span>")), "{}", look.body);
     h.db.drop_db().await;
 }

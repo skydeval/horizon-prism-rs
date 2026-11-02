@@ -1,7 +1,13 @@
 //! The label subscriber: one task per label source, reading the source's
 //! `com.atproto.label.subscribeLabels` stream into `external_labels`. The
-//! moderation services in `moderation.services` are its sources.
+//! moderation services in `moderation.services` (role [`Role::Public`]) and
+//! `moderation.kryphocron_services` ([`Role::Kryphocron`]) are its sources.
 //!
+//! - A source's role decides which subjects it may label ([`Role::takes`]):
+//!   a kryphocron source only kryphocron records (`tools.kryphocron.*`
+//!   collections), a public source everything else. A label for a subject
+//!   its role does not take is dropped and counted as `misrouted`. A
+//!   kryphocron source's connection carries a fresh service token.
 //! - The stream position and the replay state ([`Stored`]) are kept in
 //!   `worker_state`, written in the same transaction as the labels they
 //!   cover, so a restart resumes from the last commit. With nothing stored
@@ -16,11 +22,14 @@
 //! - Each connection starts catching up. While it does, the takedown
 //!   subjects of its batches are collected, not handed on; at the tip they
 //!   are handed on together ([`Reconcile`]). The tip is a frame whose newest
-//!   label is under 5 minutes old; 30 s with no frame since the task's last
-//!   one (a task that has had no frame has no such rule); or, in a replay
-//!   after the source's sequence restarted, a frame at or past the highest
-//!   sequence it had sent before. The collected subjects outlive a
-//!   reconnect.
+//!   label is under 5 minutes old; in a replay after the source's sequence
+//!   restarted, a frame at or past the highest sequence it had sent before;
+//!   or silence ([`Subscriber::silence_tip`]): 30 s with no `#labels` frame,
+//!   counted from the later of the task's last one and this connection's
+//!   open, or from the open when the stored cursor is above 0 and none has
+//!   come yet; 2 minutes from the open on a first read (cursor 0) that has
+//!   had none; never for a replay that has committed nothing (stored cursor
+//!   0). The collected subjects outlive a reconnect.
 //! - `FutureCursor` (the source's sequence restarted behind Prism's cursor)
 //!   starts a new generation from cursor 0. At its tip the source's rows of
 //!   older generations, those it did not issue again, are dropped, in the
@@ -49,8 +58,11 @@ use tokio::time::Instant;
 use crate::refract::labels::{LabelerDoc, Labelers, verify_lex};
 
 /// `moderation_labels_dropped_total{src, reason}`: labels never stored
-/// (`src`, `subject`, `decode`, `oversize`).
+/// (`src`, `subject`, `misrouted`, `decode`, `oversize`).
 pub const METRIC_DROPPED: &str = "moderation_labels_dropped_total";
+/// `moderation_labels_at_head{src, role}`: 1 while the source is at its
+/// stream's head, 0 while it is behind.
+pub const METRIC_AT_HEAD: &str = "moderation_labels_at_head";
 /// `moderation_labels_rejected_total{src, reason}`: labels stored
 /// unverified (`signature`).
 pub const METRIC_REJECTED: &str = "moderation_labels_rejected_total";
@@ -70,6 +82,52 @@ pub fn state_key(src: &str) -> String {
     format!("moderation_label_cursor:{src}")
 }
 
+/// Which list a source comes from, and so what it may label.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// `moderation.services`: accounts and public records.
+    #[default]
+    Public,
+    /// `moderation.kryphocron_services`: kryphocron records only.
+    Kryphocron,
+}
+
+impl Role {
+    /// The name stored in `moderation_sources.role`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Kryphocron => "kryphocron",
+        }
+    }
+
+    /// A stored name read back.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "public" => Some(Self::Public),
+            "kryphocron" => Some(Self::Kryphocron),
+            _ => None,
+        }
+    }
+
+    /// Whether a source of this role may label `uri`. The SQL form is
+    /// [`crate::moderation::sources::BOUND_ROLE`].
+    #[must_use]
+    pub fn takes(self, uri: &str) -> bool {
+        kryphocron_subject(uri) == (self == Self::Kryphocron)
+    }
+}
+
+/// Whether a label's subject is a kryphocron record: an at-URI whose
+/// collection starts with `tools.kryphocron.`.
+#[must_use]
+pub fn kryphocron_subject(uri: &str) -> bool {
+    uri.strip_prefix("at://").and_then(|rest| rest.split('/').nth(1)).is_some_and(|collection| collection.starts_with("tools.kryphocron."))
+}
+
 /// A source's stream position and replay state, kept beside each other.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -83,6 +141,9 @@ pub struct Stored {
     pub replaying: bool,
     /// The highest `seq` the source had sent before its restart.
     pub replay_high_seq: i64,
+    /// The role the state was read under. A start that finds another role
+    /// configured replays the stream ([`adopt_roles`]).
+    pub role: Role,
 }
 
 /// The pauses and limits of a subscription.
@@ -94,8 +155,12 @@ pub struct Timing {
     pub batch_wait: Duration,
     /// A frame whose newest label is younger than this is the tip.
     pub tip_age: Duration,
-    /// This long with no frame since the task's last one is the tip.
+    /// This long with no `#labels` frame, since the later of the task's
+    /// last one and the connection's open, is the tip.
     pub idle: Duration,
+    /// On a first read (cursor 0, not replaying) with no frame yet, this
+    /// long from the connection's open is the tip.
+    pub first_idle: Duration,
     /// How often a quiet connection is pinged.
     pub ping: Duration,
     /// A connection that has heard nothing for this long is dropped.
@@ -115,6 +180,7 @@ impl Default for Timing {
             batch_wait: Duration::from_secs(1),
             tip_age: Duration::from_secs(300),
             idle: Duration::from_secs(30),
+            first_idle: Duration::from_secs(120),
             ping: Duration::from_secs(20),
             silent: Duration::from_secs(60),
             backoff_first: Duration::from_secs(1),
@@ -175,32 +241,48 @@ pub enum Connection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceStatus {
     pub did: String,
+    pub role: Role,
     pub connection: Connection,
     /// Since when it has not been connected; `None` while it is.
     pub disconnected_since: Option<DateTime<Utc>>,
+    /// Since when it has not been at its stream's head; `None` while it is.
+    pub behind_since: Option<DateTime<Utc>>,
     /// The `seq` of the last committed frame.
     pub last_seq: Option<i64>,
     /// The age of the newest label of the last batch, in seconds.
     pub lag_secs: Option<i64>,
+    /// Labels never stored, the misrouted ones included.
     pub dropped: u64,
+    /// Labels dropped for a subject its role does not take.
+    pub misrouted: u64,
+    pub last_misrouted_at: Option<DateTime<Utc>>,
     /// Labels stored unverified.
     pub rejected: u64,
     pub last_rejected_at: Option<DateTime<Utc>>,
+    /// Why the last connect failed (an HTTP status, never the request);
+    /// cleared on a connect.
+    pub last_error: Option<String>,
     pub generation: i32,
     pub replaying: bool,
 }
 
 impl SourceStatus {
-    fn new(did: &str) -> Self {
+    fn new(did: &str, role: Role) -> Self {
+        let now = Utc::now();
         Self {
             did: did.to_string(),
+            role,
             connection: Connection::Starting,
-            disconnected_since: Some(Utc::now()),
+            disconnected_since: Some(now),
+            behind_since: Some(now),
             last_seq: None,
             lag_secs: None,
             dropped: 0,
+            misrouted: 0,
+            last_misrouted_at: None,
             rejected: 0,
             last_rejected_at: None,
+            last_error: None,
             generation: 0,
             replaying: false,
         }
@@ -212,10 +294,10 @@ impl SourceStatus {
 pub struct Statuses(Arc<Mutex<BTreeMap<String, SourceStatus>>>);
 
 impl Statuses {
-    /// A status for each of `dids`, not connected yet.
+    /// A status for each of `sources`, not connected yet.
     #[must_use]
-    pub fn new(dids: &[String]) -> Self {
-        Self(Arc::new(Mutex::new(dids.iter().map(|d| (d.clone(), SourceStatus::new(d))).collect())))
+    pub fn new(sources: &[(String, Role)]) -> Self {
+        Self(Arc::new(Mutex::new(sources.iter().map(|(d, r)| (d.clone(), SourceStatus::new(d, *r))).collect())))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, SourceStatus>> {
@@ -241,7 +323,7 @@ impl Statuses {
 
     fn update(&self, did: &str, f: impl FnOnce(&mut SourceStatus)) {
         let mut all = self.lock();
-        f(all.entry(did.to_string()).or_insert_with(|| SourceStatus::new(did)));
+        f(all.entry(did.to_string()).or_insert_with(|| SourceStatus::new(did, Role::Public)));
     }
 }
 
@@ -359,6 +441,57 @@ async fn save_state(conn: &mut PgConnection, src: &str, stored: &Stored) -> Resu
     Ok(())
 }
 
+/// The state a source moving to `role` starts from: a new generation
+/// replayed from 0 that ends no earlier than the highest `seq` already
+/// read, or, for a state that has read nothing, only the new role.
+#[must_use]
+pub fn moved(stored: Stored, role: Role) -> Stored {
+    if stored.cursor == 0 && !stored.replaying {
+        return Stored { role, ..stored };
+    }
+    let replay_high_seq = if stored.replaying { stored.cursor.max(stored.replay_high_seq) } else { stored.cursor };
+    Stored { cursor: 0, generation: stored.generation + 1, replaying: true, replay_high_seq, role }
+}
+
+/// At the start, before the startup reconcile: each configured source whose
+/// stored role differs from its configured one starts over under the new
+/// role ([`moved`]). Under the old role, the labels the new one takes were
+/// dropped and never stored, so only a replay reads them; at its tip the
+/// old role's rows are dropped. Written in one transaction.
+///
+/// # Errors
+///
+/// Database errors; the start stops, since the move would otherwise be
+/// lost.
+pub async fn adopt_roles(pool: &PgPool, sources: &[(String, Role)]) -> Result<(), sqlx::Error> {
+    let mut changes = Vec::new();
+    for (src, role) in sources {
+        let stored = load_state(pool, src).await?;
+        if stored.role != *role {
+            changes.push((src, stored, moved(stored, *role)));
+        }
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    for (src, _, next) in &changes {
+        save_state(&mut tx, src, next).await?;
+    }
+    tx.commit().await?;
+    for (src, before, next) in changes {
+        tracing::warn!(
+            event = "moderation_labels_role_moved",
+            src = %src,
+            from = before.role.as_str(),
+            to = next.role.as_str(),
+            replaying = next.replaying,
+            "a moderation service moved between the lists; its stream is read again from the start"
+        );
+    }
+    Ok(())
+}
+
 /// One label's row: the newest by `(generation, seq)` wins, and an
 /// unverified label moves a verified row's position but keeps its content.
 const UPSERT_SQL: &str = "INSERT INTO external_labels AS t (src, uri, cid, val, neg, cts, exp, sig, verified, seq, generation, received_at) \
@@ -462,7 +595,8 @@ struct Task {
     stored: Stored,
     /// Takedown subjects of the batches committed while catching up.
     collected: BTreeSet<String>,
-    /// When the task last received a frame, on any connection.
+    /// When the task last received a `#labels` frame of this generation, on
+    /// any connection.
     last_frame: Option<Instant>,
     catching_up: bool,
     doc: Option<LabelerDoc>,
@@ -487,6 +621,7 @@ enum End {
 pub struct Subscriber {
     pool: PgPool,
     src: String,
+    role: Role,
     docs: Arc<dyn LabelerDocs>,
     connector: Arc<dyn WebSocketConnector>,
     reconcile: Arc<dyn Reconcile>,
@@ -498,9 +633,42 @@ pub struct Subscriber {
 }
 
 impl Subscriber {
+    /// A public source (`moderation.services`): its connection carries no
+    /// token.
     #[must_use]
     pub fn new(pool: PgPool, src: &str, docs: Arc<dyn LabelerDocs>, connector: Arc<dyn WebSocketConnector>, reconcile: Arc<dyn Reconcile>, statuses: Statuses) -> Self {
-        Self { pool, src: src.to_string(), docs, connector, reconcile, statuses, timing: Timing::default(), collected: Vec::new() }
+        Self { pool, src: src.to_string(), role: Role::Public, docs, connector, reconcile, statuses, timing: Timing::default(), collected: Vec::new() }
+    }
+
+    /// A kryphocron source (`moderation.kryphocron_services`): every
+    /// connect carries a fresh service token for `src`, minted with `key`.
+    /// This is the only way to build one outside tests, so the role never
+    /// meets a connection without a token.
+    #[must_use]
+    pub fn kryphocron(
+        pool: PgPool,
+        src: &str,
+        docs: Arc<dyn LabelerDocs>,
+        inner: Arc<super::connector::GuardedConnector>,
+        key: crate::kryphocron_glue::ServiceKey,
+        reconcile: Arc<dyn Reconcile>,
+        statuses: Statuses,
+    ) -> Self {
+        let connector: Arc<dyn WebSocketConnector> = Arc::new(super::connector::AuthedConnector::new(inner, key, src));
+        Self { role: Role::Kryphocron, ..Self::new(pool, src, docs, connector, reconcile, statuses) }
+    }
+
+    /// Set the role over a stub connector (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_role_for_tests(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    #[must_use]
+    pub fn role(&self) -> Role {
+        self.role
     }
 
     /// Start with `subjects` collected, as if caught up to: the startup
@@ -541,11 +709,20 @@ impl Subscriber {
             }
             s.disconnected_since.get_or_insert_with(Utc::now);
         });
+        self.behind();
+    }
+
+    /// Not at the stream's head: since when is kept from the first time.
+    fn behind(&self) {
+        self.status(|s| {
+            s.behind_since.get_or_insert_with(Utc::now);
+        });
+        metrics::gauge!(METRIC_AT_HEAD, "src" => self.src.clone(), "role" => self.role.as_str()).set(0.0);
     }
 
     /// Read the stream until aborted.
     pub async fn run(self) {
-        let stored = loop {
+        let mut stored = loop {
             match load_state(&self.pool, &self.src).await {
                 Ok(s) => break s,
                 Err(error) => {
@@ -554,6 +731,10 @@ impl Subscriber {
                 }
             }
         };
+        // A move between the lists was handled at the start; with no
+        // stored state this is the role the first commit writes.
+        stored.role = self.role;
+        self.behind();
         self.status(|s| {
             s.generation = stored.generation;
             s.replaying = stored.replaying;
@@ -584,6 +765,11 @@ impl Subscriber {
                 Ok(t) => t,
                 Err(error) => {
                     tracing::warn!(event = "moderation_labels_connect_failed", src = %self.src, %error, "connecting to the label stream failed");
+                    let why = match &error {
+                        proto_blue::ws::WsError::Transport(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    self.status(|s| s.last_error = Some(why));
                     self.disconnected();
                     task.failures += 1;
                     tokio::time::sleep(self.backoff(task.failures)).await;
@@ -591,11 +777,13 @@ impl Subscriber {
                 }
             };
             task.catching_up = true;
+            self.behind();
             self.status(|s| {
                 if !matches!(s.connection, Connection::Stuck { .. }) {
                     s.connection = Connection::CatchingUp;
                 }
                 s.disconnected_since = None;
+                s.last_error = None;
             });
             let end = self.session(transport.as_mut(), &mut task).await;
             let _ = transport.close().await;
@@ -617,11 +805,29 @@ impl Subscriber {
         }
     }
 
+    /// When silence on this connection, opened at `open`, is the tip; `None`
+    /// when it never is. The stored cursor decides before any frame: only a
+    /// committed `#labels` frame moves it, so a replay at stored cursor 0
+    /// has committed nothing of its generation and does not end by silence,
+    /// while one above 0 has (perhaps in an earlier process).
+    fn silence_tip(&self, task: &Task, open: Instant) -> Option<Instant> {
+        let t = self.timing;
+        if !task.catching_up || (task.stored.replaying && task.stored.cursor == 0) {
+            return None;
+        }
+        Some(match task.last_frame {
+            Some(last) => last.max(open) + t.idle,
+            None if task.stored.cursor > 0 => open + t.idle,
+            None => open + t.first_idle,
+        })
+    }
+
     /// Read one connection until it ends.
     async fn session(&self, transport: &mut dyn WebSocketTransport, task: &mut Task) -> End {
         let t = self.timing;
         let mut batch = Batch::default();
-        let mut heard = Instant::now();
+        let open = Instant::now();
+        let mut heard = open;
         let mut pinged = heard;
         let mut framed = false;
         loop {
@@ -629,10 +835,8 @@ impl Subscriber {
             if let Some(started) = batch.started {
                 wake = wake.min(started + t.batch_wait);
             }
-            if task.catching_up
-                && let Some(last) = task.last_frame
-            {
-                wake = wake.min(last + t.idle);
+            if let Some(tip) = self.silence_tip(task, open) {
+                wake = wake.min(tip);
             }
             let got = tokio::time::timeout_at(wake, transport.recv()).await;
             let now = Instant::now();
@@ -641,7 +845,7 @@ impl Subscriber {
                     if batch.started.is_some_and(|s| now >= s + t.batch_wait) && self.flush(task, &mut batch).await.is_err() {
                         return End::Lost { framed };
                     }
-                    if task.catching_up && task.last_frame.is_some_and(|f| now >= f + t.idle) && self.tip(task, &mut batch).await.is_err() {
+                    if self.silence_tip(task, open).is_some_and(|tip| now >= tip) && self.tip(task, &mut batch).await.is_err() {
                         return End::Lost { framed };
                     }
                     if now >= heard + t.silent {
@@ -659,7 +863,6 @@ impl Subscriber {
                 Ok(Ok(Some(WsFrame::Binary(bytes)))) => {
                     heard = now;
                     framed = true;
-                    task.last_frame = Some(now);
                     if let Some(end) = self.frame(&bytes, task, &mut batch).await {
                         return end;
                     }
@@ -706,6 +909,7 @@ impl Subscriber {
             }
             Read::Other => None,
             Read::Labels { seq, labels, skipped, oversize } => {
+                task.last_frame = Some(Instant::now());
                 let catching_up = task.catching_up;
                 self.status(|s| {
                     if matches!(s.connection, Connection::Stuck { .. }) {
@@ -751,6 +955,12 @@ impl Subscriber {
                 *dropped.entry("subject").or_default() += 1;
                 continue;
             }
+            // Before the signature: a misrouted label is never stored, so
+            // its signature decides nothing and triggers no key re-read.
+            if !self.role.takes(&label.uri) {
+                *dropped.entry("misrouted").or_default() += 1;
+                continue;
+            }
             let key = |task: &Task| task.doc.as_ref().and_then(|d| d.key.clone());
             let mut ok = key(task).is_some_and(|k| verify_lex(&label.raw, &k));
             if !ok && !refreshed {
@@ -784,9 +994,17 @@ impl Subscriber {
             metrics::gauge!(METRIC_LAG, "src" => self.src.clone()).set(lag as f64);
         }
         let dropped_n: u64 = dropped.values().sum();
+        let misrouted = dropped.get("misrouted").copied().unwrap_or(0);
+        if misrouted > 0 {
+            tracing::warn!(event = "moderation_labels_misrouted", src = %self.src, role = self.role.as_str(), misrouted, "labels for subjects this service's list does not take were dropped");
+        }
         self.status(|s| {
             s.last_seq = Some(seq);
             s.dropped += dropped_n;
+            s.misrouted += misrouted;
+            if misrouted > 0 {
+                s.last_misrouted_at = Some(Utc::now());
+            }
             s.rejected += rejected;
             if rejected > 0 {
                 s.last_rejected_at = Some(Utc::now());
@@ -830,7 +1048,9 @@ impl Subscriber {
                 s.connection = Connection::Connected;
             }
             s.replaying = false;
+            s.behind_since = None;
         });
+        metrics::gauge!(METRIC_AT_HEAD, "src" => self.src.clone(), "role" => self.role.as_str()).set(1.0);
         if !subjects.is_empty() {
             self.reconcile.reconcile(&self.src, subjects.into_iter().collect()).await;
         }
@@ -843,7 +1063,7 @@ impl Subscriber {
     async fn future_cursor(&self, task: &mut Task) -> Result<(), sqlx::Error> {
         let high = task.highest.max(task.stored.cursor);
         let replay_high_seq = if task.stored.replaying { task.stored.replay_high_seq.max(high) } else { high };
-        let next = Stored { cursor: 0, generation: task.stored.generation + 1, replaying: true, replay_high_seq };
+        let next = Stored { cursor: 0, generation: task.stored.generation + 1, replaying: true, replay_high_seq, ..task.stored };
         let mut tx = self.pool.begin().await?;
         save_state(&mut tx, &self.src, &next).await?;
         tx.commit().await?;
@@ -857,6 +1077,10 @@ impl Subscriber {
         task.stored = next;
         task.highest = 0;
         task.catching_up = true;
+        // A frame of the older generation says nothing about this one: the
+        // replay ends by silence only after a frame of its own.
+        task.last_frame = None;
+        self.behind();
         self.status(|s| {
             s.generation = next.generation;
             s.replaying = true;

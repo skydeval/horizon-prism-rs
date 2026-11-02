@@ -40,7 +40,7 @@ async fn service_labels_hide_as_the_operators_do() {
         return;
     };
     let p = &db.pool;
-    sources::sync(p, &[SERVICE.to_string()]).await.expect("bind");
+    sources::sync(p, &crate::moderation::sources::public(&[SERVICE])).await.expect("bind");
     let post_a = format!("at://{A}/app.bsky.feed.post/1");
     let post_b = format!("at://{B}/app.bsky.feed.post/1");
     let elsewhere = format!("at://{C}/app.bsky.feed.post/notstored");
@@ -98,7 +98,7 @@ async fn service_labels_hide_as_the_operators_do() {
     assert_eq!(gate_of(p, A).await, Gate::Visible);
     assert_eq!(gate_of(p, &post_b).await, Gate::Visible);
     assert!(!refused(p, A).await);
-    sources::sync(p, &[SERVICE.to_string()]).await.expect("bind again");
+    sources::sync(p, &crate::moderation::sources::public(&[SERVICE])).await.expect("bind again");
     assert_eq!(gate_of(p, A).await, Gate::Hidden(HiddenReason::Takedown));
 
     // The operator's own labels read through the same view.
@@ -116,7 +116,7 @@ async fn look_up_reads_the_services_labels() {
         return;
     };
     let p = &db.pool;
-    sources::sync(p, &[SERVICE.to_string()]).await.expect("bind");
+    sources::sync(p, &crate::moderation::sources::public(&[SERVICE])).await.expect("bind");
     let post_a = format!("at://{A}/app.bsky.feed.post/1");
     put(p, A, "", "!takedown", false, "NULL").await;
     put(p, &post_a, "", "!hide", false, "now() - interval '1 hour'").await;

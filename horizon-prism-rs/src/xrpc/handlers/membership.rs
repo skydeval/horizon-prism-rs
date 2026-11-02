@@ -119,6 +119,10 @@ pub struct MembershipSettings {
     /// `moderation.services`: the DIDs that may call the moderation methods
     /// (`xrpc::handlers::moderation`). Empty refuses every caller.
     pub moderation_services: std::sync::Arc<[String]>,
+    /// `moderation.kryphocron_services`, after the start's set-asides, kept
+    /// apart from `moderation_services` so no method that list authorizes
+    /// can read it.
+    pub kryphocron_services: std::sync::Arc<[String]>,
 }
 
 impl MembershipSettings {
@@ -138,6 +142,7 @@ impl MembershipSettings {
             plural_read: crate::config::PluralConfig::default().enabled,
             system_accounts: crate::system_accounts::Serving::fixed(false),
             moderation_services: std::sync::Arc::from(Vec::new()),
+            kryphocron_services: std::sync::Arc::from(Vec::new()),
         }
     }
 
@@ -145,6 +150,13 @@ impl MembershipSettings {
     #[must_use]
     pub fn with_moderation_services(mut self, services: &[String]) -> Self {
         self.moderation_services = std::sync::Arc::from(services.to_vec());
+        self
+    }
+
+    /// `moderation.kryphocron_services` from the config.
+    #[must_use]
+    pub fn with_kryphocron_services(mut self, services: &[String]) -> Self {
+        self.kryphocron_services = std::sync::Arc::from(services.to_vec());
         self
     }
 
