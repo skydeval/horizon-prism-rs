@@ -17,6 +17,11 @@
 //!   deadline.
 //! - **Host checks.** `aud` fragment absent or `bsky_appview`; `lxm` present
 //!   and equal to the called method.
+//! - **Moderation services.** [`JwtVerifier::verify_moderation_jwt`] alone
+//!   accepts the labeler form of `iss` (`<did>#atproto_labeler`, signed with
+//!   the DID's `#atproto_label` key), and only from a configured
+//!   moderation-service DID. Every other route keeps the stock config, where
+//!   a fragment `iss` is malformed.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +50,10 @@ pub const EVICTION_QUEUE: usize = 4096;
 pub const AUTH_DEADLINE: Duration = Duration::from_secs(3);
 /// The only service `did.json` publishes (§6.8).
 pub const APPVIEW_FRAGMENT: &str = "bsky_appview";
+/// The `iss` fragment of a moderation service's labeler-form token.
+pub const LABELER_ISS_FRAGMENT: &str = "atproto_labeler";
+/// The verification method that must sign a labeler-form token.
+pub const LABELER_KEY_FRAGMENT: &str = "atproto_label";
 
 pub const METRIC_RESETS: &str = "jwt_resolver_resets_total";
 pub const METRIC_AUTH: &str = "xrpc_auth_total";
@@ -89,16 +98,30 @@ impl IssuerRefresh for GuardedDidFetcher {
     }
 }
 
-/// The unverified `iss` of a token, as a cache key only. `None` when absent
-/// or not a DID: `verify_jwt` then rejects before resolving anything.
-fn unverified_iss(token: &str) -> Option<String> {
+/// The unverified `iss` claim of a token, as written.
+fn unverified_iss_claim(token: &str) -> Option<String> {
     let token = token.strip_prefix("Bearer ").unwrap_or(token).trim();
     let payload = token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let iss = value.get("iss")?.as_str()?;
-    Did::new(iss).ok()?;
-    Some(iss.to_string())
+    Some(value.get("iss")?.as_str()?.to_string())
+}
+
+/// The unverified `iss` of a token, as a cache key only. `None` when absent
+/// or not a DID: `verify_jwt` then rejects before resolving anything.
+fn unverified_iss(token: &str) -> Option<String> {
+    let iss = unverified_iss_claim(token)?;
+    Did::new(&iss).ok()?;
+    Some(iss)
+}
+
+/// The bare DID of an unverified moderation-service `iss`: the claim with
+/// a `#atproto_labeler` fragment stripped. Any other fragment is kept, so
+/// such a claim matches no configured DID.
+fn unverified_moderation_iss(token: &str) -> Option<String> {
+    let iss = unverified_iss_claim(token)?;
+    let suffix = format!("#{LABELER_ISS_FRAGMENT}");
+    Some(iss.strip_suffix(&suffix).map_or_else(|| iss.clone(), str::to_string))
 }
 
 /// Whether a token's `iat`, `exp` and `nbf` can be turned into times.
@@ -132,6 +155,9 @@ fn trace_id() -> TraceId {
 pub struct JwtVerifier<F: IssuerRefresh> {
     identity: ServiceIdentity,
     config: JwtVerificationConfig,
+    /// The stock config plus the labeler `iss` rule: used by
+    /// [`JwtVerifier::verify_moderation_jwt`] only.
+    moderation_config: JwtVerificationConfig,
     fetcher: F,
     resolver: Arc<ArcSwap<DefaultDidResolver<F>>>,
     tracker: moka::sync::Cache<String, ()>,
@@ -143,6 +169,7 @@ impl<F: IssuerRefresh> Clone for JwtVerifier<F> {
         Self {
             identity: self.identity.clone(),
             config: self.config.clone(),
+            moderation_config: self.moderation_config.clone(),
             fetcher: self.fetcher.clone(),
             resolver: Arc::clone(&self.resolver),
             tracker: self.tracker.clone(),
@@ -188,6 +215,7 @@ impl<F: IssuerRefresh> JwtVerifier<F> {
         let verifier = Self {
             identity,
             config: JwtVerificationConfig::atproto_service_auth(),
+            moderation_config: JwtVerificationConfig::atproto_service_auth().with_issuer_key_fragment(LABELER_ISS_FRAGMENT, LABELER_KEY_FRAGMENT),
             fetcher: fetcher.clone(),
             resolver: Arc::clone(&resolver),
             tracker,
@@ -212,6 +240,7 @@ impl<F: IssuerRefresh> JwtVerifier<F> {
         &self,
         token: &str,
         resolver: &DefaultDidResolver<F>,
+        config: &JwtVerificationConfig,
         iss: Option<&str>,
         deadline: Instant,
         trace: TraceId,
@@ -219,7 +248,7 @@ impl<F: IssuerRefresh> JwtVerifier<F> {
         if let Some(iss) = iss {
             self.tracker.insert(iss.to_string(), ());
         }
-        let result = verify_jwt(token, &self.identity, resolver, &self.config, deadline, trace).await;
+        let result = verify_jwt(token, &self.identity, resolver, config, deadline, trace).await;
         // Synchronous, with no `.await` since `verify_jwt` returned (§6.7).
         if let Some(iss) = iss {
             self.tracker.insert(iss.to_string(), ());
@@ -304,12 +333,20 @@ impl<F: IssuerRefresh> JwtVerifier<F> {
             return Err(invalid("a time claim is out of range"));
         }
         let iss = unverified_iss(token);
+        let verified = self.verify_with_retry(token, &self.config, iss.as_deref()).await?;
+        host_checks(verified, method, fragments)
+    }
+
+    /// `verify_jwt` under `config`, retried once after a possible key
+    /// rotation. `iss` is the bare issuer DID: the tracker's key and
+    /// the DID refreshed and invalidated.
+    async fn verify_with_retry(&self, token: &str, config: &JwtVerificationConfig, iss: Option<&str>) -> Result<VerifiedJwt, AuthError> {
         let resolver = self.resolver.load_full();
         let deadline = Instant::now() + AUTH_DEADLINE;
         let trace = trace_id();
-        let first = self.attempt(token, &resolver, iss.as_deref(), deadline, trace).await;
-        let verified = match (first, iss.as_deref()) {
-            (Ok(v), _) => v,
+        let first = self.attempt(token, &resolver, config, iss, deadline, trace).await;
+        match (first, iss) {
+            (Ok(v), _) => Ok(v),
             (Err(JwtVerificationError::SignatureInvalid | JwtVerificationError::IssuerKeyNotInDocument), Some(iss)) => {
                 // Retry after a possible key rotation.
                 if let Err(msg) = self.fetcher.refresh_issuer(iss).await {
@@ -318,13 +355,51 @@ impl<F: IssuerRefresh> JwtVerifier<F> {
                 if let Ok(did) = Did::new(iss) {
                     resolver.invalidate(&did, trace).await;
                 }
-                self.attempt(token, &resolver, Some(iss), deadline, trace)
+                self.attempt(token, &resolver, config, Some(iss), deadline, trace)
                     .await
-                    .map_err(|e| invalid(&e.to_string()))?
+                    .map_err(|e| invalid(&e.to_string()))
             }
-            (Err(e), _) => return Err(invalid(&e.to_string())),
+            (Err(e), _) => Err(invalid(&e.to_string())),
+        }
+    }
+
+    /// Verify a moderation service's token for `method`, one of the
+    /// moderation methods. `services` is `moderation.services`.
+    ///
+    /// 1. With no lookup, the unverified `iss` (a `#atproto_labeler`
+    ///    fragment stripped) must be one of `services`; an empty list
+    ///    refuses everyone. Nothing is resolved for any other caller.
+    /// 2. `verify_jwt` with the labeler `iss` rule, and the rotation retry,
+    ///    keyed on the bare DID.
+    /// 3. The verified bare DID is one of `services`, and the `iss`
+    ///    fragment is absent or `atproto_labeler`.
+    /// 4. The core host checks: `aud` bare or `#bsky_appview`, `lxm` the
+    ///    method.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::Required`] without credentials, [`AuthError::Invalid`]
+    /// for anything else.
+    pub async fn verify_moderation_jwt(&self, authorization: Option<&str>, method: &str, services: &[String]) -> Result<VerifiedCaller, AuthError> {
+        let Some(raw) = authorization.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(AuthError::Required);
         };
-        host_checks(verified, method, fragments)
+        let token = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
+        let Some(bare) = unverified_moderation_iss(token).filter(|iss| services.iter().any(|s| s == iss)) else {
+            return Err(invalid("not a moderation service of this AppView"));
+        };
+        if !times_fit(token, self.moderation_config.max_clock_skew) {
+            return Err(invalid("a time claim is out of range"));
+        }
+        let verified = self.verify_with_retry(token, &self.moderation_config, Some(&bare)).await?;
+        if !services.iter().any(|s| s == verified.issuer().as_str()) {
+            return Err(invalid("not a moderation service of this AppView"));
+        }
+        match verified.issuer_fragment() {
+            None | Some(LABELER_ISS_FRAGMENT) => {}
+            Some(other) => return Err(invalid(&format!("iss fragment #{other} is not accepted"))),
+        }
+        host_checks(verified, method, CORE_FRAGMENTS)
     }
 }
 
@@ -443,11 +518,15 @@ pub(crate) mod tests {
 
     pub(crate) const AUDIENCE_HOST: &str = "appview.example.com";
 
-    /// A counting stub `HttpDidFetcher` serving one key per DID from a map.
+    /// A counting stub `HttpDidFetcher` serving one key per DID from a map,
+    /// and a labeler's `#atproto_label` key beside it where one is set.
     #[derive(Clone, Default)]
     pub(crate) struct StubFetcher {
         pub keys: Arc<Mutex<std::collections::HashMap<String, SigningKey>>>,
+        pub label_keys: Arc<Mutex<std::collections::HashMap<String, SigningKey>>>,
         pub calls: Arc<AtomicUsize>,
+        /// Every DID the rotation retry refreshed, in order.
+        pub refreshed: Arc<Mutex<Vec<String>>>,
     }
 
     impl StubFetcher {
@@ -455,20 +534,29 @@ pub(crate) mod tests {
             self.keys.lock().expect("lock").insert(did.to_string(), key);
         }
 
+        /// A labeler's `#atproto_label` key, listed after `#atproto`.
+        pub fn set_label_key(&self, did: &str, key: SigningKey) {
+            self.label_keys.lock().expect("lock").insert(did.to_string(), key);
+        }
+
         fn doc(&self, did: &str) -> Result<RawDidDoc, DidResolutionError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let keys = self.keys.lock().expect("lock");
             let key = keys.get(did).ok_or(DidResolutionError::NotFound)?;
-            let compressed = key.verifying_key().to_encoded_point(true).as_bytes().to_vec();
-            let doc = json!({
-                "id": did,
-                "verificationMethod": [{
-                    "id": format!("{did}#atproto"),
+            let method = |fragment: &str, key: &SigningKey| {
+                let compressed = key.verifying_key().to_encoded_point(true).as_bytes().to_vec();
+                json!({
+                    "id": format!("{did}#{fragment}"),
                     "type": "Multikey",
                     "controller": did,
                     "publicKeyMultibase": multikey(&compressed),
-                }]
-            });
+                })
+            };
+            let mut methods = vec![method("atproto", key)];
+            if let Some(label) = self.label_keys.lock().expect("lock").get(did) {
+                methods.push(method(LABELER_KEY_FRAGMENT, label));
+            }
+            let doc = json!({ "id": did, "verificationMethod": methods });
             Ok(RawDidDoc {
                 bytes: serde_json::to_vec(&doc).expect("json"),
                 content_type: ContentType::ApplicationJson,
@@ -488,7 +576,8 @@ pub(crate) mod tests {
 
     #[async_trait]
     impl IssuerRefresh for StubFetcher {
-        async fn refresh_issuer(&self, _did: &str) -> Result<(), String> {
+        async fn refresh_issuer(&self, did: &str) -> Result<(), String> {
+            self.refreshed.lock().expect("lock").push(did.to_string());
             Ok(())
         }
     }
@@ -681,5 +770,182 @@ pub(crate) mod tests {
         assert_eq!(unverified_iss("garbage"), None);
         let bad = mint(&signing_key(3), "not-a-did", &aud(), Some(METHOD));
         assert_eq!(unverified_iss(&bad), None);
+        // The core routes' tracker key is unchanged by the moderation
+        // path: a labeler-form `iss` is no DID there, and is not tracked.
+        let labeler = mint(&signing_key(3), "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa#atproto_labeler", &aud(), Some(METHOD));
+        assert_eq!(unverified_iss(&labeler), None);
+        assert_eq!(unverified_moderation_iss(&labeler).as_deref(), Some("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"));
+        let other = mint(&signing_key(3), "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa#atproto", &aud(), Some(METHOD));
+        assert_eq!(unverified_moderation_iss(&other).as_deref(), Some("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa#atproto"));
+    }
+
+    const MODERATION: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
+    const MEMBERSHIPS: &str = "tools.cairn.appview.getMemberships";
+
+    fn labeler_iss() -> String {
+        format!("{MODERATION}#{LABELER_ISS_FRAGMENT}")
+    }
+
+    fn services() -> Vec<String> {
+        vec![MODERATION.to_string()]
+    }
+
+    /// A moderation service with its repo key (seed 20) and its label key
+    /// (seed 21).
+    fn moderation_fetcher() -> StubFetcher {
+        let fetcher = StubFetcher::default();
+        fetcher.set_key(MODERATION, signing_key(20));
+        fetcher.set_label_key(MODERATION, signing_key(21));
+        fetcher
+    }
+
+    /// The labeler form verifies only against `#atproto_label`; the bare
+    /// form against `#atproto`. The caller is the bare DID either way.
+    /// Another `iss` fragment, an unconfigured DID and an empty list are
+    /// refused before anything is resolved.
+    #[tokio::test]
+    async fn moderation_tokens_verify_in_both_forms_from_configured_dids() {
+        let fetcher = moderation_fetcher();
+        let (v, _drainer) = verifier(fetcher.clone(), 100, 16);
+        let ok = |key: u8, iss: &str| mint(&signing_key(key), iss, &aud(), Some(MEMBERSHIPS));
+        let caller = v.verify_moderation_jwt(Some(&ok(21, &labeler_iss())), MEMBERSHIPS, &services()).await.expect("labeler form");
+        assert_eq!((caller.did.as_str(), caller.jwt.issuer_fragment()), (MODERATION, Some(LABELER_ISS_FRAGMENT)));
+        let caller = v.verify_moderation_jwt(Some(&ok(20, MODERATION)), MEMBERSHIPS, &services()).await.expect("bare form");
+        assert_eq!((caller.did.as_str(), caller.jwt.issuer_fragment()), (MODERATION, None));
+        // The labeler form signed with the repo key, and the bare form
+        // signed with the label key: refused.
+        for (key, iss) in [(20, labeler_iss()), (21, MODERATION.to_string())] {
+            assert!(matches!(v.verify_moderation_jwt(Some(&ok(key, &iss)), MEMBERSHIPS, &services()).await, Err(AuthError::Invalid(_))), "{key} {iss}");
+        }
+        let fetched = fetcher.calls.load(Ordering::SeqCst);
+        for (iss, list) in [
+            (format!("{MODERATION}#atproto"), services()),
+            (format!("{MODERATION}#atproto_label"), services()),
+            (labeler_iss(), Vec::new()),
+            (MODERATION.to_string(), Vec::new()),
+            ("did:plc:oooooooooooooooooooooooo".to_string(), services()),
+            ("did:plc:oooooooooooooooooooooooo#atproto_labeler".to_string(), services()),
+        ] {
+            let got = v.verify_moderation_jwt(Some(&ok(21, &iss)), MEMBERSHIPS, &list).await;
+            assert!(matches!(got, Err(AuthError::Invalid(_))), "{iss} {list:?}: {got:?}");
+        }
+        assert_eq!(fetcher.calls.load(Ordering::SeqCst), fetched, "refused before any resolution");
+        assert_eq!(v.verify_moderation_jwt(None, MEMBERSHIPS, &services()).await, Err(AuthError::Required));
+        assert_eq!(v.verify_moderation_jwt(Some("  "), MEMBERSHIPS, &services()).await, Err(AuthError::Required));
+    }
+
+    /// The host checks on the moderation path: `aud` bare or
+    /// `#bsky_appview`, never `#atproto_labeler`; `lxm` this method, not
+    /// another moderation method; at most an hour between `iat` and `exp`.
+    #[tokio::test]
+    async fn moderation_tokens_take_the_core_host_checks() {
+        let (v, _drainer) = verifier(moderation_fetcher(), 100, 16);
+        let now = chrono::Utc::now().timestamp();
+        let token = |aud: &str, lxm: &str, window: i64| {
+            mint_claims(&signing_key(21), &json!({"iss": labeler_iss(), "aud": aud, "lxm": lxm, "iat": now, "exp": now + window}))
+        };
+        let (bare, appview, labeler) = (aud(), format!("{}#bsky_appview", aud()), format!("{}#atproto_labeler", aud()));
+        for (aud, lxm, window, ok) in [
+            (bare.as_str(), MEMBERSHIPS, 60, true),
+            (appview.as_str(), MEMBERSHIPS, 60, true),
+            (labeler.as_str(), MEMBERSHIPS, 60, false),
+            (bare.as_str(), "tools.cairn.appview.getRecordVersions", 60, false),
+            (bare.as_str(), "tools.cairn.appview.listPrivatePosts", 60, false),
+            (bare.as_str(), MEMBERSHIPS, 3_600, true),
+            (bare.as_str(), MEMBERSHIPS, 3_601, false),
+            ("did:web:elsewhere.example", MEMBERSHIPS, 60, false),
+        ] {
+            let got = v.verify_moderation_jwt(Some(&token(aud, lxm, window)), MEMBERSHIPS, &services()).await;
+            assert_eq!(got.is_ok(), ok, "{aud} {lxm} {window}: {got:?}");
+        }
+    }
+
+    /// A labeler-form token from a configured DID is refused on every other
+    /// route: the stock config has no `iss` fragment rule.
+    #[tokio::test]
+    async fn labeler_tokens_are_refused_off_the_moderation_path() {
+        let fetcher = moderation_fetcher();
+        let (v, _drainer) = verifier(fetcher.clone(), 100, 16);
+        for method in [METHOD, "app.nearhorizon.actor.getMembership"] {
+            let token = mint(&signing_key(21), &labeler_iss(), &aud(), Some(method));
+            assert!(matches!(v.verify_request_jwt(Some(&token), method).await, Err(AuthError::Invalid(_))), "{method}");
+        }
+        assert_eq!(fetcher.calls.load(Ordering::SeqCst), 0, "malformed before any resolution");
+    }
+
+    /// The moderation service's `#atproto_label` key changes: a token with
+    /// the new key verifies after one refresh of the bare DID.
+    #[tokio::test]
+    async fn a_rotated_label_key_verifies_after_one_refresh() {
+        let fetcher = moderation_fetcher();
+        let (v, _drainer) = verifier(fetcher.clone(), 100, 16);
+        let old = mint(&signing_key(21), &labeler_iss(), &aud(), Some(MEMBERSHIPS));
+        assert!(v.verify_moderation_jwt(Some(&old), MEMBERSHIPS, &services()).await.is_ok());
+        fetcher.set_label_key(MODERATION, signing_key(22));
+        let before = fetcher.calls.load(Ordering::SeqCst);
+        let new = mint(&signing_key(22), &labeler_iss(), &aud(), Some(MEMBERSHIPS));
+        assert!(v.verify_moderation_jwt(Some(&new), MEMBERSHIPS, &services()).await.is_ok());
+        assert_eq!(fetcher.calls.load(Ordering::SeqCst), before + 1, "one fetch after the invalidate");
+        assert_eq!(*fetcher.refreshed.lock().expect("lock"), [MODERATION], "refreshed by its bare DID");
+    }
+
+    /// Serves one moderation service's DID document, as the PLC directory
+    /// would, and counts the reads.
+    async fn plc_document(axum::extract::State((doc, calls)): axum::extract::State<(serde_json::Value, Arc<AtomicUsize>)>) -> axum::Json<serde_json::Value> {
+        calls.fetch_add(1, Ordering::SeqCst);
+        axum::Json(doc)
+    }
+
+    /// Through Prism's own JWT resolver path (the fetch cell, the identity
+    /// resolver reading the directory, its cache, and kryphocron's parser),
+    /// a labeler-form token verifies against `#atproto_label` only: the
+    /// method fragments survive the fetch and the cached copy alike.
+    #[tokio::test]
+    async fn labeler_tokens_verify_through_the_real_resolver_path() {
+        use crate::identity::{IdentityResolver, IdentitySettings, JwtFetchCell, PersistencePolicy};
+
+        struct Persist;
+        impl PersistencePolicy for Persist {
+            fn in_persistence_set(&self, _did: &str) -> bool {
+                true
+            }
+        }
+
+        let Some(db) = crate::test_support::fresh_db("jwt_labeler_real_path").await else {
+            return;
+        };
+        let key = |seed: u8| multikey(signing_key(seed).verifying_key().to_encoded_point(true).as_bytes());
+        let doc = json!({
+            "id": MODERATION,
+            "alsoKnownAs": ["at://moderation.community-a.example"],
+            "verificationMethod": [
+                {"id": format!("{MODERATION}#atproto"), "type": "Multikey", "controller": MODERATION, "publicKeyMultibase": key(20)},
+                {"id": format!("{MODERATION}#atproto_label"), "type": "Multikey", "controller": MODERATION, "publicKeyMultibase": key(21)},
+            ],
+            "service": [
+                {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": "https://pds.community-a.example"},
+                {"id": "#atproto_labeler", "type": "AtprotoLabeler", "serviceEndpoint": "https://moderation.community-a.example"},
+            ],
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let plc = crate::test_support::serve_fake(axum::Router::new().route("/{did}", axum::routing::get(plc_document)).with_state((doc, Arc::clone(&calls)))).await;
+        let settings = IdentitySettings { plc_url: plc, fresh: Duration::from_secs(3600), stale_max: Duration::from_secs(86_400) };
+        let resolver = IdentityResolver::new(crate::net::Transports::loopback_for_tests(), db.pool.clone(), settings, Arc::new(Persist), crate::net::Intent::Public);
+        let identity = ServiceKey::new(AUDIENCE_HOST, &[7u8; 32]).expect("key").service_identity().expect("identity");
+        let build = || JwtVerifier::new(identity.clone(), GuardedDidFetcher::new(resolver.clone(), JwtFetchCell::new()), 100, 16);
+        let token = |seed: u8| mint(&signing_key(seed), &labeler_iss(), &aud(), Some(MEMBERSHIPS));
+
+        let (v, _drainer) = build();
+        let caller = v.verify_moderation_jwt(Some(&token(21)), MEMBERSHIPS, &services()).await.expect("verified from the directory's document");
+        assert_eq!((caller.did.as_str(), caller.jwt.issuer_fragment()), (MODERATION, Some(LABELER_ISS_FRAGMENT)));
+        assert!(matches!(v.verify_moderation_jwt(Some(&token(20)), MEMBERSHIPS, &services()).await, Err(AuthError::Invalid(_))), "the repo key never signs the labeler form");
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+        // A new verifier and fetch cell: the stored copy (`did_cache`) is
+        // read, with no directory read, and still carries the fragments.
+        let read = calls.load(Ordering::SeqCst);
+        let (fresh, _drainer) = build();
+        assert!(fresh.verify_moderation_jwt(Some(&token(21)), MEMBERSHIPS, &services()).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), read, "served from the stored copy");
+        db.drop_db().await;
     }
 }

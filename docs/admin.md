@@ -24,7 +24,7 @@ The menu groups the pages by task. Appearance sits under your name at the top of
 | People | Members | List with readiness; add, remove, deny, allow, re-sync; auto-join and the member limit. |
 | People | Operators | Operators and allowed sign-in hosts. |
 | People | Look up | Look up an account and what Horizon-Prism holds for it, including its Refract state. |
-| Moderation | Labels | Labels the operator applied; add and remove. |
+| Moderation | Labels | Labels the operator applied; add and remove. The moderation services (`moderation.services`), by DID, one per line, applied at restart; adding one asks you to type `moderation`. |
 | Moderation | Blocks · Farsight | Farsight's status (when configured); the fallback and the memory of blocks. |
 | Moderation | Communities · Refract | Refract (when used): the communities and visitors' own likes, an Accounts tab with each account, and a Pending ends tab. |
 | Moderation | Thread Lens | Who may use Thread Lens, and its request limit. |

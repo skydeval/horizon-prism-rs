@@ -52,7 +52,54 @@ pub async fn serve(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
+
+    /// The moderation lexicons, vendored from their publisher: each file's
+    /// SHA-256 as committed here. A change to a vendored file fails the pin
+    /// below; the copy must stay byte for byte what was published.
+    const VENDORED_MODERATION_SHA256: [(&str, &str); 4] = [
+        ("tools/cairn/appview/defs.json", "497a3e16595c3e6c6a6b4791e3e0a4c19168465c7cb54a18c39882d8c486d0f2"),
+        ("tools/cairn/appview/getMemberships.json", "940f8cf5c60b4d5dab7f4f982fb4117b8fefb9146ea5578063f3a5f174c7d2e7"),
+        ("tools/cairn/appview/getRecordVersions.json", "e8d9962b51f9fcd9c5eff1efeceecd176f13edd76f5436efea85974b5560515d"),
+        ("tools/cairn/appview/listPrivatePosts.json", "a5e92155b20efb0dab148a49366a7938d10bce142fa61b10fca11b48fd0ea87f"),
+    ];
+
+    /// The SHA-256 cairn publishes for each of its lexicon files, filled in
+    /// once it publishes them. `None` is not yet published; each `Some`
+    /// must equal the vendored copy's hash.
+    const CAIRN_PUBLISHED_SHA256: [(&str, Option<&str>); 4] = [
+        ("tools/cairn/appview/defs.json", None),
+        ("tools/cairn/appview/getMemberships.json", None),
+        ("tools/cairn/appview/getRecordVersions.json", None),
+        ("tools/cairn/appview/listPrivatePosts.json", None),
+    ];
+
+    fn sha256_hex(text: &str) -> String {
+        hex::encode(Sha256::digest(text.as_bytes()))
+    }
+
+    /// The vendored moderation lexicons are compiled in, served under their
+    /// paths, byte for byte the pinned copy, and equal to cairn's published
+    /// files wherever cairn's hash is filled in. No other file sits under
+    /// `tools/`.
+    #[test]
+    fn the_moderation_lexicons_are_the_pinned_copy() {
+        let vendored: Vec<&str> = FILES.iter().map(|(p, _)| *p).filter(|p| p.starts_with("tools/")).collect();
+        let pinned: Vec<&str> = VENDORED_MODERATION_SHA256.iter().map(|(p, _)| *p).collect();
+        assert_eq!(vendored, pinned);
+        for (path, want) in VENDORED_MODERATION_SHA256 {
+            let text = get(path).unwrap_or_else(|| panic!("{path} is compiled in"));
+            assert_eq!(sha256_hex(text), want, "{path} changed: the vendored copy must stay the published bytes");
+        }
+        for ((path, published), (vendored_path, vendored)) in CAIRN_PUBLISHED_SHA256.iter().zip(VENDORED_MODERATION_SHA256) {
+            assert_eq!(*path, vendored_path);
+            if let Some(published) = published {
+                assert_eq!(*published, vendored, "{path} differs from cairn's published file");
+            }
+        }
+    }
 
     /// The compiled-in set is every `.json` file under `lexicons/`, by path,
     /// and each one parses and names the NSID its path gives.

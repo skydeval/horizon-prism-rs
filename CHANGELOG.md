@@ -11,6 +11,20 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Added
 
+- **Moderation services.** `[moderation] services` names moderation
+  services by DID (also on the admin Labels page; adding one asks for the
+  typed word `moderation`; applied at restart). Each may call
+  `tools.cairn.appview.getMemberships`: whether each DID is a ready member,
+  and the indexing scope Prism applies. It enrolls and fetches nothing.
+  Callers authenticate with a service token from the service's DID, bare
+  or as `<did>#atproto_labeler` signed with its `#atproto_label` key; that
+  form works on these methods only. Anyone else is refused before anything
+  is resolved or read. New rate class `moderation` (20/s, burst 100, per
+  service). The moderation lexicons are vendored in
+  `lexicons/tools/cairn/appview/`; `getRecordVersions` and
+  `listPrivatePosts` answer `501` until they ship. kryphocron is taken from
+  its repository at a pinned commit for the labeler-form token check.
+  Nothing changes until a service is configured.
 - **Admin fonts.** Appearance offers Atkinson Hyperlegible (default), the
   device's font or IBM Plex. **Upgrade:** start once with
   `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0061). **Going back** to an

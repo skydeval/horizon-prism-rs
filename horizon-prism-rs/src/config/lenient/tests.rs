@@ -72,6 +72,26 @@ fn a_value_out_of_range_falls_back_to_the_default() {
     assert!(loaded.set_aside[0].problem.contains("private_read.max_chain must be 1 to 100"));
 }
 
+/// `moderation.services`: each entry that is not a DID, or is this Prism's
+/// own service DID, is set aside alone, and the good entries around them
+/// are kept in order.
+#[test]
+fn a_bad_moderation_service_is_set_aside_alone() {
+    let loaded = loads(concat!(
+        "[moderation]\nservices = [\"did:plc:aaaaaaaaaaaaaaaaaaaaaaaa\", \"moderation.community-a.example\", ",
+        "\"did:web:appview.example.com\", \"did:web:moderation.community-a.example\", \"nope\"]\n",
+    ));
+    let mut aside = keys(&loaded);
+    aside.sort_unstable();
+    assert_eq!(aside, ["moderation.services[1]", "moderation.services[2]", "moderation.services[4]"]);
+    assert!(loaded.set_aside.iter().any(|s| s.problem.contains("is this Prism's own service DID")), "{:?}", loaded.set_aside);
+    assert_eq!(loaded.cfg.file.moderation.services, ["did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "did:web:moderation.community-a.example"]);
+    // A value of the wrong type goes whole.
+    let loaded = loads("[moderation]\nservices = \"did:plc:aaaaaaaaaaaaaaaaaaaaaaaa\"\n");
+    assert_eq!(keys(&loaded), ["moderation.services"]);
+    assert!(loaded.cfg.file.moderation.services.is_empty());
+}
+
 #[test]
 fn a_bad_feature_url_turns_the_feature_off() {
     let loaded = loads("[private_push]\nurl = \"http://push.example.net\"\nservice_did = \"did:web:push.example.net\"\n");

@@ -52,7 +52,9 @@ ipnet = "2"
 # 0.4.3: a fresh slug for every encode (private-encode design §4.3).
 # 0.4.4: `post_content`, the payload and clear-field derivation the client
 # encoder uses; the read-time clear-field check calls it.
-kryphocron = "0.4.4"
+# This commit: a fragment `iss` verified against a named signing method
+# (`with_issuer_key_fragment`), for moderation-service tokens.
+kryphocron = { git = "https://github.com/skydeval/kryphocron", rev = "a045d270a41cf002d5640b31a56f609f46470bf5" }
 kryphocron-lexicons = "0.3"
 proto-blue = "0.3.3"
 k256 = { version = "0.13", features = ["ecdsa"] }
@@ -99,3 +101,6 @@ zstd = "0.13"
 regex = "1"
 # tokio::time::pause for the lag sampler's hang test (firehose throughput §4.5).
 tokio = { version = "1", features = ["test-util"] }
+# The vendored moderation lexicons' byte pin (admin/lexicons.rs). Already in
+# the graph.
+sha2 = "0.10"

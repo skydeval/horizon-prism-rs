@@ -21,7 +21,7 @@ use super::auth::request_ip;
 use super::backstop::{self, Selected, Selection};
 use super::pools::{ChargeKey, Exhausted, Pool};
 use super::errors::{NotReadyHint, XrpcError};
-use super::handlers::{actor, bookmarks, did_web, drafts, feed, graph, index, labels, membership, mutes, notifications, repo, search, timeline, unspecced};
+use super::handlers::{actor, bookmarks, did_web, drafts, feed, graph, index, labels, membership, moderation, mutes, notifications, repo, search, timeline, unspecced};
 use super::rate_limit::Class;
 use crate::admin::usage::Usage;
 use crate::honest_501::{self, PublicMessages, Verb};
@@ -353,6 +353,7 @@ pub fn router(state: AppState) -> Router {
         .route(&xrpc(notifications::LIST_ACTIVITY_SUBSCRIPTIONS), get(notifications::list_activity_subscriptions))
         .route(&xrpc(notifications::PUT_ACTIVITY_SUBSCRIPTION), post(notifications::put_activity_subscription))
         .route(&xrpc(membership::GET_MEMBERSHIP), get(membership::get_membership))
+        .route(&xrpc(moderation::GET_MEMBERSHIPS), get(moderation::get_memberships))
         .route("/.well-known/did.json", get(did_web::did_json))
         .route("/did.json", get(did_web::did_json))
         .with_state(state)

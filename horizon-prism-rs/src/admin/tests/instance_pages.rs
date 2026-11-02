@@ -170,6 +170,14 @@ async fn instance_page_and_lexicons() {
     let v: Value = serde_json::from_str(&lex.body).expect("json");
     assert_eq!(v["id"], "app.nearhorizon.actor.getMembership");
     assert_admin_headers(&lex, "lexicon");
+    // The vendored moderation lexicons, at their own paths.
+    for name in ["defs", "getMemberships", "getRecordVersions", "listPrivatePosts"] {
+        let lex = get(&alice, &url(&format!("/admin/lexicons/tools/cairn/appview/{name}.json"))).await;
+        assert_eq!(lex.status, 200, "{name}: {}", lex.body);
+        let v: Value = serde_json::from_str(&lex.body).expect("json");
+        assert_eq!(v["id"], format!("tools.cairn.appview.{name}"));
+        assert!(body.contains(&format!("href=\"/admin/lexicons/tools/cairn/appview/{name}.json\"")), "{name}: listed on the page");
+    }
     for missing in ["/admin/lexicons/app/nearhorizon/actor/nothing.json", "/admin/lexicons/app/nearhorizon/actor"] {
         let page = get(&alice, &url(missing)).await;
         assert_eq!(page.status, 404, "{missing}");

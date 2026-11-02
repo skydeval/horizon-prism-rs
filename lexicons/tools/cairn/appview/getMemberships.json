@@ -1,0 +1,27 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.appview.getMemberships",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "For a moderation service this AppView names: whether each DID is a ready community member, and the indexing scope this AppView applies. An empty dids is allowed and answers the scope alone. The call never enrolls a DID and never fetches anything. Service auth: iss a configured moderation-service DID (bare or #atproto_labeler form), aud this AppView's DID (bare or #bsky_appview), lxm this method.",
+      "parameters": {
+        "type": "params",
+        "properties": {
+          "dids": { "type": "array", "maxLength": 100, "items": { "type": "string", "format": "did" } }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["publicScope", "memberships"],
+          "properties": {
+            "publicScope": { "type": "ref", "ref": "tools.cairn.appview.defs#publicScope" },
+            "memberships": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.appview.defs#membership" }, "description": "One per distinct DID asked, in the order first asked." }
+          }
+        }
+      }
+    }
+  }
+}

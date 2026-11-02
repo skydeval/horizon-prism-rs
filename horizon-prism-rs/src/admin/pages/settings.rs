@@ -301,6 +301,9 @@ fn typed_what(key: &str) -> &'static str {
             "The fallback is turned on after the next restart. While Farsight is down, another AppView then learns which of your members' pages were loaded."
         }
         "farsight.memory.enabled" => "Remembering blocks is turned off after the next restart, and what was remembered is deleted then.",
+        "moderation.services" => {
+            "A new moderation service is added after the next restart. It may then check memberships through Prism's moderation methods."
+        }
         _ => "This change needs confirming.",
     }
 }

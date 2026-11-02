@@ -1,0 +1,52 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.appview.defs",
+  "defs": {
+    "publicScope": {
+      "type": "string",
+      "description": "The indexing scope whose rules this AppView applies now: its configured scope when steady; the target of a switch while it fills or drains; kryphocron_only while its stored state is held. A moderation service may narrow what it moderates to this scope; nothing a caller sends changes it.",
+      "knownValues": ["kryphocron_only", "community", "full"]
+    },
+    "liveState": {
+      "type": "object",
+      "required": ["cid", "at"],
+      "properties": {
+        "cid": { "type": "string", "format": "cid", "description": "The CID of the version this AppView holds now." },
+        "at": { "type": "string", "format": "datetime", "description": "When this AppView indexed this CID becoming current. After A to B to A, the last time A became current. Never the time of the answer." },
+        "tracking": { "type": "boolean", "description": "Public records only. False when this AppView no longer follows changes to this record: the state is the last one it indexed, and a later change on the PDS is not reflected." }
+      }
+    },
+    "recordVersion": {
+      "type": "object",
+      "required": ["cid", "indexedAt", "value"],
+      "properties": {
+        "cid": { "type": "string", "format": "cid" },
+        "indexedAt": { "type": "string", "format": "datetime", "description": "When this AppView indexed this CID becoming current, as liveState.at." },
+        "value": { "type": "unknown", "description": "The record value as received, in ATProto JSON (bytes as $bytes, links as $link): every field, unknown ones included. Its DAG-CBOR encoding hashes to cid; a value that does not is never returned." }
+      }
+    },
+    "membership": {
+      "type": "object",
+      "required": ["did", "status"],
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "status": {
+          "type": "string",
+          "description": "'member': a ready member (its indexing is complete). 'indexing': a member whose first indexing is still running. 'reindexing': a member being re-indexed after an interruption. 'notMember': not a member now, including an account being removed. Only 'member' is a ready member.",
+          "knownValues": ["member", "indexing", "reindexing", "notMember"]
+        }
+      }
+    },
+    "privatePostItem": {
+      "type": "object",
+      "required": ["uri", "cid", "createdAt", "value", "verified"],
+      "properties": {
+        "uri": { "type": "string", "format": "at-uri" },
+        "cid": { "type": "string", "format": "cid", "description": "The CID of the version this AppView holds now." },
+        "createdAt": { "type": "string", "format": "datetime", "description": "The record's createdAt as this AppView indexed it." },
+        "value": { "type": "unknown", "description": "The clear fields of the current version: the record value without text, facets, embed and encodedContent. Makes no CID claim." },
+        "verified": { "type": "boolean", "description": "True when value comes from the verified lossless record. False while that record is not yet held: value is then assembled from the fields this AppView indexed (reply, quote, audienceList, langs, labels, encodedContentCodec, encodedContentGeneration, createdAt)." }
+      }
+    }
+  }
+}

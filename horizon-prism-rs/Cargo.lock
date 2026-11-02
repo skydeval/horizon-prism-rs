@@ -1515,6 +1515,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
@@ -1930,9 +1931,8 @@ dependencies = [
 
 [[package]]
 name = "kryphocron"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aac62d5215d5eaa88227db2059315ffab7aa66aac3f5539b4b638d90e0b7fb62"
+version = "0.4.5"
+source = "git+https://github.com/skydeval/kryphocron?rev=a045d270a41cf002d5640b31a56f609f46470bf5#a045d270a41cf002d5640b31a56f609f46470bf5"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

@@ -325,6 +325,57 @@ async fn moderation_pages_hold_their_settings() {
     h.db.drop_db().await;
 }
 
+/// Labels holds the moderation services, one DID per line, applied after a
+/// restart. Adding a DID asks for the word `moderation` and queues on it;
+/// a line that is not a DID is refused; removing one asks nothing.
+#[tokio::test]
+async fn labels_holds_the_moderation_services() {
+    let Some(h) = harness("admin_homes_labels").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let url = |path: &str| format!("{}{path}", h.base);
+    let page = get(&alice, &url("/admin/labels")).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("<form id=\"settings\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
+    let services = card(body, "moderation-services");
+    for text in ["Moderation services", "check memberships", "after a restart", "<textarea", "name=\"moderation.services\""] {
+        assert!(services.contains(text), "{text}: {services}");
+    }
+    assert!(!folded(body, "moderation.services"));
+    let csrf = csrf_of(&page);
+    let save = url("/admin/settings/save");
+    let (a, b) = ("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "did:web:moderation.community-a.example");
+    let before = queued(p).await.len();
+
+    let bad = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/labels"), ("moderation.services", "moderation.community-a.example"), ("version:moderation.services", "0")]).await;
+    assert!(bad.status == 400 && bad.body.contains("is not a DID"), "{}", bad.body);
+    let lines = format!("{a}\n{b}");
+    let ask = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/labels"), ("moderation.services", &lines), ("version:moderation.services", "0")]).await;
+    assert_eq!(ask.status, 200, "{}", ask.body);
+    assert!(ask.body.contains("<code>moderation</code>"), "{}", ask.body);
+    assert_eq!(link_before(&ask.body, "Cancel"), "/admin/labels");
+    let wrong = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/labels"), ("moderation.services", &lines), ("version:moderation.services", "0"), ("confirm", "yes"), ("typed", "MODERATE")]).await;
+    assert_eq!(wrong.status, 400, "{}", wrong.body);
+    assert_eq!(queued(p).await.len(), before, "nothing queued unconfirmed");
+    let right = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/labels"), ("moderation.services", &lines), ("version:moderation.services", "0"), ("confirm", "yes"), ("typed", "moderation")]).await;
+    assert_eq!(right.status, 303, "{}", right.body);
+    assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": "moderation.services", "value": [a, b], "base_version": 0}]})));
+
+    // Saved with both: removing one is queued at once.
+    sqlx::query("INSERT INTO operator_settings (key, value, updated_by) VALUES ('moderation.services', $1, 'cli')")
+        .bind(json!([a, b]))
+        .execute(p)
+        .await
+        .expect("row");
+    let fewer = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/labels"), ("moderation.services", b), ("version:moderation.services", "1")]).await;
+    assert_eq!(fewer.status, 303, "{}", fewer.body);
+    assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": "moderation.services", "value": [b], "base_version": 1}]})));
+    h.db.drop_db().await;
+}
+
 /// Indexing and Storage hold their settings, Storage's rarer ones folded.
 /// The indexing switch asks OFF, keeps Cancel on Indexing, and queues on the
 /// right word, also through its old address; its command page leads back.

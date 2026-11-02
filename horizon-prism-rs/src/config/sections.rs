@@ -616,6 +616,18 @@ impl Default for PrivateAnyPdsConfig {
     }
 }
 
+/// `[moderation]`: the moderation services this Prism serves.
+/// `services` names them by DID. Each one may call the
+/// `tools.cairn.appview.*` methods, with a service token from its DID,
+/// bare or in the labeler form (`<did>#atproto_labeler`). Empty by default:
+/// those methods then refuse every caller. An entry that is not a DID, or
+/// is this Prism's own service DID, is set aside. A restart applies it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModerationConfig {
+    pub services: Vec<String>,
+}
+
 /// `[private_search]` (private posting §4.17, C-8): the bounded scan of
 /// `private.searchPosts`. No index of decoded text exists; each page reads
 /// at most `scan_candidates` prefilter-passing rows within `span_hours`
@@ -2059,6 +2071,9 @@ pub struct RateLimitsConfig {
     /// The system-accounts methods (system-accounts design §7), per caller
     /// DID; the three writes cost 4 tokens.
     pub system_accounts: RateClassConfig,
+    /// The moderation methods (`tools.cairn.appview.*`), per caller DID
+    /// after its token verifies. File-only.
+    pub moderation: RateClassConfig,
     /// NSID to family name: moves one served endpoint to another family.
     pub endpoint_class: BTreeMap<String, String>,
 }
@@ -2082,6 +2097,7 @@ impl Default for RateLimitsConfig {
             plural_anon: RateClassConfig::new(1.0, 10),
             plural_auth: RateClassConfig::new(5.0, 30),
             system_accounts: RateClassConfig::new(1.0, 20),
+            moderation: RateClassConfig::new(20.0, 100),
             endpoint_class: BTreeMap::new(),
         }
     }
@@ -2090,7 +2106,7 @@ impl Default for RateLimitsConfig {
 impl RateLimitsConfig {
     /// Every class with its config key, in §10's order.
     #[must_use]
-    pub fn classes(&self) -> [(&'static str, RateClassConfig); 16] {
+    pub fn classes(&self) -> [(&'static str, RateClassConfig); 17] {
         [
             ("anon_read", self.anon_read),
             ("auth_read", self.auth_read),
@@ -2108,6 +2124,7 @@ impl RateLimitsConfig {
             ("plural_anon", self.plural_anon),
             ("plural_auth", self.plural_auth),
             ("system_accounts", self.system_accounts),
+            ("moderation", self.moderation),
         ]
     }
 }
@@ -2381,6 +2398,7 @@ pub struct FileConfig {
     pub private_push: PrivatePushConfig,
     pub private_search: PrivateSearchConfig,
     pub private_any_pds: PrivateAnyPdsConfig,
+    pub moderation: ModerationConfig,
     pub sync: SyncConfig,
     pub index_request: IndexRequestConfig,
     pub db: DbConfig,

@@ -1,8 +1,8 @@
 # API guide
 
-Horizon-Prism speaks XRPC over HTTPS at `https://prism.example.org/xrpc/<method>`. It serves the stock `app.bsky.*` read API for its community, a few `com.atproto.*` methods, and Horizon's `app.nearhorizon.*` extensions. Errors use the atproto shape `{"error", "message"}`.
+Horizon-Prism speaks XRPC over HTTPS at `https://prism.example.org/xrpc/<method>`. It serves the stock `app.bsky.*` read API for its community, a few `com.atproto.*` methods, Horizon's `app.nearhorizon.*` extensions, and the moderation methods (`tools.cairn.appview.*`). Errors use the atproto shape `{"error", "message"}`.
 
-Lexicons for every `app.nearhorizon.*` method and record live in [`lexicons/app/nearhorizon/`](../lexicons/app/nearhorizon/). The stock lexicons are atproto's own.
+Lexicons for every `app.nearhorizon.*` method and record live in [`lexicons/app/nearhorizon/`](../lexicons/app/nearhorizon/). The moderation methods' lexicons are a copy of their publisher's, in [`lexicons/tools/cairn/appview/`](../lexicons/tools/cairn/appview/). The stock lexicons are atproto's own.
 
 Horizon-Prism never writes to a repository. Clients write records to their own PDS. Horizon-Prism reads them from the firehose (see [firehose-and-relays](design/firehose-and-relays.md)).
 
@@ -79,6 +79,24 @@ Any other well-formed NSID Horizon-Prism does not know answers `501 MethodNotImp
 - **account**: system accounts, a list of the other accounts of the caller's plural system, readable only by the caller. Adding one takes a proof from that account's server (`lxm` `app.nearhorizon.account.confirmSystemAccount`). Writes and proofs need fresh tokens (at most 65 s, used once). Off, or while the operator's key is unavailable, methods answer 501. See [system-accounts](design/system-accounts.md).
 - **index.requestRecord**: index a record the caller just wrote, fetched from the caller's PDS. Answers `status` (`indexed`, `deleted`, `out_of_scope`, `unchanged`) and `caughtUp`.
 - **constellation.resolveDid**: a routing hint for a DID: its PDS, handle, home network and home AppView.
+
+## Moderation services (`tools.cairn.appview.*`)
+
+Service-to-service methods for the moderation services the operator names in `[moderation] services`. Every other caller is refused.
+
+| Method | What it answers |
+|---|---|
+| `getMemberships` (GET) | `?dids=…&dids=…`, at most 100. `publicScope` (`community` while public indexing is on or turning on; `kryphocron_only` while off, turning off, or held) and, per distinct DID in first-asked order, `status`: `member` (ready), `indexing`, `reindexing` or `notMember`. With no `dids`, the scope alone. It never enrolls a DID or fetches anything. `Cache-Control: private, no-store`. |
+
+`getRecordVersions` and `listPrivatePosts` answer `501 MethodNotImplemented` until they ship.
+
+Auth is a service JWT:
+
+- `iss`: a DID in `moderation.services`, bare (signed with its `#atproto` key) or `<did>#atproto_labeler` (signed with its `#atproto_label` key). The labeler form is accepted on these methods only.
+- `aud`: Horizon-Prism's DID, bare or `#bsky_appview`.
+- `lxm`: the method's NSID; `exp − iat` at most an hour.
+
+No token is `401 AuthRequired`. A DID not configured is `401 InvalidToken`, before anything is resolved or read. Parameters are read only after auth, so a malformed request from anyone else is `401`, not `400`. The `moderation` rate class (20/s, burst 100) is per service DID.
 
 ## Feature discovery
 
@@ -172,6 +190,6 @@ After `NotEnrolled`, `NotReady`, or a 501 on a method `features` said was served
 
 ## Rate limits
 
-Each request is charged to a token bucket by class: read, search, write, private, thread_lens, index_request, resolve, refract, plural and system_accounts. Anonymous calls are keyed by IP. Signed-in calls are keyed by account. A global per-IP bucket backs them all. Some costly calls take more than one token. Forwarded services have their own buckets.
+Each request is charged to a token bucket by class: read, search, write, private, thread_lens, index_request, resolve, refract, plural, system_accounts and moderation. Anonymous calls are keyed by IP. Signed-in calls are keyed by account. A global per-IP bucket backs them all. Some costly calls take more than one token. Forwarded services have their own buckets.
 
 Every 429 carries `Retry-After`. The operator sets all numbers in `[rate_limits]` and can move a method to another class. See [configuration](configuration.md).

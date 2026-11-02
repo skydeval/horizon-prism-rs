@@ -116,6 +116,9 @@ pub struct MembershipSettings {
     /// `account.systemAccounts` is listed, for every caller. Read on every
     /// call: it turns on when the catch-up is done.
     pub system_accounts: crate::system_accounts::Serving,
+    /// `moderation.services`: the DIDs that may call the moderation methods
+    /// (`xrpc::handlers::moderation`). Empty refuses every caller.
+    pub moderation_services: std::sync::Arc<[String]>,
 }
 
 impl MembershipSettings {
@@ -134,7 +137,15 @@ impl MembershipSettings {
             reindex_retry_secs: CommunityConfig::default().reindex_retry_secs,
             plural_read: crate::config::PluralConfig::default().enabled,
             system_accounts: crate::system_accounts::Serving::fixed(false),
+            moderation_services: std::sync::Arc::from(Vec::new()),
         }
+    }
+
+    /// `moderation.services` from the config.
+    #[must_use]
+    pub fn with_moderation_services(mut self, services: &[String]) -> Self {
+        self.moderation_services = std::sync::Arc::from(services.to_vec());
+        self
     }
 
     /// `plural.enabled` from the config.

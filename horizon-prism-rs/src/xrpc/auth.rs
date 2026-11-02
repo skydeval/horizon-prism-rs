@@ -49,6 +49,17 @@ pub trait Authenticator: Send + Sync {
     async fn verify_in_memory(&self, _authorization: &str, _method: &str, _document: &[u8]) -> MemoryVerdict {
         MemoryVerdict::NotVerified
     }
+
+    /// Verify a moderation service's token for one of the moderation
+    /// methods: the caller must be one of `services`, in the bare or the
+    /// labeler form of `iss` ([`JwtVerifier::verify_moderation_jwt`]).
+    /// Refuses everyone by default.
+    async fn verify_moderation(&self, authorization: Option<&str>, _method: &str, _services: &[String]) -> Result<VerifiedCaller, AuthError> {
+        match authorization.map(str::trim).filter(|a| !a.is_empty()) {
+            None => Err(AuthError::Required),
+            Some(_) => Err(AuthError::Invalid("not a moderation service of this AppView".to_string())),
+        }
+    }
 }
 
 #[async_trait]
@@ -67,6 +78,10 @@ impl<F: IssuerRefresh> Authenticator for JwtVerifier<F> {
 
     async fn verify_in_memory(&self, authorization: &str, method: &str, document: &[u8]) -> MemoryVerdict {
         JwtVerifier::verify_in_memory(self, authorization, method, document).await
+    }
+
+    async fn verify_moderation(&self, authorization: Option<&str>, method: &str, services: &[String]) -> Result<VerifiedCaller, AuthError> {
+        self.verify_moderation_jwt(authorization, method, services).await
     }
 }
 
@@ -128,6 +143,30 @@ pub async fn authenticate_for(
         }
         Err(e) => match selected.and_then(|s| s.req.exhausted()) {
             // The auth-path 429 (design-v4 §II-8.3, R3-212).
+            Some(exhausted) => {
+                metrics::counter!(METRIC_AUTH_BUDGET_EXHAUSTED).increment(1);
+                Err(exhausted.into())
+            }
+            None => Err(e.into()),
+        },
+    }
+}
+
+/// Authenticate a moderation service's request for `method`, one of the
+/// moderation methods. Only their handlers call it, as their first step:
+/// the caller must be a DID in `moderation.services`, checked before any
+/// lookup, so no other caller makes this Prism resolve anything. The
+/// backstop's pre-verified caller is not used: a labeler-form token never
+/// has one.
+///
+/// # Errors
+///
+/// `AuthRequired`, `InvalidToken`, or `RateLimitExceeded` when the issuer
+/// lookup found no budget.
+pub async fn authenticate_moderation(state: &AppState, authorization: Option<&str>, method: &str) -> Result<VerifiedCaller, XrpcError> {
+    match state.auth.verify_moderation(authorization, method, &state.membership.moderation_services).await {
+        Ok(caller) => Ok(caller),
+        Err(e) => match backstop::selected().and_then(|s| s.req.exhausted()) {
             Some(exhausted) => {
                 metrics::counter!(METRIC_AUTH_BUDGET_EXHAUSTED).increment(1);
                 Err(exhausted.into())

@@ -22,6 +22,7 @@
 //! | `plural_anon` | IP | 1/s, 10 |
 //! | `plural_auth` | DID | 5/s, 30 |
 //! | `system_accounts` | DID | 1/s, 20 |
+//! | `moderation` | DID | 20/s, 100 |
 //!
 //! Classes form **families**: a request is charged to its family's IP-keyed
 //! member when anonymous and to its DID-keyed member when authenticated.
@@ -67,10 +68,12 @@ pub enum Class {
     PluralAuth,
     /// The system-accounts methods (system-accounts design §7), per DID.
     SystemAccounts,
+    /// The moderation methods, per moderation-service DID.
+    Moderation,
 }
 
 impl Class {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::AnonRead,
         Self::AuthRead,
         Self::SearchAnon,
@@ -87,6 +90,7 @@ impl Class {
         Self::PluralAnon,
         Self::PluralAuth,
         Self::SystemAccounts,
+        Self::Moderation,
     ];
 
     fn config(self, cfg: &RateLimitsConfig) -> RateClassConfig {
@@ -107,6 +111,7 @@ impl Class {
             Self::PluralAnon => cfg.plural_anon,
             Self::PluralAuth => cfg.plural_auth,
             Self::SystemAccounts => cfg.system_accounts,
+            Self::Moderation => cfg.moderation,
         }
     }
 }
@@ -130,6 +135,9 @@ pub enum Family {
     Plural,
     /// `system_accounts`, per caller DID only.
     SystemAccounts,
+    /// `moderation`: the moderation methods, per verified moderation-service
+    /// DID. Never anonymous.
+    Moderation,
 }
 
 impl Family {
@@ -147,6 +155,7 @@ impl Family {
             "refract" => Self::Refract,
             "plural" => Self::Plural,
             "system_accounts" => Self::SystemAccounts,
+            "moderation" => Self::Moderation,
             _ => return None,
         })
     }
@@ -300,6 +309,8 @@ pub const SERVED: &[Served] = &[
     served("app.nearhorizon.account.removeSystemAccount", Family::SystemAccounts, false),
     served("app.nearhorizon.account.getSystemAccountStatus", Family::SystemAccounts, false),
     served("app.nearhorizon.account.leaveSystemAccounts", Family::SystemAccounts, false),
+    // The moderation methods: a configured moderation service only, per DID.
+    served("tools.cairn.appview.getMemberships", Family::Moderation, false),
 ];
 
 /// Methods charged more than one token of their bucket. A private search
@@ -331,6 +342,7 @@ fn authenticated_class(family: Family) -> Class {
         Family::Refract => Class::Refract,
         Family::Plural => Class::PluralAuth,
         Family::SystemAccounts => Class::SystemAccounts,
+        Family::Moderation => Class::Moderation,
     }
 }
 

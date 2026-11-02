@@ -167,6 +167,9 @@ max_age_days = 365
 [private_any_pds]
 enabled = true
 
+[moderation]
+services = []
+
 [sync]
 head_max_age_secs = 60
 max_head_fetches_per_request = 16
@@ -280,6 +283,7 @@ refract = { per_sec = 5.0, burst = 20 }
 plural_anon = { per_sec = 1.0, burst = 10 }
 plural_auth = { per_sec = 5.0, burst = 30 }
 system_accounts = { per_sec = 1.0, burst = 20 }
+moderation = { per_sec = 20.0, burst = 100 }
 
 [auth]
 failed_verify_rate_per_sec = 10.0

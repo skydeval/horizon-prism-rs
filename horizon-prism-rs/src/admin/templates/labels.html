@@ -61,4 +61,7 @@ who uses this Prism.</p>
 {% if let Some(p) = prev %}<a class="button secondary" href="{{ p }}">Previous</a>{% endif %}
 {% if let Some(n) = next %}<a class="button secondary" href="{{ n }}">Next</a>{% endif %}
 </div>
+
+<h2>Settings</h2>
+{% include "settings_block.html" %}
 {% endblock %}

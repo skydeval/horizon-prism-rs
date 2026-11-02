@@ -62,6 +62,7 @@ Only these stop a start (exit 78):
 | `[thread_outline]` | Who replied to whom, for Thread Lens. Off by default; see below. |
 | `[farsight]` | Block-list index (optional), with its fallback and memory. |
 | `[refract]` | Refract (optional, off by default). |
+| `[moderation]` | The moderation services this Prism serves. See below. |
 | `[plural]` | Pronouns and plural-system reads. |
 | `[lists]` | Members' own list mutes and list blocks. |
 | `[search]`, `[suggestions]`, `[trends]` | Search limits; suggestion and trend rules. |
@@ -136,9 +137,20 @@ All keys apply at restart. Switching it off clears its progress; switching it on
 
 A link that is not `https:` is set aside. The page names no relay, only how many it receives from. The removed keys `self_check`, `policy_url` and `docs_url` are set aside like any unknown key.
 
+## Moderation services
+
+`[moderation] services` lists moderation services by DID. Each one may call the moderation methods (`tools.cairn.appview.*`, see the [API guide](api.md#moderation-services-toolscairnappview)), with a service token from its DID, bare or in the labeler form `<did>#atproto_labeler`. Empty, the default, refuses every caller.
+
+```toml
+[moderation]
+services = ["did:plc:…"]
+```
+
+An entry that is not a DID, or is this Prism's own DID, is set aside alone. It applies at restart. It can also be set on the admin Labels page, where adding a service asks you to type `moderation`. Calls are limited by `[rate_limits] moderation` (20/s, burst 100, per service).
+
 ## Rate limits
 
-Each request class is a token bucket: `per_sec` and `burst`. Anonymous callers are keyed by IP, signed-in callers by account, and a global per-IP bucket backs both. Classes: `anon_read`, `auth_read`, `search_anon`, `search_auth`, `write`, `private`, `thread_lens`, `index_request`, `resolve`, `refract`, `plural_anon`, `plural_auth`, `system_accounts`, plus the service-proxy classes. `[rate_limits.endpoint_class]` moves one method to another class.
+Each request class is a token bucket: `per_sec` and `burst`. Anonymous callers are keyed by IP, signed-in callers by account, and a global per-IP bucket backs both. Classes: `anon_read`, `auth_read`, `search_anon`, `search_auth`, `write`, `private`, `thread_lens`, `index_request`, `resolve`, `refract`, `plural_anon`, `plural_auth`, `system_accounts`, `moderation`, plus the service-proxy classes. `[rate_limits.endpoint_class]` moves one method to another class.
 
 ## System-accounts key
 

@@ -120,6 +120,7 @@ pub fn problems(cfg: &FileConfig, public_hostname: &str) -> Vec<String> {
     refract(cfg, &mut out);
     plural(cfg, &mut out);
     thread_outline(cfg, &mut out);
+    moderation(cfg, public_hostname, &mut out);
     crate::public_page::config_problems(&cfg.public_page, &mut out);
     #[cfg(feature = "standin-hosts")]
     crate::net::standin::problems(&cfg.standin, &mut out);
@@ -250,6 +251,21 @@ fn plural(cfg: &FileConfig, out: &mut Vec<String>) {
     for (key, value) in [("fill_rate_per_sec", p.fill_rate_per_sec.0), ("per_host_rate_per_sec", p.per_host_rate_per_sec.0)] {
         if !(value.is_finite() && value > 0.0) {
             out.push(format!("plural.{key} must be above 0"));
+        }
+    }
+}
+
+/// `[moderation]`: each of `services` is a DID, and not this Prism's own
+/// service DID. Each bad entry is its own problem, naming its index, so a
+/// lenient start sets aside that entry alone. They are listed from the last
+/// index back, so setting one aside never moves the index of another.
+fn moderation(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
+    let own = format!("did:web:{public_hostname}");
+    for (i, did) in cfg.moderation.services.iter().enumerate().rev() {
+        if !proto_blue::syntax::Did::is_valid(did) {
+            out.push(format!("moderation.services[{i}] = {did:?} is not a DID"));
+        } else if *did == own {
+            out.push(format!("moderation.services[{i}] = {did:?} is this Prism's own service DID"));
         }
     }
 }

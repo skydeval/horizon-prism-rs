@@ -37,6 +37,8 @@ pub enum Kind {
     TimeOfDay,
     /// Servers, one per line.
     Hosts,
+    /// Accounts' DIDs, one per line.
+    Dids,
     /// `name: text`, one per line.
     Lines { left: &'static str },
     /// `did domain domain …`, one per line.
@@ -52,7 +54,7 @@ impl Kind {
     /// Whether the form shows a box of several lines.
     #[must_use]
     pub fn multiline(&self) -> bool {
-        matches!(self, Self::Hosts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
+        matches!(self, Self::Hosts | Self::Dids | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
     }
 }
 
@@ -64,6 +66,8 @@ pub enum Typed {
     TurningOn(&'static str),
     /// Turning the switch off needs this word.
     TurningOff(&'static str),
+    /// A list gaining an entry needs this word; removing one does not.
+    Growing(&'static str),
 }
 
 /// One editable key.
@@ -237,6 +241,14 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         .advanced(),
         one(PageId::Private, "private_notify.backfill_max_age_hours", "Notify about late private posts for", "When Prism finds a private post while catching up rather than as it happens, it notifies people only if the post was made within this many hours, so an old post found late notifies nobody.", whole(0, 87_600, "hours")),
         one(PageId::Private, "private_search.max_age_days", "How far back private search reaches", "How far back a search of private posts reaches.", whole(1, 36_500, "days")),
+        // Labels.
+        section(
+            PageId::Labels,
+            "Moderation services",
+            "Moderation services. Each service named here may check memberships through Prism's moderation methods. One DID per line. Changes apply after a restart.",
+            false,
+            vec![Field { typed: Typed::Growing("moderation"), ..field("moderation.services", "Moderation services", Kind::Dids) }],
+        ),
         // Blocks.
         section(
             PageId::Blocks,
@@ -562,7 +574,7 @@ pub fn form_text(kind: &Kind, v: &Value) -> String {
         Kind::Whole { .. } => v.as_i64().map(|n| n.to_string()).or_else(|| v.as_u64().map(|n| n.to_string())).unwrap_or_default(),
         Kind::Gigabytes => v.as_u64().map(gigabytes).unwrap_or_default(),
         Kind::Decimal { .. } => decimal_text(v),
-        Kind::Hosts => v.as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
+        Kind::Hosts | Kind::Dids => v.as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
         Kind::Lines { .. } => v
             .as_object()
             .map(|o| o.iter().map(|(k, t)| format!("{k}: {}", s(t))).collect::<Vec<_>>().join("\n"))
@@ -622,7 +634,7 @@ pub fn words(kind: &Kind, v: &Value, ctx: &Context) -> String {
         }
         Kind::TimeOfDay => format!("{text} UTC"),
         _ if text.is_empty() => "none".to_string(),
-        Kind::Hosts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
+        Kind::Hosts | Kind::Dids | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
         _ => text,
     }
 }
@@ -698,6 +710,19 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
             }
             Ok(Value::Array(out))
         }
+        Kind::Dids => {
+            let mut out: Vec<Value> = Vec::new();
+            for line in lines().flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
+                if !proto_blue::syntax::Did::is_valid(line) {
+                    return Err(format!("{line} is not a DID"));
+                }
+                let did = Value::String(line.to_string());
+                if !out.contains(&did) {
+                    out.push(did);
+                }
+            }
+            Ok(Value::Array(out))
+        }
         Kind::Lines { left } => {
             let mut out = Map::new();
             for line in lines() {
@@ -754,12 +779,16 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
 }
 
 /// The word a change needs typed, if any: turning a switch on (or off)
-/// whose field asks for it.
+/// whose field asks for it, or a list gaining an entry it did not have.
 #[must_use]
 pub fn typed_word(field: &Field, from: &Value, to: &Value) -> Option<&'static str> {
     match field.typed {
         Typed::TurningOn(word) if to.as_bool() == Some(true) && from.as_bool() != Some(true) => Some(word),
         Typed::TurningOff(word) if to.as_bool() == Some(false) && from.as_bool() != Some(false) => Some(word),
+        Typed::Growing(word) => {
+            let had = from.as_array().map(Vec::as_slice).unwrap_or_default();
+            to.as_array().is_some_and(|now| now.iter().any(|v| !had.contains(v))).then_some(word)
+        }
         _ => None,
     }
 }
@@ -845,6 +874,7 @@ mod tests {
             ],
         );
         add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst"]);
+        add(PageId::Labels, false, &["moderation.services"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Indexing, false, &["indexing.fill_max_wait_hours"]);
@@ -897,7 +927,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 97);
+        assert_eq!(want.len(), 98);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -981,5 +1011,29 @@ mod tests {
         let (_, fallback) = lookup("farsight.fallback.enabled", &ctx.networks).expect("key");
         assert_eq!(typed_word(&fallback, &json!(false), &json!(true)), Some("ON"));
         assert_eq!(typed_word(&fallback, &json!(true), &json!(false)), None);
+    }
+
+    /// The moderation services: DIDs one per line, each checked, repeats
+    /// dropped; adding one needs the typed word, removing or reordering
+    /// does not.
+    #[test]
+    fn moderation_services_take_dids_and_a_word_to_grow() {
+        let ctx = Context { networks: networks(), proxied: Vec::new() };
+        let (section, f) = lookup("moderation.services", &ctx.networks).expect("key");
+        assert_eq!((section.home, section.advanced, section.live), (PageId::Labels, false, false));
+        assert_eq!(f.kind, Kind::Dids);
+        assert!(f.kind.multiline());
+        let a = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "did:web:moderation.community-a.example";
+        assert_eq!(parse(&f.kind, &format!("{a}\n\n {b} \n{a}"), &ctx), Ok(json!([a, b])));
+        assert_eq!(parse(&f.kind, "", &ctx), Ok(json!([])));
+        assert_eq!(parse(&f.kind, "moderation.community-a.example", &ctx), Err("moderation.community-a.example is not a DID".into()));
+        assert_eq!(form_text(&f.kind, &json!([a, b])), format!("{a}\n{b}"));
+        assert_eq!(words(&f.kind, &json!([]), &ctx), "none");
+        assert_eq!(typed_word(&f, &json!([]), &json!([a])), Some("moderation"));
+        assert_eq!(typed_word(&f, &json!([a]), &json!([a, b])), Some("moderation"));
+        assert_eq!(typed_word(&f, &json!([a, b]), &json!([b])), None);
+        assert_eq!(typed_word(&f, &json!([a, b]), &json!([b, a])), None);
+        assert_eq!(typed_word(&f, &json!([a]), &json!([])), None);
     }
 }

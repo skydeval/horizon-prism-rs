@@ -2,7 +2,8 @@
 //! applies, filterable by account or post and by label; add a label (the
 //! six values of `LABEL_VALUES`, each explained) and remove one. Adding
 //! `!takedown` and removing any label are typed (the account's handle),
-//! since a removal deletes a stored row.
+//! since a removal deletes a stored row. Then the page's settings: the
+//! moderation services (`moderation.services`).
 //!
 //! An account or post is typed as a handle, a DID, an `at://` address or a
 //! post's link (`https://<app>/profile/<handle-or-did>/post/<id>`). A link
@@ -23,6 +24,7 @@ use super::{Confirm, Nav, back_to, confirmed, css, enqueue, hidden_field, messag
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::menu::PageId;
+use crate::admin::settings::view::{self, Place, SettingsBlock};
 use crate::admin_executor::AdminCommand;
 use crate::admin_executor::commands::LABEL_VALUES;
 use crate::db::locks::uri_author;
@@ -226,6 +228,8 @@ struct LabelsPage {
     page: i64,
     prev: Option<String>,
     next: Option<String>,
+    /// The moderation services.
+    settings: SettingsBlock,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -235,6 +239,8 @@ pub struct LabelsQuery {
     #[serde(default)]
     pub val: String,
     pub page: Option<i64>,
+    /// `advanced` opens the settings' Advanced fold.
+    pub open: Option<String>,
 }
 
 fn page_link(q: &str, val: &str, page: i64) -> String {
@@ -271,6 +277,11 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             Err(e) => return super::internal_error(&state, &e),
         }
     };
+    let sections = view::sections_at(Place::Page(PageId::Labels), &state.settings.networks());
+    let settings = match view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
+        Ok(b) => b,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     let has_next = rows.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
     let val = val.unwrap_or_default();
@@ -291,6 +302,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             page,
             prev: (page > 0).then(|| page_link(&text, val, page - 1)),
             next: has_next.then(|| page_link(&text, val, page + 1)),
+            settings,
         },
     )
 }

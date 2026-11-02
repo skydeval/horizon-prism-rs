@@ -1,0 +1,34 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.appview.getRecordVersions",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "For a moderation service this AppView names: the version of a record this AppView holds now, and its live state. This AppView keeps no older versions and nothing of deleted or taken-down records. Served whatever the record's hiding state and its author's membership. Covers tools.kryphocron.feed.postPrivate, and the public collections whose records this AppView stores. Same service auth as getMemberships.",
+      "parameters": {
+        "type": "params",
+        "required": ["uri"],
+        "properties": {
+          "uri": { "type": "string", "format": "at-uri" },
+          "cid": { "type": "string", "format": "cid", "description": "Only this version. A held record whose current version is not this CID answers an empty versions list, never RecordNotFound." }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["uri", "versions", "live", "degraded"],
+          "properties": {
+            "uri": { "type": "string", "format": "at-uri" },
+            "versions": { "type": "array", "maxLength": 1, "items": { "type": "ref", "ref": "tools.cairn.appview.defs#recordVersion" }, "description": "The current version, or nothing (another cid asked, or its lossless value not yet verified)." },
+            "live": { "type": "ref", "ref": "tools.cairn.appview.defs#liveState" },
+            "degraded": { "type": "boolean", "description": "True while the relay this AppView reads this record's collection from is behind: the live state may lag the PDS." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "RecordNotFound", "description": "This AppView does not hold this record now: never indexed, deleted, purged, outside what it stores, or taken down." }
+      ]
+    }
+  }
+}

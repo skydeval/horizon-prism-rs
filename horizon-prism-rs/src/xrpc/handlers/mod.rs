@@ -10,6 +10,7 @@ pub mod graph;
 pub mod index;
 pub mod labels;
 pub mod membership;
+pub mod moderation;
 pub mod mutes;
 pub mod notifications;
 pub mod repo;
