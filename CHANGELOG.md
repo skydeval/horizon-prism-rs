@@ -11,6 +11,25 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Added
 
+- **Moderation services' labels.** Prism subscribes to each configured
+  moderation service's `com.atproto.label.subscribeLabels` stream (endpoint
+  and key from its DID document; `https` only), from the start of its
+  history, and enforces what it labels as it does the operator's own, in
+  every indexing mode: `!takedown` hides an account or record, `!suspend`
+  on an account hides it as a takedown, and `!hide` collapses a record.
+  Labels whose signature does not verify are kept and never apply. A
+  signed-in caller under a takedown (the operator's or a service's) is now
+  refused with `400 AccountTakedown` on every method; the moderation
+  methods are not. Notifications from a taken-down account or record are
+  no longer listed, counted or pushed, public or private. A service's
+  takedown hides; it does not yet remove anything Prism stores. Labels
+  shows a card per service, Health a
+  "Moderation labels" check, Look up each label's source. **Upgrade:**
+  start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0062). **Going
+  back** to an earlier release needs the database restored from before the
+  upgrade, or the 0062 row removed from `_sqlx_migrations` and the
+  `enforced_labels` view, `external_labels` and `moderation_sources`
+  dropped.
 - **Moderation services.** `[moderation] services` names moderation
   services by DID (also on the admin Labels page; adding one asks for the
   typed word `moderation`; applied at restart). Each may call

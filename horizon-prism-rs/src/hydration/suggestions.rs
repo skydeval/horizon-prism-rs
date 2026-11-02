@@ -131,7 +131,7 @@ pub(super) fn computed_at() -> [u8; 8] {
 pub(super) fn eligible(active_days: Option<u32>) -> String {
     let mut sql = "EXISTS (SELECT 1 FROM scope_dids s WHERE s.did = ad.did) \
          AND a.account_status = 'active' AND a.handle IS NOT NULL AND a.handle <> 'handle.invalid' \
-         AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.subject = ad.did AND l.val IN ('!takedown', '!hide')) \
+         AND NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE l.subject = ad.did AND l.val IN ('!takedown', '!hide')) \
          AND NOT EXISTS (SELECT 1 FROM actor_self_records r WHERE r.author = a.id AND r.coll = 15 AND r.hide_from_recs)"
         .to_string();
     if let Some(days) = active_days {

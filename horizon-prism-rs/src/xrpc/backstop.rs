@@ -435,6 +435,18 @@ impl Selected {
         }
     }
 
+    /// A request charged to `ip`'s key whose `authorization` already
+    /// verified to `caller` (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub fn verified_for_tests(ip: IpAddr, authorization: &str, caller: VerifiedCaller) -> Self {
+        Self {
+            req: Requester::new(ChargeKey::ip(ip)),
+            pre: Some(Arc::new((authorization.to_string(), caller))),
+            farsight: Arc::default(),
+        }
+    }
+
     /// Give the request its Farsight handle. The first one stays.
     pub fn attach_farsight(&self, lookup: Lookup) {
         let _ = self.farsight.set(lookup);

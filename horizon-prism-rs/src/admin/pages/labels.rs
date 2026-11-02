@@ -2,8 +2,10 @@
 //! applies, filterable by account or post and by label; add a label (the
 //! six values of `LABEL_VALUES`, each explained) and remove one. Adding
 //! `!takedown` and removing any label are typed (the account's handle),
-//! since a removal deletes a stored row. Then the page's settings: the
-//! moderation services (`moderation.services`).
+//! since a removal deletes a stored row. With moderation services
+//! configured, a card for each: its label stream and its stored labels in
+//! figures. Then the page's settings: the moderation services
+//! (`moderation.services`).
 //!
 //! An account or post is typed as a handle, a DID, an `at://` address or a
 //! post's link (`https://<app>/profile/<handle-or-did>/post/<id>`). A link
@@ -139,6 +141,12 @@ pub struct LabelRow {
     pub val: String,
     pub name: String,
     pub when: String,
+    /// Who applied it: this Prism, or a moderation service's DID.
+    pub source: String,
+    /// An operator's own label, which the page can remove.
+    pub removable: bool,
+    /// Why a service's label does not apply, when it does not.
+    pub note: String,
 }
 
 /// What kind of thing a subject is, in a word.
@@ -191,6 +199,9 @@ pub async fn labels_of(state: &AdminState, filter: Option<&Subject>, val: Option
                 when: when(at),
                 subject,
                 val,
+                source: "This Prism".to_string(),
+                removable: true,
+                note: String::new(),
             }
         })
         .collect())
@@ -230,6 +241,71 @@ struct LabelsPage {
     next: Option<String>,
     /// The moderation services.
     settings: SettingsBlock,
+    /// Each moderation service's label stream, when any is configured.
+    services: Vec<ServiceRow>,
+}
+
+/// One moderation service on the Labels page.
+pub struct ServiceRow {
+    pub did: String,
+    /// How its label stream stands, in words.
+    pub connection: String,
+    pub last_seq: String,
+    pub lag: String,
+    pub in_force: String,
+    pub unverified: String,
+    pub dropped: String,
+}
+
+/// A label stream's state in words.
+#[must_use]
+pub fn connection_words(s: &crate::moderation::subscriber::SourceStatus) -> String {
+    use crate::moderation::subscriber::Connection;
+
+    match &s.connection {
+        Connection::Starting => "not connected yet".to_string(),
+        Connection::CatchingUp if s.replaying => "catching up (replaying after the service's restart)".to_string(),
+        Connection::CatchingUp => "catching up".to_string(),
+        Connection::Connected => "connected".to_string(),
+        Connection::Reconnecting => match s.disconnected_since {
+            Some(since) => format!("reconnecting since {}", when(since)),
+            None => "reconnecting".to_string(),
+        },
+        Connection::Stuck { cursor } => format!("stuck at cursor {cursor}: a frame does not decode"),
+        Connection::NoEndpoint { reason } => format!("no usable endpoint in its document ({reason})"),
+    }
+}
+
+/// The moderation services' rows: the streams' state and the stored
+/// labels' figures.
+#[allow(clippy::cast_precision_loss)]
+async fn service_rows(state: &AdminState) -> Result<Vec<ServiceRow>, sqlx::Error> {
+    use crate::admin::health::count;
+
+    let Some(statuses) = &state.health.moderation else {
+        return Ok(Vec::new());
+    };
+    let sources = statuses.all();
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dids: Vec<String> = sources.iter().map(|s| s.did.clone()).collect();
+    let figures = crate::moderation::sources::figures(&state.pool, &dids).await?;
+    Ok(sources
+        .iter()
+        .map(|s| {
+            let f = figures.iter().find(|(d, _)| *d == s.did).map(|(_, f)| f.clone()).unwrap_or_default();
+            ServiceRow {
+                did: s.did.clone(),
+                connection: connection_words(s),
+                last_seq: s.last_seq.map_or_else(|| "none yet".to_string(), |n| n.to_string()),
+                lag: s.lag_secs.map_or_else(|| "unknown".to_string(), |n| format!("{} s", count(n as f64))),
+                in_force: count(f.in_force as f64),
+                unverified: format!("{} ({} in the last 24 hours)", count(f.unverified as f64), count(f.unverified_day as f64)),
+                dropped: count(s.dropped as f64),
+            }
+        })
+        .collect())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -282,6 +358,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
+    let services = match service_rows(&state).await {
+        Ok(s) => s,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     let has_next = rows.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
     let val = val.unwrap_or_default();
@@ -303,6 +383,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             prev: (page > 0).then(|| page_link(&text, val, page - 1)),
             next: has_next.then(|| page_link(&text, val, page + 1)),
             settings,
+            services,
         },
     )
 }

@@ -682,7 +682,7 @@ const TABLES: &[Expected] = &[
         &[("Account", &["name", "state", "when", "when", "when", "state", "actions"]), ("Account", &["name", "text", "name", "when", "actions"])],
     ),
     ("/admin/operators", &[("Account", &["name", "text", "name", "when", "actions"]), ("Server", &["name", "text", "when", "actions"])]),
-    ("/admin/lookup?q={BOB}", &[("On", &["name", "name", "when", "actions"]), ("Kind", &["state", "state", "num", "text", "when"])]),
+    ("/admin/lookup?q={BOB}", &[("On", &["name", "name", "name", "when", "actions"]), ("Kind", &["state", "state", "num", "text", "when"])]),
     ("/admin/labels", &[("On", &["name", "name", "when", "actions"])]),
     ("/admin/communities", &[("Community", &["name", "list", "name", "list", "list", "actions"])]),
     ("/admin/communities/accounts", &[("Account", ACCOUNTS)]),

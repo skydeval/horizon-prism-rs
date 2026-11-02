@@ -114,6 +114,12 @@ impl XrpcError {
         }
     }
 
+    /// `400 AccountTakedown`: the caller's account is taken down here.
+    #[must_use]
+    pub fn account_takedown() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "AccountTakedown", "Account has been suspended")
+    }
+
     #[must_use]
     pub fn internal() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "InternalServerError", "Internal Server Error")

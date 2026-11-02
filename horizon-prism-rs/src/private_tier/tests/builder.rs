@@ -305,7 +305,7 @@ async fn t52_the_cheapest_terms_run_first() {
     // Dave is outside G (`list` of Bob): no block or label probe.
     let read = probes(&explain(&pool, &sql, DAVE, &rows).await);
     w.check(
-        !read.iter().any(|(r, loops)| ["blocks", "list_references", "labels"].contains(&r.as_str()) && *loops > 0),
+        !read.iter().any(|(r, loops)| ["blocks", "list_references", "labels", "external_labels"].contains(&r.as_str()) && *loops > 0),
         format!("outside G: {read:?}"),
     );
     // Every row hidden from Bob, inside G: no block probe.
@@ -362,11 +362,11 @@ async fn t52_the_reorder_is_an_equivalence() {
     w.label(BOB, "!takedown").await;
     exec(&w.f.pool, &format!("UPDATE actors SET account_status = 'suspended' WHERE id = (SELECT id FROM dids WHERE did = '{CAROL}')")).await;
     w.f.ready_all().await;
-    let gate = "NOT EXISTS (SELECT 1 FROM labels l WHERE (l.subject = c.uri AND l.val IN ('!takedown', '!hide')) \
+    let gate = "NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE (l.subject = c.uri AND l.val IN ('!takedown', '!hide')) \
                 OR (l.subject = c.author_did AND l.val = '!takedown')) \
                 AND COALESCE(po.account_status, 'active') NOT IN ('deactivated', 'takendown', 'suspended', 'deleted')";
     let mut terms = schema::stage1_terms_for_tests();
-    terms.retain(|t| !t.starts_with("NOT EXISTS (SELECT 1 FROM labels l WHERE l.subject = c.uri"));
+    terms.retain(|t| !t.starts_with("NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE l.subject = c.uri"));
     terms.reverse();
     let reference = format!("COALESCE(CASE WHEN c.author_did = $1 THEN {gate} ELSE ({gate}) AND {} END, false)", terms.join(" AND "));
     let final_ = format!(

@@ -28,6 +28,7 @@ use super::auth::Banners;
 use crate::db::schema_backfill::SchemaStatus;
 use crate::farsight::Farsight;
 use crate::firehose::consumer::ConsumerStatus;
+use crate::moderation::subscriber::{Connection, SourceStatus, Statuses};
 use crate::serve::health::{AuditLatch, PROBE_TIMEOUT, probe_db, probe_redis};
 
 /// How often the ring takes a snapshot.
@@ -342,6 +343,8 @@ pub struct HealthInputs {
     pub audit: Option<AuditLatch>,
     pub schema: Option<SchemaStatus>,
     pub farsight: Option<Farsight>,
+    /// The moderation services' label streams.
+    pub moderation: Option<Statuses>,
 }
 
 impl HealthInputs {
@@ -461,6 +464,57 @@ pub struct Inputs {
     pub account_ids: Option<i64>,
     /// `storage.budget_bytes`; `None` when no budget is set.
     pub budget_bytes: Option<u64>,
+    /// The moderation services' label streams.
+    pub moderation: Option<ModerationInputs>,
+}
+
+/// What the Moderation labels check reads.
+#[derive(Debug, Clone, Default)]
+pub struct ModerationInputs {
+    pub sources: Vec<SourceStatus>,
+    /// Per service, unverified labels stored in the last 24 hours; `None`
+    /// when the count did not finish.
+    pub unverified_day: Option<Vec<(String, i64)>>,
+}
+
+/// A service disconnected this long fails the check.
+pub const MODERATION_DISCONNECTED_MAX: TimeDelta = TimeDelta::minutes(5);
+
+/// The Moderation labels check: it fails while a service's stream is stuck
+/// on a frame, has been disconnected over 5 minutes, or brought a label
+/// whose signature did not verify in the last 24 hours.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn moderation_check(m: Option<&ModerationInputs>, now: DateTime<Utc>) -> Check {
+    const NAME: &str = "Moderation labels";
+    let Some(m) = m else {
+        return Check::no_data(NAME, "the label streams are not connected to these pages.");
+    };
+    if m.sources.is_empty() {
+        return Check::new(NAME, Level::Ok, "No moderation service is configured.");
+    }
+    let mut problems = Vec::new();
+    for s in &m.sources {
+        if let Connection::Stuck { cursor } = s.connection {
+            problems.push(format!("{} is stuck at cursor {cursor}: a frame it sent does not decode.", s.did));
+        } else if let Some(since) = s.disconnected_since.filter(|t| now - *t > MODERATION_DISCONNECTED_MAX) {
+            let why = match &s.connection {
+                Connection::NoEndpoint { reason } => format!(" (its document names no usable endpoint: {reason})"),
+                _ => String::new(),
+            };
+            problems.push(format!("{} has not been connected for {}{why}.", s.did, minutes((now - since).num_seconds() as f64)));
+        }
+        let stored = m.unverified_day.as_ref().and_then(|u| u.iter().find(|(d, _)| *d == s.did)).is_some_and(|(_, n)| *n > 0);
+        let heard = s.last_rejected_at.is_some_and(|t| now - t <= TimeDelta::hours(24));
+        if stored || heard {
+            problems.push(format!("{} sent a label whose signature did not verify in the last 24 hours.", s.did));
+        }
+    }
+    if problems.is_empty() {
+        Check::new(NAME, Level::Ok, "Every moderation service's label stream is working.").link("/admin/labels", "Labels")
+    } else {
+        Check::new(NAME, Level::Red, problems.join(" ")).link("/admin/labels", "Labels")
+    }
 }
 
 /// The account ids the database can hand out: `dids.id` is an `integer`
@@ -786,6 +840,8 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
         Held::No => Check::new("Farsight fallback", Level::Ok, "The Farsight fallback is off, or ready when needed."),
     });
 
+    out.push(moderation_check(i.moderation.as_ref(), Utc::now()));
+
     out.push(match latest.as_ref().and_then(|s| s.sum(crate::indexing::public_sweep::METRIC_STALLED)) {
         None => Check::no_data("Public data clean-up", "nothing is being deleted, or it has not been measured yet."),
         Some(v) if v >= 1.0 => Check::new("Public data clean-up", Level::Amber, "Deleting public data has stalled.").link("/admin/indexing", "Indexing"),
@@ -960,17 +1016,51 @@ pub async fn probes(state: &AdminState) -> Inputs {
     }
 }
 
+/// The label streams' statuses, and their unverified labels of the last 24
+/// hours under a 2-second statement timeout.
+pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
+    let statuses = state.health.moderation.as_ref()?;
+    let sources = statuses.all();
+    let dids: Vec<String> = sources.iter().map(|s| s.did.clone()).collect();
+    let unverified_day = if dids.is_empty() {
+        Some(Vec::new())
+    } else {
+        let run = async {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query("SET LOCAL statement_timeout = '2s'").execute(&mut *tx).await?;
+            let rows: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT src, count(*) FROM external_labels WHERE src = ANY($1) AND NOT verified AND received_at > now() - interval '24 hours' GROUP BY src",
+            )
+            .bind(&dids)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(rows)
+        };
+        match run.await {
+            Ok(rows) => Some(rows),
+            Err(error) => {
+                tracing::warn!(event = "admin_health_count_failed", %error, "a health count did not finish");
+                None
+            }
+        }
+    };
+    Some(ModerationInputs { sources, unverified_day })
+}
+
 /// The checks now: the probes and the two counts run at once, the rest is
 /// read from memory and the ring. `banners` are the signed-in page's.
 pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
-    let (base, failed_jobs, unavailable_accounts, members_not_ready, account_ids) = tokio::join!(
+    let (base, failed_jobs, unavailable_accounts, members_not_ready, account_ids, moderation) = tokio::join!(
         probes(state),
         timed_count(&state.pool, FAILED_JOBS_SQL),
         timed_count(&state.pool, UNAVAILABLE_ACCOUNTS_SQL),
         timed_count(&state.pool, "SELECT count(*) FROM members WHERE ready_at IS NULL AND added_at < now() - interval '24 hours'"),
         timed_count(&state.pool, ACCOUNT_IDS_SQL),
+        moderation_inputs(state),
     );
     let inputs = Inputs {
+        moderation,
         failed_jobs,
         unavailable_accounts,
         members_not_ready,
@@ -1137,6 +1227,7 @@ mod tests {
             disks: Some(disks(1_000_000_000_000, 15_000_000_000)),
             account_ids: Some(1_200_000_000),
             budget_bytes: Some(100_000_000_000),
+            moderation: Some(ModerationInputs::default()),
         };
         let all = checks(&inputs, &ring);
         let get = |name: &str, text: &str| all.iter().find(|c| c.name == name && c.text.contains(text)).unwrap_or_else(|| panic!("{name}: {all:#?}")).level;

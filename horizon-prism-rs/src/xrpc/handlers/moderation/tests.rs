@@ -342,6 +342,138 @@ async fn routed_in_every_mode_and_charged_by_the_callers_did() {
     }
 }
 
+/// A caller an enforced takedown names (a service's `!takedown` or
+/// `!suspend`, the operator's `!takedown`) is refused `400 AccountTakedown`
+/// by a public authenticated method and by the entry points that
+/// authenticate directly, on both of `authenticate_for`'s success paths
+/// (a fresh verification and a caller the backstop verified), with one
+/// probe statement per request; after the negation it is served.
+/// Anonymous requests run no probe, and the moderation methods are not
+/// refused for their caller's labels.
+#[tokio::test]
+async fn a_taken_down_caller_is_refused() {
+    use crate::test_support::noted::Noted;
+    use crate::xrpc::auth::authenticate;
+    use crate::xrpc::backstop::{self, Selected};
+
+    let Some(db) = fresh_db("moderation_caller_refused").await else {
+        return;
+    };
+    let p = &db.pool;
+    crate::moderation::sources::sync(p, &[SERVICE.to_string()]).await.expect("bind");
+    let fetcher = fetcher();
+    fetcher.set_key(READY, signing_key(4));
+    let (s, _d) = state(p, fetcher, &[SERVICE]);
+    let state_for_direct = s.clone();
+    let base = serve(s).await;
+    exec(p, &format!("INSERT INTO members (did, source, ready_at, first_ready_at) VALUES ('{READY}', 'admin', now(), now())")).await;
+    let own = |method: &str| mint(&signing_key(4), READY, &aud(), Some(method));
+    let methods = ["app.bsky.feed.getTimeline", GET_MEMBERSHIP];
+    let service_label = |subject: &'static str, val: &'static str| async move {
+        sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, $3, false, now(), true, 1)")
+            .bind(SERVICE)
+            .bind(subject)
+            .bind(val)
+            .execute(p)
+            .await
+            .expect("label");
+    };
+    for method in methods {
+        let (status, _, v) = call(&base, method, "", Some(&own(method))).await;
+        assert_ne!(v["error"], "AccountTakedown", "{method}: {status} {v}");
+    }
+    for label in 0..3 {
+        match label {
+            0 => service_label(READY, "!takedown").await,
+            1 => service_label(READY, "!suspend").await,
+            _ => exec(p, &format!("INSERT INTO labels (subject, val) VALUES ('{READY}', '!takedown')")).await,
+        }
+        for method in methods {
+            let noted = Noted::start();
+            let (status, _, v) = call(&base, method, "", Some(&own(method))).await;
+            assert_eq!((status, v["error"].as_str()), (400, Some("AccountTakedown")), "label {label}: {method}: {v}");
+            assert_eq!(v["message"], "Account has been suspended");
+            assert_eq!(noted.take().iter().filter(|n| **n == "caller_takedown_probe").count(), 1, "label {label}: {method}");
+        }
+        // The backstop's already-verified caller is refused too.
+        let authorization = format!("Bearer {}", own(GET_MEMBERSHIP));
+        let caller = state_for_direct.auth.verify(Some(&authorization), GET_MEMBERSHIP).await.expect("verifies");
+        let selected = Selected::verified_for_tests("203.0.113.9".parse().expect("ip"), &authorization, caller);
+        let refused = backstop::scope(selected, authenticate(&state_for_direct, Some(&authorization), GET_MEMBERSHIP)).await;
+        assert_eq!(refused.map(|c| c.did).map_err(|e| e.error), Err("AccountTakedown"), "label {label}");
+        // The moderation methods are not refused for their caller's labels.
+        exec(p, &format!("INSERT INTO labels (subject, val) VALUES ('{SERVICE}', '!takedown') ON CONFLICT DO NOTHING")).await;
+        let (status, _, _) = call(&base, GET_MEMBERSHIPS, "", Some(&token(SERVICE, GET_MEMBERSHIPS))).await;
+        assert_eq!(status, 200, "label {label}");
+        exec(p, "DELETE FROM external_labels").await;
+        exec(p, "DELETE FROM labels").await;
+        for method in methods {
+            let (_, _, v) = call(&base, method, "", Some(&own(method))).await;
+            assert_ne!(v["error"], "AccountTakedown", "after the negation: {method}");
+        }
+        let authorization = format!("Bearer {}", own(GET_MEMBERSHIP));
+        let caller = state_for_direct.auth.verify(Some(&authorization), GET_MEMBERSHIP).await.expect("verifies");
+        let selected = Selected::verified_for_tests("203.0.113.9".parse().expect("ip"), &authorization, caller);
+        let served = backstop::scope(selected, authenticate(&state_for_direct, Some(&authorization), GET_MEMBERSHIP)).await;
+        assert_eq!(served.map(|c| c.did).map_err(|e| e.error), Ok(READY.to_string()));
+    }
+    // An anonymous request runs no probe (the profile it asks for is not
+    // the taken-down account's).
+    service_label(READY, "!takedown").await;
+    let noted = Noted::start();
+    let (status, _, v) = call(&base, "app.bsky.actor.getProfile", &format!("?actor={INDEXING}"), None).await;
+    assert_ne!(v["error"], "AccountTakedown", "{status} {v}");
+    assert!(!noted.take().contains(&"caller_takedown_probe"));
+    db.drop_db().await;
+}
+
+/// Every entry point that authenticates a caller does it through
+/// `authenticate` or `authenticate_for`, which refuse a taken-down caller:
+/// none verifies a caller's token on its own. The two other verifications
+/// are not of a caller: the operator health detail, and a system account's
+/// proof.
+#[test]
+fn every_entry_point_authenticates_through_the_probe() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (file, needle) in [
+        ("xrpc/auth.rs", "authenticate(state, authorization, method)"),
+        ("xrpc/handlers/membership.rs", "authenticate(&s, authorization, GET_MEMBERSHIP)"),
+        ("xrpc/handlers/index.rs", "authenticate(&s.app, authorization, REQUEST_RECORD)"),
+        ("refract/handlers.rs", "authenticate(&s.app, authorization, method)"),
+        ("system_accounts/handlers.rs", "authenticate(&s.app, authorization, method)"),
+        ("threadlens/handlers.rs", "authenticate(&s.app, authorization, method)"),
+        ("plural/handlers.rs", "authenticate(&s.app, authorization, method)"),
+        ("services/proxy.rs", "authenticate_for(&self.app, Some(raw), &self.nsid, Some(fragments))"),
+    ] {
+        let text = std::fs::read_to_string(root.join(file)).expect(file);
+        assert!(text.contains(needle), "{file} authenticates through the probe");
+    }
+    let mut direct = Vec::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("dir") {
+            let path = entry.expect("entry").path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+            if path.is_dir() {
+                if name != "tests" {
+                    dirs.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+                let text = std::fs::read_to_string(&path).expect("read");
+                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
+                for needle in [".auth.verify(", ".auth.verify_for("] {
+                    if text.contains(needle) {
+                        direct.push(path.strip_prefix(&root).expect("under src").to_string_lossy().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+    }
+    direct.sort();
+    direct.dedup();
+    assert_eq!(direct, ["serve/health.rs", "system_accounts/handlers.rs", "xrpc/auth.rs"], "only the listed verifications");
+}
+
 #[test]
 fn statuses_and_scopes_in_words() {
     use crate::indexing::PublicMode;

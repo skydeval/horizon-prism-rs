@@ -156,6 +156,8 @@ mod tests {
             "0060_compact_actors",
             // Each operator's admin font.
             "0061_admin_font",
+            // Moderation services' labels.
+            "0062_moderation_labels",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

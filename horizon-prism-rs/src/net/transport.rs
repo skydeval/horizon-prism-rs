@@ -23,7 +23,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 use super::client::{Intent, NetClient, NetConfig, NetError};
-use super::resolver::{HickoryLookup, TxtSource};
+use super::resolver::{HickoryLookup, HostLookup, TxtSource, filter_resolved};
 use crate::config::NetSectionConfig;
 
 /// Docker's embedded DNS: a forwarder, never private to this deployment
@@ -35,6 +35,7 @@ const DOCKER_DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 11));
 pub struct Transport {
     client: NetClient,
     dns: Arc<dyn TxtSource>,
+    addrs: Arc<dyn HostLookup>,
 }
 
 impl Transport {
@@ -42,6 +43,22 @@ impl Transport {
     #[must_use]
     pub fn client(&self) -> &NetClient {
         &self.client
+    }
+
+    /// `host`'s addresses through the intent's resolver, with every blocked
+    /// one removed, for a connection the HTTP client does not make (a label
+    /// stream). An address literal is checked as it is.
+    ///
+    /// # Errors
+    ///
+    /// The lookup failed, or no address survived the guard.
+    pub async fn guarded_addrs(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return if super::is_blocked(ip) { Err(format!("{ip} is in a blocked range")) } else { Ok(vec![ip]) };
+        }
+        let found = self.addrs.lookup(host.to_string()).await.map_err(|e| e.to_string())?;
+        filter_resolved(host, found).map_err(|e| e.to_string())
     }
 
     /// The intent's resolver, for TXT records (a handle's `_atproto` name).
@@ -94,7 +111,8 @@ impl Transports {
             let lookup = lookup_for(intent, nameservers)?;
             Ok(Transport {
                 client: NetClient::with_lookup(config, intent, lookup.clone())?,
-                dns: Arc::new(lookup),
+                dns: Arc::new(lookup.clone()),
+                addrs: Arc::new(lookup),
             })
         };
         Ok(Self {
@@ -145,6 +163,7 @@ impl Transports {
         let build = |intent| Transport {
             client: NetClient::loopback_for_tests_as(intent),
             dns: Arc::new(tests::NoTxt),
+            addrs: Arc::new(tests::NoTxt),
         };
         Self {
             public: build(Intent::Public),
@@ -172,6 +191,7 @@ impl Transports {
         let build = |intent| Transport {
             client: NetClient::with_lookup(config, intent, lookup.clone()).expect("client builds"),
             dns: Arc::new(tests::NoTxt),
+            addrs: Arc::new(lookup.clone()),
         };
         Self {
             public: build(Intent::Public),
@@ -247,6 +267,24 @@ pub(crate) mod tests {
         async fn txt(&self, _name: &str) -> TxtAnswer {
             TxtAnswer::Failed
         }
+    }
+
+    impl HostLookup for NoTxt {
+        fn lookup(&self, host: String) -> futures::future::BoxFuture<'static, Result<Vec<IpAddr>, crate::net::resolver::BoxError>> {
+            Box::pin(async move { Err(crate::net::resolver::BoxError::from(format!("no lookup of {host} in tests"))) })
+        }
+    }
+
+    /// The guard on a connection the HTTP client does not make: an address
+    /// literal in a blocked range is refused without a lookup, and a name
+    /// is looked up through the intent's resolver.
+    #[tokio::test]
+    async fn guarded_addresses_refuse_blocked_ranges() {
+        let t = Transports::loopback_for_tests();
+        assert!(t.internal().guarded_addrs("127.0.0.1").await.is_err());
+        assert!(t.internal().guarded_addrs("[::1]").await.is_err());
+        assert_eq!(t.internal().guarded_addrs("93.184.216.34").await, Ok(vec!["93.184.216.34".parse().expect("ip")]));
+        assert!(t.internal().guarded_addrs("labeler.example").await.is_err(), "the tests' resolver answers nothing");
     }
 
     fn ips(list: &[&str]) -> Vec<IpAddr> {

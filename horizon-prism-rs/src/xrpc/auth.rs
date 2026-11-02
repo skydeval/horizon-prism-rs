@@ -92,10 +92,11 @@ impl<F: IssuerRefresh> Authenticator for JwtVerifier<F> {
 /// - Otherwise the verifier runs, under §II-6.7's freshness rule. If the
 ///   issuer lookup found no budget, the answer is `429`, never `401`
 ///   (design-v3 §II-8.3, R3-212).
+/// - Either way, a caller whose account is taken down here is refused.
 ///
 /// # Errors
 ///
-/// `AuthRequired`, `InvalidToken` or `RateLimitExceeded`.
+/// `AuthRequired`, `InvalidToken`, `RateLimitExceeded` or `AccountTakedown`.
 pub async fn authenticate(state: &AppState, authorization: Option<&str>, method: &str) -> Result<VerifiedCaller, XrpcError> {
     authenticate_for(state, authorization, method, None).await
 }
@@ -122,7 +123,7 @@ pub async fn authenticate_for(
             Some(allowed) if !fragment_allowed(&caller.jwt, allowed) => {
                 Err(AuthError::Invalid("aud fragment is not served on this route".to_string()).into())
             }
-            _ => Ok(caller),
+            _ => refuse_taken_down(state, caller).await,
         };
     }
     let verified = match fragments {
@@ -139,7 +140,7 @@ pub async fn authenticate_for(
             {
                 b.limits.record_prepare_success(*ip, &caller.did, key.print);
             }
-            Ok(caller)
+            refuse_taken_down(state, caller).await
         }
         Err(e) => match selected.and_then(|s| s.req.exhausted()) {
             // The auth-path 429 (design-v4 §II-8.3, R3-212).
@@ -150,6 +151,19 @@ pub async fn authenticate_for(
             None => Err(e.into()),
         },
     }
+}
+
+/// Whether an enforced `!takedown` (the operator's, or a moderation
+/// service's, `!suspend` included) names the caller's account.
+pub const CALLER_TAKEN_DOWN_SQL: &str = "SELECT EXISTS (SELECT 1 FROM enforced_labels WHERE subject = $1 AND val = '!takedown')";
+
+/// `caller`, unless its account is taken down here: then `400
+/// AccountTakedown`. One indexed statement per authenticated request.
+async fn refuse_taken_down(state: &AppState, caller: VerifiedCaller) -> Result<VerifiedCaller, XrpcError> {
+    #[cfg(test)]
+    crate::test_support::noted::note("caller_takedown_probe");
+    let down: bool = sqlx::query_scalar(CALLER_TAKEN_DOWN_SQL).bind(&caller.did).fetch_one(state.hydrator.pool()).await?;
+    if down { Err(XrpcError::account_takedown()) } else { Ok(caller) }
 }
 
 /// Authenticate a moderation service's request for `method`, one of the

@@ -563,7 +563,7 @@ impl Refract {
         }
         // Rule 5: no local takedown.
         if rules.failed().is_none() && w.home.is_some() {
-            let takedown: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM labels WHERE subject = $1 AND val = '!takedown')")
+            let takedown: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM enforced_labels WHERE subject = $1 AND val = '!takedown')")
                 .bind(&did)
                 .fetch_one(&mut *tx)
                 .await?;

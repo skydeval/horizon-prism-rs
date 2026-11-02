@@ -70,6 +70,11 @@ const EXCLUSIONS: &str = "NOT COALESCE(n.reason_subject LIKE 'at://%/tools.kryph
                        (SELECT ref_text(p.root_author, p.root_coll, p.root_rkey, 1::smallint, p.author, p.rkey, 1::smallint) \
                           FROM posts p, ref_of(n.reason_subject) k WHERE k.coll = 1 AND p.author = k.author AND p.rkey = k.rkey)))";
 
+/// A row `n` with no enforced `!takedown` on its record or its author. The
+/// unread count applies it in SQL; the list drops the same rows after its
+/// scan.
+const NOT_TAKEN_DOWN: &str = "NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE l.subject IN (n.record_uri, n.author_did) AND l.val = '!takedown')";
+
 /// The member's notification preferences as a condition on `n` (design-v3
 /// §5.6): `hidden` and `follows` are the placeholders of the reasons with
 /// `list: false` and of those kept only from accounts the member follows.
@@ -322,6 +327,16 @@ impl Hydrator {
                 b.round(&authors).await;
                 hidden_by_gate.extend(authors.iter().filter(|a| b.blocked(a)).cloned());
             }
+        } else if !rows.is_empty() {
+            // An enforced takedown of the author or the record, as the
+            // unread count leaves out ([`NOT_TAKEN_DOWN`]).
+            let mut subjects: Vec<String> = authors.clone();
+            subjects.extend(rows.iter().map(|r| r.record_uri.clone()));
+            let down: Vec<String> = sqlx::query_scalar("SELECT DISTINCT subject FROM enforced_labels WHERE subject = ANY($1) AND val = '!takedown'")
+                .bind(&subjects)
+                .fetch_all(self.pool())
+                .await?;
+            hidden_by_gate.extend(down);
         }
         let followed: std::collections::HashSet<String> = if prefs.follows_only.is_empty() {
             std::collections::HashSet::new()
@@ -421,7 +436,7 @@ impl Hydrator {
         };
         let prefs = self.reason_filter(me).await?;
         let count: i64 = sqlx::query_scalar(&format!(
-            "SELECT count(*) FROM notifications n WHERE n.recipient_did = $1 AND {EXCLUSIONS} AND {} \
+            "SELECT count(*) FROM notifications n WHERE n.recipient_did = $1 AND {EXCLUSIONS} AND {NOT_TAKEN_DOWN} AND {} \
                AND n.indexed_at > COALESCE($2::timestamptz, \
                    (SELECT seen_at FROM notification_seen WHERE did = $1), '-infinity')",
             preference_clause(3, 4)
@@ -467,7 +482,7 @@ impl Hydrator {
                 .collect();
             if !blockers.is_empty() {
                 let hidden: i64 = sqlx::query_scalar(&format!(
-                    "SELECT count(*) FROM notifications n WHERE n.recipient_did = $1 AND {EXCLUSIONS} AND {} \
+                    "SELECT count(*) FROM notifications n WHERE n.recipient_did = $1 AND {EXCLUSIONS} AND {NOT_TAKEN_DOWN} AND {} \
                        AND n.indexed_at > COALESCE($2::timestamptz, \
                            (SELECT seen_at FROM notification_seen WHERE did = $1), '-infinity') \
                        AND n.author_did = ANY($3)",
@@ -533,7 +548,7 @@ impl Hydrator {
                AND NOT (n.author_did = ANY($8) AND split_part(n.record_uri, '/', 4) = 'app.bsky.feed.post') \
                AND NOT EXISTS (SELECT 1 FROM actors a JOIN dids ad ON ad.id = a.id WHERE ad.did = n.author_did \
                                AND a.account_status IN ('deactivated', 'takendown', 'suspended', 'deleted')) \
-               AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.subject IN (n.record_uri, n.author_did) AND l.val = '!takedown') \
+               AND {NOT_TAKEN_DOWN} \
                AND ($10::text[] IS NULL OR n.author_did = ANY($10))",
             preference_clause(3, 4)
         );

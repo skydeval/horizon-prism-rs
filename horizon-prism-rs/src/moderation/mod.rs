@@ -1,6 +1,8 @@
 //! The moderation gate (design-v2 §7.10): the single check every read path
-//! runs before consulting any source. It reads the local `labels` table and
-//! `actors.account_status`.
+//! runs before consulting any source. It reads the `enforced_labels` view
+//! (the operator's own `labels`, and the active labels of the moderation
+//! services in `moderation.services`, a service's `!suspend` on an account
+//! read as `!takedown`) and `actors.account_status`.
 //!
 //! | Input | Gate |
 //! |---|---|
@@ -20,6 +22,10 @@
 //! status only of DIDs in `scope_dids` and members ([`gate_many_among`];
 //! design-v4 §11 G-9), so a row kept because of a private tie is treated
 //! as absent there.
+
+pub mod connector;
+pub mod sources;
+pub mod subscriber;
 
 use std::collections::{HashMap, HashSet};
 
@@ -124,7 +130,7 @@ pub async fn gate_many_among(
     let keys: Vec<String> = keys.into_iter().collect();
     let authors_v: Vec<String> = authors.into_iter().collect();
     let labels: Vec<(String, String)> = sqlx::query_as(
-        "SELECT subject, val FROM labels WHERE subject = ANY($1) AND val IN ('!takedown', '!hide')",
+        "SELECT subject, val FROM enforced_labels WHERE subject = ANY($1)",
     )
     .bind(&keys)
     .fetch_all(pool)
@@ -172,6 +178,9 @@ pub async fn gate(pool: &PgPool, subject: &str, refract: RefractView<'_>) -> Res
         .remove(&s)
         .unwrap_or(Gate::Visible))
 }
+
+#[cfg(test)]
+mod enforced_tests;
 
 #[cfg(test)]
 mod tests {

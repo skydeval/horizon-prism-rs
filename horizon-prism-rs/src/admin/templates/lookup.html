@@ -73,17 +73,18 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 <h2>Labels</h2>
 <div class="scroll">
 <table>
-<thead><tr><th class="name">On</th><th class="name">Label</th><th class="when">Added</th><th class="actions"></th></tr></thead>
+<thead><tr><th class="name">On</th><th class="name">Label</th><th class="name">Source</th><th class="when">Added</th><th class="actions"></th></tr></thead>
 <tbody>
 {% for l in f.labels %}
 <tr>
 <td class="name">{{ l.kind }}<br><code>{{ l.subject }}</code></td>
-<td class="name">{{ l.name }}<br><span class="muted tech">{{ l.val }}</span></td>
+<td class="name">{{ l.name }}<br><span class="muted tech">{{ l.val }}</span>{% if !l.note.is_empty() %}<br><span class="muted">{{ l.note }}</span>{% endif %}</td>
+<td class="name">{% if l.removable %}{{ l.source }}{% else %}<code>{{ l.source }}</code>{% endif %}</td>
 <td class="when">{{ l.when }}</td>
-<td class="actions"><form class="inline" method="post" action="/admin/labels/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form></td>
+<td class="actions">{% if l.removable %}<form class="inline" method="post" action="/admin/labels/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form>{% endif %}</td>
 </tr>
 {% else %}
-<tr><td colspan="4" class="muted">No labels on this account or its posts.</td></tr>
+<tr><td colspan="5" class="muted">No labels on this account or its posts.</td></tr>
 {% endfor %}
 </tbody>
 </table>

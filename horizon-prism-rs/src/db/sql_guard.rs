@@ -26,7 +26,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("split_part", "hydration/labels.rs", 1, "the operator's labels keep their subject as text"),
     ("split_part", "hydration/notifications.rs", 2, "notification rows keep their record URI as text"),
     ("split_part", "private_tier/ingest.rs", 10, "the private tier keeps text URIs on its own rows"),
-    ("split_part", "private_tier/schema.rs", 20, "the private tier keeps text URIs on its own rows"),
+    ("split_part", "private_tier/schema.rs", 21, "the private tier keeps text URIs on its own rows"),
     ("split_part", "refract/purge.rs", 1, "notification rows keep their record URI as text"),
     ("split_part", "thread_outline/flush.rs", 4, "a stream id in worker state, not a URI"),
     ("uri_like", "admin/pages/labels.rs", 1, "the operator's labels keep their subject as text"),

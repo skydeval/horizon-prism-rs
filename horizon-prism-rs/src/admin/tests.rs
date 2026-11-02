@@ -22,6 +22,8 @@ mod frame_pages;
 // Settings on their feature pages, the one save, and Look up's Refract
 // state.
 mod settings_homes;
+// The moderation services on Labels, Health and Look up.
+mod moderation_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

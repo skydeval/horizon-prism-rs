@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use super::farsight::Fact;
 use super::jobs::{STATES, depth_words};
-use super::labels::{Choice, LabelRow, Subject, choices, labels_of, read_subject};
+use super::labels::{Choice, LabelRow, Subject, choices, label_name, labels_of, read_subject};
 use super::members::farsight_flags;
 use super::{Nav, css, render, when, when_opt};
 use crate::admin::AdminState;
@@ -33,6 +33,7 @@ use crate::admin::menu::{PageId, account_href};
 use crate::admin::health::count;
 use crate::admin::operators::endpoint_host;
 use crate::aggregations::policy::{REASON_FOLLOWED, REASON_INTERACTED, REASON_MEMBER, REASON_SUBSCRIBED};
+use crate::db::locks::uri_author;
 
 fn fact(label: &str, value: impl Into<String>) -> Fact {
     Fact { label: label.to_string(), value: value.into() }
@@ -149,6 +150,9 @@ struct Rows {
     remembered: i64,
     labels: Vec<LabelRow>,
     refract: Option<RefractTuple>,
+    /// An enforced takedown of the account: the operator's own, and the
+    /// services'.
+    takedown: (bool, Vec<String>),
 }
 
 async fn read_rows(state: &AdminState, did: &str) -> Result<Rows, sqlx::Error> {
@@ -163,9 +167,38 @@ async fn read_rows(state: &AdminState, did: &str) -> Result<Rows, sqlx::Error> {
         .fetch_all(pool)
         .await?;
     let remembered = sqlx::query_scalar("SELECT count(*) FROM learned_inbound_blocks WHERE viewer_did = $1").bind(did).fetch_one(pool).await?;
-    let labels = labels_of(state, Some(&Subject { did: did.to_string(), uri: None }), None, 50, 0).await?;
+    let mut labels = labels_of(state, Some(&Subject { did: did.to_string(), uri: None }), None, 50, 0).await?;
+    labels.extend(crate::moderation::sources::labels_on(pool, did, 50).await?.into_iter().map(service_row));
+    let takedown = crate::moderation::sources::takedowns_of(pool, did).await?;
     let refract = sqlx::query_as("SELECT community, state, coalesce(since, candidate_since, created_at) FROM refract_dids WHERE did = $1").bind(did).fetch_optional(pool).await?;
-    Ok(Rows { actor, member, denial, scope, sync, jobs, remembered, labels, refract })
+    Ok(Rows { actor, member, denial, scope, sync, jobs, remembered, labels, refract, takedown })
+}
+
+/// A moderation service's label as the Labels table lists it: its source
+/// is the service, and it cannot be removed here.
+fn service_row(l: crate::moderation::sources::ServiceLabel) -> LabelRow {
+    let name = if l.val == "!suspend" { "Suspend".to_string() } else { label_name(&l.val).to_string() };
+    LabelRow {
+        kind: super::labels::kind(&l.subject).to_string(),
+        who: uri_author(&l.subject).unwrap_or(&l.subject).to_string(),
+        name,
+        when: when(l.cts),
+        note: l.applies.err().map(|why| format!("Not applied: {why}.")).unwrap_or_default(),
+        source: l.src,
+        removable: false,
+        subject: l.subject,
+        val: l.val,
+    }
+}
+
+/// Whether the account is taken down here, and by whom, in words.
+fn takedown_words((own, services): &(bool, Vec<String>)) -> String {
+    let mut by: Vec<String> = Vec::new();
+    if *own {
+        by.push("this Prism's own label".to_string());
+    }
+    by.extend(services.iter().map(|s| format!("the moderation service {s}")));
+    if by.is_empty() { "no".to_string() } else { format!("yes, by {}; it is hidden and its own requests are refused", by.join(" and ")) }
 }
 
 /// The blocks Prism keeps with this account on one side, under a 2-second
@@ -288,6 +321,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         }
     }
     membership.push(fact("Has private posts here", if owner { "yes" } else { "no" }));
+    membership.push(fact("Taken down here", takedown_words(&rows.takedown)));
     if member {
         membership.push(fact("Blocks remembered from Farsight", count(rows.remembered as f64)));
     }

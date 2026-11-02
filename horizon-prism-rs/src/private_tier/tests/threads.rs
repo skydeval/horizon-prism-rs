@@ -81,13 +81,25 @@ impl Walk {
     /// stage 1 (the gate, for the author's own row), the prefilter and
     /// `getPosts` agree. The oracle's rule 1 is not asked alone: the gate
     /// runs before it in the pipeline.
-    async fn expect_hidden_from_self(&mut self, case: &str, author: &str, uri: &str) {
+    pub(super) async fn expect_hidden_from_self(&mut self, case: &str, author: &str, uri: &str) {
         let fact8 = schema::fact8(&self.f.pool, author, uri, self.cap).await.expect("fact 8");
         let prefilter = schema::prefilter_uris(&self.f.pool, author, &[uri.to_string()], self.cap).await.expect("prefilter");
         let (_, read) = posts_of(&self.base, author, &[uri]).await;
         self.check(
             !fact8.s1ok && prefilter.is_empty() && read.is_empty(),
             format!("{case}: {author}'s own {uri}: fact 8 {fact8:?}, prefilter {prefilter:?}, read {}", read.len()),
+        );
+    }
+
+    /// A taken-down `author` is refused, and fact 8 and the prefilter hide
+    /// its own `uri` from it.
+    pub(super) async fn expect_refused(&mut self, case: &str, author: &str, uri: &str) {
+        let fact8 = schema::fact8(&self.f.pool, author, uri, self.cap).await.expect("fact 8");
+        let prefilter = schema::prefilter_uris(&self.f.pool, author, &[uri.to_string()], self.cap).await.expect("prefilter");
+        let (status, body, _) = get(&self.base, POSTS, &format!("uris={uri}"), author, key_of(author)).await;
+        self.check(
+            !fact8.s1ok && prefilter.is_empty() && status == 400 && body.contains("AccountTakedown"),
+            format!("{case}: {author}'s own {uri}: fact 8 {fact8:?}, prefilter {prefilter:?}, getPosts {status} {body}"),
         );
     }
 
@@ -150,11 +162,15 @@ async fn t46(test: &str, public: PublicMode, layout: Layout) {
         }
     };
     self_read_survives(&mut w, "followers").await;
-    for (subject, val) in [(rb.as_str(), "!takedown"), (rb.as_str(), "!hide"), (BOB, "!takedown")] {
+    for (subject, val) in [(rb.as_str(), "!takedown"), (rb.as_str(), "!hide")] {
         w.label(subject, val).await;
         w.expect_hidden_from_self(&format!("{val} on {subject}"), BOB, &rb).await;
         exec(&w.f.pool, "DELETE FROM labels").await;
     }
+    // A takedown of Bob refuses Bob's own requests.
+    w.label(BOB, "!takedown").await;
+    w.expect_refused("!takedown on Bob", BOB, &rb).await;
+    exec(&w.f.pool, "DELETE FROM labels").await;
 
     // The move.
     let l = w.f.audience(ALICE, "3kt46list222", Some("list"), &[CAROL, DAVE]).await;

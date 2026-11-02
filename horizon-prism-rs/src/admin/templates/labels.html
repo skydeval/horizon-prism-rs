@@ -27,6 +27,25 @@ who uses this Prism.</p>
 </div>
 </div>
 
+{% if !services.is_empty() %}
+<h2>Moderation services</h2>
+<p class="muted">Prism reads each service's labels and enforces its takedowns, suspensions and hides as it does its own.
+They are not listed below.</p>
+<div class="grid">
+{% for s in services %}
+<div class="card">
+<h3><code>{{ s.did }}</code></h3>
+<div class="fact"><span class="l">Label stream</span><span class="v">{{ s.connection }}</span></div>
+<div class="fact"><span class="l">Last position read</span><span class="v">{{ s.last_seq }}</span></div>
+<div class="fact"><span class="l">Behind by</span><span class="v">{{ s.lag }}</span></div>
+<div class="fact"><span class="l">Labels in force</span><span class="v">{{ s.in_force }}</span></div>
+<div class="fact"><span class="l">Signature did not verify</span><span class="v">{{ s.unverified }}</span></div>
+<div class="fact"><span class="l">Dropped since the start</span><span class="v">{{ s.dropped }}</span></div>
+</div>
+{% endfor %}
+</div>
+{% endif %}
+
 <h2>Labels in use</h2>
 <form class="filters" method="get" action="/admin/labels">
 <input type="text" name="q" value="{{ q }}" spellcheck="false" placeholder="Account or post" aria-label="Account or post">

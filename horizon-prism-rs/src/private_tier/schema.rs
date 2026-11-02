@@ -215,13 +215,15 @@ const HIDING_STATUSES: &str = "('deactivated', 'takendown', 'suspended', 'delete
 /// The moderation gate's rule (`moderation::gate_many`) for the post `uri`
 /// by `author` (SQL expressions): no `!takedown` or `!hide` label on the
 /// post, no `!takedown` on the author, and an author status the gate does
-/// not hide (no `actors` row reads as visible). The walk's step test uses
-/// this form, which PostgreSQL probes through `labels`' subject index inside
-/// the recursion; stage 1 uses [`gate`]. Since the shared walk, the one-row
-/// form ([`walked_one`]) and HEAD's builders.
+/// not hide (no `actors` row reads as visible). Labels are read from
+/// `enforced_labels`: the operator's and the moderation services'. The
+/// walk's step test uses this form, which PostgreSQL probes through each
+/// label table's subject index inside the recursion; stage 1 uses [`gate`].
+/// Since the shared walk, the one-row form ([`walked_one`]) and HEAD's
+/// builders.
 fn gate_shows(uri: &str, author: &str, status: &str) -> String {
     format!(
-        "NOT EXISTS (SELECT 1 FROM labels l WHERE (l.subject = {uri} AND l.val IN ('!takedown', '!hide')) \
+        "NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE (l.subject = {uri} AND l.val IN ('!takedown', '!hide')) \
                                               OR (l.subject = {author} AND l.val = '!takedown')) \
          AND COALESCE({status}, 'active') NOT IN {HIDING_STATUSES}"
     )
@@ -229,12 +231,12 @@ fn gate_shows(uri: &str, author: &str, status: &str) -> String {
 
 /// [`gate_shows`]'s rule as S12's statements test it: the post's labels and
 /// its author's in two lookups, each on one subject, so PostgreSQL can hash
-/// each (or probe `labels`' subject index) where one lookup over both
+/// each (or probe the label tables' subject indexes) where one lookup over both
 /// subjects scans the table per row. The same predicate.
 fn gate(uri: &str, author: &str, status: &str) -> String {
     format!(
-        "NOT EXISTS (SELECT 1 FROM labels l WHERE l.subject = {uri} AND l.val IN ('!takedown', '!hide')) \
-         AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.subject = {author} AND l.val = '!takedown') \
+        "NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE l.subject = {uri} AND l.val IN ('!takedown', '!hide')) \
+         AND NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE l.subject = {author} AND l.val = '!takedown') \
          AND COALESCE({status}, 'active') NOT IN {HIDING_STATUSES}"
     )
 }
@@ -859,7 +861,7 @@ fn walk_ok(e: &str, ctx: &str, o: &str, g: &str) -> String {
     format!(
         "COALESCE({agree} AND {owned} \
            AND ((SELECT m FROM amm) ->> ({e}.author || ' ' || {o} || ' ' || {g}))::boolean \
-           AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.subject = {e}.uri AND l.val IN ('!takedown', '!hide')), false)",
+           AND NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE l.subject = {e}.uri AND l.val IN ('!takedown', '!hide')), false)",
         agree = agree(&format!("{e}.uri"), &format!("{e}.root"), ctx),
         owned = owned(&format!("{e}.audience"), o),
     )
@@ -934,7 +936,7 @@ fn walked_with(c: &str, s1_filter: &str, final_: &str, cap: u32, stage1: &str) -
          tkids AS MATERIALIZED ({tkids}), \
          am AS MATERIALIZED ( \
            SELECT q.d, q.o, q.g, COALESCE( \
-             NOT EXISTS (SELECT 1 FROM labels l WHERE l.subject = q.d AND l.val = '!takedown') \
+             NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE l.subject = q.d AND l.val = '!takedown') \
              AND (q.d = q.o OR ( \
                COALESCE((SELECT x.account_status FROM dids xd JOIN actors x ON x.id = xd.id WHERE xd.did = q.d), 'active') NOT IN {HIDING_STATUSES} \
                AND NOT {reader_author} \
@@ -3449,10 +3451,15 @@ pub(super) async fn notification_rows(
 /// - no moderation list of the recipient's that applies names its author;
 /// - no muted thread: the record, the root it claims, the subject, or the
 ///   subject's own claimed root is a muted root;
+/// - no enforced `!takedown` on its record or its author;
+/// - a row from a public post still holds its record (a like or repost is
+///   rebuilt from its own row);
 /// - the recipient's notification preferences ([`PREFERRED`]).
 fn notification_kept() -> String {
     format!(
         "NOT {blocked} \
+         AND NOT EXISTS (SELECT 1 FROM enforced_labels l WHERE l.subject IN (n.record_uri, n.author_did) AND l.val = '!takedown') \
+         AND (n.public_record IS NOT NULL OR n.reason IN ('like', 'repost') OR split_part(n.record_uri, '/', 4) = '{NSID_POST_PRIVATE}') \
          AND NOT EXISTS (SELECT 1 FROM mutes m WHERE m.viewer_did = $1 AND m.subject_did = n.author_did \
                AND (m.scope = 'full' \
                  OR (m.scope IN ('reposts', 'reposts_and_quotes') AND n.reason = 'repost') \

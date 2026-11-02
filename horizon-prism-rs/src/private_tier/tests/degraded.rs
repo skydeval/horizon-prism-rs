@@ -593,7 +593,8 @@ async fn tdm13_a_fresh_watermark_is_unchanged() {
     for (method, query) in &calls {
         let noted = Noted::start();
         let (s_on, b_on, _) = get(&on_fresh, method, query, DAVE, DAVE_KEY).await;
-        let ran = noted.take();
+        // The caller's takedown probe is no fallback statement.
+        let ran: Vec<&str> = noted.take().into_iter().filter(|n| *n != "caller_takedown_probe").collect();
         let (s_off, b_off, _) = get(&off_fresh, method, query, DAVE, DAVE_KEY).await;
         drop(noted);
         assert_eq!((s_on, s_off), (200, 200), "{method}: {b_on}");

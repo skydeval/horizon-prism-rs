@@ -245,7 +245,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         section(
             PageId::Labels,
             "Moderation services",
-            "Moderation services. Each service named here may check memberships through Prism's moderation methods. One DID per line. Changes apply after a restart.",
+            "Moderation services. Each service named here may check memberships through Prism's moderation methods. Prism reads their labels and hides what they take down, suspend or hide, in every indexing mode, and refuses a taken-down account's own requests. One DID per line. Changes apply after a restart.",
             false,
             vec![Field { typed: Typed::Growing("moderation"), ..field("moderation.services", "Moderation services", Kind::Dids) }],
         ),

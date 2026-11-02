@@ -49,6 +49,8 @@ mod appearance;
 mod fronters;
 // Audiences held by this AppView (private-audiences design §13).
 mod held_audiences;
+// Moderation services' labels.
+mod moderation_labels;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

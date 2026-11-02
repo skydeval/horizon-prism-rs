@@ -75,21 +75,27 @@ impl Label {
 /// of the label without `sig`, ECDSA over its SHA-256, low-S only.
 #[must_use]
 pub fn verify(label: &Label, key: &str) -> bool {
-    let Some(sig) = label.raw.get("sig") else {
+    verify_lex(&proto_blue::lex_json::json_to_lex(&label.raw), key)
+}
+
+/// [`verify`] for a label already decoded from DAG-CBOR (a label stream's
+/// frame): the map without `sig`, re-encoded, with no JSON round trip.
+#[must_use]
+pub fn verify_lex(label: &proto_blue::lex_data::LexValue, key: &str) -> bool {
+    use proto_blue::lex_data::LexValue;
+
+    let Some(map) = label.as_map() else {
         return false;
     };
-    let sig_bytes = match proto_blue::lex_json::json_to_lex(sig) {
-        proto_blue::lex_data::LexValue::Bytes(b) => b,
-        _ => return false,
-    };
-    let mut unsigned = label.raw.clone();
-    if let Some(o) = unsigned.as_object_mut() {
-        o.remove("sig");
-    }
-    let Ok(bytes) = proto_blue::lex_cbor::encode(&proto_blue::lex_json::json_to_lex(&unsigned)) else {
+    let Some(LexValue::Bytes(sig)) = map.get("sig") else {
         return false;
     };
-    proto_blue::crypto::verify_signature(key, &bytes, &sig_bytes, false).unwrap_or(false)
+    let mut unsigned = map.clone();
+    unsigned.remove("sig");
+    let Ok(bytes) = proto_blue::lex_cbor::encode(&LexValue::Map(unsigned)) else {
+        return false;
+    };
+    proto_blue::crypto::verify_signature(key, &bytes, sig, false).unwrap_or(false)
 }
 
 /// What a labeler's DID document says: its signing key (`#atproto_label`,

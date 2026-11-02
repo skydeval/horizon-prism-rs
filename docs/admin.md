@@ -23,8 +23,8 @@ The menu groups the pages by task. Appearance sits under your name at the top of
 | Overview | Home | Status at a glance, and a live feed of the records Horizon-Prism writes (never kryphocron content). |
 | People | Members | List with readiness; add, remove, deny, allow, re-sync; auto-join and the member limit. |
 | People | Operators | Operators and allowed sign-in hosts. |
-| People | Look up | Look up an account and what Horizon-Prism holds for it, including its Refract state. |
-| Moderation | Labels | Labels the operator applied; add and remove. The moderation services (`moderation.services`), by DID, one per line, applied at restart; adding one asks you to type `moderation`. |
+| People | Look up | Look up an account and what Horizon-Prism holds for it, including its Refract state, its labels with their source (this Prism or a moderation service), and whether it is taken down here. |
+| Moderation | Labels | Labels the operator applied; add and remove. A card per moderation service: its label stream (connected, catching up, reconnecting or stuck), the last position read, how far behind, its labels in force, those whose signature did not verify, and those dropped. The moderation services (`moderation.services`), by DID, one per line, applied at restart; adding one asks you to type `moderation`. |
 | Moderation | Blocks · Farsight | Farsight's status (when configured); the fallback and the memory of blocks. |
 | Moderation | Communities · Refract | Refract (when used): the communities and visitors' own likes, an Accounts tab with each account, and a Pending ends tab. |
 | Moderation | Thread Lens | Who may use Thread Lens, and its request limit. |
@@ -40,7 +40,7 @@ The menu groups the pages by task. Appearance sits under your name at the top of
 | Network | Account lookups · lodestar | Lodestar's state and counts; its address, with its rate and longest wait under Advanced. |
 | Network | Profiles and caching | How long other networks' profiles are reused, and each network's background refresh. |
 | Network | Request limits | Every request limit in one table: per second and at once. |
-| System | Health | Database, Redis, relays, disk and background checks, with one line per feature. |
+| System | Health | Database, Redis, relays, disk and background checks, with one line per feature. "Moderation labels" fails while a service's stream is stuck, has been disconnected over 5 minutes, or sent a label whose signature did not verify in the last 24 hours. |
 | System | Stats | How much is indexed, table sizes, requests per method. |
 | System | About this server | Read-only facts about this server. |
 | System | Audit log | Every change, who made it, how it ended, and sign-ins. |

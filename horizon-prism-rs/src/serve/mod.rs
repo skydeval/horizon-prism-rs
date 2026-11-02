@@ -343,6 +343,13 @@ pub async fn run() -> Result<Stopped, StartupError> {
     .startup()
     .await
     .map_err(|e| StartupError::new(1, format!("refract startup: {e}")))?;
+    // The moderation services bound at this start, before the first read
+    // of the gate: their labels apply from here on.
+    let moderation_services = cfg.file.moderation.services.clone();
+    crate::moderation::sources::sync(&pool, &moderation_services)
+        .await
+        .map_err(|e| StartupError::new(1, format!("binding the moderation services: {e}")))?;
+    let moderation_statuses = crate::moderation::subscriber::Statuses::new(&moderation_services);
     // Rule 4 (§4.3): the applier runs list phases and releases.
     let applier = Applier::new(pool.clone(), scope.clone(), cfg.file.lists.sync_min_interval_secs);
     // The storage bound for the member count now (§4.7.6); the storage
@@ -388,6 +395,26 @@ pub async fn run() -> Result<Stopped, StartupError> {
 
     let mut tasks = Vec::new();
     tasks.extend(setup_reprint);
+    // One label stream per moderation service.
+    if !moderation_services.is_empty() {
+        let connector = crate::moderation::connector::GuardedConnector::new(nets.internal().clone(), &crate::net::user_agent(&cfg.env.public_hostname))
+            .map_err(|e| StartupError::new(1, format!("label stream TLS: {e}")))?;
+        let connector: Arc<dyn proto_blue::ws::WebSocketConnector> = Arc::new(connector);
+        let docs: Arc<dyn crate::moderation::subscriber::LabelerDocs> = Arc::new(crate::refract::labels::Labelers::new(resolver.clone()));
+        for did in &moderation_services {
+            tasks.push(
+                crate::moderation::subscriber::Subscriber::new(
+                    pool.clone(),
+                    did,
+                    Arc::clone(&docs),
+                    Arc::clone(&connector),
+                    Arc::new(crate::moderation::subscriber::HideOnly),
+                    moderation_statuses.clone(),
+                )
+                .spawn(),
+            );
+        }
+    }
     tasks.extend(system_accounts_catch_up);
     if let Some(task) = public_task {
         tasks.push(public.spawn(task));
@@ -1113,6 +1140,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         audit: Some(AuditLatch::from_flag(glue.audit_latched())),
         schema: Some(schema_status.clone()),
         farsight: health_farsight,
+        moderation: Some(moderation_statuses),
     };
     // Pronouns and plural systems (plural-pronouns design §2.4, §2.8): the
     // listings run through the internal transport, with the background loop

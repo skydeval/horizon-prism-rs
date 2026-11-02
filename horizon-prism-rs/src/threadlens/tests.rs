@@ -625,7 +625,11 @@ fn state(h: Hydrator, l: Ladder, access: ThreadLensAccess) -> ThreadLensState {
 /// class is charged after the token verifies and before any database read.
 #[tokio::test]
 async fn the_thread_lens_429_carries_retry_after() {
-    let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").expect("lazy pool");
+    // A database the caller's takedown probe can read.
+    let Some(db) = fresh_db("threadlens_429").await else {
+        return;
+    };
+    let pool = db.pool.clone();
     let calls = Arc::new(Calls::default());
     let base = fake_upstream(Arc::clone(&calls), None).await;
     let h = hydrator(&pool, ScopeSets::default());
@@ -644,12 +648,13 @@ async fn the_thread_lens_429_carries_retry_after() {
             .json(&json!({"uris": [PRIVATE]}))
             .send()
     };
-    // The one token is taken; the database read after it fails here.
+    // The one token is taken.
     assert_ne!(send().await.expect("request").status().as_u16(), 429);
     let r = send().await.expect("request");
     assert_eq!(r.status().as_u16(), 429);
     let get = |name: &str| r.headers().get(name).map(|v| v.to_str().expect("ascii").to_string());
     crate::xrpc::errors::assert_retry_after(get("retry-after").as_deref(), get("ratelimit-reset").as_deref());
+    db.drop_db().await;
 }
 
 /// T-F1 (fast-reads design §1.1, §2.2): a Thread Lens route takes a direct

@@ -1519,6 +1519,8 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.29.0",
  "toml",
  "tower-http",
  "tracing",
