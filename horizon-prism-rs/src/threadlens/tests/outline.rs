@@ -257,7 +257,7 @@ impl World {
                 (StreamId::new(ms, self.seq), op)
             })
             .collect();
-        apply(&mut self.conn, &stamped, &Progress::default()).await.expect("flush");
+        apply(&mut self.conn, &stamped, &Progress::default(), &crate::moderation::takedowns::Takedowns::default()).await.expect("flush");
     }
 
     /// Outline rows for `(uri, parent)` pairs of one thread rooted at

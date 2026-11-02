@@ -622,10 +622,24 @@ impl Default for PrivateAnyPdsConfig {
 /// bare or in the labeler form (`<did>#atproto_labeler`). Empty by default:
 /// those methods then refuse every caller. An entry that is not a DID, or
 /// is this Prism's own service DID, is set aside. A restart applies it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+///
+/// When a service's takedown ends, Prism fetches what it removed again.
+/// `restore_wait_hours` is how long it keeps trying while the PDS still
+/// takes the subject down (24 by default, at least 1);
+/// `restore_notfound_hours` how long while the PDS answers a plain
+/// not-found (1 by default, at least 1, at most `restore_wait_hours`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModerationConfig {
     pub services: Vec<String>,
+    pub restore_wait_hours: u32,
+    pub restore_notfound_hours: u32,
+}
+
+impl Default for ModerationConfig {
+    fn default() -> Self {
+        Self { services: Vec::new(), restore_wait_hours: 24, restore_notfound_hours: 1 }
+    }
 }
 
 /// `[private_search]` (private posting §4.17, C-8): the bounded scan of

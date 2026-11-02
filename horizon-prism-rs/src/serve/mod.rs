@@ -350,6 +350,14 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .await
         .map_err(|e| StartupError::new(1, format!("binding the moderation services: {e}")))?;
     let moderation_statuses = crate::moderation::subscriber::Statuses::new(&moderation_services);
+    // Their takedowns, reconciled before any writer runs: a takedown issued
+    // while Prism was down is removed, and one that ended, or whose service
+    // left the list, is fetched again. A subject only a replaying service
+    // wants waits for that service's tip.
+    let takedown_reconciler = crate::moderation::takedowns::Reconciler::new(pool.clone(), scope.clone());
+    let mut takedowns_at_start = crate::moderation::takedowns::at_startup(&takedown_reconciler, &moderation_services)
+        .await
+        .map_err(|e| StartupError::new(1, format!("reconciling moderation takedowns: {e}")))?;
     // Rule 4 (§4.3): the applier runs list phases and releases.
     let applier = Applier::new(pool.clone(), scope.clone(), cfg.file.lists.sync_min_interval_secs);
     // The storage bound for the member count now (§4.7.6); the storage
@@ -401,6 +409,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .map_err(|e| StartupError::new(1, format!("label stream TLS: {e}")))?;
         let connector: Arc<dyn proto_blue::ws::WebSocketConnector> = Arc::new(connector);
         let docs: Arc<dyn crate::moderation::subscriber::LabelerDocs> = Arc::new(crate::refract::labels::Labelers::new(resolver.clone()));
+        let reconcile: Arc<dyn crate::moderation::subscriber::Reconcile> =
+            Arc::new(crate::moderation::takedowns::TakedownReconcile(takedown_reconciler.clone()));
         for did in &moderation_services {
             tasks.push(
                 crate::moderation::subscriber::Subscriber::new(
@@ -408,12 +418,18 @@ pub async fn run() -> Result<Stopped, StartupError> {
                     did,
                     Arc::clone(&docs),
                     Arc::clone(&connector),
-                    Arc::new(crate::moderation::subscriber::HideOnly),
+                    Arc::clone(&reconcile),
                     moderation_statuses.clone(),
                 )
+                .with_collected(takedowns_at_start.skipped.remove(did).unwrap_or_default())
                 .spawn(),
             );
         }
+    }
+    // The `exp` timer ends a takedown when its label expires.
+    tasks.push(takedown_reconciler.clone().spawn_timer());
+    if let Some(hub) = &live_hub {
+        takedown_reconciler.copies().set_feed(hub.tap());
     }
     tasks.extend(system_accounts_catch_up);
     if let Some(task) = public_task {
@@ -591,7 +607,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         // The readers' handle goes to Thread Lens (thread outline design §5).
         let (outline, sender, outline_writer) =
             crate::thread_outline::writer::start(to.clone(), pool.clone(), redis.clone(), fh.stream_key.clone(), watermarks.clone());
-        tasks.push(outline_writer.spawn());
+        tasks.push(outline_writer.with_takedowns(scope.takedown_mirror()).spawn());
         crate::threadlens::outline::register_series();
         outline_reader = Some(crate::threadlens::outline::Reader::new(outline));
         Some(sender)
@@ -761,6 +777,26 @@ pub async fn run() -> Result<Stopped, StartupError> {
         crate::private_tier::root_gates::RootGateFetches::new(pool.clone(), writer.clone(), Arc::clone(&source), fh.deterministic_attempts)
             .spawn(),
     );
+    // The moderation services' takedowns: their removals and restores.
+    tasks.extend(
+        crate::moderation::takedown_worker::TakedownWorker::new(
+            pool.clone(),
+            writer.clone(),
+            purger.clone(),
+            Arc::clone(&source),
+            &takedown_reconciler,
+            crate::moderation::takedown_worker::Settings {
+                waits: crate::moderation::restore::Waits {
+                    takedown: chrono::TimeDelta::hours(i64::from(cfg.file.moderation.restore_wait_hours)),
+                    not_found: chrono::TimeDelta::hours(i64::from(cfg.file.moderation.restore_notfound_hours)),
+                },
+                attempts: fh.deterministic_attempts,
+                sync_min_interval_secs: lists.sync_min_interval_secs,
+            },
+        )
+        .with_dead_letters(redis.clone(), &fh.dead_letter_stream)
+        .spawn(),
+    );
     tasks.push(CountRefresher::new(pool.clone(), redis.clone(), constellation.clone(), &cfg.file.counts).spawn());
     let rebuild = Rebuild::new(pool.clone(), scope.clone(), Arc::clone(&private), cfg.file.scope.rebuild_grace_days)
         .with_sync_min_interval_secs(lists.sync_min_interval_secs)
@@ -890,8 +926,11 @@ pub async fn run() -> Result<Stopped, StartupError> {
             ttl: Duration::from_secs(cfg.file.cache.viewer_private_ttl_secs),
             max_entries: cfg.file.cache.viewer_private_max,
             per_viewer_max: usize::try_from(cfg.file.cache.viewer_private_per_viewer_max).unwrap_or(usize::MAX),
-        });
-    let profile_queue = crate::hydration::ProfileQueue::new(cfg.file.cache.profile_refresh_max);
+        })
+        .with_takedowns(scope.takedown_mirror());
+    // A takedown forgets what the cache holds of its subject.
+    takedown_reconciler.copies().set_cache(read_cache.clone());
+    let profile_queue =crate::hydration::ProfileQueue::new(cfg.file.cache.profile_refresh_max);
     // `viewer_private_cache_entries` and `host_budget_buckets`: sampled
     // once now, so both exist from the start, then every
     // `PROCESS_GAUGES_EVERY`.

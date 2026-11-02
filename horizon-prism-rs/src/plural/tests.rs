@@ -161,6 +161,35 @@ fn member_uris_parse_strictly() {
     assert_eq!(fill::backoff(50).as_secs(), 21_600);
 }
 
+/// A moderation service's takedown: a taken-down account is not listed and
+/// keeps nothing, with no PDS call; a taken-down record is not stored.
+#[tokio::test]
+async fn a_takedown_is_not_filled() {
+    use crate::moderation::takedowns::Takedowns;
+    let Some(db) = fresh_db("plural_takedown_fill").await else {
+        return;
+    };
+    let p = &db.pool;
+    let pds = Pds::default();
+    let url = serve_pds(pds.clone()).await;
+    let cfg = PluralConfig::default();
+    let member = NSID_PLURAL_MEMBER;
+    let down = record_uri(ALICE, member, "3kdown");
+    let sets = ScopeSets { takedowns: Arc::new(Takedowns::of([BOB.to_string(), down.clone()])), ..ScopeSets::default() };
+    let scope = ScopeState::new(sets, ScopePolicy::MembersAndOneHop, 10);
+    let f = Filler::new(p.clone(), NetClient::loopback_for_tests(), Arc::new(Lookup(url.clone())), scope, &cfg);
+    pds.put(BOB, member, "3kbob", json!({"n": 1}));
+    exec(p, &format!("INSERT INTO plural_records (uri, did, rkey, cid, rev, collection, record) VALUES ('at://{BOB}/{member}/3kold', '{BOB}', '3kold', 'c', 'r', '{member}', '{{}}')")).await;
+    assert_eq!(f.fill_now(BOB).await.expect("fill"), Outcome::Unavailable("taken down".into()));
+    assert_eq!(*pds.calls.lock().expect("lock"), 0, "no PDS call");
+    assert!(stored(p, BOB).await.is_empty());
+    pds.put(ALICE, member, "3kdown", json!({"n": 2}));
+    pds.put(ALICE, member, "3kkept", json!({"n": 3}));
+    assert_eq!(f.fill_now(ALICE).await.expect("fill"), Outcome::Complete { truncated: false });
+    assert_eq!(stored(p, ALICE).await.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["3kkept"]);
+    db.drop_db().await;
+}
+
 /// T-P4 (§2.4, R1, R3, R4): the fill.
 #[tokio::test]
 async fn t_p4_the_fill() {

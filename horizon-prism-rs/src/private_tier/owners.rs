@@ -67,7 +67,9 @@ pub(crate) async fn owns_following_audience(conn: &mut PgConnection, did: &str) 
 /// The rollout (following-audience design §3.6), at each start: an `authz`
 /// job, leaving a queued or running one alone, for every DID that owns a
 /// `following` audience (as [`owns_following_audience`] says) and whose
-/// follow-verification flag is not set. Returns the jobs written.
+/// follow-verification flag is not set, except an account a moderation
+/// service took down: its takedown's end lists its follows again. Returns
+/// the jobs written.
 ///
 /// # Errors
 ///
@@ -79,6 +81,7 @@ pub(crate) async fn enqueue_following_verification(pool: &PgPool) -> Result<u64,
          FROM (SELECT DISTINCT owner_did AS did FROM private_audiences WHERE mode = 'following') o \
          WHERE EXISTS (SELECT 1 FROM members m WHERE m.did = o.did) \
            AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.did = o.did AND s.follows_verified_at IS NOT NULL) \
+           AND NOT EXISTS (SELECT 1 FROM takedowns t WHERE t.subject = o.did AND t.state IN ('removing', 'active')) \
          ON CONFLICT (did, depth) DO UPDATE SET state = 'queued', attempts = 0, generation = backfill_jobs.generation + 1, \
            not_before = now(), last_error = NULL, updated_at = now() \
          WHERE backfill_jobs.state NOT IN ('queued', 'running')",

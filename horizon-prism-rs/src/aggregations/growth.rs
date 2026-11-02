@@ -181,6 +181,7 @@ mod tests {
 
     fn input(author: &str, kind: RecordKind, subjects: &[&str]) -> AdmissionInput {
         AdmissionInput {
+            uri: format!("at://{author}/app.bsky.feed.post/3kpost222222"),
             author: author.into(),
             kind,
             subjects: subjects.iter().map(|s| (*s).to_string()).collect(),

@@ -182,6 +182,7 @@ pub fn reason_words(o: Outcome) -> &'static str {
         Outcome::OutOfScope => "leaving scope",
         Outcome::MemberRemoved => "member removed",
         Outcome::NoMemberSide => "no member side",
+        Outcome::TakenDown => "taken down",
         Outcome::Written => "written",
         Outcome::ReferenceOnly => "reference only",
         Outcome::Unchanged => "unchanged",

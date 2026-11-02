@@ -150,6 +150,13 @@ An entry that is not a DID, or is this Prism's own DID, is set aside alone. It a
 
 Horizon-Prism also reads each service's labels, from the `#atproto_labeler` endpoint (it must be `https`) and the `#atproto_label` key in the service's DID document, and enforces its takedowns, suspensions and hides in every indexing mode (see the [API guide](api.md#their-labels)). A service taken off the list stops applying at the next start; its stored labels are kept, so adding it back reads nothing again.
 
+What a service takes down, Horizon-Prism removes, and fetches again from the PDS when the takedown ends. Two keys, in the file only, say how long that fetch keeps trying:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `restore_wait_hours` | `24` | While the PDS still takes the subject down. At least 1. Past it the fetch is given up and shown on Labels. |
+| `restore_notfound_hours` | `1` | While the PDS answers a plain not-found. 1 to `restore_wait_hours`. Past it the record counts as deleted. |
+
 ## Rate limits
 
 Each request class is a token bucket: `per_sec` and `burst`. Anonymous callers are keyed by IP, signed-in callers by account, and a global per-IP bucket backs both. Classes: `anon_read`, `auth_read`, `search_anon`, `search_auth`, `write`, `private`, `thread_lens`, `index_request`, `resolve`, `refract`, `plural_anon`, `plural_auth`, `system_accounts`, `moderation`, plus the service-proxy classes. `[rate_limits.endpoint_class]` moves one method to another class.

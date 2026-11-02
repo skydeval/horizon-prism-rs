@@ -241,12 +241,14 @@ pub enum Outcome {
     MemberRemoved,
     /// Rule M (member-blocks-only design §11): a block with no member side.
     NoMemberSide,
+    /// A moderation service's takedown of the record or its author.
+    TakenDown,
     /// A reason this table does not know; never expected.
     OtherReason,
 }
 
 /// The number of outcomes.
-pub const OUTCOMES: usize = 13;
+pub const OUTCOMES: usize = 14;
 
 impl Outcome {
     /// Every outcome, in table order.
@@ -263,6 +265,7 @@ impl Outcome {
         Self::OutOfScope,
         Self::MemberRemoved,
         Self::NoMemberSide,
+        Self::TakenDown,
         Self::OtherReason,
     ];
 
@@ -284,6 +287,7 @@ impl Outcome {
             "out_of_scope" => Self::OutOfScope,
             "member_removed" => Self::MemberRemoved,
             "no_member_side" => Self::NoMemberSide,
+            "taken_down" => Self::TakenDown,
             _ => Self::OtherReason,
         }
     }
@@ -303,6 +307,7 @@ impl Outcome {
             Self::OutOfScope => "out_of_scope",
             Self::MemberRemoved => "member_removed",
             Self::NoMemberSide => "no_member_side",
+            Self::TakenDown => "taken_down",
             Self::OtherReason => "other",
         }
     }
@@ -327,15 +332,17 @@ pub enum Source {
     Backfill,
     Requested,
     CatchUp,
+    /// A moderation service's takedown removing a record.
+    Takedown,
 }
 
 /// The number of sources.
-pub const SOURCES: usize = 4;
+pub const SOURCES: usize = 5;
 /// The number of bucket groups: the network, and everything else (§4.3).
 pub const GROUPS: usize = 2;
 
 impl Source {
-    pub const ALL: [Self; SOURCES] = [Self::Network, Self::Backfill, Self::Requested, Self::CatchUp];
+    pub const ALL: [Self; SOURCES] = [Self::Network, Self::Backfill, Self::Requested, Self::CatchUp, Self::Takedown];
 
     #[must_use]
     pub fn index(self) -> usize {
@@ -349,6 +356,7 @@ impl Source {
             Self::Backfill => "backfill",
             Self::Requested => "requested",
             Self::CatchUp => "catch-up",
+            Self::Takedown => "takedown",
         }
     }
 
@@ -366,6 +374,7 @@ impl From<WriteSource> for Source {
             WriteSource::Backfill => Self::Backfill,
             WriteSource::IndexRequest => Self::Requested,
             WriteSource::CatchUp => Self::CatchUp,
+            WriteSource::Takedown => Self::Takedown,
         }
     }
 }
@@ -706,6 +715,20 @@ impl FeedTap {
     #[must_use]
     pub fn lines_built(&self) -> u64 {
         self.0.built.load(Ordering::Relaxed)
+    }
+
+    /// Drop the snippets of `did`'s kept lines: a moderation service took
+    /// it, or one of its records, down. Lines already sent are the pages'.
+    pub fn forget(&self, did: &str) {
+        let mut rings = self.0.backlog.lock().unwrap_or_else(PoisonError::into_inner);
+        let Rings { arriving, indexed, .. } = &mut *rings;
+        for ring in [arriving, indexed] {
+            for line in ring.iter_mut() {
+                if line.did == did && line.text.is_some() {
+                    *line = Arc::new(Line { text: None, ..line.as_ref().clone() });
+                }
+            }
+        }
     }
 
     /// The broadcast's receivers now.

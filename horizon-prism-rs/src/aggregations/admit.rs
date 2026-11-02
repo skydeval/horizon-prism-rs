@@ -53,6 +53,9 @@ impl RecordKind {
 /// What admission needs to know about one op.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmissionInput {
+    /// The record's URI: a moderation service's takedown of it, or of its
+    /// author, refuses it.
+    pub uri: String,
     /// The record's author (the repo DID).
     pub author: String,
     pub kind: RecordKind,
@@ -103,6 +106,8 @@ pub enum RejectReason {
     /// Rule M (member-blocks-only design §2): a block kind whose author is
     /// not a member and that names no member.
     NoMemberSide,
+    /// A moderation service's takedown of the record or its author stands.
+    TakenDown,
 }
 
 impl RejectReason {
@@ -114,6 +119,7 @@ impl RejectReason {
             Self::NotInScope => "not_in_scope",
             Self::PublicOff => "public_off",
             Self::NoMemberSide => "no_member_side",
+            Self::TakenDown => "taken_down",
         }
     }
 }
@@ -139,6 +145,11 @@ impl Admission {
 /// admission-checked (§5.5).
 #[must_use]
 pub fn admit(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
+    // A standing takedown comes first: no widening and no grow-only store
+    // may write it.
+    if sets.takedowns.refuses(&input.uri) {
+        return Admission::Reject(RejectReason::TakenDown);
+    }
     let decision = admit_by_rules(input, sets);
     // Refract's restored-subject rule (refract-reposts design §1), in every
     // mode: it only widens what no other rule stores, and never overrides a
@@ -336,11 +347,35 @@ mod tests {
 
     fn input(author: &str, kind: RecordKind, subjects: &[&str]) -> AdmissionInput {
         AdmissionInput {
+            uri: format!("at://{author}/app.bsky.feed.post/3kpost222222"),
             author: author.into(),
             kind,
             subjects: subjects.iter().map(|s| (*s).to_string()).collect(),
             public_post_subject: matches!(kind, RecordKind::Like | RecordKind::Repost),
         }
+    }
+
+    /// A standing takedown of the record, or of its author, refuses it
+    /// before every rule: the plural rule, Refract's widening and the off
+    /// rule's grow-only store included.
+    #[test]
+    fn a_takedown_refuses_before_every_rule() {
+        use std::sync::Arc;
+
+        use crate::moderation::takedowns::Takedowns;
+        let mut s = sets();
+        let post = input(MEMBER, RecordKind::Post, &[]);
+        s.takedowns = Arc::new(Takedowns::of([post.uri.clone()]));
+        assert_eq!(admit(&post, &s), Admission::Reject(RejectReason::TakenDown));
+        let other = AdmissionInput { uri: format!("at://{MEMBER}/app.bsky.feed.post/3kother22222"), ..post.clone() };
+        assert_eq!(admit(&other, &s), Admission::Admit(AdmitRule::AuthorInScope));
+        s.takedowns = Arc::new(Takedowns::of([MEMBER]));
+        assert_eq!(admit(&other, &s), Admission::Reject(RejectReason::TakenDown));
+        let plural = input(MEMBER, RecordKind::Table(crate::firehose::rows::PLURAL_TABLE), &[]);
+        assert_eq!(admit(&plural, &s), Admission::Reject(RejectReason::TakenDown));
+        s.public.mode = PublicMode::Off;
+        assert_eq!(admit(&other, &s), Admission::Reject(RejectReason::TakenDown), "no grow-only store");
+        assert_eq!(RejectReason::TakenDown.as_str(), "taken_down");
     }
 
     #[test]

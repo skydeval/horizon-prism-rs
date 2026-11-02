@@ -155,7 +155,7 @@ impl BackfillSource for Pds {
     async fn prepare(&self, did: &str) -> Result<String, PrepareError> {
         self.prepared.lock().expect("prepared").push(did.into());
         if self.inactive.lock().expect("inactive").contains(did) {
-            return Err(PrepareError::Negative("repo inactive (deactivated)".into()));
+            return Err(PrepareError::inactive("deactivated"));
         }
         Ok(PDS.into())
     }
@@ -342,7 +342,8 @@ impl H {
             subscribed_max_age: chrono::Duration::hours(24),
         };
         let mut conn = self.pool().acquire().await.expect("conn");
-        KryphocronPrivateTier.apply(&mut conn, &op).await.expect("private apply");
+        let none = crate::moderation::takedowns::Takedowns::default();
+        KryphocronPrivateTier.apply(&mut conn, &op, none.clear(&op.uri).expect("cleared")).await.expect("private apply");
         self.pds.put(author, nsid, rkey, record);
         uri
     }

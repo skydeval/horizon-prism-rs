@@ -268,6 +268,13 @@ fn moderation(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
             out.push(format!("moderation.services[{i}] = {did:?} is this Prism's own service DID"));
         }
     }
+    let m = &cfg.moderation;
+    if m.restore_wait_hours == 0 {
+        out.push("moderation.restore_wait_hours must be at least 1".to_string());
+    }
+    if m.restore_notfound_hours == 0 || m.restore_notfound_hours > m.restore_wait_hours.max(1) {
+        out.push("moderation.restore_notfound_hours must be 1 to restore_wait_hours".to_string());
+    }
 }
 
 /// `[thread_outline]` (thread outline design §4). Checked whether or not it

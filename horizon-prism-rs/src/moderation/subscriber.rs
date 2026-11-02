@@ -492,12 +492,23 @@ pub struct Subscriber {
     reconcile: Arc<dyn Reconcile>,
     statuses: Statuses,
     timing: Timing,
+    /// Takedown subjects handed over at the start, for the tip of the
+    /// replay the source was in when Prism stopped.
+    collected: Vec<String>,
 }
 
 impl Subscriber {
     #[must_use]
     pub fn new(pool: PgPool, src: &str, docs: Arc<dyn LabelerDocs>, connector: Arc<dyn WebSocketConnector>, reconcile: Arc<dyn Reconcile>, statuses: Statuses) -> Self {
-        Self { pool, src: src.to_string(), docs, connector, reconcile, statuses, timing: Timing::default() }
+        Self { pool, src: src.to_string(), docs, connector, reconcile, statuses, timing: Timing::default(), collected: Vec::new() }
+    }
+
+    /// Start with `subjects` collected, as if caught up to: the startup
+    /// reconcile leaves to this source's tip what only its replay wants.
+    #[must_use]
+    pub fn with_collected(mut self, subjects: Vec<String>) -> Self {
+        self.collected = subjects;
+        self
     }
 
     #[must_use]
@@ -547,7 +558,8 @@ impl Subscriber {
             s.generation = stored.generation;
             s.replaying = stored.replaying;
         });
-        let mut task = Task { stored, collected: BTreeSet::new(), last_frame: None, catching_up: true, doc: None, failures: 0, highest: 0 };
+        let collected: BTreeSet<String> = self.collected.iter().cloned().collect();
+        let mut task = Task { stored, collected, last_frame: None, catching_up: true, doc: None, failures: 0, highest: 0 };
         loop {
             if task.doc.is_none() || (task.failures > 0 && task.failures.is_multiple_of(self.timing.resolve_after.max(1))) {
                 let fresh = task.doc.is_some();

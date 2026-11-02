@@ -24,8 +24,11 @@
 //! as absent there.
 
 pub mod connector;
+pub mod restore;
 pub mod sources;
 pub mod subscriber;
+pub mod takedown_worker;
+pub mod takedowns;
 
 use std::collections::{HashMap, HashSet};
 
@@ -181,6 +184,8 @@ pub async fn gate(pool: &PgPool, subject: &str, refract: RefractView<'_>) -> Res
 
 #[cfg(test)]
 mod enforced_tests;
+#[cfg(test)]
+mod takedown_tests;
 
 #[cfg(test)]
 mod tests {

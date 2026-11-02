@@ -13,6 +13,8 @@ use chrono::{DateTime, Utc};
 use sqlx::{Connection, PgConnection};
 
 use super::id::StreamId;
+use crate::firehose::classifier::NSID_POST;
+use crate::moderation::takedowns::Takedowns;
 use super::ops::{Key, Op, PostOp};
 use super::{KEY_THROUGH, METRIC_ACTOR_IDS, METRIC_FLUSH_SECONDS, METRIC_HOLES, METRIC_MISSED, METRIC_OPS};
 
@@ -221,12 +223,13 @@ fn bind_posts<'q>(
 }
 
 /// Apply `ops` and `progress` in one transaction on `conn` (§3.2). On an
-/// error nothing is written.
+/// error nothing is written. A create or update of a post a moderation
+/// service took down, or of its author's, is left out; its delete is not.
 ///
 /// # Errors
 ///
 /// [`FlushError`], classed for the caller's retry or op-by-op re-flush.
-pub async fn apply(conn: &mut PgConnection, ops: &[(StreamId, Op)], progress: &Progress) -> Result<Committed, FlushError> {
+pub async fn apply(conn: &mut PgConnection, ops: &[(StreamId, Op)], progress: &Progress, takedowns: &Takedowns) -> Result<Committed, FlushError> {
     let started = Instant::now();
     let mut tx = conn.begin().await?;
     #[cfg(test)]
@@ -238,6 +241,11 @@ pub async fn apply(conn: &mut PgConnection, ops: &[(StreamId, Op)], progress: &P
     // 2. Fold per post, in stream order.
     let mut folded: BTreeMap<(String, i64), Folded> = BTreeMap::new();
     for (id, op) in ops {
+        if let Op::Create(p) | Op::Update(p) = op
+            && takedowns.refuses(&format!("at://{}/{NSID_POST}/{}", p.author, super::ops::tid_string(p.rkey)))
+        {
+            continue;
+        }
         if let Some(k) = post_key(op) {
             let state = folded.remove(&k);
             if let Some(f) = fold_one(state, op, seen_at(*id)) {

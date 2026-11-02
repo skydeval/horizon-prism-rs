@@ -76,6 +76,9 @@ pub enum Outcome {
     OwnerGone,
     /// The owner is being purged: nothing was listed.
     Purging,
+    /// A moderation service took the owner down: nothing was listed. The
+    /// takedown's end asks for a run.
+    TakenDown,
     /// The job was superseded: nothing more was written.
     Superseded,
     Failed(String),
@@ -91,6 +94,7 @@ impl Outcome {
             Self::Suspected => "suspected",
             Self::OwnerGone => "owner_gone",
             Self::Purging => "purging",
+            Self::TakenDown => "taken_down",
             Self::Superseded => "superseded",
             Self::Failed(_) => "failed",
         }
@@ -140,6 +144,10 @@ async fn attempt(
     if scope.read_guard().await.purge_kind(owner).is_some() {
         end(RunEnd::Requeue, None).await?;
         return Ok(Outcome::Purging);
+    }
+    if scope.takedowns().refuses(owner) {
+        end(RunEnd::Done, None).await?;
+        return Ok(Outcome::TakenDown);
     }
     let snap = sync::snapshot(pool, owner, generation).await?;
     if snap.lists.is_empty() {
@@ -212,16 +220,16 @@ async fn attempt(
         // they say about each list's purpose is written (step 3a), and
         // the run fails and is retried for the items.
         Err(FetchError::ItemsFailed { error, listing }) => {
-            sync::write_purposes(pool, &snap, &listing).await?;
+            sync::write_purposes(pool, scope, &snap, &listing).await?;
             jobs::end_run(pool, owner, generation, RunEnd::Failed(&error), None, pause).await?;
             return Ok(Outcome::Failed(error));
         }
     };
     // 4. After the last request to the owner's server: the purposes, then
     // the items.
-    let listed = sync::write_purposes(pool, &snap, &fetched.listing).await?;
+    let listed = sync::write_purposes(pool, scope, &snap, &fetched.listing).await?;
     let limits = Limits { max_items: settings.max_items, tombstones_max_per_owner: settings.tombstones_max_per_owner };
-    let served = sync::reconcile(pool, &snap, &fetched.listing, limits).await?;
+    let served = sync::reconcile(pool, scope, &snap, &fetched.listing, limits).await?;
     // The run may have written and evicted tombstones of this owner.
     scope.reload_owner_tombstones(pool, owner).await?;
     match fetched.cut {

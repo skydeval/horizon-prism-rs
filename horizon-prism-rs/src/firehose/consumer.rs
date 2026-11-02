@@ -1078,9 +1078,14 @@ impl Consumer {
                 // (actionable-warnings design §6): an event naming no DID,
                 // or a commit refused for its rev alone whose ops, with a
                 // valid rev, would have written nothing.
+                let takedowns = self.writer.scope().takedowns();
+                let mut refused_op = false;
                 let dropped = match readable {
                     Some(Readable::NotADid) => Some("did"),
-                    Some(Readable::Commit { repo, ops }) => (!self.writer.would_write(&repo, &ops).await).then_some("rev"),
+                    Some(Readable::Commit { repo, ops }) => {
+                        refused_op = ops.iter().any(|op| takedowns.refuses(&format!("at://{repo}/{}/{}", op.collection, op.rkey)));
+                        (!self.writer.would_write(&repo, &ops).await).then_some("rev")
+                    }
                     None => None,
                 };
                 if let Some(check) = dropped {
@@ -1090,6 +1095,9 @@ impl Consumer {
                 }
                 // Deterministic: dead-letter the whole entry (§6.11.6).
                 let (repo, rev) = repo_hint(entry);
+                // A repo a moderation service took down keeps none of its
+                // content here.
+                let refused = refused_op || (!repo.is_empty() && takedowns.refuses(&repo));
                 let letter = DeadLetter {
                     orig_id: entry.id.clone(),
                     entry_type: entry.field("type").unwrap_or_default().to_string(),
@@ -1097,7 +1105,7 @@ impl Consumer {
                     repo,
                     rev,
                     error,
-                    data: entry.raw("data").map(<[u8]>::to_vec).unwrap_or_default(),
+                    data: if refused { Vec::new() } else { entry.raw("data").map(<[u8]>::to_vec).unwrap_or_default() },
                     ..DeadLetter::default()
                 };
                 self.dead_letter(&[letter]).await?;
@@ -1154,7 +1162,12 @@ impl Consumer {
             tracing::debug!(event = "firehose_malformed_dropped", id = %entry.id, check = "record", repo = %commit.repo, ops = dropped, "malformed ops that could not matter were dropped");
         }
         if report.failed.iter().any(|f| f.matters) {
-            let data = entry.raw("data").map(<[u8]>::to_vec).unwrap_or_default();
+            // A commit of a subject a moderation service took down keeps
+            // none of its content here.
+            let takedowns = self.writer.scope().takedowns();
+            let refused = takedowns.refuses(&commit.repo)
+                || commit.ops.iter().any(|op| takedowns.refuses(&format!("at://{}/{}/{}", commit.repo, op.collection, op.rkey)));
+            let data = if refused { Vec::new() } else { entry.raw("data").map(<[u8]>::to_vec).unwrap_or_default() };
             let letters: Vec<DeadLetter> = report
                 .failed
                 .iter()

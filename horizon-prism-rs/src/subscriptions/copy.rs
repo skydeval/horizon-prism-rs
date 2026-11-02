@@ -19,6 +19,20 @@
 //!
 //! Neither changes the op's outcome. Every function here writes inside
 //! the caller's savepoint.
+//!
+//! A copy is written only for a URI cleared of takedowns: an [`Item`] and a
+//! [`ListOp::Put`] carry the token, and a URI alone does not do.
+//!
+//! ```compile_fail
+//! use horizon_prism_rs::subscriptions::copy::Item;
+//! let record = serde_json::json!({});
+//! let _ = Item { owner: "did:plc:a", uri: "at://did:plc:a/app.bsky.graph.listitem/3k", rkey: "3k", cid: "c", rev: "3k", record: &record };
+//! ```
+//!
+//! ```compile_fail
+//! use horizon_prism_rs::moderation::takedowns::Cleared;
+//! let _ = Cleared { uri: "at://did:plc:a/app.bsky.graph.listitem/3k" };
+//! ```
 
 use std::collections::HashMap;
 
@@ -29,6 +43,7 @@ use super::fetch::NSID_LIST;
 use super::sync::storable;
 use crate::aggregations::ScopeSets;
 use crate::db::locks::uri_author;
+use crate::moderation::takedowns::Cleared;
 
 pub const METRIC_OVER_CAP: &str = "list_items_over_cap_total";
 pub const METRIC_TOMBSTONES_EVICTED: &str = "subscription_tombstones_evicted_total";
@@ -156,11 +171,11 @@ async fn remove(conn: &mut PgConnection, uri: &str, rev: &str) -> Result<Option<
         .await
 }
 
-/// One list item to copy.
+/// One list item to copy. Its URI comes cleared of takedowns.
 #[derive(Debug, Clone, Copy)]
 pub struct Item<'a> {
     pub owner: &'a str,
-    pub uri: &'a str,
+    pub uri: Cleared<'a>,
     pub rkey: &'a str,
     pub cid: &'a str,
     pub rev: &'a str,
@@ -177,6 +192,7 @@ pub async fn item_upsert(conn: &mut PgConnection, ctx: Ctx<'_>, item: Item<'_>) 
     let Ctx { sets, earlier, limits } = ctx;
     let mut eff = Effects::default();
     let Item { owner, uri, rkey, cid, rev, record } = item;
+    let uri = uri.uri();
     // An op no newer than the item's tombstone is stale: the delete or the
     // move it records came after it.
     let stale: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM subscription_tombstones WHERE uri = $1 AND rev >= $2)")
@@ -199,8 +215,9 @@ pub async fn item_upsert(conn: &mut PgConnection, ctx: Ctx<'_>, item: Item<'_>) 
         return Ok(eff);
     };
     // While the owner is being purged its creates and updates are not
-    // copied; the listing at the purge's end repairs that.
-    if sets.purge_kind(owner).is_some() {
+    // copied; the listing at the purge's end repairs that. Nor are they
+    // under a taken-down list.
+    if sets.purge_kind(owner).is_some() || sets.takedowns.refuses(list) {
         return Ok(eff);
     }
     let stored: Option<String> = sqlx::query_scalar("SELECT list_uri FROM subscribed_list_items WHERE uri = $1")
@@ -259,12 +276,33 @@ pub async fn item_delete(conn: &mut PgConnection, ctx: Ctx<'_>, owner: &str, uri
     Ok(eff)
 }
 
+/// The copy rule for a takedown of a list item: the copy goes whatever its
+/// rev, and no tombstone is left, so the item is copied again once the
+/// takedown ends.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn item_remove(conn: &mut PgConnection, uri: &str) -> Result<Effects, sqlx::Error> {
+    let mut eff = Effects::default();
+    let list: Option<String> = sqlx::query_scalar("DELETE FROM subscribed_list_items WHERE uri = $1 RETURNING list_uri")
+        .bind(uri)
+        .fetch_optional(conn)
+        .await?;
+    eff.touched.extend(list);
+    Ok(eff)
+}
+
 /// What a list-record op says about the list's purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListOp<'a> {
-    /// A create or update with a record body.
-    Put(&'a Value),
+    /// A create or update with a record body, its URI cleared of
+    /// takedowns.
+    Put(&'a Value, Cleared<'a>),
     Delete,
+    /// A takedown: the purpose and its rev cleared, whatever the rev, so
+    /// the list's later write is never refused.
+    Clear,
 }
 
 /// The purpose rule for the list record `list_uri`, at `rev`. The row is
@@ -274,9 +312,16 @@ pub enum ListOp<'a> {
 ///
 /// Database errors.
 pub async fn list_purpose(conn: &mut PgConnection, list_uri: &str, rev: &str, op: ListOp<'_>) -> Result<(), sqlx::Error> {
-    let (purpose, seen) = match op {
-        ListOp::Put(record) => (storable(record.get("purpose").and_then(Value::as_str)), true),
-        ListOp::Delete => (None, false),
+    let (list_uri, purpose, seen) = match op {
+        ListOp::Put(record, cleared) => (cleared.uri(), storable(record.get("purpose").and_then(Value::as_str)), true),
+        ListOp::Delete => (list_uri, None, false),
+        ListOp::Clear => {
+            sqlx::query("UPDATE subscribed_lists SET purpose = NULL, purpose_rev = NULL WHERE list_uri = $1")
+                .bind(list_uri)
+                .execute(conn)
+                .await?;
+            return Ok(());
+        }
     };
     let written = sqlx::query(
         "UPDATE subscribed_lists SET purpose = $2, purpose_rev = $3, unlisted_since = CASE WHEN $4 THEN NULL ELSE unlisted_since END \
@@ -354,10 +399,13 @@ mod tests {
         let count = |sql: &'static str| async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(p).await.expect(sql) };
         let none = Effects::default();
         let put = |n: u32, rev: &'static str, to: String| (item_uri(n), rev, body(&to));
+        let none_down = crate::moderation::takedowns::Takedowns::default();
+        let l1 = list(1);
+        let c1 = none_down.clear(&l1).expect("cleared");
 
         // A create is copied, and the trigger counts it.
         let (uri, rev, record) = put(1, "3kb", list(1));
-        let item = Item { owner: A, uri: &uri, rkey: "3kitem1", cid: "c1", rev, record: &record };
+        let item = Item { owner: A, uri: none_down.clear(&uri).expect("cleared"), rkey: "3kitem1", cid: "c1", rev, record: &record };
         let eff = item_upsert(&mut conn, ctx(&sets, &none), item).await.expect("copy");
         assert_eq!((eff.created.get(&list(1)), eff.touched.clone()), (Some(&1), vec![list(1)]));
         assert_eq!(count("SELECT item_count::bigint FROM subscribed_lists").await, 1);
@@ -369,7 +417,7 @@ mod tests {
         // not. The count is the held one plus the batch's own creates.
         sets.subscribed.lists.insert(list(1), 1);
         let (uri2, _, record2) = put(2, "3kb", list(1));
-        let second = Item { owner: A, uri: &uri2, rkey: "3kitem2", cid: "c2", rev: "3kb", record: &record2 };
+        let second = Item { owner: A, uri: none_down.clear(&uri2).expect("cleared"), rkey: "3kitem2", cid: "c2", rev: "3kb", record: &record2 };
         assert!(item_upsert(&mut conn, ctx(&sets, &eff), second).await.expect("over cap").is_empty());
         assert_eq!(count("SELECT count(*) FROM subscribed_list_items").await, 1);
         let update = Item { cid: "c1b", rev: "3kc", ..item };
@@ -412,18 +460,19 @@ mod tests {
             sqlx::query_as::<_, (Option<String>, Option<String>)>("SELECT purpose, purpose_rev FROM subscribed_lists").fetch_one(p).await.expect("purpose")
         };
         let modlist = json!({ "purpose": "app.bsky.graph.defs#modlist", "name": "x" });
-        list_purpose(&mut conn, &list(1), "3kb", ListOp::Put(&modlist)).await.expect("put");
+        list_purpose(&mut conn, &list(1), "3kb", ListOp::Put(&modlist, c1)).await.expect("put");
         assert_eq!(purpose().await, (Some("app.bsky.graph.defs#modlist".to_string()), Some("3kb".to_string())));
         list_purpose(&mut conn, &list(1), "3ka", ListOp::Delete).await.expect("older");
         assert_eq!(purpose().await.1, Some("3kb".to_string()));
-        list_purpose(&mut conn, &list(1), "3kc", ListOp::Put(&json!({ "purpose": "x".repeat(513) }))).await.expect("too long");
+        list_purpose(&mut conn, &list(1), "3kc", ListOp::Put(&json!({ "purpose": "x".repeat(513) }), c1)).await.expect("too long");
         assert_eq!(purpose().await, (None, Some("3kc".to_string())));
-        list_purpose(&mut conn, &list(1), "3kd", ListOp::Put(&modlist)).await.expect("put");
+        list_purpose(&mut conn, &list(1), "3kd", ListOp::Put(&modlist, c1)).await.expect("put");
         list_purpose(&mut conn, &list(1), "3ke", ListOp::Delete).await.expect("delete");
         assert_eq!(purpose().await, (None, Some("3ke".to_string())));
-        list_purpose(&mut conn, &list(1), "3kf", ListOp::Put(&json!({ "purpose": "app.bsky.graph.defs#curatelist" }))).await.expect("curate");
+        list_purpose(&mut conn, &list(1), "3kf", ListOp::Put(&json!({ "purpose": "app.bsky.graph.defs#curatelist" }), c1)).await.expect("curate");
         // A list with no row: nothing is written, nothing fails.
-        list_purpose(&mut conn, &list(9), "3kb", ListOp::Put(&modlist)).await.expect("no row");
+        let l9 = list(9);
+        list_purpose(&mut conn, &l9, "3kb", ListOp::Put(&modlist, none_down.clear(&l9).expect("cleared"))).await.expect("no row");
         // `list_purpose_writes_total{path="ingest"}`: one per row written,
         // by what it stored; the older delete and the missing row wrote
         // nothing.

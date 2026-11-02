@@ -20,6 +20,7 @@ use crate::db::locks::uri_author;
 use crate::db::{ScopeGuard, ScopeReadGuard};
 use crate::identity::PersistencePolicy;
 use crate::indexing::{PublicMode, PublicState};
+use crate::moderation::takedowns::{Mirror, Takedowns};
 use crate::private_tier::PrivateTier;
 
 /// A purge kind (§6.11.7).
@@ -28,6 +29,9 @@ pub enum PurgeKind {
     AccountDeleted,
     OutOfScope,
     MemberRemoved,
+    /// A moderation service's takedown of the account: its PDS records'
+    /// copies go, and it stays a member.
+    TakenDown,
 }
 
 impl PurgeKind {
@@ -37,6 +41,7 @@ impl PurgeKind {
             Self::AccountDeleted => "account_deleted",
             Self::OutOfScope => "out_of_scope",
             Self::MemberRemoved => "member_removed",
+            Self::TakenDown => "taken_down",
         }
     }
 
@@ -46,6 +51,7 @@ impl PurgeKind {
             "account_deleted" => Some(Self::AccountDeleted),
             "out_of_scope" => Some(Self::OutOfScope),
             "member_removed" => Some(Self::MemberRemoved),
+            "taken_down" => Some(Self::TakenDown),
             _ => None,
         }
     }
@@ -76,6 +82,10 @@ pub struct ScopeSets {
     /// What the gate hides for Refract (refract design §4.2), swapped on
     /// change.
     pub refract_hidden: Arc<crate::refract::RefractHidden>,
+    /// The moderation services' standing takedowns, which every writer
+    /// refuses. Set only under the write guard, through
+    /// [`ScopeState::set_takedowns`], which keeps the mirror in step.
+    pub takedowns: Arc<Takedowns>,
 }
 
 /// What the copy rule looks up for every list-item write: which lists are
@@ -162,12 +172,16 @@ pub struct ScopeState {
     /// `ScopeSets.public.mode`, readable without the guard (the endpoint
     /// gate, public-indexing design §3.5). Stored under the write guard.
     public_mirror: Arc<AtomicU8>,
+    /// `ScopeSets.takedowns`, readable without the guard. Stored under the
+    /// write guard.
+    takedown_mirror: Mirror,
 }
 
 impl ScopeState {
     #[must_use]
     pub fn new(sets: ScopeSets, policy: ScopePolicy, max_follow_scope_per_member: u32) -> Self {
         let mirror = AtomicU8::new(sets.public.mode.as_u8());
+        let takedown_mirror = Mirror::new(Arc::clone(&sets.takedowns));
         Self {
             sets: Arc::new(RwLock::new(sets)),
             policy,
@@ -175,6 +189,7 @@ impl ScopeState {
             windows: ScopeWindows::default(),
             touched: Arc::default(),
             public_mirror: Arc::new(mirror),
+            takedown_mirror,
         }
     }
 
@@ -220,6 +235,25 @@ impl ScopeState {
     pub fn set_public(&self, sets: &mut ScopeSets, public: PublicState) {
         sets.public = public;
         self.public_mirror.store(public.mode.as_u8(), Ordering::Release);
+    }
+
+    /// Set the standing takedowns and their mirror. `sets` is the write
+    /// guard the caller holds.
+    pub fn set_takedowns(&self, sets: &mut ScopeSets, takedowns: Arc<Takedowns>) {
+        sets.takedowns = Arc::clone(&takedowns);
+        self.takedown_mirror.store(takedowns);
+    }
+
+    /// The standing takedowns, read from the mirror without the guard.
+    #[must_use]
+    pub fn takedowns(&self) -> Arc<Takedowns> {
+        self.takedown_mirror.load()
+    }
+
+    /// The mirror itself, for stores that check it on every write.
+    #[must_use]
+    pub fn takedown_mirror(&self) -> Mirror {
+        self.takedown_mirror.clone()
     }
 
     /// The public-indexing mode, read from the mirror without the guard.
@@ -342,8 +376,9 @@ impl ScopeState {
     /// Replace every set with a fresh load (after a rebuild). The
     /// public-indexing state is not a set and is kept. Refract's sets are
     /// kept as they are under the write guard: every Refract change is
-    /// applied in memory in commit order under that guard (refract design
-    /// §4.2), so they already match the committed rows.
+    /// applied in memory in commit order under that guard, so they already
+    /// match the committed rows. So are the
+    /// takedowns, and their mirror is left alone.
     ///
     /// # Errors
     ///
@@ -355,6 +390,8 @@ impl ScopeState {
         fresh.restored = Arc::clone(&sets.restored);
         fresh.candidates = std::mem::take(&mut sets.candidates);
         fresh.refract_hidden = Arc::clone(&sets.refract_hidden);
+        // Takedowns too are applied in commit order under the guard.
+        fresh.takedowns = Arc::clone(&sets.takedowns);
         *sets = fresh;
         Ok(())
     }
@@ -420,6 +457,7 @@ async fn load_sets(pool: &PgPool, private: &dyn PrivateTier) -> Result<ScopeSets
         restored: Arc::default(),
         candidates: HashMap::new(),
         refract_hidden: Arc::default(),
+        takedowns: Arc::new(crate::moderation::takedowns::load(pool).await?),
     };
     // Members are always in S (reason bit 1), even before a rebuild wrote it.
     let members: Vec<String> = sets.members.iter().cloned().collect();
@@ -464,7 +502,7 @@ mod tests {
 
     #[test]
     fn purge_kinds_round_trip() {
-        for k in [PurgeKind::AccountDeleted, PurgeKind::OutOfScope, PurgeKind::MemberRemoved] {
+        for k in [PurgeKind::AccountDeleted, PurgeKind::OutOfScope, PurgeKind::MemberRemoved, PurgeKind::TakenDown] {
             assert_eq!(PurgeKind::parse(k.as_str()), Some(k));
         }
         assert_eq!(PurgeKind::parse("other"), None);

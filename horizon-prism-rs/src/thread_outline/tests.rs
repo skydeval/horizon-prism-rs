@@ -15,6 +15,7 @@ use sqlx::{Connection, PgConnection, PgPool};
 use tokio::task::JoinHandle;
 
 use super::flush::{Progress, apply};
+use crate::moderation::takedowns::Takedowns;
 use super::id::StreamId;
 use super::ops::{HoleReason, Key, Op, PostOp, tid_value};
 use super::*;
@@ -91,7 +92,7 @@ async fn conn(db: &TestDb) -> PgConnection {
 }
 
 async fn flush_ops(c: &mut PgConnection, ops: Vec<(StreamId, Op)>) {
-    apply(c, &ops, &Progress::default()).await.expect("flush");
+    apply(c, &ops, &Progress::default(), &Takedowns::default()).await.expect("flush");
 }
 
 // T-O2: rev rules.
@@ -292,17 +293,17 @@ async fn t_o4_through_is_monotonic_as_two_numbers() {
     };
     let mut c = conn(&db).await;
     let at = |through: StreamId| Progress { through: Some(through), ..Progress::default() };
-    apply(&mut c, &[], &at(StreamId::new(5, 9))).await.expect("flush");
-    apply(&mut c, &[], &at(StreamId::new(5, 10))).await.expect("flush");
+    apply(&mut c, &[], &at(StreamId::new(5, 9)), &Takedowns::default()).await.expect("flush");
+    apply(&mut c, &[], &at(StreamId::new(5, 10)), &Takedowns::default()).await.expect("flush");
     assert_eq!(stored_through_text(&db.pool).await.as_deref(), Some("5-10"));
-    let back = apply(&mut c, &[], &at(StreamId::new(5, 9))).await.expect("flush");
+    let back = apply(&mut c, &[], &at(StreamId::new(5, 9)), &Takedowns::default()).await.expect("flush");
     assert_eq!(back.through, Some(StreamId::new(5, 10)), "a stale Through never moves it back");
-    apply(&mut c, &[], &at(StreamId::new(4, u64::MAX))).await.expect("flush");
+    apply(&mut c, &[], &at(StreamId::new(4, u64::MAX)), &Takedowns::default()).await.expect("flush");
     assert_eq!(stored_through_text(&db.pool).await.as_deref(), Some("5-10"));
-    apply(&mut c, &[], &at(StreamId::new(5, u64::MAX))).await.expect("flush");
+    apply(&mut c, &[], &at(StreamId::new(5, u64::MAX)), &Takedowns::default()).await.expect("flush");
     assert_eq!(stored_through_text(&db.pool).await.as_deref(), Some("5-18446744073709551615"));
     // A stream reset rebases it.
-    apply(&mut c, &[], &Progress { rebase: Some(StreamId::new(3, 0)), ..Progress::default() }).await.expect("flush");
+    apply(&mut c, &[], &Progress { rebase: Some(StreamId::new(3, 0)), ..Progress::default() }, &Takedowns::default()).await.expect("flush");
     assert_eq!(stored_through_text(&db.pool).await.as_deref(), Some("3-0"));
     db.drop_db().await;
 }

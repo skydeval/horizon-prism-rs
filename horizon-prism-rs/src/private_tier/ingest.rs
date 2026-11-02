@@ -745,7 +745,7 @@ async fn queue_root_gate_fetch(conn: &mut PgConnection, uri: &str, root: &str, g
 /// # Errors
 ///
 /// Database errors.
-pub(crate) async fn delete_gate(conn: &mut PgConnection, uri: &str, rev: &str, author_in_scope: bool) -> Result<Applied, sqlx::Error> {
+pub(crate) async fn delete_gate(conn: &mut PgConnection, uri: &str, rev: &str, author_in_scope: bool, takedown: bool) -> Result<Applied, sqlx::Error> {
     let collection = uri.strip_prefix("at://").and_then(|r| r.split('/').nth(1));
     let table = match collection {
         Some(NSID_THREADGATE) => "private_threadgates",
@@ -759,7 +759,9 @@ pub(crate) async fn delete_gate(conn: &mut PgConnection, uri: &str, rev: &str, a
         .await?
         .rows_affected()
         > 0;
-    if removed || author_in_scope || (table == "private_threadgates" && fetch_pending(&mut *conn, uri).await?) {
+    // A takedown leaves no tombstone: the gate is fetched again when it
+    // ends.
+    if !takedown && (removed || author_in_scope || (table == "private_threadgates" && fetch_pending(&mut *conn, uri).await?)) {
         tombstone(&mut *conn, uri, rev).await?;
     }
     Ok(Applied {
@@ -997,6 +999,17 @@ async fn notify_post(conn: &mut PgConnection, op: &PrivateOp, f: &PostPrivateFie
 ///
 /// Database errors.
 pub(crate) async fn notify_public(conn: &mut PgConnection, n: &PublicNotify) -> Result<(), sqlx::Error> {
+    // A row a takedown kept without its record gets it back from this
+    // write, whatever its source or the post's age. Only a post's rows
+    // carry one.
+    if let Some(record) = &n.public_record {
+        sqlx::query("UPDATE private_notifications SET public_record = $2, record_cid = $3 WHERE record_uri = $1 AND public_record IS NULL")
+            .bind(&n.record_uri)
+            .bind(record)
+            .bind(&n.record_cid)
+            .execute(&mut *conn)
+            .await?;
+    }
     if !super::notifies(n.source, n.created_at, n.notify_max_age) {
         return Ok(());
     }
@@ -1046,6 +1059,45 @@ pub(crate) async fn delete_notifications(conn: &mut PgConnection, record_uri: &s
     Ok(())
 }
 
+/// `ingest::clear_public_record`: the copy of a taken-down public record in
+/// the private notifications others received from it. The rows stay.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn clear_public_record(conn: &mut PgConnection, record_uri: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE private_notifications SET public_record = NULL WHERE record_uri = $1 AND public_record IS NOT NULL")
+        .bind(record_uri)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether a delete of `uri` is remembered: a tombstone of any rev, which
+/// only an author's delete writes.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn tombstone_held(conn: &mut PgConnection, uri: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_tombstones WHERE uri = $1)").bind(uri).fetch_one(conn).await
+}
+
+/// Delete a private post's canonical gates, whatever their rev: its fetch
+/// after a takedown found it deleted.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn delete_canonical_gates(conn: &mut PgConnection, post_uri: &str) -> Result<(), sqlx::Error> {
+    if let Some(gates) = canonical_private_gates(post_uri) {
+        for (gate_table, gate) in gates {
+            sqlx::query(&format!("DELETE FROM {gate_table} WHERE uri = $1")).bind(gate).execute(&mut *conn).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn tombstone(conn: &mut PgConnection, uri: &str, rev: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO private_tombstones (uri, rev) VALUES ($1, $2) \
@@ -1086,7 +1138,9 @@ fn table_of(uri: &str) -> Option<(&'static str, &'static str)> {
 /// # Errors
 ///
 /// Database errors.
-pub(crate) async fn delete(conn: &mut PgConnection, uri: &str, rev: &str, author_in_scope: bool) -> Result<Applied, sqlx::Error> {
+pub(crate) async fn delete(conn: &mut PgConnection, uri: &str, rev: &str, author_in_scope: bool, kind: super::PrivateDelete) -> Result<Applied, sqlx::Error> {
+    use super::PrivateDelete;
+    let takedown = kind == PrivateDelete::Takedown;
     let Some((table, _)) = table_of(uri) else {
         return Ok(Applied::default());
     };
@@ -1100,14 +1154,14 @@ pub(crate) async fn delete(conn: &mut PgConnection, uri: &str, rev: &str, author
         .await?
         .rows_affected()
         > 0;
-    if removed || author_in_scope {
+    if !takedown && (removed || author_in_scope) {
         tombstone(&mut *conn, uri, rev).await?;
     }
     // A deleted private post's notifications go with it, as a public
     // record's do (private posting §4.8), unless a newer post lives at the
     // URI: they are its own then, and a late copy of an older delete leaves
-    // them (#725).
-    if table == "private_posts" {
+    // them. A takedown keeps them: they are others' rows.
+    if table == "private_posts" && !takedown {
         let newer: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_posts WHERE uri = $1 AND rev > $2)")
             .bind(uri)
             .bind(rev)
@@ -1117,8 +1171,10 @@ pub(crate) async fn delete(conn: &mut PgConnection, uri: &str, rev: &str, author
             delete_notifications(&mut *conn, uri).await?;
         }
     }
-    // The gates of a private post that is gone gate nothing (§3.1).
-    if removed && let Some(gates) = canonical_private_gates(uri) {
+    // The gates of a private post that is gone gate nothing. A
+    // takedown keeps them for the post's return; the author's delete under
+    // it takes them.
+    if ((removed && !takedown) || kind == PrivateDelete::AuthorUnderTakedown) && let Some(gates) = canonical_private_gates(uri) {
         for (gate_table, gate) in gates {
             sqlx::query(&format!("DELETE FROM {gate_table} WHERE uri = $1"))
                 .bind(gate)
@@ -1361,6 +1417,42 @@ pub(crate) async fn purge_did(conn: &mut PgConnection, did: &str, limit: i64) ->
         .execute(&mut *conn)
         .await?
         .rows_affected();
+    Ok(n)
+}
+
+/// `ingest::purge_taken_down`: the private records a taken-down account
+/// authored (posts, gates, quote references) and its posts' subscribed-post
+/// queue rows, and the copy of its public records in the notifications it
+/// caused, at most `limit` rows each. Its audiences, the notifications
+/// themselves and its own state are kept: no PDS holds them.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn purge_taken_down(conn: &mut PgConnection, did: &str, limit: i64) -> Result<u64, sqlx::Error> {
+    let mut n = sqlx::query("DELETE FROM private_post_fanout WHERE uri IN (SELECT uri FROM private_post_fanout WHERE author_did = $1 LIMIT $2)")
+        .bind(did)
+        .bind(limit)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    for table in ["private_posts", "private_threadgates", "private_postgates", "private_quote_refs"] {
+        n += sqlx::query(&format!("DELETE FROM {table} WHERE uri IN (SELECT uri FROM {table} WHERE author_did = $1 LIMIT $2)"))
+            .bind(did)
+            .bind(limit)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    n += sqlx::query(
+        "UPDATE private_notifications SET public_record = NULL WHERE id IN \
+           (SELECT id FROM private_notifications WHERE author_did = $1 AND public_record IS NOT NULL LIMIT $2)",
+    )
+    .bind(did)
+    .bind(limit)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
     Ok(n)
 }
 

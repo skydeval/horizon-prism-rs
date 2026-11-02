@@ -302,7 +302,7 @@ fn typed_what(key: &str) -> &'static str {
         }
         "farsight.memory.enabled" => "Remembering blocks is turned off after the next restart, and what was remembered is deleted then.",
         "moderation.services" => {
-            "A new moderation service is added after the next restart. It may then check memberships through Prism's moderation methods, and what it takes down, suspends or hides is hidden here."
+            "A new moderation service is added after the next restart. It may then check memberships through Prism's moderation methods, and what it takes down, suspends or hides is hidden here. What it takes down is also removed from Prism."
         }
         _ => "This change needs confirming.",
     }

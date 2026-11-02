@@ -51,6 +51,10 @@ mod fronters;
 mod held_audiences;
 // Moderation services' labels.
 mod moderation_labels;
+// Their takedowns: the private tier's removals and restores.
+mod takedowns;
+// No write path skips the takedowns.
+mod fill_guard;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

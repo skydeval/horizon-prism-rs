@@ -126,6 +126,67 @@ pub async fn index_record(
     })
 }
 
+/// What a takedown's restore fetched for one record: what the PDS answered,
+/// and, when found, the repo's rev and the record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestoreFetch {
+    pub fetched: crate::moderation::restore::Fetched,
+    pub rev: Option<String>,
+    pub record: Option<ListedRecord>,
+}
+
+/// The restore variant of [`index_record`]'s fetch: `prepare`,
+/// `getLatestCommit`, then `getRecord`, keeping each answer for the
+/// restore's classification. It writes nothing; a `RecordNotFound` is not
+/// written as a delete, so it leaves no tombstone.
+pub async fn restore_fetch(source: &dyn BackfillSource, repo: &str, collection: &str, rkey: &str) -> RestoreFetch {
+    use crate::moderation::restore::Fetched;
+    let failed = |call: &'static str, f: super::backfill::XrpcFailure| Fetched::Failed { call, status: f.status, error: f.error, message: f.message };
+    let none = |fetched| RestoreFetch { fetched, rev: None, record: None };
+    let pds = match source.prepare(repo).await {
+        Ok(pds) => pds,
+        Err(super::backfill::PrepareError::Negative { account, .. }) => return none(Fetched::Negative { account }),
+        Err(super::backfill::PrepareError::Failed(message)) => {
+            return none(Fetched::Failed { call: "getRepoStatus", status: None, error: None, message });
+        }
+    };
+    let rev = match source.latest_rev_answer(&pds, repo).await {
+        Ok(rev) => rev,
+        Err(f) => return none(failed("getLatestCommit", f)),
+    };
+    match source.get_record_answer(&pds, repo, collection, rkey).await {
+        Ok(Some(record)) => RestoreFetch { fetched: Fetched::Found, rev: Some(rev), record: Some(record) },
+        Ok(None) => RestoreFetch { fetched: Fetched::RecordNotFound, rev: Some(rev), record: None },
+        Err(f) => none(failed("getRecord", f)),
+    }
+}
+
+/// Write a restored record at the repo's rev, with the owner-side rules on,
+/// so a list's purpose and a list item's copy come back with it.
+///
+/// # Errors
+///
+/// [`IndexError::Write`].
+pub async fn restore_write(writer: &Writer, repo: &str, collection: &str, rkey: &str, rev: &str, record: &ListedRecord, attempts: u32) -> Result<IndexStatus, IndexError> {
+    let op = RawOp {
+        action: Action::Create,
+        collection: collection.to_string(),
+        rkey: rkey.to_string(),
+        cid: Some(record.cid.clone()),
+        record: Some(record.value.clone()),
+    };
+    let options = ApplyOptions {
+        advance_applied_rev: false,
+        dead_letter_readiness: false,
+        attempts,
+        live: false,
+        subscription_rules: true,
+        source: WriteSource::IndexRequest,
+    };
+    let report = writer.apply(repo, rev, &[op], options).await.map_err(|e| IndexError::Write(e.0))?;
+    status(report.outcomes.first(), true)
+}
+
 /// How long one catch-up may run (private posting §3.8 step 6).
 pub const CATCH_UP_DEADLINE: Duration = Duration::from_millis(1500);
 

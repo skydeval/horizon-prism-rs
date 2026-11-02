@@ -104,6 +104,8 @@ Horizon-Prism subscribes to each service's `com.atproto.label.subscribeLabels` (
 
 **A taken-down caller.** A signed-in request from an account under a takedown (the operator's, or a service's `!takedown` or `!suspend`) answers `400 AccountTakedown`, "Account has been suspended", on every method. The moderation methods are not refused for their caller's labels.
 
+**Removal.** A service's `!takedown` also removes Horizon-Prism's copy: of the record, whatever its CID, or of every record the account wrote, public and kryphocron. It is not indexed again while the label stands. Others' records pointing at it stay, hidden. When the label is negated or expires, or the service is no longer configured, the subject is fetched again from its PDS. `!suspend`, `!hide` and the operator's own labels never remove.
+
 ## Feature discovery
 
 Call `app.nearhorizon.actor.getMembership` once per session. It returns:

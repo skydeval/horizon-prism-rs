@@ -27,11 +27,24 @@ who uses this Prism.</p>
 </div>
 </div>
 
-{% if !services.is_empty() %}
+{% if !services.is_empty() || takedowns.is_some() %}
 <h2>Moderation services</h2>
 <p class="muted">Prism reads each service's labels and enforces its takedowns, suspensions and hides as it does its own.
-They are not listed below.</p>
+What a service takes down, Prism removes, and fetches again when the takedown ends. They are not listed below.</p>
 <div class="grid">
+{% if let Some(t) = takedowns %}
+<div class="card">
+<h3>Takedowns</h3>
+<div class="fact"><span class="l">In force</span><span class="v">{{ t.active }}</span></div>
+<div class="fact"><span class="l">Removing</span><span class="v">{{ t.removing }}</span></div>
+<div class="fact"><span class="l">Restoring</span><span class="v">{{ t.restoring }}</span></div>
+<div class="fact"><span class="l">Waiting on the PDS</span><span class="v">{{ t.waiting }}</span></div>
+<div class="fact"><span class="l">Oldest in work</span><span class="v">{{ t.oldest }}</span></div>
+<div class="fact"><span class="l">Restores abandoned, last 24 hours</span><span class="v">{{ t.abandoned.len() }}</span></div>
+{% for a in t.abandoned %}<p class="muted"><code>{{ a.subject }}</code> {{ a.when }}: {{ a.error }}</p>
+{% endfor %}
+</div>
+{% endif %}
 {% for s in services %}
 <div class="card">
 <h3><code>{{ s.did }}</code></h3>

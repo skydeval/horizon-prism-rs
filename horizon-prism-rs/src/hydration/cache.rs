@@ -17,6 +17,10 @@
 //! `cache.viewer_private_ttl_secs`, capacity `cache.viewer_private_max`
 //! entries in total (LRU), and at most `cache.viewer_private_per_viewer_max`
 //! entries per viewer.
+//!
+//! A record or profile a moderation service took down is not cached, and
+//! what was cached of it is forgotten when the takedown applies
+//! ([`ReadCache::forget_subject`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,6 +33,7 @@ use moka::policy::EvictionPolicy;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::moderation::takedowns::Mirror;
 use crate::xrpc::pools::Requester;
 
 /// Entry lifetime of a key with no class of its own (§7.6).
@@ -209,6 +214,28 @@ impl PrivateCache {
         self.entries.insert((viewer, key.to_string()), bytes);
     }
 
+    /// Drop every entry whose key holds `subject`, for every viewer.
+    fn forget_subject(&self, subject: &str) {
+        let keys: Vec<(Arc<str>, String)> = {
+            let mut fifos = self.fifos.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut out = Vec::new();
+            for (viewer, fifo) in fifos.iter_mut() {
+                fifo.retain(|k| {
+                    let hit = k.contains(subject);
+                    if hit {
+                        out.push((Arc::clone(viewer), k.clone()));
+                    }
+                    !hit
+                });
+            }
+            fifos.retain(|_, fifo| !fifo.is_empty());
+            out
+        };
+        for key in keys {
+            self.entries.invalidate(&key);
+        }
+    }
+
     /// Drop every entry of `viewer` (its own purge, design-v4 §14.1).
     fn forget(&self, viewer: &str) {
         let keys = self.fifos.lock().unwrap_or_else(PoisonError::into_inner).remove(viewer);
@@ -225,7 +252,14 @@ pub struct ReadCache {
     cache: Cache<String, Arc<Vec<u8>>>,
     capacity_bytes: u64,
     private: PrivateCache,
+    /// The moderation services' takedowns: a post, record or profile of a
+    /// subject they refuse is not cached.
+    takedowns: Option<Mirror>,
 }
+
+/// The key classes that hold a record's or a profile's content, by prefix:
+/// the rest of the key is the subject.
+const SUBJECT_CLASSES: [&str; 3] = ["rt:post:", "rt:record:", PROFILE_PREFIX];
 
 impl ReadCache {
     #[must_use]
@@ -234,7 +268,39 @@ impl ReadCache {
             cache: shared_cache(capacity_bytes, RtTtls::default()),
             capacity_bytes,
             private: PrivateCache::new(PrivateCacheSettings::default()),
+            takedowns: None,
         }
+    }
+
+    /// Refuse to cache what a moderation service took down.
+    #[must_use]
+    pub fn with_takedowns(mut self, mirror: Mirror) -> Self {
+        self.takedowns = Some(mirror);
+        self
+    }
+
+    /// Whether `key` holds the content of a subject the takedowns refuse.
+    fn refused(&self, key: &str) -> bool {
+        let Some(mirror) = &self.takedowns else {
+            return false;
+        };
+        SUBJECT_CLASSES
+            .iter()
+            .find_map(|prefix| key.strip_prefix(prefix))
+            .is_some_and(|subject| mirror.load().refuses(subject))
+    }
+
+    /// Forget every entry, shared or a viewer's own, whose key holds
+    /// `subject`: a record URI, or a DID, which every key of its records
+    /// holds. A key that merely contains it as text goes too, which only
+    /// costs a fetch.
+    pub async fn forget_subject(&self, subject: &str) {
+        self.cache.run_pending_tasks().await;
+        let shared: Vec<Arc<String>> = self.cache.iter().filter(|(k, _)| k.contains(subject)).map(|(k, _)| k).collect();
+        for key in shared {
+            self.cache.invalidate(key.as_str()).await;
+        }
+        self.private.forget_subject(subject);
     }
 
     /// Set the lifetime of each class of key. Entries already held are
@@ -255,6 +321,9 @@ impl ReadCache {
     /// an ordinary request. For the background refresh only, which has no
     /// request and only ever writes shared entries.
     pub async fn put_shared_json<T: Serialize>(&self, key: &str, value: &T) {
+        if self.refused(key) {
+            return;
+        }
         let Ok(bytes) = serde_json::to_vec(value) else {
             return;
         };
@@ -304,6 +373,9 @@ impl ReadCache {
     /// the shared entries, or for a viewer-private request in its viewer's
     /// own cache only.
     pub async fn put_json<T: Serialize>(&self, req: &Requester, key: &str, value: &T) {
+        if self.refused(key) {
+            return;
+        }
         let Ok(bytes) = serde_json::to_vec(value) else {
             return;
         };
@@ -401,6 +473,36 @@ mod tests {
         c.forget_viewer(V);
         assert_eq!(c.get_json::<u32>(&mine, "rt:profile:x").await, None);
         assert!(c.private_keys(V).is_empty());
+    }
+
+    /// A taken-down subject's entries go, shared and per viewer, and a
+    /// later write of one of its keys is not kept; other keys stay.
+    #[tokio::test]
+    async fn a_taken_down_subject_is_forgotten_and_not_cached_again() {
+        use crate::moderation::takedowns::Takedowns;
+        let mirror = Mirror::default();
+        let c = ReadCache::new(1024 * 1024).with_takedowns(mirror.clone());
+        let public = Requester::test();
+        let mine = public.viewer_private(V);
+        let post = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kpost222222";
+        let other = "at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/app.bsky.feed.post/3kpost222222";
+        for key in [format!("rt:post:{post}"), format!("rt:record:{post}"), format!("rt:post:{other}")] {
+            c.put_json(&public, &key, &1u32).await;
+            c.put_json(&mine, &key, &1u32).await;
+        }
+        mirror.store(std::sync::Arc::new(Takedowns::of([post])));
+        c.forget_subject(post).await;
+        assert_eq!(c.shared_keys().await, [format!("rt:post:{other}")]);
+        assert_eq!(c.private_keys(V), [format!("rt:post:{other}")]);
+        assert_eq!(c.get_json::<u32>(&mine, &format!("rt:post:{post}")).await, None);
+        c.put_json(&public, &format!("rt:post:{post}"), &1u32).await;
+        c.put_shared_json(&format!("rt:record:{post}"), &1u32).await;
+        assert_eq!(c.shared_keys().await, [format!("rt:post:{other}")], "a refused key is not written");
+        // A DID's takedown covers its profile and each of its records.
+        mirror.store(std::sync::Arc::new(Takedowns::of(["did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"])));
+        c.put_json(&public, "rt:profile:did:plc:bbbbbbbbbbbbbbbbbbbbbbbb", &1u32).await;
+        c.forget_subject("did:plc:bbbbbbbbbbbbbbbbbbbbbbbb").await;
+        assert!(c.shared_keys().await.is_empty());
     }
 
     #[tokio::test]

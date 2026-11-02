@@ -11,6 +11,27 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Added
 
+- **Moderation services' takedowns remove.** A configured service's
+  verified `!takedown` now removes what Prism stores of its subject: the
+  record (whatever its CID), or every record of the account, public and
+  kryphocron, with what is derived from them and every copy of their
+  content Prism keeps, cached or not. Prism refuses to index it again while
+  the label stands, and leaves no tombstone. What only Prism holds stays:
+  others' likes, follows and notifications pointing at it (without the
+  record's content), the account's audiences, membership and settings, and
+  a post's own threadgate and postgate. When the takedown ends (negated,
+  expired, dropped by the service's replay, or the service taken off
+  `moderation.services`), Prism fetches the subject again from its PDS.
+  While the PDS still takes it down, Prism retries for
+  `moderation.restore_wait_hours` (24); on a plain not-found, for
+  `moderation.restore_notfound_hours` (1), then counts it deleted.
+  `!suspend`, `!hide` and the operator's own takedowns still only hide.
+  Labels shows the takedowns, and Health fails on one in work for over an
+  hour that is not waiting on a PDS. **Upgrade:** start once with
+  `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0063). **Going back** to an
+  earlier release needs the database restored from before the upgrade, or
+  the 0063 row removed from `_sqlx_migrations` and `takedowns` dropped;
+  what was removed comes back only as its authors write again.
 - **Moderation services' labels.** Prism subscribes to each configured
   moderation service's `com.atproto.label.subscribeLabels` stream (endpoint
   and key from its DID document; `https` only), from the start of its
@@ -21,8 +42,7 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
   signed-in caller under a takedown (the operator's or a service's) is now
   refused with `400 AccountTakedown` on every method; the moderation
   methods are not. Notifications from a taken-down account or record are
-  no longer listed, counted or pushed, public or private. A service's
-  takedown hides; it does not yet remove anything Prism stores. Labels
+  no longer listed, counted or pushed, public or private. Labels
   shows a card per service, Health a
   "Moderation labels" check, Look up each label's source. **Upgrade:**
   start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0062). **Going

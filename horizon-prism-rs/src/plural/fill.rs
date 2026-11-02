@@ -276,6 +276,11 @@ impl Filler {
         let deleted = { self.inner.scope.read_guard().await.purge_kind(did) == Some(PurgeKind::AccountDeleted) };
         let outcome = if deleted {
             Outcome::Gone
+        } else if self.inner.scope.takedowns().refuses(did) {
+            // A taken-down account is not listed: what is stored goes, as
+            // for any repo that is not served, and the takedown's end lists
+            // it again.
+            Outcome::Unavailable("taken down".to_string())
         } else {
             match self.inner.lookup.pds(did).await {
                 Err(LookupError::Tombstoned) => Outcome::Gone,
@@ -389,6 +394,8 @@ impl Filler {
         let mut tx = pool.begin().await?;
         lock_dids_shared(&mut tx, &[did.to_string()]).await?;
         lock_uris(&mut tx, &uris).await?;
+        // After the locks that order this against a takedown's removal.
+        let takedowns = self.inner.scope.takedowns();
         let stored: Vec<(String, String, String, DateTime<Utc>)> =
             sqlx::query_as("SELECT uri, collection, cid, indexed_at FROM plural_records WHERE did = $1")
                 .bind(did)
@@ -397,6 +404,9 @@ impl Filler {
         let stored: HashMap<String, (String, String, DateTime<Utc>)> = stored.into_iter().map(|(u, c, cid, at)| (u, (c, cid, at))).collect();
         let listed_uris: HashSet<&str> = listed.iter().map(|l| l.uri.as_str()).collect();
         for l in listed {
+            if takedowns.refuses(&l.uri) {
+                continue;
+            }
             match stored.get(&l.uri) {
                 None => {
                     sqlx::query(

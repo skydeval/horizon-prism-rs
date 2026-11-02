@@ -245,7 +245,7 @@ impl From<String> for RunError {
 impl From<PrepareError> for RunError {
     fn from(e: PrepareError) -> Self {
         match e {
-            PrepareError::Negative(reason) => Self::Unavailable(reason),
+            PrepareError::Negative { reason, .. } => Self::Unavailable(reason),
             PrepareError::Failed(error) => Self::Failed(error),
         }
     }
@@ -529,11 +529,52 @@ pub fn detect_order(records: &[ListedRecord]) -> Option<ListOrder> {
 pub enum PrepareError {
     /// A definitive answer: no PDS in the DID document, repo not found,
     /// repo inactive, or a tombstoned DID. The job ends `unavailable`.
-    #[error("{0}")]
-    Negative(String),
+    /// `account` is the account status `getRepoStatus` gave for an inactive
+    /// repo (`takendown`, `suspended`, `deactivated`, ...); `None` for
+    /// every other answer.
+    #[error("{reason}")]
+    Negative { reason: String, account: Option<String> },
     /// No answer: resolution or transport failure, 5xx, or another status.
     #[error("{0}")]
     Failed(String),
+}
+
+impl PrepareError {
+    /// A definitive answer other than an inactive repo.
+    #[must_use]
+    pub fn negative(reason: impl Into<String>) -> Self {
+        Self::Negative { reason: reason.into(), account: None }
+    }
+
+    /// An inactive repo, with the account status its PDS gave.
+    #[must_use]
+    pub fn inactive(account: &str) -> Self {
+        Self::Negative { reason: format!("repo inactive ({account})"), account: Some(account.to_string()) }
+    }
+}
+
+/// How a PDS answered a call that did not succeed: its HTTP status and
+/// XRPC error name when it gave them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XrpcFailure {
+    pub status: Option<u16>,
+    /// The XRPC `error` name of the body.
+    pub error: Option<String>,
+    pub message: String,
+}
+
+impl XrpcFailure {
+    /// A failure that says nothing more than its text.
+    #[must_use]
+    pub fn opaque(message: String) -> Self {
+        Self { status: None, error: None, message }
+    }
+}
+
+impl std::fmt::Display for XrpcFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
 /// Everything a job fetches from outside the database.
@@ -555,6 +596,14 @@ pub trait BackfillSource: Send + Sync {
     /// `getRecord`; `Ok(None)` only for an explicit `RecordNotFound`.
     async fn get_record(&self, pds: &str, did: &str, collection: &str, rkey: &str)
     -> Result<Option<ListedRecord>, String>;
+    /// [`Self::get_record`], a failure with the PDS's status and error name.
+    async fn get_record_answer(&self, pds: &str, did: &str, collection: &str, rkey: &str) -> Result<Option<ListedRecord>, XrpcFailure> {
+        self.get_record(pds, did, collection, rkey).await.map_err(XrpcFailure::opaque)
+    }
+    /// [`Self::latest_rev`], a failure with the PDS's status and error name.
+    async fn latest_rev_answer(&self, pds: &str, did: &str) -> Result<String, XrpcFailure> {
+        self.latest_rev(pds, did).await.map_err(XrpcFailure::opaque)
+    }
     /// `getRecord` for a record an account may simply not have (its
     /// profile, a `self` record). Beside found and absent it can answer
     /// [`Optional::Unclear`]: the PDS said 404 `NotFound`, which is not the
@@ -687,14 +736,14 @@ impl BackfillSource for NetSource {
             .map_err(|e| match e {
                 // A tombstoned DID is gone for good (actionable-warnings
                 // design §3.1).
-                IdentityError::Tombstoned(_) => PrepareError::Negative(format!("resolve: {e}")),
+                IdentityError::Tombstoned(_) => PrepareError::negative(format!("resolve: {e}")),
                 _ => PrepareError::Failed(format!("resolve: {e}")),
             })?;
         let info = extract_info(&fetched.doc, did);
         let pds = info
             .pds_endpoint
             .clone()
-            .ok_or_else(|| PrepareError::Negative("DID document names no #atproto_pds".into()))?;
+            .ok_or_else(|| PrepareError::negative("DID document names no #atproto_pds"))?;
         let handle = self.resolver.verify_handle(did, info.claimed_handle.as_deref()).await;
         let response = self
             .pds_get(&pds, "com.atproto.sync.getRepoStatus", &[("did", did)], BodyCap::REPO_STATUS)
@@ -713,7 +762,7 @@ impl BackfillSource for NetSource {
                 .execute(&self.pool)
                 .await
                 .map_err(|e| PrepareError::Failed(e.to_string()))?;
-                return Err(PrepareError::Negative("repo not found at its PDS".to_string()));
+                return Err(PrepareError::negative("repo not found at its PDS"));
             }
             return Err(PrepareError::Failed(format!("getRepoStatus: HTTP {status}")));
         }
@@ -722,7 +771,7 @@ impl BackfillSource for NetSource {
             .map_err(|e| PrepareError::Failed(format!("getRepoStatus: {e}")))?;
         let account = account_status(&repo);
         let Some(id) = crate::db::ids::intern_account(&self.pool, did).await.map_err(|e| PrepareError::Failed(e.to_string()))? else {
-            return Err(PrepareError::Negative("not a valid DID".to_string()));
+            return Err(PrepareError::negative("not a valid DID"));
         };
         sqlx::query(
             "INSERT INTO actors (id, pds_endpoint, handle, handle_checked_at, account_status, status_checked_at) \
@@ -739,21 +788,28 @@ impl BackfillSource for NetSource {
         .await
         .map_err(|e| PrepareError::Failed(e.to_string()))?;
         if !repo.active {
-            return Err(PrepareError::Negative(format!("repo inactive ({account})")));
+            return Err(PrepareError::inactive(&account));
         }
         Ok(pds)
     }
 
     async fn latest_rev(&self, pds: &str, did: &str) -> Result<String, String> {
+        self.latest_rev_answer(pds, did).await.map_err(|f| f.message)
+    }
+
+    async fn latest_rev_answer(&self, pds: &str, did: &str) -> Result<String, XrpcFailure> {
         let r = self
             .pds_get(pds, "com.atproto.sync.getLatestCommit", &[("did", did)], BodyCap::REPO_STATUS)
-            .await?;
+            .await
+            .map_err(XrpcFailure::opaque)?;
         if !r.is_success() {
-            return Err(format!("getLatestCommit: HTTP {}", r.status.as_u16()));
+            let status = r.status.as_u16();
+            let error = serde_json::from_slice::<XrpcError>(&r.body).ok().and_then(|e| e.error);
+            return Err(XrpcFailure { status: Some(status), message: format!("getLatestCommit: HTTP {status}"), error });
         }
-        let c: LatestCommit = r.json().map_err(|e| format!("getLatestCommit: {e}"))?;
+        let c: LatestCommit = r.json().map_err(|e| XrpcFailure::opaque(format!("getLatestCommit: {e}")))?;
         if !proto_blue::syntax::Tid::is_valid(&c.rev) {
-            return Err(format!("getLatestCommit: invalid rev {:?}", c.rev));
+            return Err(XrpcFailure::opaque(format!("getLatestCommit: invalid rev {:?}", c.rev)));
         }
         Ok(c.rev)
     }
@@ -787,6 +843,10 @@ impl BackfillSource for NetSource {
         collection: &str,
         rkey: &str,
     ) -> Result<Option<ListedRecord>, String> {
+        self.get_record_answer(pds, did, collection, rkey).await.map_err(|f| f.message)
+    }
+
+    async fn get_record_answer(&self, pds: &str, did: &str, collection: &str, rkey: &str) -> Result<Option<ListedRecord>, XrpcFailure> {
         let r = self
             .pds_get(
                 pds,
@@ -794,15 +854,17 @@ impl BackfillSource for NetSource {
                 &[("repo", did), ("collection", collection), ("rkey", rkey)],
                 BodyCap::GET_RECORD,
             )
-            .await?;
+            .await
+            .map_err(XrpcFailure::opaque)?;
         if r.is_success() {
-            return r.json().map(Some).map_err(|e| format!("getRecord: {e}"));
+            return r.json().map(Some).map_err(|e| XrpcFailure::opaque(format!("getRecord: {e}")));
         }
         let error = serde_json::from_slice::<XrpcError>(&r.body).ok().and_then(|e| e.error);
         if error.as_deref() == Some("RecordNotFound") {
             return Ok(None);
         }
-        Err(format!("getRecord: HTTP {} {error:?}", r.status.as_u16()))
+        let status = r.status.as_u16();
+        Err(XrpcFailure { status: Some(status), message: format!("getRecord: HTTP {status} {error:?}"), error })
     }
 
     async fn get_optional_record(&self, pds: &str, did: &str, collection: &str, rkey: &str) -> Result<Optional, String> {
@@ -3415,7 +3477,7 @@ mod tests {
         for reason in ["repo not found at its PDS", "repo inactive (takendown)", "DID document names no #atproto_pds"] {
             sqlx::query("DELETE FROM backfill_jobs").execute(&db.pool).await.expect("clear");
             let writer = Writer::new(db.pool.clone(), state(false), Arc::new(DisabledPrivateTier));
-            let backfill = Backfill::new(writer, Arc::new(Answers(PrepareError::Negative(reason.to_string()))), BackfillConfig::default(), 5);
+            let backfill = Backfill::new(writer, Arc::new(Answers(PrepareError::negative(reason))), BackfillConfig::default(), 5);
             let mut conn = db.pool.acquire().await.expect("conn");
             jobs::enqueue(&mut conn, DID, Depth::Scope).await.expect("enqueue");
             drop(conn);
@@ -3429,7 +3491,7 @@ mod tests {
         // A superseded run: its row was reset meanwhile.
         sqlx::query("DELETE FROM backfill_jobs").execute(&db.pool).await.expect("clear");
         let writer = Writer::new(db.pool.clone(), state(false), Arc::new(DisabledPrivateTier));
-        let backfill = Backfill::new(writer, Arc::new(Answers(PrepareError::Negative("repo not found at its PDS".into()))), BackfillConfig::default(), 5);
+        let backfill = Backfill::new(writer, Arc::new(Answers(PrepareError::negative("repo not found at its PDS"))), BackfillConfig::default(), 5);
         let mut conn = db.pool.acquire().await.expect("conn");
         jobs::enqueue(&mut conn, DID, Depth::Scope).await.expect("enqueue");
         drop(conn);
@@ -3446,7 +3508,7 @@ mod tests {
     /// T-AW1/T-AW3: the error mapping, a tombstone included.
     #[test]
     fn run_errors_from_prepare() {
-        assert_eq!(RunError::from(PrepareError::Negative("repo inactive (deactivated)".into())), RunError::Unavailable("repo inactive (deactivated)".into()));
+        assert_eq!(RunError::from(PrepareError::inactive("deactivated")), RunError::Unavailable("repo inactive (deactivated)".into()));
         assert_eq!(RunError::from(PrepareError::Failed("getRepoStatus: HTTP 502".into())), RunError::Failed("getRepoStatus: HTTP 502".into()));
         assert_eq!(RunError::from("listRecords: HTTP 500".to_string()), RunError::Failed("listRecords: HTTP 500".into()));
         assert_eq!(long_backoff(4), TimeDelta::hours(4));

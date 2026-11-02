@@ -512,6 +512,12 @@ const RULE_LINKS: u32 = 50;
 static ROOT_GATES: LazyLock<moka::sync::Cache<String, Option<Value>>> =
     LazyLock::new(|| moka::sync::Cache::builder().max_capacity(10_000).time_to_live(Duration::from_secs(600)).build());
 
+/// Forget every root gate held: a moderation service took something down,
+/// and the cache is small.
+pub fn forget_root_gates() {
+    ROOT_GATES.invalidate_all();
+}
+
 /// The root's threadgate as `getReplies` applies it.
 struct RootRules {
     hidden: HashSet<String>,

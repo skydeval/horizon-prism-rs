@@ -73,6 +73,46 @@ async fn labels_health_and_look_up_show_the_services() {
     assert!(health.body.contains("is stuck at cursor 7"), "{}", health.body);
     let stuck = get(&alice, &url("/admin/labels")).await;
     assert!(stuck.body.contains("stuck at cursor 7: a frame does not decode"), "{}", stuck.body);
+    statuses.set_for_tests(SERVICE, |s| s.connection = Connection::Connected);
+
+    // The takedowns, read from their table: one in force, one waiting on
+    // its PDS (not a fault), one abandoned with its error; then one in work
+    // for two hours that is not waiting fails Health.
+    for (subject, state, waiting, error) in [
+        (format!("at://{CAROL}/app.bsky.feed.post/3kin"), "active", false, None),
+        (format!("at://{CAROL}/app.bsky.feed.post/3kwait"), "restoring", true, Some("RecordNotFound")),
+        (format!("at://{CAROL}/app.bsky.feed.post/3kgave"), "abandoned", false, Some("repo inactive (takendown)")),
+    ] {
+        sqlx::query(
+            "INSERT INTO takedowns (subject, state, waiting_since, last_error, changed_at) \
+             VALUES ($1, $2, CASE WHEN $3 THEN now() END, $4, now() - interval '2 hours')",
+        )
+        .bind(subject)
+        .bind(state)
+        .bind(waiting)
+        .bind(error)
+        .execute(p)
+        .await
+        .expect("takedown");
+    }
+    let labels = get(&alice, &url("/admin/labels")).await;
+    for text in [
+        "<h3>Takedowns</h3>",
+        "In force</span><span class=\"v\">1",
+        "Restoring</span><span class=\"v\">1",
+        "Waiting on the PDS</span><span class=\"v\">1",
+        "Restores abandoned, last 24 hours</span><span class=\"v\">1",
+        "3kgave",
+        "repo inactive (takendown)",
+    ] {
+        assert!(labels.body.contains(text), "{text}: {}", labels.body);
+    }
+    let health = get(&alice, &url("/admin/health")).await;
+    assert!(!health.body.contains("removing or restoring for over an hour"), "waiting on a PDS is not a fault: {}", health.body);
+    sqlx::query("UPDATE takedowns SET waiting_since = NULL WHERE state = 'restoring'").execute(p).await.expect("not waiting");
+    let health = get(&alice, &url("/admin/health")).await;
+    assert!(health.body.contains("1 takedown has been removing or restoring for over an hour."), "{}", health.body);
+    sqlx::query("DELETE FROM takedowns").execute(p).await.expect("clear");
 
     // Look up: each label with its source, the service's not removable
     // here, and whether the account is taken down.

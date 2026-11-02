@@ -60,6 +60,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
 use crate::firehose::writer::WriteSource;
+use crate::moderation::takedowns::Cleared;
 
 /// A private-tier record op that passed admission (§9.3).
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +170,20 @@ pub struct Applied {
     pub owners_left: Vec<String>,
 }
 
+/// Who deletes a private post, for what the delete leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateDelete {
+    /// Its author: tombstone and gates as always.
+    Author,
+    /// Its author, while a moderation service's takedown of it stands: the
+    /// takedown already removed the row and kept the post's gates, which go
+    /// now.
+    AuthorUnderTakedown,
+    /// A moderation service's takedown: no tombstone, the post's gates and
+    /// the notifications others received from it kept.
+    Takedown,
+}
+
 /// An ingest failure.
 #[derive(Debug, thiserror::Error)]
 pub enum IngestError {
@@ -269,35 +284,39 @@ pub trait PrivateTier: Send + Sync {
 
     /// `ingest::apply`: LWW create/update of an admitted private record, with
     /// owner re-evaluation and `private` job enqueue (§5.5, §6.11.1).
-    async fn apply(&self, conn: &mut PgConnection, op: &PrivateOp) -> Result<Applied, IngestError>;
+    /// Writes nothing unless `cleared` is the op's URI.
+    async fn apply(&self, conn: &mut PgConnection, op: &PrivateOp, cleared: Cleared<'_>) -> Result<Applied, IngestError>;
 
     /// `ingest::delete`: LWW delete (§5.5). `author_in_scope` feeds the
-    /// tombstone rule.
+    /// tombstone rule; `kind` says who deletes.
     async fn delete(
         &self,
         conn: &mut PgConnection,
         uri: &str,
         rev: &str,
         author_in_scope: bool,
+        kind: PrivateDelete,
     ) -> Result<Applied, sqlx::Error>;
 
     /// `ingest::apply_gate` (private posting §4.4): LWW create/update of an
     /// admitted threadgate or postgate whose `post` is a `postPrivate` URI.
-    async fn apply_gate(&self, conn: &mut PgConnection, op: &PrivateOp) -> Result<Applied, IngestError>;
+    async fn apply_gate(&self, conn: &mut PgConnection, op: &PrivateOp, cleared: Cleared<'_>) -> Result<Applied, IngestError>;
 
     /// `ingest::apply_root_gate` (public-root-gates design §3.3): LWW copy
     /// of a public root's threadgate, kept only while a private post claims
     /// the root or a copy is already stored.
-    async fn apply_root_gate(&self, conn: &mut PgConnection, op: &PrivateOp) -> Result<Applied, IngestError>;
+    async fn apply_root_gate(&self, conn: &mut PgConnection, op: &PrivateOp, cleared: Cleared<'_>) -> Result<Applied, IngestError>;
 
     /// `ingest::delete_gate`: the private copy of a deleted threadgate or
     /// postgate, if any (a delete does not say which post kind it gated).
+    /// A `takedown` leaves no tombstone.
     async fn delete_gate(
         &self,
         conn: &mut PgConnection,
         uri: &str,
         rev: &str,
         author_in_scope: bool,
+        takedown: bool,
     ) -> Result<Applied, sqlx::Error>;
 
     /// The record keys of `did`'s stored private posts: backfill keeps the
@@ -309,7 +328,7 @@ pub trait PrivateTier: Send + Sync {
     /// `quote.quoted_uri`, last writer winning on rev. `quoted_uri` `None`
     /// (the post quotes no private post, or no longer does) removes an
     /// older reference.
-    async fn upsert_quote_ref(&self, conn: &mut PgConnection, quote: &QuoteRef) -> Result<(), sqlx::Error>;
+    async fn upsert_quote_ref(&self, conn: &mut PgConnection, quote: &QuoteRef, cleared: Cleared<'_>) -> Result<(), sqlx::Error>;
 
     /// `ingest::delete_quote_ref`: a public post's delete takes its quote
     /// reference with it, by rev, as `member_post_refs`.
@@ -319,11 +338,22 @@ pub trait PrivateTier: Send + Sync {
     /// notifications of a member's public record naming a private post, on
     /// the op's own connection, in every public-indexing mode. Each
     /// recipient is a member other than the author.
-    async fn notify_public(&self, conn: &mut PgConnection, n: &PublicNotify) -> Result<(), sqlx::Error>;
+    /// A row a takedown left without its record gets it back first.
+    async fn notify_public(&self, conn: &mut PgConnection, n: &PublicNotify, cleared: Cleared<'_>) -> Result<(), sqlx::Error>;
 
     /// `ingest::delete_notifications`: the private notifications of a
     /// deleted public record, on the op's own connection and savepoint.
     async fn delete_notifications(&self, conn: &mut PgConnection, record_uri: &str) -> Result<(), sqlx::Error>;
+
+    /// `ingest::clear_public_record`: a taken-down public record's copy in
+    /// the private notifications others received from it.
+    async fn clear_public_record(&self, conn: &mut PgConnection, record_uri: &str) -> Result<(), sqlx::Error>;
+
+    /// `ingest::purge_taken_down`: the private records a taken-down account
+    /// authored, and its content in the notifications it caused, at most
+    /// `limit` rows each. Audiences, notifications and the account's own
+    /// state are kept.
+    async fn purge_taken_down_batch(&self, conn: &mut PgConnection, did: &str, limit: i64) -> Result<u64, sqlx::Error>;
 
     /// `readiness::clear_all`: the gap transaction's owner-readiness wipe (§6.11.4).
     async fn clear_all_readiness(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error>;
@@ -429,7 +459,10 @@ impl PrivateTier for KryphocronPrivateTier {
         owners::load(pool).await
     }
 
-    async fn apply(&self, conn: &mut PgConnection, op: &PrivateOp) -> Result<Applied, IngestError> {
+    async fn apply(&self, conn: &mut PgConnection, op: &PrivateOp, cleared: Cleared<'_>) -> Result<Applied, IngestError> {
+        if cleared.uri() != op.uri {
+            return Ok(Applied::default());
+        }
         ingest::apply(conn, op).await
     }
 
@@ -439,15 +472,22 @@ impl PrivateTier for KryphocronPrivateTier {
         uri: &str,
         rev: &str,
         author_in_scope: bool,
+        kind: PrivateDelete,
     ) -> Result<Applied, sqlx::Error> {
-        ingest::delete(conn, uri, rev, author_in_scope).await
+        ingest::delete(conn, uri, rev, author_in_scope, kind).await
     }
 
-    async fn apply_gate(&self, conn: &mut PgConnection, op: &PrivateOp) -> Result<Applied, IngestError> {
+    async fn apply_gate(&self, conn: &mut PgConnection, op: &PrivateOp, cleared: Cleared<'_>) -> Result<Applied, IngestError> {
+        if cleared.uri() != op.uri {
+            return Ok(Applied::default());
+        }
         ingest::apply_gate(conn, op).await
     }
 
-    async fn apply_root_gate(&self, conn: &mut PgConnection, op: &PrivateOp) -> Result<Applied, IngestError> {
+    async fn apply_root_gate(&self, conn: &mut PgConnection, op: &PrivateOp, cleared: Cleared<'_>) -> Result<Applied, IngestError> {
+        if cleared.uri() != op.uri {
+            return Ok(Applied::default());
+        }
         ingest::apply_root_gate(conn, op).await
     }
 
@@ -457,15 +497,19 @@ impl PrivateTier for KryphocronPrivateTier {
         uri: &str,
         rev: &str,
         author_in_scope: bool,
+        takedown: bool,
     ) -> Result<Applied, sqlx::Error> {
-        ingest::delete_gate(conn, uri, rev, author_in_scope).await
+        ingest::delete_gate(conn, uri, rev, author_in_scope, takedown).await
     }
 
     async fn post_rkeys(&self, pool: &PgPool, did: &str) -> Result<HashSet<String>, sqlx::Error> {
         ingest::post_rkeys(pool, did).await
     }
 
-    async fn upsert_quote_ref(&self, conn: &mut PgConnection, quote: &QuoteRef) -> Result<(), sqlx::Error> {
+    async fn upsert_quote_ref(&self, conn: &mut PgConnection, quote: &QuoteRef, cleared: Cleared<'_>) -> Result<(), sqlx::Error> {
+        if cleared.uri() != quote.uri {
+            return Ok(());
+        }
         ingest::upsert_quote_ref(conn, quote).await
     }
 
@@ -473,12 +517,23 @@ impl PrivateTier for KryphocronPrivateTier {
         ingest::delete_quote_ref(conn, uri, rev).await
     }
 
-    async fn notify_public(&self, conn: &mut PgConnection, n: &PublicNotify) -> Result<(), sqlx::Error> {
+    async fn notify_public(&self, conn: &mut PgConnection, n: &PublicNotify, cleared: Cleared<'_>) -> Result<(), sqlx::Error> {
+        if cleared.uri() != n.record_uri {
+            return Ok(());
+        }
         ingest::notify_public(conn, n).await
     }
 
     async fn delete_notifications(&self, conn: &mut PgConnection, record_uri: &str) -> Result<(), sqlx::Error> {
         ingest::delete_notifications(conn, record_uri).await
+    }
+
+    async fn clear_public_record(&self, conn: &mut PgConnection, record_uri: &str) -> Result<(), sqlx::Error> {
+        ingest::clear_public_record(conn, record_uri).await
+    }
+
+    async fn purge_taken_down_batch(&self, conn: &mut PgConnection, did: &str, limit: i64) -> Result<u64, sqlx::Error> {
+        ingest::purge_taken_down(conn, did, limit).await
     }
 
     async fn clear_all_readiness(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
@@ -587,7 +642,7 @@ impl PrivateTier for DisabledPrivateTier {
         Ok(HashSet::new())
     }
 
-    async fn apply(&self, _conn: &mut PgConnection, _op: &PrivateOp) -> Result<Applied, IngestError> {
+    async fn apply(&self, _conn: &mut PgConnection, _op: &PrivateOp, _cleared: Cleared<'_>) -> Result<Applied, IngestError> {
         metrics::counter!(METRIC_PRIVATE_SKIPPED, "op" => "apply").increment(1);
         Ok(Applied::default())
     }
@@ -598,18 +653,19 @@ impl PrivateTier for DisabledPrivateTier {
         _uri: &str,
         _rev: &str,
         _author_in_scope: bool,
+        _kind: PrivateDelete,
     ) -> Result<Applied, sqlx::Error> {
         metrics::counter!(METRIC_PRIVATE_SKIPPED, "op" => "delete").increment(1);
         Ok(Applied::default())
     }
 
-    async fn apply_gate(&self, _conn: &mut PgConnection, _op: &PrivateOp) -> Result<Applied, IngestError> {
+    async fn apply_gate(&self, _conn: &mut PgConnection, _op: &PrivateOp, _cleared: Cleared<'_>) -> Result<Applied, IngestError> {
         metrics::counter!(METRIC_PRIVATE_SKIPPED, "op" => "apply_gate").increment(1);
         Ok(Applied::default())
     }
 
     /// Not counted: every public root's gate on the network reaches it.
-    async fn apply_root_gate(&self, _conn: &mut PgConnection, _op: &PrivateOp) -> Result<Applied, IngestError> {
+    async fn apply_root_gate(&self, _conn: &mut PgConnection, _op: &PrivateOp, _cleared: Cleared<'_>) -> Result<Applied, IngestError> {
         Ok(Applied::default())
     }
 
@@ -619,6 +675,7 @@ impl PrivateTier for DisabledPrivateTier {
         _uri: &str,
         _rev: &str,
         _author_in_scope: bool,
+        _takedown: bool,
     ) -> Result<Applied, sqlx::Error> {
         Ok(Applied::default())
     }
@@ -627,7 +684,7 @@ impl PrivateTier for DisabledPrivateTier {
         Ok(HashSet::new())
     }
 
-    async fn upsert_quote_ref(&self, _conn: &mut PgConnection, _quote: &QuoteRef) -> Result<(), sqlx::Error> {
+    async fn upsert_quote_ref(&self, _conn: &mut PgConnection, _quote: &QuoteRef, _cleared: Cleared<'_>) -> Result<(), sqlx::Error> {
         Ok(())
     }
 
@@ -635,12 +692,20 @@ impl PrivateTier for DisabledPrivateTier {
         Ok(())
     }
 
-    async fn notify_public(&self, _conn: &mut PgConnection, _n: &PublicNotify) -> Result<(), sqlx::Error> {
+    async fn notify_public(&self, _conn: &mut PgConnection, _n: &PublicNotify, _cleared: Cleared<'_>) -> Result<(), sqlx::Error> {
         Ok(())
     }
 
     async fn delete_notifications(&self, _conn: &mut PgConnection, _record_uri: &str) -> Result<(), sqlx::Error> {
         Ok(())
+    }
+
+    async fn clear_public_record(&self, _conn: &mut PgConnection, _record_uri: &str) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+
+    async fn purge_taken_down_batch(&self, _conn: &mut PgConnection, _did: &str, _limit: i64) -> Result<u64, sqlx::Error> {
+        Ok(0)
     }
 
     async fn clear_all_readiness(&self, _conn: &mut PgConnection) -> Result<(), sqlx::Error> {

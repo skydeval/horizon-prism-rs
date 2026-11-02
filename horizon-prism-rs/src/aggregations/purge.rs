@@ -39,6 +39,31 @@ use crate::subscriptions::{jobs as list_sync, triggers};
 
 /// Rows per deletion batch (§6.11.7).
 pub const BATCH: i64 = 10_000;
+/// The tables of an account's own PDS records and what derives from them
+/// alone, with their keys. Keyed by ids; a post's search row and odd
+/// references go with it, and so do any row's odd references.
+const ACCOUNT_RECORD_TABLES: [(&str, &[&str]); 18] = [
+    ("feed_items", &["originator", "is_repost", "src_rkey"]),
+    ("posts", &["author", "rkey"]),
+    ("member_post_refs", &["author", "rkey"]),
+    ("likes", &["author", "rkey"]),
+    ("reposts", &["author", "rkey"]),
+    ("follows", &["author", "rkey"]),
+    ("blocks", &["author", "rkey"]),
+    // The newer record tables.
+    ("lists", &["author", "rkey"]),
+    ("list_items", &["author", "rkey"]),
+    ("list_blocks", &["author", "rkey"]),
+    ("list_optouts", &["author", "rkey"]),
+    ("starter_packs", &["author", "rkey"]),
+    ("labeler_services", &["author"]),
+    ("actor_self_records", &["author", "coll"]),
+    ("threadgates", &["author", "rkey"]),
+    ("postgates", &["author", "rkey"]),
+    ("nearhorizon_poll_posts", &["author", "rkey"]),
+    // Derived counts follow their pack row.
+    ("starter_pack_counts", &["author", "rkey"]),
+];
 /// Whether a member's active activity subscription holds `$1`: the
 /// subscriber is a member and follows the subject (scope-recency design
 /// §3.6).
@@ -358,13 +383,16 @@ impl Purger {
             PurgeKind::OutOfScope => {
                 sqlx::query("DELETE FROM scope_dids WHERE did = $1").bind(did).execute(&mut *tx).await?;
             }
+            // A taken-down account stays a member, in S, with its sync
+            // state and identity.
+            PurgeKind::TakenDown => {}
         }
         // Rule 4 (§4.3): someone who stops being a member references no
         // list. The lists it referenced are marked, and the list phase
         // releases those nobody else references.
         let dropped = match kind {
             PurgeKind::MemberRemoved | PurgeKind::AccountDeleted => drop_member(&mut tx, did).await?,
-            PurgeKind::OutOfScope => false,
+            PurgeKind::OutOfScope | PurgeKind::TakenDown => false,
         };
         // A removed member's own settings kept for it, in the transaction
         // that deleted its `members` row, so no caller sees the row gone
@@ -373,12 +401,15 @@ impl Purger {
         if kind == PurgeKind::MemberRemoved && member_removed {
             self.private.retain_appearance(&mut tx, did).await?;
         }
-        // Readiness, for every kind.
-        self.private.clear_owner_readiness(&mut tx, did).await?;
-        sqlx::query("UPDATE members SET ready_at = NULL WHERE did = $1")
-            .bind(did)
-            .execute(&mut *tx)
-            .await?;
+        // Readiness, for every kind but a takedown: a taken-down member
+        // reads as a member until its takedown ends.
+        if kind != PurgeKind::TakenDown {
+            self.private.clear_owner_readiness(&mut tx, did).await?;
+            sqlx::query("UPDATE members SET ready_at = NULL WHERE did = $1")
+                .bind(did)
+                .execute(&mut *tx)
+                .await?;
+        }
         // A new generation (§II-5.10): a run cancelled here can settle
         // nothing, even once a later insert has queued its row again.
         sqlx::query(
@@ -413,11 +444,12 @@ impl Purger {
                 sets.scope.remove(did);
                 sets.private_owners.remove(did);
             }
+            PurgeKind::TakenDown => {}
         }
         drop(sets);
         if let Some(applier) = &self.applier {
             // What waited on a sync for this member waits no longer.
-            if kind != PurgeKind::OutOfScope {
+            if matches!(kind, PurgeKind::MemberRemoved | PurgeKind::AccountDeleted) {
                 applier.forget_member(did);
             }
             if dropped {
@@ -427,7 +459,7 @@ impl Purger {
         // After the commit and after the guard is dropped: the hook waits
         // on a lock nothing holding the guard may wait on. It returns
         // nothing, so it cannot fail this step.
-        if kind != PurgeKind::OutOfScope
+        if matches!(kind, PurgeKind::MemberRemoved | PurgeKind::AccountDeleted)
             && let Some(hook) = self.hook.get()
         {
             hook.run(did, kind == PurgeKind::AccountDeleted, member_removed).await;
@@ -474,30 +506,7 @@ impl Purger {
         let mut n = 0;
         match kind {
             PurgeKind::AccountDeleted => {
-                for (table, keys) in [
-                    // Keyed by ids; a post's search row and odd references go
-                    // with it, and so do any row's odd references.
-                    ("feed_items", &["originator", "is_repost", "src_rkey"][..]),
-                    ("posts", &["author", "rkey"][..]),
-                    ("member_post_refs", &["author", "rkey"][..]),
-                    ("likes", &["author", "rkey"][..]),
-                    ("reposts", &["author", "rkey"][..]),
-                    ("follows", &["author", "rkey"][..]),
-                    ("blocks", &["author", "rkey"][..]),
-                    // The record tables design-v3 added (§3.1).
-                    ("lists", &["author", "rkey"][..]),
-                    ("list_items", &["author", "rkey"][..]),
-                    ("list_blocks", &["author", "rkey"][..]),
-                    ("list_optouts", &["author", "rkey"][..]),
-                    ("starter_packs", &["author", "rkey"][..]),
-                    ("labeler_services", &["author"][..]),
-                    ("actor_self_records", &["author", "coll"][..]),
-                    ("threadgates", &["author", "rkey"][..]),
-                    ("postgates", &["author", "rkey"][..]),
-                    ("nearhorizon_poll_posts", &["author", "rkey"][..]),
-                    // Derived counts follow their pack row.
-                    ("starter_pack_counts", &["author", "rkey"][..]),
-                ] {
+                for (table, keys) in ACCOUNT_RECORD_TABLES {
                     let own = if table == "feed_items" { "t.originator" } else { "t.author" };
                     n += delete_keys_batch(conn, table, keys, &format!("{own} = (SELECT id FROM dids WHERE did = $1)"), did).await?;
                 }
@@ -537,6 +546,39 @@ impl Purger {
             PurgeKind::OutOfScope => {
                 n += self.private.purge_out_of_scope_batch(conn, did, BATCH).await?;
             }
+            // A moderation service's takedown: the copies of the account's
+            // PDS records, and nothing only Prism holds.
+            PurgeKind::TakenDown => {
+                for (table, keys) in ACCOUNT_RECORD_TABLES {
+                    let own = if table == "feed_items" { "t.originator" } else { "t.author" };
+                    n += delete_keys_batch(conn, table, keys, &format!("{own} = (SELECT id FROM dids WHERE did = $1)"), did).await?;
+                }
+                n += delete_batch(conn, "plural_records", "uri", "did = $1", did).await?;
+                // The copies of its list items held for subscribers; the
+                // lists' rows stay, with no purpose and no rev mark.
+                n += delete_batch(conn, "subscribed_list_items", "uri", "owner_did = $1", did).await?;
+                n += sqlx::query(
+                    "UPDATE subscribed_lists SET purpose = NULL, purpose_rev = NULL \
+                     WHERE owner_did = $1 AND (purpose IS NOT NULL OR purpose_rev IS NOT NULL)",
+                )
+                .bind(did)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+                // Its profile, with no rev mark; the identity row stays.
+                n += sqlx::query(
+                    "UPDATE actors SET display_name = NULL, description = NULL, avatar_cid = NULL, \
+                     banner_cid = NULL, profile_record = NULL, profile_rev = NULL, profile_cid = NULL, \
+                     pronouns = NULL, website = NULL, joined_via_starter_pack_uri = NULL, \
+                     joined_via_starter_pack_cid = NULL, profile_created_at = NULL, self_labels = NULL \
+                     WHERE id = (SELECT id FROM dids WHERE did = $1) AND (profile_record IS NOT NULL OR profile_rev IS NOT NULL)",
+                )
+                .bind(did)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+                n += self.private.purge_taken_down_batch(conn, did, BATCH).await?;
+            }
             PurgeKind::MemberRemoved => {
                 n += delete_batch(conn, "mutes", "ctid", "viewer_did = $1", did).await?;
                 n += viewer_private_batch(conn, did).await?;
@@ -569,6 +611,9 @@ impl Purger {
     pub async fn end(&self, did: &str) -> Result<(), PurgeError> {
         let guard = self.scope.read_guard().await;
         let was_owner = guard.is_owner(did);
+        // While a moderation service's takedown of the DID stands, nothing
+        // is fetched again: the takedown's end does that.
+        let taken_down = guard.takedowns.refuses(did);
         let mut tx = self.pool.begin().await?;
         let applied = self.private.reevaluate_owner(&mut tx, did).await?;
         sqlx::query("DELETE FROM purging_dids WHERE did = $1")
@@ -579,7 +624,12 @@ impl Purger {
         // lists was copied, so a DID that still owns a subscribed list is
         // owed a list sync, at high priority: a reference may wait on it.
         // Its owner row is taken before any job row.
-        let requested = triggers::request_if_active(&mut tx, did, list_sync::HIGH, self.sync_min_interval_secs).await?;
+        let requested = !taken_down && triggers::request_if_active(&mut tx, did, list_sync::HIGH, self.sync_min_interval_secs).await?;
+        let owned_lists: Vec<String> = if taken_down {
+            sqlx::query_scalar("SELECT list_uri FROM subscribed_lists WHERE owner_did = $1").bind(did).fetch_all(&mut *tx).await?
+        } else {
+            Vec::new()
+        };
         // The pairs of the references owed a run to the DID's active lists,
         // for its waiting set once the enqueue commits (design-v4 §4.3
         // "Fair claims"). The DID is the owner here, not the member.
@@ -607,13 +657,13 @@ impl Purger {
             .await?;
         let is_owner = (was_owner || applied.owners_joined.iter().any(|d| d == did))
             && !applied.owners_left.iter().any(|d| d == did);
-        if is_member || is_owner {
+        if (is_member || is_owner) && !taken_down {
             jobs::enqueue(&mut tx, did, Depth::Authz).await?;
         }
         // The marker cancelled every job of the DID, Refract's too
         // (refract design §4.3): a DID in R-live has its history fetched
         // again.
-        if guard.is_restored(did) {
+        if guard.is_restored(did) && !taken_down {
             jobs::enqueue(&mut tx, did, Depth::Refract).await?;
         }
         tx.commit().await?;
@@ -638,6 +688,11 @@ impl Purger {
             sets.private_owners.remove(d);
         }
         drop(sets);
+        // The copies of a taken-down owner's lists went: their counts are
+        // read again, as after the copy rule's commit.
+        if let Err(error) = self.scope.refresh_subscribed(&self.pool, &owned_lists).await {
+            tracing::warn!(event = "subscribed_counts_refresh_failed", %error, "re-reading subscribed list counts failed");
+        }
         tracing::info!(event = "purge_ended", did, tracked = is_member || is_owner, "purge finished");
         Ok(())
     }

@@ -243,6 +243,58 @@ struct LabelsPage {
     settings: SettingsBlock,
     /// Each moderation service's label stream, when any is configured.
     services: Vec<ServiceRow>,
+    /// The services' takedowns, when any service is configured or any
+    /// takedown is stored.
+    takedowns: Option<TakedownsCard>,
+}
+
+/// The takedowns card: figures read from `takedowns`.
+pub struct TakedownsCard {
+    pub active: String,
+    pub removing: String,
+    pub restoring: String,
+    pub waiting: String,
+    /// The longest-waiting row in work, with its last error.
+    pub oldest: String,
+    pub abandoned: Vec<Abandoned>,
+}
+
+/// A restore that gave up on the PDS.
+pub struct Abandoned {
+    pub subject: String,
+    pub when: String,
+    pub error: String,
+}
+
+/// The takedowns card, or `None` with no service and nothing stored.
+#[allow(clippy::cast_precision_loss)]
+async fn takedowns_card(state: &AdminState, services: bool) -> Result<Option<TakedownsCard>, sqlx::Error> {
+    use crate::admin::health::count;
+
+    let f = crate::moderation::takedowns::figures(&state.pool).await?;
+    let stored = f.active + f.removing + f.restoring > 0 || !f.abandoned.is_empty();
+    if !services && !stored {
+        return Ok(None);
+    }
+    let oldest = match &f.oldest {
+        None => "none".to_string(),
+        Some((subject, since, error)) => {
+            let error = error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default();
+            format!("{subject}, since {}{error}", when(*since))
+        }
+    };
+    Ok(Some(TakedownsCard {
+        active: count(f.active as f64),
+        removing: count(f.removing as f64),
+        restoring: count(f.restoring as f64),
+        waiting: count(f.waiting as f64),
+        oldest,
+        abandoned: f
+            .abandoned
+            .into_iter()
+            .map(|(subject, at, error)| Abandoned { subject, when: when(at), error: error.unwrap_or_default() })
+            .collect(),
+    }))
 }
 
 /// One moderation service on the Labels page.
@@ -362,6 +414,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(s) => s,
         Err(e) => return super::internal_error(&state, &e),
     };
+    let takedowns = match takedowns_card(&state, !services.is_empty()).await {
+        Ok(t) => t,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     let has_next = rows.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
     let val = val.unwrap_or_default();
@@ -384,6 +440,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             next: has_next.then(|| page_link(&text, val, page + 1)),
             settings,
             services,
+            takedowns,
         },
     )
 }

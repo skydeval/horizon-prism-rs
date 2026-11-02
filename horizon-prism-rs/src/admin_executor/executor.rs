@@ -336,11 +336,13 @@ mod tests {
         {
             let mut conn = p.acquire().await.expect("conn");
             let nsid = crate::firehose::classifier::NSID_POST_PRIVATE;
+            let uri = format!("at://{member}/{nsid}/3kpost222222");
+            let none = crate::moderation::takedowns::Takedowns::default();
             private
                 .apply(
                     &mut conn,
                     &crate::private_tier::PrivateOp {
-                        uri: format!("at://{member}/{nsid}/3kpost222222"),
+                        uri: uri.clone(),
                         author_did: member.into(),
                         nsid: nsid.into(),
                         rkey: "3kpost222222".into(),
@@ -353,6 +355,7 @@ mod tests {
                         notify_max_age: chrono::Duration::hours(48),
                         subscribed_max_age: chrono::Duration::hours(24),
                     },
+                    none.clear(&uri).expect("cleared"),
                 )
                 .await
                 .expect("private row");

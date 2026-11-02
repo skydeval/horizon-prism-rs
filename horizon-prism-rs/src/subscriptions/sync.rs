@@ -21,9 +21,11 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
 use super::copy::{Limits, METRIC_TOMBSTONES_EVICTED};
+use crate::moderation::takedowns::Takedowns;
 use super::jobs;
 use super::{retryable, retrying};
-use crate::db::locks::lock_uris;
+use crate::aggregations::ScopeState;
+use crate::db::locks::{lock_dids_shared, lock_uris};
 
 /// URIs per reconcile batch: one advisory lock each.
 pub const BATCH: usize = 500;
@@ -203,10 +205,14 @@ fn deterministic(error: &sqlx::Error) -> bool {
 /// 3. not listed, for the first time: remember since when;
 /// 4. not listed again, a day or more later: the known purpose is cleared.
 ///
+/// A list a moderation service took down gets no purpose written: the
+/// owner's DID lock and the list's lock come first, so the takedown's
+/// removal either sees this write or this write sees the takedown.
+///
 /// # Errors
 ///
 /// [`Stopped`].
-pub async fn write_purposes(pool: &PgPool, snap: &Snapshot, listing: &Listing) -> Result<HashSet<String>, Stopped> {
+pub async fn write_purposes(pool: &PgPool, scope: &ScopeState, snap: &Snapshot, listing: &Listing) -> Result<HashSet<String>, Stopped> {
     let mut listed = HashSet::new();
     let Some(records) = &listing.lists else {
         return Ok(listed);
@@ -218,10 +224,16 @@ pub async fn write_purposes(pool: &PgPool, snap: &Snapshot, listing: &Listing) -
         let mut stored: Option<Option<String>> = None;
         let written: Result<bool, sqlx::Error> = async {
             let mut tx = pool.begin().await?;
+            lock_dids_shared(&mut tx, std::slice::from_ref(&snap.owner)).await?;
+            lock_uris(&mut tx, std::slice::from_ref(&list.uri)).await?;
             if !current(&mut tx, snap).await? {
                 return Ok(false);
             }
             if !same_instance(&mut tx, list).await? {
+                tx.commit().await?;
+                return Ok(true);
+            }
+            if scope.takedowns().refuses(&list.uri) {
                 tx.commit().await?;
                 return Ok(true);
             }
@@ -315,7 +327,7 @@ enum Act<'a> {
 /// # Errors
 ///
 /// [`Stopped`].
-pub async fn reconcile(pool: &PgPool, snap: &Snapshot, listing: &Listing, limits: Limits) -> Result<HashSet<String>, Stopped> {
+pub async fn reconcile(pool: &PgPool, scope: &ScopeState, snap: &Snapshot, listing: &Listing, limits: Limits) -> Result<HashSet<String>, Stopped> {
     let max_items = usize::try_from(limits.max_items).unwrap_or(usize::MAX);
     let in_snapshot: HashSet<&str> = snap.lists.iter().map(|l| l.uri.as_str()).collect();
     // Where each listed item is now, and each list's items by record key.
@@ -363,7 +375,7 @@ pub async fn reconcile(pool: &PgPool, snap: &Snapshot, listing: &Listing, limits
         for batch in acts.chunks(BATCH) {
             // A deadlock with a firehose write of the same owner is re-run
             // from the batch's run check; it never fails the job.
-            let same = retrying(Stopped::lost_deadlock, || one_batch(pool, snap, list, listing, batch)).await?;
+            let same = retrying(Stopped::lost_deadlock, || one_batch(pool, scope, snap, list, listing, batch)).await?;
             if !same {
                 whole = false;
                 break;
@@ -391,10 +403,13 @@ pub async fn reconcile(pool: &PgPool, snap: &Snapshot, listing: &Listing, limits
 }
 
 /// One batch, in one transaction. Returns whether the list is still the
-/// row instance the run began with; if not, nothing was written.
-async fn one_batch(pool: &PgPool, snap: &Snapshot, list: &SnapList, listing: &Listing, batch: &[(&str, Act<'_>)]) -> Result<bool, Stopped> {
+/// row instance the run began with; if not, nothing was written. The
+/// owner's DID lock and the batch's URI locks come first, in the writer's
+/// order, and only then are the takedowns read.
+async fn one_batch(pool: &PgPool, scope: &ScopeState, snap: &Snapshot, list: &SnapList, listing: &Listing, batch: &[(&str, Act<'_>)]) -> Result<bool, Stopped> {
     let mut tx = pool.begin().await?;
     let uris: Vec<String> = batch.iter().map(|(uri, _)| (*uri).to_string()).collect();
+    lock_dids_shared(&mut tx, std::slice::from_ref(&snap.owner)).await?;
     lock_uris(&mut tx, &uris).await?;
     if !same_instance(&mut tx, list).await? {
         return Ok(false);
@@ -404,7 +419,8 @@ async fn one_batch(pool: &PgPool, snap: &Snapshot, list: &SnapList, listing: &Li
     }
     #[cfg(test)]
     crate::test_support::hooks::pause(crate::test_support::hooks::BATCH_HOLDS_LIST_ROW, &list.uri).await;
-    write_batch(&mut tx, snap, list, listing, batch).await?;
+    let takedowns = scope.takedowns();
+    write_batch(&mut tx, &takedowns, snap, list, listing, batch).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -419,6 +435,7 @@ fn keeps(items: &[&ListedItem], uri: &str, max: usize) -> bool {
 
 async fn write_batch(
     conn: &mut PgConnection,
+    takedowns: &Takedowns,
     snap: &Snapshot,
     list: &SnapList,
     listing: &Listing,
@@ -455,8 +472,13 @@ async fn write_batch(
         .execute(&mut *conn)
         .await?;
     // The kept set, last writer wins at the listing's revision. An item
-    // deleted publicly, or moved or deleted after the listing, is skipped.
-    let kept: Vec<&ListedItem> = batch.iter().filter_map(|(_, act)| if let Act::Keep(item) = act { Some(*item) } else { None }).collect();
+    // deleted publicly, or moved or deleted after the listing, is skipped,
+    // and so is one a moderation service took down.
+    let kept: Vec<&ListedItem> = batch
+        .iter()
+        .filter_map(|(_, act)| if let Act::Keep(item) = act { Some(*item) } else { None })
+        .filter(|item| !takedowns.refuses(&item.uri))
+        .collect();
     let column = |pick: fn(&ListedItem) -> &str| -> Vec<&str> { kept.iter().map(|i| pick(i)).collect() };
     let uris = column(|i| &i.uri);
     sqlx::query(
@@ -686,6 +708,10 @@ mod tests {
         }
     }
 
+    fn no_takedowns() -> ScopeState {
+        ScopeState::new(crate::aggregations::ScopeSets::default(), crate::config::ScopePolicy::MembersAndOneHop, 10_000)
+    }
+
     async fn subscribe(pool: &PgPool, list: &str) {
         mute_list(pool, ME, list, BUDGET).await.expect("mute");
         list_phase::apply(pool, list, 600).await.expect("list phase");
@@ -700,8 +726,9 @@ mod tests {
             .await
             .expect("job");
         let snap = snapshot(pool, OWNER, generation).await.expect("snapshot");
-        let listed = write_purposes(pool, &snap, listing).await.expect("purposes");
-        let served = reconcile(pool, &snap, listing, Limits { max_items, tombstones_max_per_owner: 10_000 }).await.expect("reconcile");
+        let scope = no_takedowns();
+        let listed = write_purposes(pool, &scope, &snap, listing).await.expect("purposes");
+        let served = reconcile(pool, &scope, &snap, listing, Limits { max_items, tombstones_max_per_owner: 10_000 }).await.expect("reconcile");
         if listing.items_complete && listing.lists.is_some() {
             complete(pool, &snap, listing, &served, &listed, max_items, 600).await.expect("complete");
         } else {
@@ -857,15 +884,16 @@ mod tests {
         let snap = snapshot(p, OWNER, generation).await.expect("snapshot");
         sqlx::query("UPDATE list_references SET admitted_at = now() + interval '1 second' WHERE list_uri = $1").bind(&a).execute(p).await.expect("re-admitted");
         let again = listing("3kaaa7", &[(&a, Some(MODLIST)), (&b, Some(MODLIST))], vec![]);
-        let listed = write_purposes(p, &snap, &again).await.expect("purposes");
-        let served = reconcile(p, &snap, &again, Limits { max_items: 10, tombstones_max_per_owner: 10_000 }).await.expect("reconcile");
+        let scope = no_takedowns();
+        let listed = write_purposes(p, &scope, &snap, &again).await.expect("purposes");
+        let served = reconcile(p, &scope, &snap, &again, Limits { max_items: 10, tombstones_max_per_owner: 10_000 }).await.expect("reconcile");
         complete(p, &snap, &again, &served, &listed, 10, 600).await.expect("complete");
         assert!(!reference(p, &a).await.0);
         let state: String = sqlx::query_scalar("SELECT state FROM backfill_jobs").fetch_one(p).await.expect("state");
         assert_eq!(state, "done");
         // A superseded run stops, and its completion keeps nothing.
         sqlx::query("UPDATE backfill_jobs SET state = 'running', generation = generation + 1").execute(p).await.expect("bump");
-        assert!(matches!(write_purposes(p, &snap, &again).await, Err(Stopped::Superseded)));
+        assert!(matches!(write_purposes(p, &scope, &snap, &again).await, Err(Stopped::Superseded)));
         sqlx::query("UPDATE subscribed_lists SET synced_at = NULL").execute(p).await.expect("unsynced");
         assert!(matches!(complete(p, &snap, &again, &served, &listed, 10, 600).await, Err(Stopped::Superseded)));
         assert!(!list_row(p, &a).await.3);

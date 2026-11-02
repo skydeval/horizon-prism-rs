@@ -475,6 +475,9 @@ pub struct ModerationInputs {
     /// Per service, unverified labels stored in the last 24 hours; `None`
     /// when the count did not finish.
     pub unverified_day: Option<Vec<(String, i64)>>,
+    /// Takedowns removing or restoring for over an hour that are not
+    /// waiting on a PDS; `None` when the count did not finish.
+    pub overdue: Option<i64>,
 }
 
 /// A service disconnected this long fails the check.
@@ -482,7 +485,9 @@ pub const MODERATION_DISCONNECTED_MAX: TimeDelta = TimeDelta::minutes(5);
 
 /// The Moderation labels check: it fails while a service's stream is stuck
 /// on a frame, has been disconnected over 5 minutes, or brought a label
-/// whose signature did not verify in the last 24 hours.
+/// whose signature did not verify in the last 24 hours, or while a takedown
+/// has been removing or restoring for over an hour without waiting on its
+/// PDS.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
 pub fn moderation_check(m: Option<&ModerationInputs>, now: DateTime<Utc>) -> Check {
@@ -490,10 +495,13 @@ pub fn moderation_check(m: Option<&ModerationInputs>, now: DateTime<Utc>) -> Che
     let Some(m) = m else {
         return Check::no_data(NAME, "the label streams are not connected to these pages.");
     };
-    if m.sources.is_empty() {
+    let mut problems = Vec::new();
+    if let Some(n) = m.overdue.filter(|n| *n > 0) {
+        problems.push(format!("{n} takedown{} removing or restoring for over an hour.", if n == 1 { " has been" } else { "s have been" }));
+    }
+    if m.sources.is_empty() && problems.is_empty() {
         return Check::new(NAME, Level::Ok, "No moderation service is configured.");
     }
-    let mut problems = Vec::new();
     for s in &m.sources {
         if let Connection::Stuck { cursor } = s.connection {
             problems.push(format!("{} is stuck at cursor {cursor}: a frame it sent does not decode.", s.did));
@@ -1022,6 +1030,7 @@ pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
     let statuses = state.health.moderation.as_ref()?;
     let sources = statuses.all();
     let dids: Vec<String> = sources.iter().map(|s| s.did.clone()).collect();
+    let overdue = timed_count(&state.pool, crate::moderation::takedowns::OVERDUE_SQL).await;
     let unverified_day = if dids.is_empty() {
         Some(Vec::new())
     } else {
@@ -1045,7 +1054,7 @@ pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
             }
         }
     };
-    Some(ModerationInputs { sources, unverified_day })
+    Some(ModerationInputs { sources, unverified_day, overdue })
 }
 
 /// The checks now: the probes and the two counts run at once, the rest is

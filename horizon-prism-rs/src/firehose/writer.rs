@@ -33,7 +33,7 @@ use crate::db::records;
 use crate::db::tombstones::{self, Put};
 use crate::db::locks::{lock_dids_shared, lock_uris, uri_author};
 use crate::hydration::normalize::is_private_uri;
-use crate::private_tier::{IngestError, PrivateOp, PrivateTier, PublicNotify, QuoteRef};
+use crate::private_tier::{IngestError, PrivateDelete, PrivateOp, PrivateTier, PublicNotify, QuoteRef};
 use crate::subscriptions::applier::Applier;
 use crate::subscriptions::copy;
 use crate::subscriptions::fetch::{NSID_LIST, NSID_LISTITEM};
@@ -132,7 +132,17 @@ pub enum WriteSource {
     /// `requestRecord`'s catch-up listing (private posting §3.8). Not live:
     /// private notifications follow the 48 h rule (§4.8).
     CatchUp,
+    /// A moderation service's takedown removing Prism's copy of a record.
+    /// Its delete leaves no tombstone and moves no rev mark, keeps the
+    /// notifications others received (without the record's content) and a
+    /// post's own gates, so the record can be fetched again when the
+    /// takedown ends.
+    Takedown,
 }
+
+/// The rev a takedown's delete runs at: the highest valid TID, so every
+/// rev-bounded delete removes whatever is stored.
+pub const TAKEDOWN_REV: &str = "jzzzzzzzzzzzz";
 
 /// What happened to one op.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -452,7 +462,9 @@ fn outcome_without_sql(p: &Prepared, a: Option<Admission>, tracked: bool) -> Opt
         (Prepared::Invalid(e), _) => Some(OpOutcome::Failed(e.clone())),
         (Prepared::Upsert(u), Some(Admission::Reject(reason))) => {
             metrics::counter!(METRIC_SKIPPED, "reason" => reason.as_str()).increment(1);
-            if (matches!(u.body, Body::Follow(_)) && tracked) || rejected_block_update(u, reason) {
+            // A takedown's refusal writes nothing: a tombstone would refuse
+            // the record's fetch once the takedown ends.
+            if reason != RejectReason::TakenDown && ((matches!(u.body, Body::Follow(_)) && tracked) || rejected_block_update(u, reason)) {
                 None
             } else {
                 Some(OpOutcome::Rejected(reason.as_str()))
@@ -709,7 +721,6 @@ fn build_upsert(
         }
     };
     Ok(Some(Upsert {
-        uri,
         rkey: op.rkey.clone(),
         cid: cid.to_string(),
         collection: op.collection.clone(),
@@ -717,11 +728,13 @@ fn build_upsert(
         created: op.action == Action::Create,
         created_at: super::records::created_at(record, now),
         input: AdmissionInput {
+            uri: uri.clone(),
             author: repo.to_string(),
             kind,
             subjects,
             public_post_subject,
         },
+        uri,
         record: normalized,
     }))
 }
@@ -1184,7 +1197,7 @@ impl Writer {
         let mut copied = copy::Effects::default();
         for (i, (p, op)) in prepared.iter().zip(ops).enumerate() {
             if owner_side {
-                self.owner_side(&mut tx, repo, rev, op, sets, &mut copied).await?;
+                self.owner_side(&mut tx, repo, rev, op, sets, &mut copied, options.source).await?;
             }
             let decided = outcome_without_sql(p, admissions[i], tracked);
             let outcome = match (p, decided) {
@@ -1283,7 +1296,10 @@ impl Writer {
     /// §4.3): the purpose rule for a list record, the copy rule for a list
     /// item. They run in a savepoint of their own and never change the
     /// op's outcome: a deterministic database error rolls back that
-    /// savepoint only and is counted.
+    /// savepoint only and is counted. A takedown's delete clears the
+    /// purpose and removes the copy, leaving no rev mark and no tombstone;
+    /// a create or update of a taken-down record writes nothing.
+    #[allow(clippy::too_many_arguments)]
     async fn owner_side(
         &self,
         tx: &mut PgConnection,
@@ -1292,19 +1308,23 @@ impl Writer {
         op: &RawOp,
         sets: &ScopeSets,
         copied: &mut copy::Effects,
+        source: WriteSource,
     ) -> Result<(), Transient> {
         let (is_list, is_item) = (op.collection == NSID_LIST, op.collection == NSID_LISTITEM);
         if !(is_list || is_item) || !proto_blue::syntax::RecordKey::is_valid(&op.rkey) {
             return Ok(());
         }
         let uri = format!("at://{repo}/{}/{}", op.collection, op.rkey);
+        let takedown = source == WriteSource::Takedown;
         let mut sp = tx.begin().await?;
         let nothing = Ok(copy::Effects::default());
         let result = if is_list {
-            // A create or update with no record body writes nothing.
+            // A create or update with no record body writes nothing, nor
+            // one of a taken-down list.
             let list_op = match (op.action, &op.record) {
+                (Action::Delete, _) if takedown => Some(copy::ListOp::Clear),
                 (Action::Delete, _) => Some(copy::ListOp::Delete),
-                (_, Some(record)) => Some(copy::ListOp::Put(record)),
+                (_, Some(record)) => sets.takedowns.clear(&uri).map(|cleared| copy::ListOp::Put(record, cleared)),
                 (_, None) => None,
             };
             match list_op {
@@ -1314,11 +1334,15 @@ impl Writer {
         } else {
             let ctx = copy::Ctx { sets, earlier: copied, limits: self.subscription_limits };
             match (op.action, &op.record, &op.cid) {
+                (Action::Delete, ..) if takedown => copy::item_remove(&mut sp, &uri).await,
                 (Action::Delete, ..) => copy::item_delete(&mut sp, ctx, repo, &uri, rev).await,
-                (_, Some(record), Some(cid)) => {
-                    let item = copy::Item { owner: repo, uri: &uri, rkey: &op.rkey, cid, rev, record };
-                    copy::item_upsert(&mut sp, ctx, item).await
-                }
+                (_, Some(record), Some(cid)) => match sets.takedowns.clear(&uri) {
+                    Some(cleared) => {
+                        let item = copy::Item { owner: repo, uri: cleared, rkey: &op.rkey, cid, rev, record };
+                        copy::item_upsert(&mut sp, ctx, item).await
+                    }
+                    None => nothing,
+                },
                 _ => nothing,
             }
         };
@@ -1382,6 +1406,7 @@ impl Writer {
         let mut uris: Vec<String> = Vec::new();
         for (did, rkey) in blockers {
             let input = AdmissionInput {
+                uri: format!("at://{did}/{}/{rkey}", super::classifier::NSID_BLOCK),
                 author: did.clone(),
                 kind: RecordKind::Block,
                 subjects: vec![member.to_string()],
@@ -1392,7 +1417,7 @@ impl Writer {
             }
             if inbound_block_admitted(admit(&input, sets)) {
                 dids.push(did.clone());
-                uris.push(format!("at://{did}/{}/{rkey}", super::classifier::NSID_BLOCK));
+                uris.push(input.uri);
             }
         }
         if uris.is_empty() {
@@ -1593,13 +1618,14 @@ impl Writer {
             if !proto_blue::syntax::Did::is_valid(did) || !proto_blue::syntax::RecordKey::is_valid(rkey) {
                 continue;
             }
+            let uri = format!("at://{did}/{}/{rkey}", super::classifier::NSID_REPOST);
             let input = AdmissionInput {
+                uri: uri.clone(),
                 author: did.clone(),
                 kind: RecordKind::Repost,
                 subjects: vec![subject_author.to_string()],
                 public_post_subject: true,
             };
-            let uri = format!("at://{did}/{}/{rkey}", super::classifier::NSID_REPOST);
             if admit(&input, sets).is_admitted() && !uris.contains(&uri) {
                 dids.push(did.clone());
                 uris.push(uri);
@@ -1696,11 +1722,11 @@ impl Writer {
             let mut sp = tx.begin().await?;
             let result = match target {
                 OpTarget::Upsert(u, plan, ids) => self.apply_upsert(&mut sp, u, plan, ids, rev, sets, options).await,
-                OpTarget::GrowOnly(u, plan, ids) => self.apply_grow_only(&mut sp, u, plan, ids, rev, options).await,
-                OpTarget::Delete(d) => self.apply_delete(&mut sp, d, repo, rev, sets).await,
+                OpTarget::GrowOnly(u, plan, ids) => self.apply_grow_only(&mut sp, u, plan, ids, rev, sets, options).await,
+                OpTarget::Delete(d) => self.apply_delete(&mut sp, d, repo, rev, sets, options.source).await,
                 OpTarget::RejectedFollow(u, reason) => self.apply_rejected_follow(&mut sp, u, reason, repo, rev, sets).await,
                 OpTarget::RejectedBlock(u, reason) => self.apply_rejected_block(&mut sp, u, reason, rev).await,
-                OpTarget::RootGate(u) => self.apply_root_gate(&mut sp, u, rev, options).await.map(|written| {
+                OpTarget::RootGate(u) => self.apply_root_gate(&mut sp, u, rev, sets, options).await.map(|written| {
                     let outcome = if written { OpOutcome::Written } else { OpOutcome::Unchanged };
                     (outcome, MemoryEffects::default())
                 }),
@@ -1726,6 +1752,7 @@ impl Writer {
     /// public notification. Its quote of or reply to a private post notifies
     /// privately (private posting §4.8). There is no not-newer return, so
     /// growth always runs; it is idempotent.
+    #[allow(clippy::too_many_arguments)]
     async fn apply_grow_only(
         &self,
         conn: &mut PgConnection,
@@ -1733,9 +1760,15 @@ impl Writer {
         plan: &GrowthPlan,
         ids: Option<&OpIds>,
         rev: &str,
+        sets: &ScopeSets,
         options: ApplyOptions,
     ) -> Result<(OpOutcome, MemoryEffects), OpError> {
         let mut eff = MemoryEffects::default();
+        // Admission refused a taken-down record; this is the token the
+        // private tier's writes take.
+        let Some(cleared) = sets.takedowns.clear(&u.uri) else {
+            return Ok((OpOutcome::Rejected(RejectReason::TakenDown.as_str()), eff));
+        };
         if tombstoned(conn, &u.uri, rev).await? {
             metrics::counter!(METRIC_LWW_SKIPPED, "reason" => "tombstoned").increment(1);
             return Ok((OpOutcome::Unchanged, eff));
@@ -1745,10 +1778,10 @@ impl Writer {
                 return Err(OpError::Deterministic("post has an author or record key that is not valid".into()));
             };
             upsert_post_ref(conn, ids, rev).await?;
-            self.private.upsert_quote_ref(conn, &quote_ref(u, p, rev)).await?;
+            self.private.upsert_quote_ref(conn, &quote_ref(u, p, rev), cleared).await?;
         }
         if let Some(n) = self.public_notify(u, options) {
-            self.private.notify_public(conn, &n).await?;
+            self.private.notify_public(conn, &n, cleared).await?;
         }
         eff.growth_added = growth::apply(conn, plan).await?;
         Ok((OpOutcome::GrowOnly, eff))
@@ -1812,8 +1845,11 @@ impl Writer {
 
     /// The private tier's copy of a public root's gate (public-root-gates
     /// design §3.3): whether it was written.
-    async fn apply_root_gate(&self, conn: &mut PgConnection, u: &Upsert, rev: &str, options: ApplyOptions) -> Result<bool, OpError> {
-        Ok(self.private.apply_root_gate(conn, &self.private_op(u, rev, options)).await?.changed)
+    async fn apply_root_gate(&self, conn: &mut PgConnection, u: &Upsert, rev: &str, sets: &ScopeSets, options: ApplyOptions) -> Result<bool, OpError> {
+        let Some(cleared) = sets.takedowns.clear(&u.uri) else {
+            return Ok(false);
+        };
+        Ok(self.private.apply_root_gate(conn, &self.private_op(u, rev, options), cleared).await?.changed)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1845,12 +1881,17 @@ impl Writer {
         let live = options.live;
         let mut eff = MemoryEffects::default();
         let author = u.input.author.as_str();
+        // Admission refused a taken-down record; this is the token the
+        // private tier's writes take.
+        let Some(cleared) = sets.takedowns.clear(&u.uri) else {
+            return Ok((OpOutcome::Rejected(RejectReason::TakenDown.as_str()), eff));
+        };
         if matches!(u.body, Body::Private | Body::PrivateGate) {
             let op = self.private_op(u, rev, options);
             let applied = if u.body == Body::PrivateGate {
-                self.private.apply_gate(conn, &op).await?
+                self.private.apply_gate(conn, &op, cleared).await?
             } else {
-                self.private.apply(conn, &op).await?
+                self.private.apply(conn, &op, cleared).await?
             };
             eff.owners_joined = applied.owners_joined;
             eff.owners_left = applied.owners_left;
@@ -1860,7 +1901,7 @@ impl Writer {
         // A public root's gate whose public row is admitted too (public-root-
         // gates design §3.2): the private tier's copy first, by its own rev,
         // before this row's tombstone and LWW returns.
-        let copied = u.input.kind == RecordKind::PublicRootGate && self.apply_root_gate(conn, u, rev, options).await?;
+        let copied = u.input.kind == RecordKind::PublicRootGate && self.apply_root_gate(conn, u, rev, sets, options).await?;
         let unchanged = if copied { OpOutcome::Written } else { OpOutcome::Unchanged };
         if tombstoned(conn, &u.uri, rev).await? {
             metrics::counter!(METRIC_LWW_SKIPPED, "reason" => "tombstoned").increment(1);
@@ -1930,7 +1971,7 @@ impl Writer {
             && sets.is_member(author)
         {
             upsert_post_ref(conn, post_keyed()?, rev).await?;
-            self.private.upsert_quote_ref(conn, &quote_ref(u, p, rev)).await?;
+            self.private.upsert_quote_ref(conn, &quote_ref(u, p, rev), cleared).await?;
         }
         if !written {
             metrics::counter!(METRIC_LWW_SKIPPED, "reason" => "older_rev").increment(1);
@@ -1939,7 +1980,7 @@ impl Writer {
         // A public record naming a private post notifies privately, in
         // every mode, outside the `notify` flag below (private posting §4.8).
         if let Some(n) = self.public_notify(u, options) {
-            self.private.notify_public(conn, &n).await?;
+            self.private.notify_public(conn, &n, cleared).await?;
         }
         // Under the off rule nothing notifies and no feed item is written
         // (public-indexing design §5). A backfilled record created before
@@ -2118,18 +2159,32 @@ impl Writer {
         repo: &str,
         rev: &str,
         sets: &ScopeSets,
+        source: WriteSource,
     ) -> Result<(OpOutcome, MemoryEffects), OpError> {
         let mut eff = MemoryEffects::default();
         let author_in_scope = sets.in_scope(repo);
+        // A takedown's delete keeps a post's own gates and leaves no mark;
+        // the author's own delete of a taken-down post takes the gates the
+        // takedown kept, since no row is left to take them with.
+        let takedown = source == WriteSource::Takedown;
+        let under_takedown = !takedown && sets.takedowns.refuses(&d.uri);
         let removed = match d.kind {
             // A delete carries no record, so it never classifies as a gate.
             RecordKind::PrivatePost | RecordKind::PrivateGate => {
-                let applied = self.private.delete(conn, &d.uri, rev, author_in_scope).await?;
+                let kind = if takedown {
+                    PrivateDelete::Takedown
+                } else if under_takedown {
+                    PrivateDelete::AuthorUnderTakedown
+                } else {
+                    PrivateDelete::Author
+                };
+                let applied = self.private.delete(conn, &d.uri, rev, author_in_scope, kind).await?;
                 eff.owners_joined = applied.owners_joined;
                 eff.owners_left = applied.owners_left;
                 let outcome = if applied.changed { OpOutcome::Written } else { OpOutcome::Unchanged };
                 return Ok((outcome, eff));
             }
+            RecordKind::Profile if takedown => clear_profile(conn, repo).await?,
             RecordKind::Profile => delete_profile(conn, repo, rev).await?,
             RecordKind::Post => {
                 // The reference goes by its own rev, whatever became of the
@@ -2139,14 +2194,10 @@ impl Writer {
                 let removed = delete_keyed(conn, "posts", &d.uri, rev).await?;
                 // The gates of a post that is gone gate nothing: its
                 // canonical gates share its author and key.
-                if removed && let Some((author, rkey)) = crate::db::ids::record_key(&mut *conn, &d.uri, COLL_POST).await? {
-                    for table in ["threadgates", "postgates"] {
-                        sqlx::query(&format!("DELETE FROM {table} WHERE author = $1 AND rkey = $2"))
-                            .bind(author)
-                            .bind(rkey)
-                            .execute(&mut *conn)
-                            .await?;
-                    }
+                if ((removed && !takedown) || under_takedown)
+                    && let Some((author, rkey)) = crate::db::ids::record_key(&mut *conn, &d.uri, COLL_POST).await?
+                {
+                    delete_post_gates(conn, author, rkey).await?;
                 }
                 removed
             }
@@ -2178,17 +2229,33 @@ impl Writer {
             // A gate delete does not say which post kind it gated, so the
             // private tier deletes its copy too (private posting §4.4).
             RecordKind::Table(table @ ("threadgates" | "postgates")) => {
-                let private = self.private.delete_gate(conn, &d.uri, rev, author_in_scope).await?;
+                let private = self.private.delete_gate(conn, &d.uri, rev, author_in_scope, takedown).await?;
                 delete_row(conn, table, &d.uri, rev).await? || private.changed
             }
             // A delete carries no record, so it is never classified as a
             // public root's gate; were it, it is a threadgate delete.
             RecordKind::PublicRootGate => {
-                let private = self.private.delete_gate(conn, &d.uri, rev, author_in_scope).await?;
+                let private = self.private.delete_gate(conn, &d.uri, rev, author_in_scope, takedown).await?;
                 delete_row(conn, "threadgates", &d.uri, rev).await? || private.changed
             }
             RecordKind::Table(table) => delete_row(conn, table, &d.uri, rev).await?,
         };
+        // A takedown writes no tombstone, keeps the notifications others
+        // received from the record (clearing the copy one of them holds) and
+        // leaves every rev mark alone, so the record's fetch once the
+        // takedown ends is never refused.
+        if takedown {
+            sqlx::query(
+                "DELETE FROM feed_items f USING ref_of($1) r \
+                 WHERE r.coll IN (1, 3) AND f.originator = r.author AND f.is_repost = (r.coll = 3) AND f.src_rkey = r.rkey",
+            )
+            .bind(&d.uri)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query("DELETE FROM refract_record_reads WHERE uri = $1").bind(&d.uri).execute(&mut *conn).await?;
+            self.private.clear_public_record(conn, &d.uri).await?;
+            return Ok((if removed { OpOutcome::Written } else { OpOutcome::Unchanged }, eff));
+        }
         // Tombstone iff a row was removed, or the author is in S (§5.5); a
         // follow of any tracked repo too, so that a listing's older write
         // cannot restore an unfollow that found no row (following-audience
@@ -3027,6 +3094,40 @@ async fn newer_record(conn: &mut PgConnection, kind: RecordKind, uri: &str, repo
         .bind(rev_value(rev))
         .fetch_one(conn)
         .await
+}
+
+/// A takedown of a profile: its fields cleared, and `profile_rev` with them,
+/// so a later write of the profile at any rev is stored.
+async fn clear_profile(conn: &mut PgConnection, did: &str) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE actors SET display_name = NULL, description = NULL, avatar_cid = NULL, \
+           banner_cid = NULL, profile_record = NULL, profile_cid = NULL, pronouns = NULL, website = NULL, \
+           joined_via_starter_pack_uri = NULL, joined_via_starter_pack_cid = NULL, profile_created_at = NULL, \
+           self_labels = NULL, profile_rev = NULL \
+         WHERE id = (SELECT id FROM dids WHERE did = $1) AND (profile_record IS NOT NULL OR profile_rev IS NOT NULL)",
+    )
+    .bind(did)
+    .execute(conn)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+/// Delete a public post's canonical gates: the threadgate and postgate with
+/// its author and key.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn delete_post_gates(conn: &mut PgConnection, author: AccountId, rkey: i64) -> Result<(), sqlx::Error> {
+    for table in ["threadgates", "postgates"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE author = $1 AND rkey = $2"))
+            .bind(author)
+            .bind(rkey)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn delete_profile(conn: &mut PgConnection, did: &str, rev: &str) -> Result<bool, sqlx::Error> {

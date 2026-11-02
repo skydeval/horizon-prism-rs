@@ -186,7 +186,7 @@ async fn outline_rows(p: &sqlx::PgPool, f: &Fixture) {
         })
         .collect();
     let mut conn = sqlx::PgConnection::connect_with(&p.connect_options()).await.expect("connect");
-    crate::thread_outline::flush::apply(&mut conn, &ops, &crate::thread_outline::flush::Progress::default()).await.expect("flush");
+    crate::thread_outline::flush::apply(&mut conn, &ops, &crate::thread_outline::flush::Progress::default(), &crate::moderation::takedowns::Takedowns::default()).await.expect("flush");
 }
 
 #[derive(Default)]

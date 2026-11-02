@@ -27,6 +27,7 @@ use super::ops::{self, HoleReason, MissedReason, Op};
 use super::{METRIC_HOLES, METRIC_MISSED, METRIC_QUEUE_OPS, METRIC_REPLAYS, METRIC_THROUGH_AGE, Msg, Outline, Why};
 use crate::firehose::stream::{StreamEntry, parse_entry};
 use crate::firehose::watermark::Watermarks;
+use crate::moderation::takedowns::Mirror;
 
 /// The outline's advisory lock, in the style of the crate's other keys.
 pub const LOCK_SQL: &str = "SELECT pg_try_advisory_lock(hashtextextended('outline:writer', 0))";
@@ -81,6 +82,9 @@ pub struct Writer {
     reset: bool,
     lock_retry: Duration,
     chunk: u32,
+    /// The moderation services' takedowns, whose posts' creates and
+    /// updates are left out.
+    takedowns: Option<Mirror>,
     #[cfg(test)]
     db: String,
 }
@@ -109,7 +113,15 @@ impl Writer {
             reset: false,
             lock_retry: LOCK_RETRY,
             chunk: REPLAY_CHUNK,
+            takedowns: None,
         }
+    }
+
+    /// Leave out the creates and updates of taken-down posts.
+    #[must_use]
+    pub fn with_takedowns(mut self, mirror: Mirror) -> Self {
+        self.takedowns = Some(mirror);
+        self
     }
 
     /// Set the lock's retry interval and the replay's chunk size (tests).
@@ -350,10 +362,11 @@ impl Writer {
     async fn with_retries(&mut self, ops: &[(StreamId, Op)], progress: &Progress) -> Result<Committed, Result<(), Stop>> {
         let mut backoff = BACKOFF_MIN;
         for attempt in 1..=ATTEMPTS {
+            let takedowns = self.takedowns.as_ref().map(Mirror::load).unwrap_or_default();
             let Some(conn) = self.conn.as_mut() else {
                 return Err(Err(Stop::LockLost));
             };
-            match flush::apply(conn, ops, progress).await {
+            match flush::apply(conn, ops, progress, &takedowns).await {
                 Ok(c) => return Ok(c),
                 Err(FlushError::Deterministic(error)) => {
                     tracing::warn!(event = "outline_flush_deterministic", %error, ops = ops.len(), "thread outline: a flush failed; writing its ops one by one");
