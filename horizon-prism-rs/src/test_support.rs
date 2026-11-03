@@ -376,6 +376,14 @@ pub mod hooks {
     /// `decorate` runs the `notServed` statement ([`injected_in`]). Key:
     /// `<database>/<caller>`.
     pub const NOT_SERVED_RUN: &str = "ns_not_served_run";
+    /// The kryphocron labels shown on a post's view: a counting site, hit
+    /// once each time their statement is about to run ([`injected_in`]).
+    /// Key: `<database>/statement`.
+    pub const SHOWN_LABELS_RUN: &str = "sl_shown_labels_run";
+    /// The kryphocron labels shown on a post's view: their statement fails
+    /// as a database error would ([`injected_in`]). Key:
+    /// `<database>/statement`.
+    pub const SHOWN_LABELS_FAIL: &str = "sl_shown_labels_fail";
 
     /// Scope recency T-R5, T-R6, T-R6b, T-R8, T-R16: the daily sweep, its
     /// holds computed and written and its candidates chosen, before the

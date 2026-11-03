@@ -29,7 +29,7 @@
         "indexedAt": { "type": "string", "format": "datetime" },
         "labels": {
           "type": "array",
-          "description": "Labels on the post: its author's self-labels (src the author's DID, cts the post's createdAt), then the labels this AppView's operator applied.",
+          "description": "Labels on the post: its author's self-labels (src the author's DID, cts the post's createdAt), then the labels this AppView's operator applied, then its kryphocron moderation services' labels other than !takedown, !suspend and !hide (src the service's DID; such a label covers the post whatever version it was given for, so it carries no cid; it carries no exp, and its cts is the view's indexedAt, not when it was given).",
           "items": { "type": "ref", "ref": "com.atproto.label.defs#label" }
         },
         "replyCount": {

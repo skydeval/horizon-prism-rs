@@ -1,7 +1,9 @@
 //! `PrivateEmit` and `PrivateResponse` (design-v2 §7.2).
 //!
-//! - **Per item.** `PrivateEmit::new(&RecordAuthz, view)` wraps **one**
-//!   private record's view and asserts `view.uri == rauth.resource`.
+//! - **Per item.** `PrivateEmit::new(&RecordAuthz, view, stored_at)` wraps
+//!   **one** private record's view and asserts `view.uri == rauth.resource`.
+//!   `stored_at`, when the view's CID became the row's current one, is kept
+//!   beside the view and never serialized.
 //! - **Per response.** `PrivateResponse` is the only type the private
 //!   handlers return. It is built from `PrivateEmit` items and, for a thread,
 //!   a public parent obtained from `hydration` as a `PublicEmit`.
@@ -9,6 +11,7 @@
 //! Both constructors are `pub(in crate::private_tier)`. No `From` conversion
 //! exists from any private type into a public one.
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde::ser::SerializeMap;
 use serde_json::Value;
@@ -16,27 +19,38 @@ use serde_json::Value;
 use super::pipeline::{RecordAuthz, Signals};
 use crate::hydration::PublicEmit;
 
-/// One authorized private record's view.
+/// One authorized private record's view, and when the CID it shows became
+/// the row's current one (kept outside the view).
 #[derive(Debug)]
-pub struct PrivateEmit<T>(T);
+pub struct PrivateEmit<T> {
+    view: T,
+    stored_at: DateTime<Utc>,
+}
 
 impl PrivateEmit<Value> {
     /// # Panics
     ///
     /// If the view's `uri` is not the witness's resource: a witness for one
     /// record can never emit another.
-    pub(in crate::private_tier) fn new(rauth: &RecordAuthz, view: Value) -> Self {
+    pub(in crate::private_tier) fn new(rauth: &RecordAuthz, view: Value, stored_at: DateTime<Utc>) -> Self {
         assert_eq!(
             view.get("uri").and_then(Value::as_str),
             Some(rauth.uri().as_str()),
             "PrivateEmit view does not match its RecordAuthz resource"
         );
-        Self(view)
+        Self { view, stored_at }
     }
 
     /// The authorized view (thread assembly reads its reply ref).
     pub(in crate::private_tier) fn view(&self) -> &Value {
-        &self.0
+        &self.view
+    }
+
+    /// When the view's CID became the row's current one, from the same row
+    /// the view was built from. Read only to count the expiry of the labels
+    /// shown on the view; never part of a response.
+    pub(in crate::private_tier) fn stored_at(&self) -> DateTime<Utc> {
+        self.stored_at
     }
 
     /// The same authorized view again, for the same reader in the same
@@ -44,7 +58,7 @@ impl PrivateEmit<Value> {
     /// context, or the subject of several notifications (fast-reads design
     /// §5.2). It is never a view for another reader.
     pub(in crate::private_tier) fn duplicate(&self) -> Self {
-        Self(self.0.clone())
+        Self { view: self.view.clone(), stored_at: self.stored_at }
     }
 
     /// Add `key` to the view after the page's reads (private-posting design
@@ -62,15 +76,16 @@ impl PrivateEmit<Value> {
             !matches!(key, "uri" | "cid" | "author" | "record" | "indexedAt"),
             "PrivateEmit::decorate may not replace {key}"
         );
-        if let Value::Object(view) = &mut self.0 {
+        if let Value::Object(view) = &mut self.view {
             view.insert(key.to_string(), value);
         }
     }
 }
 
+/// The view alone: `stored_at` is never written.
 impl<T: Serialize> Serialize for PrivateEmit<T> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
+        self.view.serialize(s)
     }
 }
 

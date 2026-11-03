@@ -40,6 +40,7 @@ use crate::hydration::embeds::{EMBED_RECORD_WITH_MEDIA, normalize_embed, private
 use crate::hydration::normalize::is_private_uri;
 use crate::hydration::{HydrationContext, ts};
 use crate::kryphocron_glue::VerifiedCaller;
+use crate::moderation::shown::ShownPost;
 use crate::xrpc::AppState;
 use crate::xrpc::auth::{Params, prepare_private, prepare_private_own, prepare_private_self, request_handle, request_ip};
 use crate::xrpc::errors::XrpcError;
@@ -355,20 +356,45 @@ async fn read_many(
         .await
 }
 
-/// Add the operator labels stored for each post (the `labels` table) after
-/// its self-labels (private-posting design §3.3).
-async fn operator_labels(hydration: &HydrationContext, posts: &mut [&mut PrivateEmit<Value>]) -> Result<(), XrpcError> {
-    let uris: Vec<String> = posts.iter().filter_map(|p| view_uri(p)).collect();
-    if uris.is_empty() {
+/// Add the labels stored for each post after its self-labels: the
+/// operator's (the `labels` table), then its kryphocron moderation
+/// services' that apply, other than the values the gate enforces. The posts are this request's hits, read for the caller,
+/// so only a reader of a post is shown its labels. With no posts nothing is
+/// read; with any, both statements run, whatever is labelled or bound. An
+/// error fails the request: a view is never served without labels that
+/// apply to it.
+async fn stored_labels(s: &PrivateState, hydration: &HydrationContext, posts: &mut [&mut PrivateEmit<Value>]) -> Result<(), XrpcError> {
+    let shown: Vec<ShownPost> = posts
+        .iter()
+        .filter_map(|p| {
+            let v = p.view();
+            Some(ShownPost {
+                uri: v.get("uri")?.as_str()?.to_string(),
+                cid: v.get("cid")?.as_str()?.to_string(),
+                indexed_at: v.get("indexedAt")?.as_str()?.to_string(),
+                stored_at: p.stored_at(),
+            })
+        })
+        .collect();
+    if shown.is_empty() {
         return Ok(());
     }
-    let stored = hydration.labels(&uris).await?;
+    let uris: Vec<String> = shown.iter().map(|p| p.uri.clone()).collect();
+    let operator = hydration.labels(&uris).await?;
+    let services = crate::moderation::shown::kryphocron_labels(&s.env.pool, &shown).await?;
     for post in posts.iter_mut() {
-        let Some(extra) = view_uri(post).and_then(|u| stored.get(&u)) else {
+        let v = post.view();
+        let (Some(uri), Some(cid)) = (v.get("uri").and_then(Value::as_str), v.get("cid").and_then(Value::as_str)) else {
             continue;
         };
-        let mut labels = post.view().get("labels").and_then(Value::as_array).cloned().unwrap_or_default();
-        labels.extend(extra.iter().cloned());
+        let own = operator.get(uri);
+        let theirs = services.get(&(uri.to_string(), cid.to_string()));
+        if own.is_none() && theirs.is_none() {
+            continue;
+        }
+        let mut labels = v.get("labels").and_then(Value::as_array).cloned().unwrap_or_default();
+        labels.extend(own.into_iter().flatten().cloned());
+        labels.extend(theirs.into_iter().flatten().cloned());
         post.decorate("labels", Value::Array(labels));
     }
     Ok(())
@@ -709,7 +735,7 @@ async fn decorate(
     roots_read: &[String],
     start: Instant,
 ) -> Result<(), XrpcError> {
-    operator_labels(hydration, posts).await?;
+    stored_labels(s, hydration, posts).await?;
     counts(s, caller, posts).await?;
     viewer_state(s, caller, posts).await?;
     not_served(s, caller, posts).await?;
@@ -739,7 +765,7 @@ async fn decorate(
         let mut hits: Vec<PrivateEmit<Value>> =
             read_many(s, rs, caller, &private, &quoted_authors, start).await.into_iter().flatten().collect();
         let mut refs: Vec<&mut PrivateEmit<Value>> = hits.iter_mut().collect();
-        operator_labels(hydration, &mut refs).await?;
+        stored_labels(s, hydration, &mut refs).await?;
         counts(s, caller, &mut refs).await?;
         for q in &hits {
             if let Some(uri) = view_uri(q) {
@@ -2499,7 +2525,7 @@ async fn notifications_body(
     let authors = profiles(&hydration, &candidates).await?;
     let mut posts: Vec<PrivateEmit<Value>> = read_many(s, rs, caller, &candidates, &authors, start).await.into_iter().flatten().collect();
     let mut refs: Vec<&mut PrivateEmit<Value>> = posts.iter_mut().collect();
-    operator_labels(&hydration, &mut refs).await?;
+    stored_labels(s, &hydration, &mut refs).await?;
     let mut hits: HashMap<String, Vec<PrivateEmit<Value>>> = HashMap::new();
     for post in posts {
         if let Some(uri) = view_uri(&post) {

@@ -1,7 +1,8 @@
 //! The role binding at read time (rows stored however they came apply only
 //! under the role that takes their subject), the Rust and SQL forms
-//! agreeing, migration 0064 over a database at 0063, and no client path
-//! reading the services' stored labels.
+//! agreeing, migration 0064 over a database at 0063, and the services'
+//! stored labels read for a client only through `shown`, from the private
+//! tier's decoration pass.
 
 use std::time::Duration;
 
@@ -229,12 +230,27 @@ async fn migration_0064_over_0063() {
     db.drop_db().await;
 }
 
-/// No client path reads the services' stored labels: outside the
-/// moderation and admin modules, no code but tests names
-/// `external_labels`; clients read the gate's `enforced_labels`, which
-/// carries no source.
+/// Outside the moderation and admin modules, no code but tests names
+/// `external_labels`: the gate reads `enforced_labels`, which carries no
+/// source, and the one client reader of the services' stored labels is
+/// `shown`, inside this module, whose callers the next scan pins.
 #[test]
 fn only_moderation_and_admin_read_external_labels() {
+    let mut found = Vec::new();
+    for (rel, code) in non_test_code() {
+        if rel.starts_with("moderation/") || rel.starts_with("admin/") {
+            continue;
+        }
+        if code.contains("external_labels") {
+            found.push(rel);
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// Every `.rs` file under `src/` that is not a test file, as its path under
+/// `src/` and its text before the first `#[cfg(test)]`.
+fn non_test_code() -> Vec<(String, String)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("dir") {
             let path = entry.expect("entry").path();
@@ -248,19 +264,69 @@ fn only_moderation_and_admin_read_external_labels() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     walk(&src, &mut files);
-    let mut found = Vec::new();
+    let mut out = Vec::new();
     for path in files {
         let rel = path.strip_prefix(&src).expect("under src").to_string_lossy().replace('\\', "/");
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let test_file = rel.split('/').any(|c| c == "tests") || name.ends_with("tests.rs") || name == "testing.rs" || name == "test_support.rs";
-        if test_file || rel.starts_with("moderation/") || rel.starts_with("admin/") {
+        if test_file {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("read");
-        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
-        if code.contains("external_labels") {
-            found.push(rel);
+        let code = text.split("#[cfg(test)]").next().unwrap_or_default().to_string();
+        out.push((rel, code));
+    }
+    out
+}
+
+/// Where `files` name the shown-labels reader outside the moderation
+/// module and tests, other than in the private handlers' decoration pass:
+/// the module may be named only in `private_tier/handlers.rs`, and
+/// `kryphocron_labels` only inside its `stored_labels`.
+fn shown_label_readers(files: &[(String, String)]) -> Vec<String> {
+    const HANDLERS: &str = "private_tier/handlers.rs";
+    const PASS: &str = "async fn stored_labels(";
+    let mut found = Vec::new();
+    for (rel, code) in files {
+        if rel.starts_with("moderation/") {
+            continue;
+        }
+        let names_module = code.contains("shown::") || code.contains("moderation::shown");
+        let calls: Vec<usize> = code.match_indices("kryphocron_labels").map(|(i, _)| i).collect();
+        if rel != HANDLERS {
+            if names_module || !calls.is_empty() {
+                found.push(rel.clone());
+            }
+            continue;
+        }
+        let body = code.find(PASS).map(|start| (start, code[start..].find("\n}\n").map_or(code.len(), |end| start + end)));
+        if calls.iter().any(|i| !body.is_some_and(|(start, end)| (start..end).contains(i))) {
+            found.push(format!("{rel}: outside stored_labels"));
         }
     }
+    found
+}
+
+/// The services' stored labels reach a client only from the private
+/// handlers' decoration pass, `stored_labels`; no public path, Thread Lens
+/// or other module names the reader. The scan finds a reader named from a
+/// public module, and one outside `stored_labels` in the handlers.
+#[test]
+fn only_the_decoration_pass_reads_the_shown_labels() {
+    let found = shown_label_readers(&non_test_code());
     assert!(found.is_empty(), "{found:?}");
+    let handlers = non_test_code().into_iter().find(|(rel, _)| rel == "private_tier/handlers.rs").expect("handlers");
+    assert!(handlers.1.matches("kryphocron_labels").count() >= 1, "the decoration pass reads them");
+
+    let public = [("hydration/feed.rs".to_string(), "use crate::moderation::shown::kryphocron_labels;".to_string())];
+    assert_eq!(shown_label_readers(&public), ["hydration/feed.rs"]);
+    let aliased = [("threadlens/thread.rs".to_string(), "use crate::moderation::shown as s;".to_string())];
+    assert_eq!(shown_label_readers(&aliased), ["threadlens/thread.rs"]);
+    let outside = [(
+        "private_tier/handlers.rs".to_string(),
+        "async fn stored_labels(s: &S) {\n    kryphocron_labels(s).await;\n}\nasync fn other() {\n    kryphocron_labels(x).await;\n}\n".to_string(),
+    )];
+    assert_eq!(shown_label_readers(&outside), ["private_tier/handlers.rs: outside stored_labels"]);
+    let inside = [("private_tier/handlers.rs".to_string(), "async fn stored_labels(s: &S) {\n    kryphocron_labels(s).await;\n}\n".to_string())];
+    assert!(shown_label_readers(&inside).is_empty());
 }

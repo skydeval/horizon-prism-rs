@@ -907,8 +907,8 @@ async fn read_inner(
             "parent": strong_ref(parent, &meta.reply_parent_cid),
         });
     }
-    // The self-labels as label objects (§3.3); the handler adds the
-    // operator labels stored for the URI.
+    // The self-labels as label objects; the handler adds the operator's
+    // labels and the kryphocron services' stored for the URI.
     let cts = ts(meta.created_at);
     let labels: Vec<Value> = self_label_values(display.self_labels.as_ref())
         .map(|val| json!({"src": owner_s, "uri": uri, "cid": meta.cid, "val": val, "cts": cts}))
@@ -953,7 +953,7 @@ async fn read_inner(
         }
         view["audience"] = audience;
     }
-    Ok(PrivateEmit::new(&rauth, view))
+    Ok(PrivateEmit::new(&rauth, view, row.cid_at))
 }
 
 /// The read-time clear-field check (private-encode design §6.2): compare

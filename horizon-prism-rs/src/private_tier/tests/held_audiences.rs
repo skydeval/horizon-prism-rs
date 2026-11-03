@@ -567,7 +567,7 @@ async fn t_a14_nothing_leaks() {
 }
 
 /// T-A15: the four NSIDs are kept, private-posting methods, routed and
-/// charged as `private`; `FEATURES` ends with `private.audiences`.
+/// charged as `private`; `FEATURES` lists `private.audiences` once.
 #[test]
 fn t_a15_the_lists() {
     use crate::honest_501::{KEPT_METHODS, PRIVATE_POSTING_METHODS};
@@ -578,7 +578,7 @@ fn t_a15_the_lists() {
         let s = SERVED.iter().find(|s| s.nsid == nsid).expect("served");
         assert_eq!((s.family, s.anonymous), (Family::Private, false), "{nsid}");
     }
-    assert_eq!(crate::private_tier::FEATURES.last(), Some(&"private.audiences"));
+    assert_eq!(crate::private_tier::FEATURES.iter().filter(|f| **f == "private.audiences").count(), 1);
 }
 
 /// T-A18: a member whose member readiness is unset can list and delete its

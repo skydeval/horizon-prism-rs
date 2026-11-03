@@ -59,6 +59,8 @@ mod fill_guard;
 mod values;
 // The moderation methods' record reads.
 mod moderation_reads;
+// Kryphocron moderation services' labels on a post's own view.
+mod shown_labels;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

@@ -25,6 +25,7 @@
 
 pub mod connector;
 pub mod restore;
+pub(crate) mod shown;
 pub mod sources;
 pub mod subscriber;
 pub mod takedown_worker;

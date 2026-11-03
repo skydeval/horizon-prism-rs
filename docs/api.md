@@ -103,7 +103,7 @@ No token is `401 AuthRequired`. A DID not configured is `401 InvalidToken`, befo
 
 ### Their labels
 
-Horizon-Prism subscribes to each service's `com.atproto.label.subscribeLabels` (the endpoint and key from its DID document) and enforces its labels as it does the operator's own, in every indexing mode: `!takedown` hides an account or record, `!suspend` on an account hides it as a takedown, and `!hide` on a record collapses it. Each label's signature must verify; one that does not is kept and never applies. A `services` entry's labels apply to accounts and to records outside `tools.kryphocron.*`; a `kryphocron_services` entry's only to `tools.kryphocron.*` records, and its stream is read with Horizon-Prism's service token (`aud` its DID, `lxm` `com.atproto.label.subscribeLabels`). Other labels are dropped. Views carry only the operator's labels; clients read the services' labels from the services, and a kryphocron service's never.
+Horizon-Prism subscribes to each service's `com.atproto.label.subscribeLabels` (the endpoint and key from its DID document) and enforces its labels as it does the operator's own, in every indexing mode: `!takedown` hides an account or record, `!suspend` on an account hides it as a takedown, and `!hide` on a record collapses it. Each label's signature must verify; one that does not is kept and never applies. A `services` entry's labels apply to accounts and to records outside `tools.kryphocron.*`; a `kryphocron_services` entry's only to `tools.kryphocron.*` records, and its stream is read with Horizon-Prism's service token (`aud` its DID, `lxm` `com.atproto.label.subscribeLabels`). A label for a subject its list does not take is dropped. Views carry the operator's labels; clients read the services' labels from the services. A kryphocron post's view, served to a reader allowed to read it, also carries its `kryphocron_services` labels other than `!takedown`, `!suspend` and `!hide`, with `src` the service's DID, no `cid` or `exp`, and `cts` the view's `indexedAt`. No other answer or header carries them.
 
 **A taken-down caller.** A signed-in request from an account under a takedown (the operator's, or a service's `!takedown` or `!suspend`) answers `400 AccountTakedown`, "Account has been suspended", on every method. The moderation methods are not refused for their caller's labels.
 
@@ -149,6 +149,7 @@ The call also enrolls an eligible caller, as loading the timeline does.
 | `private.appearanceRetention` | A removed member's appearance kept 7 days; `releaseAppearance` |
 | `private.anyPds` | Posts from any PDS are served; unencoded posts are served to no one |
 | `private.push` | New notifications wake devices through the configured push service; the `push` preference applies |
+| `private.moderationLabels` | Kryphocron post views carry their kryphocron moderation services' labels |
 | `threadLens` | Thread Lens methods are served |
 | `threadLens.signedIn` | Thread Lens serves any signed-in account, not only members |
 | `threadLens.hydrated` | Thread Lens views carry `servedAs`, viewer state, counts and `replyDisabled` |

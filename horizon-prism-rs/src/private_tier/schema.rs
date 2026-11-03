@@ -131,6 +131,9 @@ pub(super) struct Snapshot {
     /// Content: the old plaintext form.
     pub plaintext_text: Option<String>,
     pub cid: String,
+    /// When `cid` became the row's current CID. Never served: it only
+    /// counts the expiry of the labels shown on this version.
+    pub cid_at: DateTime<Utc>,
     pub audience_uri: Option<String>,
     pub reply_root_uri: Option<String>,
     pub reply_parent_uri: Option<String>,
@@ -161,7 +164,7 @@ pub(super) async fn snapshot(pool: &PgPool, rauth: &RecordAuthz) -> Result<Optio
     sqlx::query_as(
         "SELECT p.plaintext_text IS NOT NULL AS has_text, p.encoded_codec IS NOT NULL AS has_codec, \
            p.encoded_generation IS NOT NULL AS has_generation, p.encoded_content, p.encoded_codec, \
-           p.encoded_generation, p.plaintext_text, p.cid, p.audience_uri, p.reply_root_uri, p.reply_parent_uri, \
+           p.encoded_generation, p.plaintext_text, p.cid, p.cid_at, p.audience_uri, p.reply_root_uri, p.reply_parent_uri, \
            p.reply_root_cid, p.reply_parent_cid, p.created_at, p.indexed_at, p.facets, p.embed, p.langs, \
            p.self_labels, p.fronters, p.quote_uri, p.mention_dids, p.media_kinds \
          FROM private_posts p WHERE p.uri = $1",

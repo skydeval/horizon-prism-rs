@@ -271,6 +271,10 @@ pub const FEATURES: &[&str] = &[
     "private.appearanceRetention",
     // create/update/delete/listAudiences: audiences held by Prism, not ingested from repos (private-audiences design).
     "private.audiences",
+    // A kryphocron post's view carries its kryphocron moderation services'
+    // labels, other than !takedown, !suspend and !hide, for its readers.
+    // Listed by every build that has it, whatever services are configured.
+    "private.moderationLabels",
 ];
 
 /// The private tier as the rest of the crate may use it.

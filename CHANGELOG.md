@@ -11,6 +11,11 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Added
 
+- **Kryphocron labels on views.** A kryphocron post's view carries its
+  kryphocron moderation services' labels, other than takedowns,
+  suspensions and hides, for readers allowed to read it: `src` the
+  service's DID, no `cid` or `exp`, `cts` the view's `indexedAt`. Feature
+  `private.moderationLabels`. No other answer or header carries them.
 - **Moderation services' record reads.** New methods
   `tools.cairn.appview.getRecordVersions` (`?uri=…&cid=…`) and
   `tools.cairn.appview.listPrivatePosts` (exactly one of `author`,
