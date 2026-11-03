@@ -14,8 +14,11 @@
 //!   account through its backfill jobs, its list sync and its plural fill.
 //!   What the PDS answers is classified by [`restore_answer`]: a takedown
 //!   answer waits up to `moderation.restore_wait_hours`, a plain not-found
-//!   up to `moderation.restore_notfound_hours`.
-//! - A failure backs off from a minute, doubling to an hour.
+//!   up to `moderation.restore_notfound_hours`. A public record's delete
+//!   that Prism remembers finishes at once; a kryphocron record's never
+//!   reads a tombstone, so it waits as a plain not-found.
+//! - A failure backs off from a minute, doubling to an hour; `last_answer`
+//!   reads `failed` while Prism's own step is what failed.
 //! - Every hour, `restored` and `abandoned` rows older than 7 days go.
 
 use std::sync::Arc;
@@ -27,6 +30,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use super::restore::{Fetched, RestoreAnswer, Step, Waits, next_step, restore_answer};
+use super::subscriber::Role;
 use super::takedowns::{Copies, METRIC_DEAD_LETTERS, METRIC_RESTORES, Wake};
 use crate::aggregations::{PurgeKind, Purger};
 use crate::firehose::backfill::BackfillSource;
@@ -41,6 +45,8 @@ use crate::subscriptions::{jobs as list_sync, triggers};
 const DEAD_LETTER_PAGE: usize = 500;
 /// The longest a lane sleeps with nothing due.
 const IDLE: Duration = Duration::from_secs(60);
+/// `last_answer` after Prism's own step failed.
+pub const FAILED: &str = "failed";
 
 /// The worker's settings.
 #[derive(Debug, Clone, Copy)]
@@ -166,7 +172,7 @@ impl TakedownWorker {
         while let Some(row) = self.next(uris).await? {
             if let Err(error) = self.work(&row).await {
                 tracing::warn!(event = "moderation_takedown_failed", subject = %row.subject, state = %row.state, %error, "a takedown step failed; backing off");
-                self.back_off(&row, &error, None, row.waiting_since).await?;
+                self.back_off(&row, &error, Some(FAILED), row.waiting_since).await?;
             }
             done += 1;
         }
@@ -302,7 +308,11 @@ impl TakedownWorker {
             return self.finish(row, "uri", "refused", RestoreAnswer::Transient, None).await;
         }
         let fetch = restore_fetch(self.source.as_ref(), repo, collection, rkey).await;
-        let tombstone = fetch.fetched == Fetched::RecordNotFound && self.tombstone_held(&row.subject).await.map_err(|e| e.to_string())?;
+        // A kryphocron record's delete is a plain not-found here: whether a
+        // tombstone is held would tell its service what Prism held.
+        let tombstone = fetch.fetched == Fetched::RecordNotFound
+            && !Role::Kryphocron.takes(&row.subject)
+            && self.tombstone_held(&row.subject).await.map_err(|e| e.to_string())?;
         let answer = restore_answer(&fetch.fetched, tombstone);
         match next_step(answer, row.waiting_since, Utc::now(), self.settings.waits) {
             Step::Write => {
@@ -321,15 +331,14 @@ impl TakedownWorker {
             }
             Step::Deleted => self.finish(row, "uri", "deleted", answer, Some(&row.subject)).await,
             Step::Abandon => self.abandon(row, &describe(&fetch.fetched), answer).await,
-            Step::Retry { waiting_since } => self.back_off(row, &describe(&fetch.fetched), Some(answer), waiting_since).await.map_err(|e| e.to_string()),
+            Step::Retry { waiting_since } => self.back_off(row, &describe(&fetch.fetched), Some(answer.as_str()), waiting_since).await.map_err(|e| e.to_string()),
         }
     }
 
+    /// Whether the author's delete of a public record is remembered.
     async fn tombstone_held(&self, uri: &str) -> Result<bool, sqlx::Error> {
-        if parts(uri).is_some_and(|(_, c, _)| c == NSID_POST_PRIVATE) {
-            let mut conn = self.pool.acquire().await?;
-            return crate::private_tier::ingest::tombstone_held(&mut conn, uri).await;
-        }
+        #[cfg(test)]
+        crate::test_support::noted::note("takedown_tombstone_probe");
         Ok(crate::db::tombstones::tombstoned(&self.pool, &[uri.to_string()]).await?.contains(uri))
     }
 
@@ -345,7 +354,7 @@ impl TakedownWorker {
             Step::Write => self.requeue_did(row).await,
             Step::Deleted => self.finish(row, "did", "deleted", answer, None).await,
             Step::Abandon => self.abandon(row, &describe(&fetched), answer).await,
-            Step::Retry { waiting_since } => self.back_off(row, &describe(&fetched), Some(answer), waiting_since).await.map_err(|e| e.to_string()),
+            Step::Retry { waiting_since } => self.back_off(row, &describe(&fetched), Some(answer.as_str()), waiting_since).await.map_err(|e| e.to_string()),
         }
     }
 
@@ -387,7 +396,7 @@ impl TakedownWorker {
 
     async fn finish_active(&self, row: &Row) -> Result<(), String> {
         sqlx::query(
-            "UPDATE takedowns SET state = 'active', attempts = 0, last_error = NULL, updated_at = now() \
+            "UPDATE takedowns SET state = 'active', attempts = 0, last_error = NULL, last_answer = NULL, changed_at = now(), updated_at = now() \
              WHERE subject = $1 AND turn = $2 AND state = 'removing'",
         )
         .bind(&row.subject)
@@ -456,8 +465,9 @@ impl TakedownWorker {
         Ok(())
     }
 
-    /// Back a row off, keeping `waiting_since` as given.
-    async fn back_off(&self, row: &Row, error: &str, answer: Option<RestoreAnswer>, waiting_since: Option<DateTime<Utc>>) -> Result<(), sqlx::Error> {
+    /// Back a row off, keeping `waiting_since` as given, with `answer` the
+    /// word kept in `last_answer`: the PDS's answer, or [`FAILED`].
+    async fn back_off(&self, row: &Row, error: &str, answer: Option<&'static str>, waiting_since: Option<DateTime<Utc>>) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE takedowns SET attempts = attempts + 1, not_before = now() + make_interval(secs => $3), last_error = $4, \
                last_answer = COALESCE($5, last_answer), waiting_since = $6, updated_at = now() \
@@ -467,7 +477,7 @@ impl TakedownWorker {
         .bind(row.turn)
         .bind(f64::from(u32::try_from(backoff(row.attempts).num_seconds()).unwrap_or(3600)))
         .bind(error)
-        .bind(answer.map(RestoreAnswer::as_str))
+        .bind(answer)
         .bind(waiting_since)
         .bind(&row.state)
         .execute(&self.pool)

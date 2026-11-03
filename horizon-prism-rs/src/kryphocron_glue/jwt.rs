@@ -364,14 +364,16 @@ impl<F: IssuerRefresh> JwtVerifier<F> {
     }
 
     /// Verify a moderation service's token for `method`, one of the
-    /// moderation methods. `services` is `moderation.services`.
+    /// moderation methods. `callers` are the method's caller lists
+    /// (`moderation.services`, and for some methods
+    /// `moderation.kryphocron_services`).
     ///
     /// 1. With no lookup, the unverified `iss` (a `#atproto_labeler`
-    ///    fragment stripped) must be one of `services`; an empty list
-    ///    refuses everyone. Nothing is resolved for any other caller.
+    ///    fragment stripped) must be in one of `callers`; empty lists
+    ///    refuse everyone. Nothing is resolved for any other caller.
     /// 2. `verify_jwt` with the labeler `iss` rule, and the rotation retry,
     ///    keyed on the bare DID.
-    /// 3. The verified bare DID is one of `services`, and the `iss`
+    /// 3. The verified bare DID is in one of `callers`, and the `iss`
     ///    fragment is absent or `atproto_labeler`.
     /// 4. The core host checks: `aud` bare or `#bsky_appview`, `lxm` the
     ///    method.
@@ -380,19 +382,20 @@ impl<F: IssuerRefresh> JwtVerifier<F> {
     ///
     /// [`AuthError::Required`] without credentials, [`AuthError::Invalid`]
     /// for anything else.
-    pub async fn verify_moderation_jwt(&self, authorization: Option<&str>, method: &str, services: &[String]) -> Result<VerifiedCaller, AuthError> {
+    pub async fn verify_moderation_jwt(&self, authorization: Option<&str>, method: &str, callers: &[&[String]]) -> Result<VerifiedCaller, AuthError> {
+        let listed = |did: &str| callers.iter().any(|list| list.iter().any(|s| s == did));
         let Some(raw) = authorization.map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(AuthError::Required);
         };
         let token = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
-        let Some(bare) = unverified_moderation_iss(token).filter(|iss| services.iter().any(|s| s == iss)) else {
+        let Some(bare) = unverified_moderation_iss(token).filter(|iss| listed(iss)) else {
             return Err(invalid("not a moderation service of this AppView"));
         };
         if !times_fit(token, self.moderation_config.max_clock_skew) {
             return Err(invalid("a time claim is out of range"));
         }
         let verified = self.verify_with_retry(token, &self.moderation_config, Some(&bare)).await?;
-        if !services.iter().any(|s| s == verified.issuer().as_str()) {
+        if !listed(verified.issuer().as_str()) {
             return Err(invalid("not a moderation service of this AppView"));
         }
         match verified.issuer_fragment() {
@@ -808,14 +811,17 @@ pub(crate) mod tests {
         let fetcher = moderation_fetcher();
         let (v, _drainer) = verifier(fetcher.clone(), 100, 16);
         let ok = |key: u8, iss: &str| mint(&signing_key(key), iss, &aud(), Some(MEMBERSHIPS));
-        let caller = v.verify_moderation_jwt(Some(&ok(21, &labeler_iss())), MEMBERSHIPS, &services()).await.expect("labeler form");
+        let caller = v.verify_moderation_jwt(Some(&ok(21, &labeler_iss())), MEMBERSHIPS, &[&services()]).await.expect("labeler form");
         assert_eq!((caller.did.as_str(), caller.jwt.issuer_fragment()), (MODERATION, Some(LABELER_ISS_FRAGMENT)));
-        let caller = v.verify_moderation_jwt(Some(&ok(20, MODERATION)), MEMBERSHIPS, &services()).await.expect("bare form");
+        let caller = v.verify_moderation_jwt(Some(&ok(20, MODERATION)), MEMBERSHIPS, &[&services()]).await.expect("bare form");
         assert_eq!((caller.did.as_str(), caller.jwt.issuer_fragment()), (MODERATION, None));
+        // In the method's second caller list: admitted the same.
+        let caller = v.verify_moderation_jwt(Some(&ok(21, &labeler_iss())), MEMBERSHIPS, &[&[], &services()]).await.expect("second list");
+        assert_eq!(caller.did.as_str(), MODERATION);
         // The labeler form signed with the repo key, and the bare form
         // signed with the label key: refused.
         for (key, iss) in [(20, labeler_iss()), (21, MODERATION.to_string())] {
-            assert!(matches!(v.verify_moderation_jwt(Some(&ok(key, &iss)), MEMBERSHIPS, &services()).await, Err(AuthError::Invalid(_))), "{key} {iss}");
+            assert!(matches!(v.verify_moderation_jwt(Some(&ok(key, &iss)), MEMBERSHIPS, &[&services()]).await, Err(AuthError::Invalid(_))), "{key} {iss}");
         }
         let fetched = fetcher.calls.load(Ordering::SeqCst);
         for (iss, list) in [
@@ -826,12 +832,12 @@ pub(crate) mod tests {
             ("did:plc:oooooooooooooooooooooooo".to_string(), services()),
             ("did:plc:oooooooooooooooooooooooo#atproto_labeler".to_string(), services()),
         ] {
-            let got = v.verify_moderation_jwt(Some(&ok(21, &iss)), MEMBERSHIPS, &list).await;
+            let got = v.verify_moderation_jwt(Some(&ok(21, &iss)), MEMBERSHIPS, &[&list]).await;
             assert!(matches!(got, Err(AuthError::Invalid(_))), "{iss} {list:?}: {got:?}");
         }
         assert_eq!(fetcher.calls.load(Ordering::SeqCst), fetched, "refused before any resolution");
-        assert_eq!(v.verify_moderation_jwt(None, MEMBERSHIPS, &services()).await, Err(AuthError::Required));
-        assert_eq!(v.verify_moderation_jwt(Some("  "), MEMBERSHIPS, &services()).await, Err(AuthError::Required));
+        assert_eq!(v.verify_moderation_jwt(None, MEMBERSHIPS, &[&services()]).await, Err(AuthError::Required));
+        assert_eq!(v.verify_moderation_jwt(Some("  "), MEMBERSHIPS, &[&services()]).await, Err(AuthError::Required));
     }
 
     /// The host checks on the moderation path: `aud` bare or
@@ -855,7 +861,7 @@ pub(crate) mod tests {
             (bare.as_str(), MEMBERSHIPS, 3_601, false),
             ("did:web:elsewhere.example", MEMBERSHIPS, 60, false),
         ] {
-            let got = v.verify_moderation_jwt(Some(&token(aud, lxm, window)), MEMBERSHIPS, &services()).await;
+            let got = v.verify_moderation_jwt(Some(&token(aud, lxm, window)), MEMBERSHIPS, &[&services()]).await;
             assert_eq!(got.is_ok(), ok, "{aud} {lxm} {window}: {got:?}");
         }
     }
@@ -880,11 +886,11 @@ pub(crate) mod tests {
         let fetcher = moderation_fetcher();
         let (v, _drainer) = verifier(fetcher.clone(), 100, 16);
         let old = mint(&signing_key(21), &labeler_iss(), &aud(), Some(MEMBERSHIPS));
-        assert!(v.verify_moderation_jwt(Some(&old), MEMBERSHIPS, &services()).await.is_ok());
+        assert!(v.verify_moderation_jwt(Some(&old), MEMBERSHIPS, &[&services()]).await.is_ok());
         fetcher.set_label_key(MODERATION, signing_key(22));
         let before = fetcher.calls.load(Ordering::SeqCst);
         let new = mint(&signing_key(22), &labeler_iss(), &aud(), Some(MEMBERSHIPS));
-        assert!(v.verify_moderation_jwt(Some(&new), MEMBERSHIPS, &services()).await.is_ok());
+        assert!(v.verify_moderation_jwt(Some(&new), MEMBERSHIPS, &[&services()]).await.is_ok());
         assert_eq!(fetcher.calls.load(Ordering::SeqCst), before + 1, "one fetch after the invalidate");
         assert_eq!(*fetcher.refreshed.lock().expect("lock"), [MODERATION], "refreshed by its bare DID");
     }
@@ -936,15 +942,15 @@ pub(crate) mod tests {
         let token = |seed: u8| mint(&signing_key(seed), &labeler_iss(), &aud(), Some(MEMBERSHIPS));
 
         let (v, _drainer) = build();
-        let caller = v.verify_moderation_jwt(Some(&token(21)), MEMBERSHIPS, &services()).await.expect("verified from the directory's document");
+        let caller = v.verify_moderation_jwt(Some(&token(21)), MEMBERSHIPS, &[&services()]).await.expect("verified from the directory's document");
         assert_eq!((caller.did.as_str(), caller.jwt.issuer_fragment()), (MODERATION, Some(LABELER_ISS_FRAGMENT)));
-        assert!(matches!(v.verify_moderation_jwt(Some(&token(20)), MEMBERSHIPS, &services()).await, Err(AuthError::Invalid(_))), "the repo key never signs the labeler form");
+        assert!(matches!(v.verify_moderation_jwt(Some(&token(20)), MEMBERSHIPS, &[&services()]).await, Err(AuthError::Invalid(_))), "the repo key never signs the labeler form");
         assert!(calls.load(Ordering::SeqCst) >= 1);
         // A new verifier and fetch cell: the stored copy (`did_cache`) is
         // read, with no directory read, and still carries the fragments.
         let read = calls.load(Ordering::SeqCst);
         let (fresh, _drainer) = build();
-        assert!(fresh.verify_moderation_jwt(Some(&token(21)), MEMBERSHIPS, &services()).await.is_ok());
+        assert!(fresh.verify_moderation_jwt(Some(&token(21)), MEMBERSHIPS, &[&services()]).await.is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), read, "served from the stored copy");
         db.drop_db().await;
     }

@@ -26,24 +26,24 @@ use crate::xrpc::handlers::membership::{GET_MEMBERSHIP, MembershipSettings};
 use crate::xrpc::router::{FinalConfig, finalize, router};
 
 /// The moderation service: repo key seed 20, label key seed 21.
-const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
+pub(super) const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
 /// A labeler that is not configured, with the same two keys.
-const OTHER: &str = "did:plc:oooooooooooooooooooooooo";
-const READY: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const OTHER: &str = "did:plc:oooooooooooooooooooooooo";
+pub(super) const READY: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
 const INDEXING: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
 const REINDEXING: &str = "did:plc:cccccccccccccccccccccccc";
 const PURGING: &str = "did:plc:dddddddddddddddddddddddd";
 const ABSENT: &str = "did:plc:eeeeeeeeeeeeeeeeeeeeeeee";
 
-fn labeler_iss(did: &str) -> String {
+pub(super) fn labeler_iss(did: &str) -> String {
     format!("{did}#atproto_labeler")
 }
 
-fn aud() -> String {
+pub(super) fn aud() -> String {
     format!("did:web:{AUDIENCE_HOST}")
 }
 
-fn fetcher() -> StubFetcher {
+pub(super) fn fetcher() -> StubFetcher {
     let fetcher = StubFetcher::default();
     for did in [SERVICE, OTHER] {
         fetcher.set_key(did, signing_key(20));
@@ -53,11 +53,11 @@ fn fetcher() -> StubFetcher {
 }
 
 /// A labeler-form token from `iss` for `lxm`, signed with the label key.
-fn token(iss: &str, lxm: &str) -> String {
+pub(super) fn token(iss: &str, lxm: &str) -> String {
     mint(&signing_key(21), &labeler_iss(iss), &aud(), Some(lxm))
 }
 
-fn state(pool: &sqlx::PgPool, fetcher: StubFetcher, services: &[&str]) -> (AppState, impl Sized + use<>) {
+pub(super) fn state(pool: &sqlx::PgPool, fetcher: StubFetcher, services: &[&str]) -> (AppState, impl Sized + use<>) {
     let (auth, drainer) = verifier(fetcher, 100, 16);
     let services: Vec<String> = services.iter().map(|s| (*s).to_string()).collect();
     let state = AppState {
@@ -72,7 +72,7 @@ fn state(pool: &sqlx::PgPool, fetcher: StubFetcher, services: &[&str]) -> (AppSt
     (state, drainer)
 }
 
-async fn serve(state: AppState) -> String {
+pub(super) async fn serve(state: AppState) -> String {
     let app: Router = finalize(router(state.clone()), state, FinalConfig { not_ready_retry_secs: 7, public: PublicMessages::default() });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -83,7 +83,7 @@ async fn serve(state: AppState) -> String {
 }
 
 /// Status, `Cache-Control` and body of one call with `query`.
-async fn call(base: &str, method: &str, query: &str, token: Option<&str>) -> (u16, Option<String>, Value) {
+pub(super) async fn call(base: &str, method: &str, query: &str, token: Option<&str>) -> (u16, Option<String>, Value) {
     let mut req = reqwest::Client::new().get(format!("{base}/xrpc/{method}{query}"));
     if let Some(t) = token {
         req = req.header("authorization", format!("Bearer {t}"));
@@ -96,7 +96,7 @@ async fn call(base: &str, method: &str, query: &str, token: Option<&str>) -> (u1
 
 /// A pool whose server does not exist: any statement fails, so the
 /// handler would answer 500. A 401 from it ran no statement.
-fn dead_pool() -> sqlx::PgPool {
+pub(super) fn dead_pool() -> sqlx::PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_secs(2))
         .connect_lazy("postgres://nobody@127.0.0.1:9/nothing")

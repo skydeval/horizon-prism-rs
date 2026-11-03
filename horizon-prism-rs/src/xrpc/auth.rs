@@ -23,6 +23,8 @@ use super::errors::XrpcError;
 use super::member_keys::KeyAge;
 use super::pools::{ChargeKey, Requester};
 use super::rate_limit::{Family, client_ip};
+use super::handlers::membership::MembershipSettings;
+use super::handlers::moderation::GET_RESTORE_STATES;
 use crate::aggregations::enroll::Enrollment;
 use crate::hydration::Viewer;
 use crate::kryphocron_glue::jwt::{IssuerRefresh, MemoryVerdict, fragment_allowed};
@@ -51,10 +53,11 @@ pub trait Authenticator: Send + Sync {
     }
 
     /// Verify a moderation service's token for one of the moderation
-    /// methods: the caller must be one of `services`, in the bare or the
-    /// labeler form of `iss` ([`JwtVerifier::verify_moderation_jwt`]).
-    /// Refuses everyone by default.
-    async fn verify_moderation(&self, authorization: Option<&str>, _method: &str, _services: &[String]) -> Result<VerifiedCaller, AuthError> {
+    /// methods: the caller must be in one of the method's caller lists,
+    /// `callers`, in the bare or the labeler form of `iss`
+    /// ([`JwtVerifier::verify_moderation_jwt`]). Refuses everyone by
+    /// default.
+    async fn verify_moderation(&self, authorization: Option<&str>, _method: &str, _callers: &[&[String]]) -> Result<VerifiedCaller, AuthError> {
         match authorization.map(str::trim).filter(|a| !a.is_empty()) {
             None => Err(AuthError::Required),
             Some(_) => Err(AuthError::Invalid("not a moderation service of this AppView".to_string())),
@@ -80,8 +83,8 @@ impl<F: IssuerRefresh> Authenticator for JwtVerifier<F> {
         JwtVerifier::verify_in_memory(self, authorization, method, document).await
     }
 
-    async fn verify_moderation(&self, authorization: Option<&str>, method: &str, services: &[String]) -> Result<VerifiedCaller, AuthError> {
-        self.verify_moderation_jwt(authorization, method, services).await
+    async fn verify_moderation(&self, authorization: Option<&str>, method: &str, callers: &[&[String]]) -> Result<VerifiedCaller, AuthError> {
+        self.verify_moderation_jwt(authorization, method, callers).await
     }
 }
 
@@ -166,19 +169,32 @@ async fn refuse_taken_down(state: &AppState, caller: VerifiedCaller) -> Result<V
     if down { Err(XrpcError::account_takedown()) } else { Ok(caller) }
 }
 
+/// The caller lists of a moderation method: `moderation.services`, and for
+/// `getRestoreStates` alone `moderation.kryphocron_services` too. Every other
+/// method, one added later included, gets the public list only; only an
+/// edit here widens a method.
+#[must_use]
+pub fn moderation_callers<'a>(m: &'a MembershipSettings, method: &str) -> [&'a [String]; 2] {
+    match method {
+        GET_RESTORE_STATES => [&*m.moderation_services, &*m.kryphocron_services],
+        _ => [&*m.moderation_services, &[]],
+    }
+}
+
 /// Authenticate a moderation service's request for `method`, one of the
 /// moderation methods. Only their handlers call it, as their first step:
-/// the caller must be a DID in `moderation.services`, checked before any
-/// lookup, so no other caller makes this Prism resolve anything. The
-/// backstop's pre-verified caller is not used: a labeler-form token never
-/// has one.
+/// the caller must be a DID in one of the method's caller lists
+/// ([`moderation_callers`]), checked before any lookup, so no other caller
+/// makes this Prism resolve anything. The handler cannot choose the lists.
+/// The backstop's pre-verified caller is not used: a labeler-form token
+/// never has one.
 ///
 /// # Errors
 ///
 /// `AuthRequired`, `InvalidToken`, or `RateLimitExceeded` when the issuer
 /// lookup found no budget.
 pub async fn authenticate_moderation(state: &AppState, authorization: Option<&str>, method: &str) -> Result<VerifiedCaller, XrpcError> {
-    match state.auth.verify_moderation(authorization, method, &state.membership.moderation_services).await {
+    match state.auth.verify_moderation(authorization, method, &moderation_callers(&state.membership, method)).await {
         Ok(caller) => Ok(caller),
         Err(e) => match backstop::selected().and_then(|s| s.req.exhausted()) {
             Some(exhausted) => {

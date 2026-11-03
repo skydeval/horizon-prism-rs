@@ -354,6 +354,7 @@ pub fn router(state: AppState) -> Router {
         .route(&xrpc(notifications::PUT_ACTIVITY_SUBSCRIPTION), post(notifications::put_activity_subscription))
         .route(&xrpc(membership::GET_MEMBERSHIP), get(membership::get_membership))
         .route(&xrpc(moderation::GET_MEMBERSHIPS), get(moderation::get_memberships))
+        .route(&xrpc(moderation::GET_RESTORE_STATES), get(moderation::get_restore_states))
         .route("/.well-known/did.json", get(did_web::did_json))
         .route("/did.json", get(did_web::did_json))
         .with_state(state)

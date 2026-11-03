@@ -11,6 +11,24 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Added
 
+- **Moderation services' restore states.** New method
+  `tools.cairn.appview.getRestoreStates` (`?subjects=…`, at most 100 DIDs
+  or record at-URIs): per subject, whether Prism is removing it, holds it
+  removed, is fetching it again, finished that fetch (and how), or gave up,
+  with the latest answer and its times. A caller sees only subjects its own
+  verified `!takedown` took down, of the kind its list takes; anything
+  else answers `none`. `services` entries may call it, and
+  `kryphocron_services` entries may call it and no other moderation method.
+  Same auth and `moderation` rate class as `getMemberships`; lexicon under
+  `lexicons/tools/cairn/appview/`. A kryphocron record its author deleted
+  during its takedown now waits the not-found window before it counts as
+  deleted, as a record never stored here does. **Upgrade:** start once with
+  `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0065, which records who took
+  each takedown down; takedowns already finished or being undone are
+  credited to every configured service with a verified `!takedown` of the
+  subject, standing or negated). **Going back** to an earlier release
+  needs the 0065 row removed from `_sqlx_migrations`; the column and
+  trigger it added can stay.
 - **Kryphocron moderation services.** `[moderation] kryphocron_services`
   names moderation services by DID (also on the admin Labels page, typed
   word `moderation`; applied at restart) that label

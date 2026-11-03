@@ -13,6 +13,10 @@
 //!   row the labels no longer want is restored. Every way a takedown ends
 //!   (a negation, `exp`, a dropped row, a service taken off the list) leaves
 //!   the wanted set, so one path covers them all.
+//! - A row's `sources` names the services whose takedown the reconcile
+//!   applied since the row last entered `removing`; a service that negates
+//!   stays in it. A service reads its own takedowns' states through it
+//!   ([`restore_states`]).
 //! - A write helper another module calls takes a [`Cleared`] token, which
 //!   only [`Takedowns::clear`] makes.
 //! - The operator's own `!takedown`, `!suspend` and `!hide` never remove:
@@ -175,6 +179,15 @@ static WANTED: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Adds each wanted subject's holders (`$2`, comma-joined, beside `$1`) to
+/// its standing row's `sources`, writing only a row that gains one. It names
+/// no `state`, `turn` or `updated_at`.
+pub const SOURCES_UNION: &str = "UPDATE takedowns t \
+     SET sources = ARRAY(SELECT DISTINCT s FROM unnest(t.sources || string_to_array(w.srcs, ',')) s ORDER BY 1) \
+     FROM unnest($1::text[], $2::text[]) AS w(subject, srcs) \
+     WHERE t.subject = w.subject AND t.state IN ('removing', 'active') \
+       AND NOT (string_to_array(w.srcs, ',') <@ t.sources)";
+
 /// What a flip writes besides the state: a fresh start.
 const FLIP: &str = "turn = takedowns.turn + 1, attempts = 0, not_before = now(), last_error = NULL, last_answer = NULL, \
      waiting_since = NULL, changed_at = now(), updated_at = now()";
@@ -306,6 +319,7 @@ impl Reconciler {
         let mut tx = self.pool.begin().await?;
         let rows: Vec<(String, Vec<String>)> = sqlx::query_as(WANTED.as_str()).bind(only).fetch_all(&mut *tx).await?;
         let mut wanted: Vec<String> = Vec::new();
+        let mut holders: Vec<String> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         for (subject, srcs) in rows {
             if !replaying.is_empty() && srcs.iter().all(|s| replaying.contains(s)) {
@@ -315,6 +329,8 @@ impl Reconciler {
                 skipped.push(subject);
             } else {
                 wanted.push(subject);
+                // A DID holds no comma.
+                holders.push(srcs.join(","));
             }
         }
         out.entered = sqlx::query_scalar(&format!(
@@ -325,6 +341,12 @@ impl Reconciler {
         .bind(&wanted)
         .fetch_all(&mut *tx)
         .await?;
+        // A row entering `removing` again starts with no `sources` (the
+        // table's trigger); then every wanted row gains the services that
+        // hold it now.
+        if !wanted.is_empty() {
+            sqlx::query(SOURCES_UNION).bind(&wanted).bind(&holders).execute(&mut *tx).await?;
+        }
         out.left = sqlx::query_scalar(&format!(
             "UPDATE takedowns SET state = 'restoring', {FLIP} \
              WHERE state IN ('removing', 'active') AND ($1::text[] IS NULL OR subject = ANY($1)) \
@@ -539,6 +561,46 @@ pub const OVERDUE_SQL: &str =
 pub fn overdue_sql(role: super::subscriber::Role) -> String {
     let not = if role == super::subscriber::Role::Kryphocron { "" } else { "NOT " };
     format!("{OVERDUE_SQL} AND {not}{KRYPHOCRON_SUBJECT}")
+}
+
+/// The rows of `$1` whose current cycle `$2` took part in: the restore
+/// states a moderation service may read. At most one primary-key probe per
+/// subject; nothing but `takedowns` is read.
+pub const RESTORE_STATES_SQL: &str = "SELECT subject, state, last_answer, changed_at, updated_at, waiting_since, not_before \
+     FROM takedowns WHERE subject = ANY($1) AND $2 = ANY(sources)";
+
+/// One subject's takedown row, as a moderation service reads it.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RestoreState {
+    pub subject: String,
+    pub state: String,
+    pub last_answer: Option<String>,
+    pub changed_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub waiting_since: Option<DateTime<Utc>>,
+    pub not_before: DateTime<Utc>,
+}
+
+/// The rows of `subjects` that `caller`'s own takedowns joined in their
+/// current cycle, in one statement.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn restore_states(pool: &PgPool, caller: &str, subjects: &[String]) -> Result<Vec<RestoreState>, sqlx::Error> {
+    #[cfg(test)]
+    crate::test_support::noted::note("restore_states_statement");
+    sqlx::query_as(RESTORE_STATES_SQL).bind(subjects).bind(caller).fetch_all(pool).await
+}
+
+/// A `last_answer` word as the moderation methods send it: camelCase,
+/// so `not_found` is `notFound`; every other word is unchanged.
+#[must_use]
+pub fn answer_word(last_answer: &str) -> &str {
+    match last_answer {
+        "not_found" => "notFound",
+        other => other,
+    }
 }
 
 #[cfg(test)]

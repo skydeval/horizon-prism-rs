@@ -82,17 +82,18 @@ Any other well-formed NSID Horizon-Prism does not know answers `501 MethodNotImp
 
 ## Moderation services (`tools.cairn.appview.*`)
 
-Service-to-service methods for the moderation services the operator names in `[moderation] services`. Every other caller is refused, `kryphocron_services` entries included.
+Service-to-service methods for the moderation services the operator names in `[moderation] services`. A `kryphocron_services` entry may call `getRestoreStates` only. Every other caller is refused.
 
 | Method | What it answers |
 |---|---|
 | `getMemberships` (GET) | `?dids=…&dids=…`, at most 100. `publicScope` (`community` while public indexing is on or turning on; `kryphocron_only` while off, turning off, or held) and, per distinct DID in first-asked order, `status`: `member` (ready), `indexing`, `reindexing` or `notMember`. With no `dids`, the scope alone. It never enrolls a DID or fetches anything. `Cache-Control: private, no-store`. |
+| `getRestoreStates` (GET) | `?subjects=…`, at most 100: DIDs or record at-URIs as the caller labelled them. Per distinct subject, in first-asked order, `state` (`removing`, `active`, `restoring`, `restored`, `abandoned` or `none`), `lastAnswer`, and its times. Callable by `moderation.services` and `moderation.kryphocron_services` DIDs. A caller sees only subjects its own `!takedown` labels took down, of the kind its list takes; any other subject, and one not yet taken down, is `none`. Reads only Horizon-Prism's takedown state. `Cache-Control: private, no-store`. |
 
 `getRecordVersions` and `listPrivatePosts` answer `501 MethodNotImplemented` until they ship.
 
 Auth is a service JWT:
 
-- `iss`: a DID in `moderation.services`, bare (signed with its `#atproto` key) or `<did>#atproto_labeler` (signed with its `#atproto_label` key). The labeler form is accepted on these methods only.
+- `iss`: a DID in `moderation.services` (or, for `getRestoreStates`, in `moderation.kryphocron_services`), bare (signed with its `#atproto` key) or `<did>#atproto_labeler` (signed with its `#atproto_label` key). The labeler form is accepted on these methods only.
 - `aud`: Horizon-Prism's DID, bare or `#bsky_appview`.
 - `lxm`: the method's NSID; `exp − iat` at most an hour.
 

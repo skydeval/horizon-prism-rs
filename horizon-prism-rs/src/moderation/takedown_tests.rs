@@ -18,12 +18,12 @@ use crate::moderation::takedown_worker::TakedownWorker;
 use crate::private_tier::{KryphocronPrivateTier, PrivateTier};
 use crate::test_support::{TestDb, fresh_db};
 
-const ALICE: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
-const BOB: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
-const DAVE: &str = "did:plc:dddddddddddddddddddddddd";
+pub(super) const ALICE: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const BOB: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const DAVE: &str = "did:plc:dddddddddddddddddddddddd";
 const SUBJECT: &str = "did:plc:ssssssssssssssssssssssss";
 const R1: &str = "3kaaaaaaaaaa2";
-const POST: &str = "app.bsky.feed.post";
+pub(super) const POST: &str = "app.bsky.feed.post";
 const LIKE: &str = "app.bsky.feed.like";
 const FOLLOW: &str = "app.bsky.graph.follow";
 const LIST: &str = "app.bsky.graph.list";
@@ -31,17 +31,17 @@ const ITEM: &str = "app.bsky.graph.listitem";
 const PROFILE: &str = "app.bsky.actor.profile";
 const MODLIST: &str = "app.bsky.graph.defs#modlist";
 
-struct Env {
-    db: TestDb,
-    scope: ScopeState,
-    writer: Writer,
-    reconciler: Reconciler,
-    worker: TakedownWorker,
-    pds: Arc<StubPds>,
+pub(super) struct Env {
+    pub(super) db: TestDb,
+    pub(super) scope: ScopeState,
+    pub(super) writer: Writer,
+    pub(super) reconciler: Reconciler,
+    pub(super) worker: TakedownWorker,
+    pub(super) pds: Arc<StubPds>,
 }
 
 /// Alice, Bob and Dave are ready members, in S.
-async fn env(test: &str) -> Option<Env> {
+pub(super) async fn env(test: &str) -> Option<Env> {
     env_with(test, None).await
 }
 
@@ -73,12 +73,12 @@ fn options(source: WriteSource) -> ApplyOptions {
     ApplyOptions { advance_applied_rev: false, dead_letter_readiness: false, attempts: 1, live: true, subscription_rules: true, source }
 }
 
-fn post(text: &str) -> Value {
+pub(super) fn post(text: &str) -> Value {
     json!({"$type": POST, "text": text, "createdAt": "2026-10-01T00:00:00.000Z"})
 }
 
 impl Env {
-    fn pool(&self) -> &PgPool {
+    pub(super) fn pool(&self) -> &PgPool {
         &self.db.pool
     }
 
@@ -87,12 +87,12 @@ impl Env {
         self.writer.apply(repo, R1, &[op], options(source)).await.expect("apply")
     }
 
-    async fn count(&self, sql: &str) -> i64 {
+    pub(super) async fn count(&self, sql: &str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(self.pool()).await.expect(sql)
     }
 
     /// Store `record` here and on the PDS.
-    async fn put(&self, repo: &str, collection: &str, rkey: &str, record: &Value) -> String {
+    pub(super) async fn put(&self, repo: &str, collection: &str, rkey: &str, record: &Value) -> String {
         let report = self.write(repo, collection, rkey, record, WriteSource::Firehose).await;
         assert_eq!(report.outcomes, [OpOutcome::Written], "{collection}");
         let uri = format!("at://{repo}/{collection}/{rkey}");
@@ -111,7 +111,7 @@ impl Env {
         list
     }
 
-    async fn settle(&self) {
+    pub(super) async fn settle(&self) {
         settle(&self.reconciler, &self.worker).await;
     }
 }

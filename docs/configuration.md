@@ -147,7 +147,7 @@ services = ["did:plc:…"]
 kryphocron_services = ["did:web:…"]
 ```
 
-`kryphocron_services` lists the moderation services that label [kryphocron](https://github.com/skydeval/kryphocron) records. Horizon-Prism reads their labels with its service token and applies them to kryphocron records only (`tools.kryphocron.*`); a `services` entry's labels apply to accounts and every other record. A label for a subject its list does not take is dropped and counted. A `kryphocron_services` entry calls none of the moderation methods.
+`kryphocron_services` lists the moderation services that label [kryphocron](https://github.com/skydeval/kryphocron) records. Horizon-Prism reads their labels with its service token and applies them to kryphocron records only (`tools.kryphocron.*`); a `services` entry's labels apply to accounts and every other record. A label for a subject its list does not take is dropped and counted. A `kryphocron_services` entry may call only `getRestoreStates` of the moderation methods.
 
 In either list, an entry that is not a DID, is this Prism's own DID, or repeats an earlier one, is set aside alone. A DID in both lists keeps its `services` entry; its `kryphocron_services` entry is set aside. Moving a service between the lists ends the takedowns it made under the other, and its labels are read again from the start. Both apply at restart. They can also be set on the admin Labels page, where adding a service asks you to type `moderation`. Calls are limited by `[rate_limits] moderation` (20/s, burst 100, per service).
 

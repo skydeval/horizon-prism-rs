@@ -626,8 +626,8 @@ impl Default for PrivateAnyPdsConfig {
 ///
 /// `kryphocron_services`: kryphocron moderation services by DID. Prism
 /// reads their label streams with its service token and applies their
-/// labels to kryphocron records only. They call none of Prism's moderation
-/// methods. Set aside like `services`, and also when
+/// labels to kryphocron records only. Of Prism's moderation methods they
+/// may call only `getRestoreStates`. Set aside like `services`, and also when
 /// the DID is in `services`, where it keeps its public role. Moving a
 /// service between the lists ends the takedowns it made under the other,
 /// and its stream is read again from the start.

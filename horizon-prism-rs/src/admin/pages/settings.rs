@@ -305,7 +305,7 @@ fn typed_what(key: &str) -> &'static str {
             "A new moderation service is added after the next restart. It may then check memberships through Prism's moderation methods, and what it takes down, suspends or hides is hidden here. What it takes down is also removed from Prism."
         }
         "moderation.kryphocron_services" => {
-            "A new kryphocron moderation service is added after the next restart. Prism then reads its labels with its own service token, and what it takes down or hides among kryphocron records is hidden here. What it takes down is also removed from Prism. It calls none of Prism's moderation methods."
+            "A new kryphocron moderation service is added after the next restart. Prism then reads its labels with its own service token, and what it takes down or hides among kryphocron records is hidden here. What it takes down is also removed from Prism. Of Prism's moderation methods it may call only getRestoreStates, to see what became of its own takedowns."
         }
         _ => "This change needs confirming.",
     }

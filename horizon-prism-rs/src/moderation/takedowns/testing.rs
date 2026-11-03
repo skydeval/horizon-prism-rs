@@ -192,6 +192,11 @@ pub(crate) async fn run(worker: &TakedownWorker) {
     }
 }
 
+/// `subject`'s row: state and `sources`.
+pub(crate) async fn sources(pool: &PgPool, subject: &str) -> Option<(String, Vec<String>)> {
+    sqlx::query_as("SELECT state, sources FROM takedowns WHERE subject = $1").bind(subject).fetch_optional(pool).await.expect("sources")
+}
+
 /// `subject`'s row: state, last answer, whether it waits on the PDS.
 pub(crate) async fn row(pool: &PgPool, subject: &str) -> Option<(String, Option<String>, bool)> {
     sqlx::query_as("SELECT state, last_answer, waiting_since IS NOT NULL FROM takedowns WHERE subject = $1")

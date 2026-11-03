@@ -120,8 +120,9 @@ pub struct MembershipSettings {
     /// (`xrpc::handlers::moderation`). Empty refuses every caller.
     pub moderation_services: std::sync::Arc<[String]>,
     /// `moderation.kryphocron_services`, after the start's set-asides, kept
-    /// apart from `moderation_services` so no method that list authorizes
-    /// can read it.
+    /// apart from `moderation_services`. Read only through
+    /// `xrpc::auth::moderation_callers`, which admits it on
+    /// `getRestoreStates` alone.
     pub kryphocron_services: std::sync::Arc<[String]>,
 }
 

@@ -1,10 +1,12 @@
 //! The moderation methods (`tools.cairn.appview.*`): service-to-service
 //! calls from a moderation service this Prism names in
-//! `moderation.services`. This module serves `getMemberships`.
+//! `moderation.services`, and for `getRestoreStates` alone in
+//! `moderation.kryphocron_services` too. This module serves
+//! `getMemberships` and `getRestoreStates`.
 //!
 //! - Authentication comes first ([`authenticate_moderation`]): no token is
-//!   `401 AuthRequired`; a caller that is not a configured moderation
-//!   service is `401 InvalidToken` before anything is resolved or read.
+//!   `401 AuthRequired`; a caller not in one of the method's caller lists is
+//!   `401 InvalidToken` before anything is resolved or read.
 //! - The query string is read only after that, as raw text, so a malformed
 //!   request from an unauthenticated caller is `401`, never `400`.
 //! - Rate class: `moderation`, per verified moderation-service DID.
@@ -13,6 +15,11 @@
 //! `getMemberships` reads `members` once and the public-indexing mode's
 //! in-memory mirror. It enrolls nothing, writes nothing, and calls no
 //! resolver or PDS for a DID it is asked about.
+//!
+//! `getRestoreStates` reads `takedowns` once: the rows of the asked subjects
+//! that the caller's own takedowns joined in their current cycle, and only
+//! subjects its list's role takes. Every other subject answers `none`, the
+//! same bytes whatever Prism holds.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -24,16 +31,24 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::AppendHeaders;
 use serde_json::{Value, json};
 
+use crate::hydration::ts;
 use crate::indexing::PublicMode;
+use crate::moderation::subscriber::{Role, subject_ok};
+use crate::moderation::takedowns::{RestoreState, answer_word, restore_states};
 use crate::xrpc::AppState;
 use crate::xrpc::auth::{Params, authenticate_moderation, request_ip};
+use crate::xrpc::handlers::membership::MembershipSettings;
 use crate::xrpc::errors::XrpcError;
 use crate::xrpc::rate_limit::Family;
 
 pub const GET_MEMBERSHIPS: &str = "tools.cairn.appview.getMemberships";
+pub const GET_RESTORE_STATES: &str = "tools.cairn.appview.getRestoreStates";
 
 /// The most `dids` one call may ask about.
 pub const MAX_DIDS: usize = 100;
+
+/// The most `subjects` one call may ask about.
+pub const MAX_SUBJECTS: usize = 100;
 
 /// `Cache-Control` on every answer: it is for one caller, now.
 pub const CACHE_CONTROL: &str = "private, no-store";
@@ -116,5 +131,82 @@ pub async fn get_memberships(State(s): State<AppState>, ConnectInfo(peer): Conne
     ))
 }
 
+/// The subjects asked, each once, in the order first asked.
+///
+/// # Errors
+///
+/// `400 InvalidRequest` for more than [`MAX_SUBJECTS`], or a subject that is
+/// neither a DID nor an at-URI of a DID, a collection and a record key.
+pub fn asked_subjects(params: &Params) -> Result<Vec<String>, XrpcError> {
+    let all = params.all("subjects");
+    if all.len() > MAX_SUBJECTS {
+        return Err(XrpcError::invalid(format!("Error: subjects must not have more than {MAX_SUBJECTS} elements")));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for subject in all {
+        if !subject_ok(&subject) {
+            return Err(XrpcError::invalid("Error: subjects must be DIDs or record at-URIs"));
+        }
+        if seen.insert(subject.clone()) {
+            out.push(subject);
+        }
+    }
+    Ok(out)
+}
+
+/// A caller's role: public when its DID is in `moderation.services` (a DID
+/// in both lists keeps that), kryphocron otherwise.
+#[must_use]
+pub fn caller_role(m: &MembershipSettings, did: &str) -> Role {
+    if m.moderation_services.iter().any(|s| s == did) { Role::Public } else { Role::Kryphocron }
+}
+
+/// One row as answered: `lastAnswer` in camelCase, `waitingSince` while
+/// restoring, `nextAttemptAt` while in work.
+#[must_use]
+pub fn state_json(r: &RestoreState) -> Value {
+    let mut v = serde_json::Map::new();
+    v.insert("subject".into(), json!(r.subject));
+    v.insert("state".into(), json!(r.state));
+    if let Some(answer) = &r.last_answer {
+        v.insert("lastAnswer".into(), json!(answer_word(answer)));
+    }
+    v.insert("changedAt".into(), json!(ts(r.changed_at)));
+    v.insert("updatedAt".into(), json!(ts(r.updated_at)));
+    if r.state == "restoring"
+        && let Some(since) = r.waiting_since
+    {
+        v.insert("waitingSince".into(), json!(ts(since)));
+    }
+    if r.state == "removing" || r.state == "restoring" {
+        v.insert("nextAttemptAt".into(), json!(ts(r.not_before)));
+    }
+    Value::Object(v)
+}
+
+/// `GET /xrpc/tools.cairn.appview.getRestoreStates?subjects=…`.
+///
+/// In this order: auth; the charge (one token); every asked subject parsed
+/// and checked, whatever the caller's role; the subjects the role does not
+/// take set aside as `none`; then one statement, when any subject is left.
+pub async fn get_restore_states(State(s): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(raw): RawQuery) -> ModerationResult {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let caller = authenticate_moderation(&s, authorization, GET_RESTORE_STATES).await?;
+    let ip = request_ip(&s, &headers, peer);
+    s.limits.charge(GET_RESTORE_STATES, Family::Moderation, Some(&caller.did), ip)?;
+    let subjects = asked_subjects(&Params::parse(raw.as_deref()))?;
+    let role = caller_role(&s.membership, &caller.did);
+    let probed: Vec<String> = subjects.iter().filter(|x| role.takes(x)).cloned().collect();
+    let rows = if probed.is_empty() { Vec::new() } else { restore_states(s.hydrator.pool(), &caller.did, &probed).await? };
+    let states: Vec<Value> = subjects
+        .iter()
+        .map(|subject| rows.iter().find(|r| &r.subject == subject).map_or_else(|| json!({ "subject": subject, "state": "none" }), state_json))
+        .collect();
+    Ok((AppendHeaders([(CACHE_CONTROL_HEADER, HeaderValue::from_static(CACHE_CONTROL))]), Json(json!({ "states": states }))))
+}
+
+#[cfg(test)]
+pub(crate) mod restore_tests;
 #[cfg(test)]
 mod tests;

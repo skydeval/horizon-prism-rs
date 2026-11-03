@@ -1073,16 +1073,6 @@ pub(crate) async fn clear_public_record(conn: &mut PgConnection, record_uri: &st
     Ok(())
 }
 
-/// Whether a delete of `uri` is remembered: a tombstone of any rev, which
-/// only an author's delete writes.
-///
-/// # Errors
-///
-/// Database errors.
-pub(crate) async fn tombstone_held(conn: &mut PgConnection, uri: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_tombstones WHERE uri = $1)").bind(uri).fetch_one(conn).await
-}
-
 /// Delete a private post's canonical gates, whatever their rev: its fetch
 /// after a takedown found it deleted.
 ///

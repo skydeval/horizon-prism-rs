@@ -1,0 +1,51 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.appview.getRestoreStates",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "For a moderation service this AppView names: where this AppView stands with each subject that the caller's own !takedown labels took down here. It shows whether the copy is still removed, is being fetched again, came back, or was given up on. A subject the caller never took down here, or whose finished state has been dropped (7 days after it finished), answers none and nothing else. Reads only this AppView's takedown state, never a record, a member or a PDS. Callable by a moderation service this AppView names for accounts and public records, which sees only those subjects, and by one it names for tools.kryphocron.* records, which sees only those records; the service auth is getMemberships', with lxm this method.",
+      "parameters": {
+        "type": "params",
+        "properties": {
+          "subjects": {
+            "type": "array",
+            "maxLength": 100,
+            "items": { "type": "string", "format": "uri", "description": "A DID, or an at-URI of a DID, a collection and a record key: the subject as the caller labelled it." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["states"],
+          "properties": {
+            "states": { "type": "array", "items": { "type": "ref", "ref": "#restoreState" }, "description": "One per distinct subject asked, in the order first asked." }
+          }
+        }
+      }
+    },
+    "restoreState": {
+      "type": "object",
+      "required": ["subject", "state"],
+      "properties": {
+        "subject": { "type": "string", "format": "uri", "description": "As asked." },
+        "state": {
+          "type": "string",
+          "description": "'removing': a takedown stands here and this AppView is deleting its copy. 'active': a takedown stands here (the caller's, or another moderation service's that this AppView names) and the copy is gone; it is not indexed again while that stands. 'restoring': no takedown stands; the subject is being fetched again from its PDS. 'restored': that fetch finished; lastAnswer says how. 'abandoned': the fetch gave up because the PDS kept answering with a takedown. 'none': no takedown state for this subject from the caller; always none for a subject of the other kind of service. A takedown this AppView has not applied yet (it is catching up on the caller's labels) also reads none, and so does a subject another moderation service took down again after the caller's takedown ended.",
+          "knownValues": ["removing", "active", "restoring", "restored", "abandoned", "none"]
+        },
+        "lastAnswer": {
+          "type": "string",
+          "description": "What the latest attempt came to. 'found': the PDS served the record, or the account is active; when restored, a record is back, and an account's re-indexing is queued. 'deleted': the author deleted the record during the takedown; never for a tools.kryphocron.* record, whose delete reads notFound. 'gone': the account is deactivated, deleted or missing. 'notFound': the PDS answered a plain not-found; when restored, the wait for it ended and the subject is not back. 'takedown': the PDS still takes the subject down. 'transient': no definitive answer came, from the PDS or from looking up the account; it is tried again. 'refused': a record whose account is still taken down here; it is fetched again when the account's own restore runs. 'failed': this AppView's own step failed; it is tried again. Absent while nothing has been tried since the state began.",
+          "knownValues": ["found", "deleted", "gone", "notFound", "takedown", "transient", "refused", "failed"]
+        },
+        "changedAt": { "type": "string", "format": "datetime", "description": "When the state began. Absent for none." },
+        "updatedAt": { "type": "string", "format": "datetime", "description": "When this AppView last worked on the subject. Absent for none." },
+        "waitingSince": { "type": "string", "format": "datetime", "description": "Restoring only: the first answer of this fetch that said to wait (a takedown or a plain not-found). The wait runs from here." },
+        "nextAttemptAt": { "type": "string", "format": "datetime", "description": "Removing and restoring only: the earliest time of the next attempt. It can be past while the attempt waits its turn." }
+      }
+    }
+  }
+}

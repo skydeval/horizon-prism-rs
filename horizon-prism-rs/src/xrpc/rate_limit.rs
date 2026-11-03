@@ -311,6 +311,7 @@ pub const SERVED: &[Served] = &[
     served("app.nearhorizon.account.leaveSystemAccounts", Family::SystemAccounts, false),
     // The moderation methods: a configured moderation service only, per DID.
     served("tools.cairn.appview.getMemberships", Family::Moderation, false),
+    served("tools.cairn.appview.getRestoreStates", Family::Moderation, false),
 ];
 
 /// Methods charged more than one token of their bucket. A private search

@@ -187,6 +187,8 @@ mod enforced_tests;
 #[cfg(test)]
 mod role_tests;
 #[cfg(test)]
+mod sources_tests;
+#[cfg(test)]
 mod takedown_tests;
 
 #[cfg(test)]

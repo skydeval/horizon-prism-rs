@@ -221,7 +221,8 @@ async fn migration_0064_over_0063() {
         .expect("constraints");
     assert_eq!(checks, 1);
 
-    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 64").await;
+    // Back to the release before 0064: the later records go too.
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version >= 64").await;
     let earlier: Vec<_> = crate::db::migrations::known_migrations(&crate::db::migrations::MIGRATOR).into_iter().filter(|m| m.version < 64).collect();
     let plan = crate::db::migrations::plan(&earlier, &crate::db::migrations::applied_migrations(p).await.expect("applied"));
     assert!(!plan.is_inconsistent() && plan.pending.is_empty(), "{plan:?}");
