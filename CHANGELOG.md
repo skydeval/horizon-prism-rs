@@ -11,6 +11,28 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Added
 
+- **Kryphocron posts' exact values.** Each stored kryphocron post now keeps
+  its record exactly as its CID names it, checked at ingest by encoding it
+  again. A record that arrives in a form that cannot be checked (the relay's
+  JSON cannot tell an unknown bytes field from a string) is fetched again
+  from its author's PDS: at most 4 calls at once under the host's backfill
+  budget, given up after 8 tries, when the PDS no longer has that version,
+  or when the account is gone. A post a moderation service took down is
+  never fetched. Values are stored uncompressed, never with a trained
+  dictionary. Public posts, profiles, lists, starter packs, gates, polls,
+  labeler services and self records now note when their CID last changed.
+  Storage shows the values; Health has a "Kryphocron post values" check.
+  New metrics `private_values_cid_mismatch_total{source}` and
+  `private_value_repairs_total{outcome}`. Nothing serves the values yet.
+  **Upgrade:** start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration
+  0066). It rewrites each kryphocron post row once and rebuilds three of
+  that table's indexes, holding it locked until done, then queues every
+  stored kryphocron post for a fetch from its PDS; the public tables gain
+  their column without a rewrite. **Going back** to an earlier release
+  needs the 0066 row removed from `_sqlx_migrations`; the columns, table
+  and trigger it added can stay, and upgrading again queues what that
+  release wrote.
+
 - **Moderation services' restore states.** New method
   `tools.cairn.appview.getRestoreStates` (`?subjects=…`, at most 100 DIDs
   or record at-URIs): per subject, whether Prism is removing it, holds it

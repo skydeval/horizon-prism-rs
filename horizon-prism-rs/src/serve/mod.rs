@@ -796,6 +796,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
         crate::private_tier::root_gates::RootGateFetches::new(pool.clone(), writer.clone(), Arc::clone(&source), fh.deterministic_attempts)
             .spawn(),
     );
+    // Kryphocron post values to fetch again from their authors' PDSes.
+    tasks.push(crate::private_tier::value::ValueRepairs::new(pool.clone(), scope.clone(), Arc::clone(&source)).spawn());
     // The moderation services' takedowns: their removals and restores.
     tasks.extend(
         crate::moderation::takedown_worker::TakedownWorker::new(

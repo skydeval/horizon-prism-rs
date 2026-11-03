@@ -55,6 +55,8 @@ mod moderation_labels;
 mod takedowns;
 // No write path skips the takedowns.
 mod fill_guard;
+// Each post's lossless value and its repair.
+mod values;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

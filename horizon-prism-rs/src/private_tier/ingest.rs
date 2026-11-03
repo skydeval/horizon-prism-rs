@@ -19,7 +19,7 @@ use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 
 use super::media::{self, MEDIA_KINDS_FIELD};
-use super::{Applied, IngestError, PrivateOp, PublicNotify, QuoteRef, clear_fields, owners};
+use super::{Applied, IngestError, PrivateOp, PublicNotify, QuoteRef, clear_fields, owners, value};
 use crate::db::locks::uri_author;
 use crate::firehose::classifier::{NSID_POST, NSID_POST_PRIVATE, NSID_POSTGATE, NSID_THREADGATE};
 use crate::firehose::jobs::{self, Depth};
@@ -469,6 +469,22 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
             // row lock the upsert takes a moment later anyway.
             let notifies = super::notifies_post(op.source, op.created, op.created_at, op.notify_max_age);
             let previous = if notifies { previous_subjects(&mut *conn, &op.uri).await? } else { None };
+            // The lossless value, kept only when it hashes to the op's CID.
+            let value = match value::check(&op.record, &op.cid) {
+                Ok(text) => value::stored(&text),
+                Err(computed) => {
+                    metrics::counter!(value::METRIC_MISMATCH, "source" => value::source_label(op.source)).increment(1);
+                    value::note_mismatch();
+                    tracing::info!(
+                        event = "private_value_cid_mismatch",
+                        uri = op.uri,
+                        cid = op.cid,
+                        computed = computed.as_deref().unwrap_or("none"),
+                        "a kryphocron post's value does not hash to its CID; its repair is queued"
+                    );
+                    None
+                }
+            };
             // A row stored before migration 0023 (`display_filled` false)
             // also takes an op at its own rev: the refill (§3.1). The row
             // returned says whether it was inserted (`xmax = 0`) or updated;
@@ -477,9 +493,15 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
                 "INSERT INTO private_posts (uri, author_did, rkey, cid, rev, audience_uri, reply_root_uri, \
                    reply_parent_uri, encoded_content, encoded_codec, encoded_generation, plaintext_text, created_at, \
                    reply_root_cid, reply_parent_cid, facets, embed, langs, self_labels, quote_uri, mention_dids, \
-                   display_filled, media_kinds, fronters) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, true, $22, $23) \
+                   display_filled, media_kinds, fronters, record, record_ok) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, true, $22, $23, \
+                   $24, $24 IS NOT NULL) \
                  ON CONFLICT (uri) DO UPDATE SET cid = EXCLUDED.cid, rev = EXCLUDED.rev, \
+                   cid_at = CASE WHEN private_posts.cid IS DISTINCT FROM EXCLUDED.cid THEN now() ELSE private_posts.cid_at END, \
+                   record = CASE WHEN private_posts.cid = EXCLUDED.cid AND private_posts.record_ok AND NOT EXCLUDED.record_ok \
+                     THEN private_posts.record ELSE EXCLUDED.record END, \
+                   record_ok = CASE WHEN private_posts.cid = EXCLUDED.cid AND private_posts.record_ok AND NOT EXCLUDED.record_ok \
+                     THEN true ELSE EXCLUDED.record_ok END, \
                    audience_uri = EXCLUDED.audience_uri, reply_root_uri = EXCLUDED.reply_root_uri, \
                    reply_parent_uri = EXCLUDED.reply_parent_uri, reply_root_cid = EXCLUDED.reply_root_cid, \
                    reply_parent_cid = EXCLUDED.reply_parent_cid, encoded_content = EXCLUDED.encoded_content, \
@@ -516,9 +538,21 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
             .bind(&f.display.mention_dids)
             .bind(i16::from(f.display.media_kinds))
             .bind(&f.display.fronters)
+            .bind(&value)
             .fetch_optional(&mut *conn)
             .await?;
             let changed = inserted.is_some();
+            // A same-CID value repairs a row LWW kept (a listing at the
+            // stored rev); it never replaces a verified one.
+            if let Some(v) = &value {
+                sqlx::query("UPDATE private_posts SET record = $3, record_ok = true WHERE uri = $1 AND cid = $2 AND NOT record_ok")
+                    .bind(&op.uri)
+                    .bind(&op.cid)
+                    .bind(v)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            queue_value_repair(&mut *conn, &op.uri).await?;
             // A reply under a public root that is the root's only stored one
             // queues a fetch of the root's gate (public-root-gates design
             // §4.1).
@@ -561,6 +595,23 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
         }
     }
     Ok(applied)
+}
+
+/// The repair queue follows the stored row: a row with no verified value
+/// has a repair for its CID, started over when the CID changed; a verified
+/// row has none.
+async fn queue_value_repair(conn: &mut PgConnection, uri: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH r AS (SELECT uri, cid, record_ok FROM private_posts WHERE uri = $1), \
+         done AS (DELETE FROM private_value_repairs q USING r WHERE q.uri = r.uri AND r.record_ok) \
+         INSERT INTO private_value_repairs (uri, cid) SELECT uri, cid FROM r WHERE NOT r.record_ok \
+         ON CONFLICT (uri) DO UPDATE SET cid = EXCLUDED.cid, attempts = 0, not_before = now(), last_error = NULL, gave_up_at = NULL \
+         WHERE private_value_repairs.cid IS DISTINCT FROM EXCLUDED.cid",
+    )
+    .bind(uri)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Enqueue an `authz` job unless one is already queued or running, as

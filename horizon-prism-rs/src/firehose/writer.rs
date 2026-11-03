@@ -2491,7 +2491,8 @@ async fn upsert_post(conn: &mut PgConnection, ids: &PostIds, p: &PostRecord, rev
              root_author = EXCLUDED.root_author, root_coll = EXCLUDED.root_coll, root_rkey = EXCLUDED.root_rkey, \
              parent_author = EXCLUDED.parent_author, parent_coll = EXCLUDED.parent_coll, parent_rkey = EXCLUDED.parent_rkey, \
              quote_author = EXCLUDED.quote_author, quote_coll = EXCLUDED.quote_coll, quote_rkey = EXCLUDED.quote_rkey, \
-             embed_kind = EXCLUDED.embed_kind, mention_ids = EXCLUDED.mention_ids, record = EXCLUDED.record \
+             embed_kind = EXCLUDED.embed_kind, mention_ids = EXCLUDED.mention_ids, record = EXCLUDED.record, \
+             updated_at = CASE WHEN posts.cid IS DISTINCT FROM EXCLUDED.cid THEN now() ELSE posts.updated_at END \
            WHERE posts.rev < EXCLUDED.rev \
            RETURNING author, rkey), \
          odd AS ( \
@@ -2786,7 +2787,8 @@ async fn upsert_profile(
         "INSERT INTO actors AS a (id, display_name, description, avatar_cid, banner_cid, profile_rev, profile_record, \
            profile_cid, pronouns, website, joined_via_starter_pack_uri, joined_via_starter_pack_cid, profile_created_at, self_labels) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
-         ON CONFLICT (id) DO UPDATE SET {}, profile_cid = EXCLUDED.profile_cid, profile_rev = EXCLUDED.profile_rev \
+         ON CONFLICT (id) DO UPDATE SET {}, profile_cid = EXCLUDED.profile_cid, profile_rev = EXCLUDED.profile_rev, \
+           updated_at = CASE WHEN a.profile_cid IS DISTINCT FROM EXCLUDED.profile_cid THEN now() ELSE a.updated_at END \
          WHERE a.profile_rev IS NULL OR a.profile_rev < EXCLUDED.profile_rev \
             OR (a.profile_cid IS NULL AND a.profile_record IS NOT NULL AND a.profile_rev = EXCLUDED.profile_rev)",
         replaced.join(", ")
@@ -2908,7 +2910,11 @@ async fn upsert_row(conn: &mut PgConnection, row: &Row, ids: &RowIds, rev: &str)
             }
         }
     }
-    let updates: Vec<String> = columns.iter().skip(keys).map(|c| format!("{c} = EXCLUDED.{c}")).collect();
+    let mut updates: Vec<String> = columns.iter().skip(keys).map(|c| format!("{c} = EXCLUDED.{c}")).collect();
+    // A table that keeps the record also keeps when its CID last changed.
+    if ids.record.is_some() {
+        updates.push(format!("updated_at = CASE WHEN {table}.cid IS DISTINCT FROM EXCLUDED.cid THEN now() ELSE {table}.updated_at END"));
+    }
     let mut sql = format!(
         "WITH up AS ( \
            INSERT INTO {table} ({}) VALUES ({}) \

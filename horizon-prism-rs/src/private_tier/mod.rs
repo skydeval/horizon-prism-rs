@@ -50,6 +50,7 @@ mod stages;
 pub(crate) mod stats;
 #[cfg(test)]
 pub(crate) mod test_rows;
+pub(crate) mod value;
 #[cfg(test)]
 mod tests;
 

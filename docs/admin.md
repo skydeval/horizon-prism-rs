@@ -29,7 +29,7 @@ The menu groups the pages by task. Appearance sits under your name at the top of
 | Moderation | Communities · Refract | Refract (when used): the communities and visitors' own likes, an Accounts tab with each account, and a Pending ends tab. |
 | Moderation | Thread Lens | Who may use Thread Lens, and its request limit. |
 | Data | Indexing | What Horizon-Prism indexes, the switch between kryphocron only and community, and a refill's progress. |
-| Data | Storage | Database size against its budget, Redis, account ids, disks and compression; the budget and how long records are kept. |
+| Data | Storage | Database size against its budget, Redis, account ids, disks and compression; kryphocron posts' values (verified, waiting to be fetched from their PDS, given up, not matching their CID when received in the last 24 hours, and their size); the budget and how long records are kept. |
 | Data | Jobs | Backfill and sync jobs; retry, scope check. |
 | Data | Problems | Dead letters; replay or drop. |
 | kryphocron | kryphocron | Reads, failed reads and stored counts; how deep threads go, how fresh reads must be, late notifications and how far back search reaches; timing floors under Advanced. |
@@ -40,7 +40,7 @@ The menu groups the pages by task. Appearance sits under your name at the top of
 | Network | Account lookups · lodestar | Lodestar's state and counts; its address, with its rate and longest wait under Advanced. |
 | Network | Profiles and caching | How long other networks' profiles are reused, and each network's background refresh. |
 | Network | Request limits | Every request limit in one table: per second and at once. |
-| System | Health | Database, Redis, relays, disk and background checks, with one line per feature. "Moderation labels" (public services) and "Kryphocron moderation labels" (kryphocron services) each fail while one of their services' streams is stuck, has been disconnected over 5 minutes, has been behind its head over 5 minutes, or sent a label whose signature did not verify, or for a subject its list does not take, in the last 24 hours, and while a takedown of their subjects has been in work for over an hour without waiting on its PDS. |
+| System | Health | Database, Redis, relays, disk and background checks, with one line per feature. "Moderation labels" (public services) and "Kryphocron moderation labels" (kryphocron services) each fail while one of their services' streams is stuck, has been disconnected over 5 minutes, has been behind its head over 5 minutes, or sent a label whose signature did not verify, or for a subject its list does not take, in the last 24 hours, and while a takedown of their subjects has been in work for over an hour without waiting on its PDS. "Kryphocron post values" fails while a post's value has waited over 24 hours to be fetched from its PDS without being given up. |
 | System | Stats | How much is indexed, table sizes, requests per method. |
 | System | About this server | Read-only facts about this server. |
 | System | Audit log | Every change, who made it, how it ended, and sign-ins. |

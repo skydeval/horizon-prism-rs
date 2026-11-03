@@ -164,6 +164,9 @@ mod tests {
             "0064_moderation_roles",
             // Who took each takedown down.
             "0065_takedown_sources",
+            // Kryphocron posts' values and their repairs; public records'
+            // last CID change.
+            "0066_private_values",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

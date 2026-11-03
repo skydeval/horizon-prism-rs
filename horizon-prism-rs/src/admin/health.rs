@@ -466,6 +466,9 @@ pub struct Inputs {
     pub budget_bytes: Option<u64>,
     /// The moderation services' label streams.
     pub moderation: Option<ModerationInputs>,
+    /// Kryphocron post values due for fetching over 24 hours and not given
+    /// up.
+    pub values_overdue: Option<i64>,
 }
 
 /// What the two moderation label checks read.
@@ -858,6 +861,8 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
         Held::No => Check::new("Stuck private sync", Level::Ok, "No account's private access is stuck."),
     });
 
+    out.push(values_check(i.values_overdue));
+
     out.push(match ring.held_for(FIVE_MIN, |s| s.sum(crate::farsight::gate::METRIC_DOWN).map(|v| v >= 1.0)) {
         Held::NoData => Check::no_data("Farsight", "Farsight is not set up, or Prism needs five minutes of readings first."),
         Held::Yes => Check::new("Farsight", Level::Amber, "Farsight is not answering; block-list blocks may be missing.").link("/admin/blocks", "Blocks"),
@@ -917,6 +922,28 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
         Some(_) => Check::new("Search", Level::Info, "Search is still being prepared."),
     });
     out
+}
+
+/// The Kryphocron post values check: it fails while a value has waited over
+/// 24 hours to be fetched from its PDS without being given up.
+#[allow(clippy::cast_precision_loss)]
+fn values_check(overdue: Option<i64>) -> Check {
+    const NAME: &str = "Kryphocron post values";
+    let check = match overdue {
+        None => return Check::no_data(NAME, "the count did not finish in time."),
+        Some(n) if n > 0 => Check::new(
+            NAME,
+            Level::Red,
+            format!(
+                "{} kryphocron post value{} waited over 24 hours to be fetched from {} PDS.",
+                count(n as f64),
+                if n == 1 { " has" } else { "s have" },
+                if n == 1 { "its" } else { "their" }
+            ),
+        ),
+        Some(_) => Check::new(NAME, Level::Ok, "Every kryphocron post value waiting to be fetched is being fetched."),
+    };
+    check.link("/admin/storage", "Storage")
 }
 
 /// The System accounts check (system-accounts amendment 1 §7), from the
@@ -1090,16 +1117,18 @@ pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
 /// The checks now: the probes and the two counts run at once, the rest is
 /// read from memory and the ring. `banners` are the signed-in page's.
 pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
-    let (base, failed_jobs, unavailable_accounts, members_not_ready, account_ids, moderation) = tokio::join!(
+    let (base, failed_jobs, unavailable_accounts, members_not_ready, account_ids, moderation, values_overdue) = tokio::join!(
         probes(state),
         timed_count(&state.pool, FAILED_JOBS_SQL),
         timed_count(&state.pool, UNAVAILABLE_ACCOUNTS_SQL),
         timed_count(&state.pool, "SELECT count(*) FROM members WHERE ready_at IS NULL AND added_at < now() - interval '24 hours'"),
         timed_count(&state.pool, ACCOUNT_IDS_SQL),
         moderation_inputs(state),
+        timed_count(&state.pool, crate::private_tier::stats::OVERDUE_VALUE_REPAIRS_SQL),
     );
     let inputs = Inputs {
         moderation,
+        values_overdue,
         failed_jobs,
         unavailable_accounts,
         members_not_ready,
@@ -1267,6 +1296,7 @@ mod tests {
             account_ids: Some(1_200_000_000),
             budget_bytes: Some(100_000_000_000),
             moderation: Some(ModerationInputs::default()),
+            values_overdue: Some(2),
         };
         let all = checks(&inputs, &ring);
         let get = |name: &str, text: &str| all.iter().find(|c| c.name == name && c.text.contains(text)).unwrap_or_else(|| panic!("{name}: {all:#?}")).level;
@@ -1292,9 +1322,13 @@ mod tests {
         assert_eq!(get("Account ids", "1,200,000,000 of 2,147,483,647 account ids are used (56%). Over half are used"), Level::Amber);
         // The storage checks link the page that shows what they measure.
         let link = |name: &str| all.iter().find(|c| c.name == name).and_then(|c| c.link);
-        for name in ["Storage budget", "Disk", "Account ids"] {
+        assert_eq!(get("Kryphocron post values", "2 kryphocron post values have waited over 24 hours"), Level::Red);
+        for name in ["Storage budget", "Disk", "Account ids", "Kryphocron post values"] {
             assert_eq!(link(name), Some(("/admin/storage", "Storage")), "{name}");
         }
+        assert_eq!(values_check(Some(0)).level, Level::Ok);
+        assert_eq!(values_check(None).level, Level::NoData);
+        assert_eq!(values_check(Some(1)).text, "1 kryphocron post value has waited over 24 hours to be fetched from its PDS.");
     }
 
     #[test]

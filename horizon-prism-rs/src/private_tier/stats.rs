@@ -27,6 +27,7 @@ const TABLE_LABELS: &[(&str, &str)] = &[
     ("private_post_fanout", "Private subscription fan-out queue"),
     ("private_root_gate_fetches", "Public root threadgate fetches"),
     ("private_appearance", "Private appearance settings"),
+    ("private_value_repairs", "Private post values to fetch again"),
 ];
 
 /// `(table, label)` for every private table.
@@ -95,6 +96,62 @@ pub(crate) async fn account_counts(pool: &PgPool, did: &str) -> Result<AccountCo
     Ok(AccountCounts { posts, with_images, with_video })
 }
 
+/// The kryphocron posts' lossless values, as Storage shows them. Each count
+/// is `None` when it did not finish in its 2 seconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PrivateValues {
+    /// Posts whose value is verified.
+    pub verified: Option<i64>,
+    /// The verified values' size.
+    pub bytes: Option<i64>,
+    /// Posts whose value is still to fetch.
+    pub waiting: Option<i64>,
+    /// Posts whose value was given up: it is never served.
+    pub given_up: Option<i64>,
+    /// Values that did not hash to their CID at ingest in the last 24
+    /// hours, since this start.
+    pub mismatches_day: usize,
+}
+
+/// Repairs due for over 24 hours and not given up: the worker is not
+/// keeping up. Read on the due index.
+pub(crate) const OVERDUE_VALUE_REPAIRS_SQL: &str =
+    "SELECT count(*) FROM private_value_repairs WHERE gave_up_at IS NULL AND not_before < now() - interval '24 hours'";
+
+/// [`PrivateValues`] now, each part under a 2-second statement timeout.
+pub(crate) async fn private_values(pool: &PgPool) -> PrivateValues {
+    async fn timed<T: Send + Unpin + for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>>(pool: &PgPool, sql: &str) -> Option<T> {
+        let run = async {
+            let mut tx = pool.begin().await?;
+            sqlx::query("SET LOCAL statement_timeout = '2s'").execute(&mut *tx).await?;
+            let row: T = sqlx::query_as(sql).fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(row)
+        };
+        match run.await {
+            Ok(row) => Some(row),
+            Err(error) => {
+                tracing::warn!(event = "admin_health_count_failed", %error, "a private value count did not finish");
+                None
+            }
+        }
+    }
+    let (posts, repairs) = tokio::join!(
+        timed::<(i64, i64)>(pool, "SELECT count(*) FILTER (WHERE record_ok), coalesce(sum(octet_length(record)), 0)::bigint FROM private_posts"),
+        timed::<(i64, i64)>(
+            pool,
+            "SELECT count(*) FILTER (WHERE gave_up_at IS NULL), count(*) FILTER (WHERE gave_up_at IS NOT NULL) FROM private_value_repairs",
+        ),
+    );
+    PrivateValues {
+        verified: posts.map(|p| p.0),
+        bytes: posts.map(|p| p.1),
+        waiting: repairs.map(|r| r.0),
+        given_up: repairs.map(|r| r.1),
+        mismatches_day: super::value::mismatches_last_day(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +164,7 @@ mod tests {
         for table in [
             "posts", "audiences", "tombstones", "owner_ready", "owner_eligible", "bookmarks", "threadgates", "postgates", "quote_refs",
             "notifications", "notification_seen", "notification_prefs", "activity_subscriptions", "post_fanout", "appearance",
+            "value_repairs",
         ] {
             let name = format!("private_{table}");
             assert!(admin_table_labels().iter().any(|(t, l)| *t == name && !l.is_empty()), "{name}");

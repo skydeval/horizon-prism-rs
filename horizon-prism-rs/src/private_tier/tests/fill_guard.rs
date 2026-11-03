@@ -234,8 +234,8 @@ fn problems(sources: &[(String, String)], consts: &[String]) -> Vec<String> {
     out
 }
 
-/// The tree as it stands passes, every listed file still writes (or
-/// is yet to be written), and no token is built outside its module.
+/// The tree as it stands passes, every listed file still writes, the value
+/// repair's write among them, and no token is built outside its module.
 #[test]
 fn every_write_of_a_removed_table_checks_the_takedowns() {
     let tree = tree();
@@ -244,10 +244,14 @@ fn every_write_of_a_removed_table_checks_the_takedowns() {
     assert!(consts.contains(&"PLURAL_TABLE".to_string()), "{consts:?}");
     let found = problems(&sources, &consts);
     assert!(found.is_empty(), "{found:#?}");
-    for (file, _) in ADMISSION.iter().chain(BOOKKEEPING) {
+    for file in ADMISSION.iter().chain(BOOKKEEPING).map(|(f, _)| *f).chain(CHECKED.iter().map(|(f, _)| *f)) {
         let code = sources.iter().find(|(f, _)| f == file).map(|(_, c)| c).unwrap_or_else(|| panic!("{file} is gone"));
         assert!(segments(code).iter().any(|(_, item)| !writes(item, &consts).is_empty()), "{file} is listed and writes none");
     }
+    // The value repair writes `private_posts` only behind its check.
+    let value = &sources.iter().find(|(f, _)| f == "private_tier/value.rs").expect("value.rs").1;
+    let writers: Vec<(String, String)> = segments(value).into_iter().filter(|(_, item)| !writes(item, &consts).is_empty()).collect();
+    assert!(!writers.is_empty() && writers.iter().all(|(_, item)| item.contains("refuses(")), "{writers:?}");
     // Tests included; the compile-fail examples are comments.
     let built = Regex::new(r"\bCleared[ \t]*\{").expect("regex");
     for (file, text) in &tree {
@@ -268,6 +272,8 @@ fn the_guard_catches_each_kind_of_writer() {
     let checked = "async fn first(c: &mut C, t: &Takedowns) {\n    if t.refuses(u) { return; }\n    sqlx::query(\"INSERT INTO plural_records (uri) VALUES ($1)\");\n}\n\
                    async fn second(c: &mut C) {\n    sqlx::query(\"UPDATE plural_records SET cid = $2 WHERE uri = $1\");\n}\n";
     assert_eq!(one("plural/fill.rs", checked), ["plural/fill.rs: second writes plural_records without checking the takedowns"]);
+    let repair = "async fn write(c: &mut C) {\n    sqlx::query(\"UPDATE private_posts SET record = $2 WHERE uri = $1\");\n}\n";
+    assert_eq!(one("private_tier/value.rs", repair), ["private_tier/value.rs: write writes private_posts without checking the takedowns"]);
     let built = "async fn copy(c: &mut C) {\n    for t in [\"subscribed_list_items\"] {\n        sqlx::query(&format!(\"INSERT INTO {t} (uri) VALUES ($1)\"));\n    }\n}\n";
     assert_eq!(one("new/copy.rs", built).len(), 1);
     let by_const = "async fn put(c: &mut C) {\n    sqlx::query(&format!(\"UPDATE {} SET cid = $1\", rows::PLURAL_TABLE));\n}\n";

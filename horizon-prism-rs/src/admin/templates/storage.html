@@ -36,6 +36,15 @@ see it: the install notes say how (a read-only mount; Prism only reads the disk'
 reuses; <code>VACUUM FULL</code> on its table (posts, actors, lists, …) or pg_repack returns the space.</p>
 </div>
 
+<div class="card">
+<h2>Kryphocron post values</h2>
+{% for f in values %}<div class="fact"><span class="l">{{ f.label }}</span><span class="v">{{ f.value }}</span></div>
+{% endfor %}
+<p class="muted">Each stored kryphocron post keeps its record exactly as its CID names it, once it re-encodes to that CID.
+One that arrived in a form that cannot be checked is fetched again from its author's PDS; a value given up is never served.
+The 24-hour figure counts since Prism started.</p>
+</div>
+
 <h2>Settings</h2>
 {% include "settings_block.html" %}
 {% endblock %}

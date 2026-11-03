@@ -59,7 +59,7 @@ struct Generated {
 }
 
 /// The tables a fixture writes, emptied before the next.
-const T60_TABLES: &str = "private_posts, private_audiences, blocks, labels, follows, sync_state, \
+const T60_TABLES: &str = "private_posts, private_value_repairs, private_audiences, blocks, labels, follows, sync_state, \
     sync_chain_links, private_notifications, private_notification_seen, private_quote_refs, \
     list_references, subscribed_lists, subscribed_list_items";
 
