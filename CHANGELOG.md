@@ -11,6 +11,20 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Added
 
+- **Moderation services' record reads.** New methods
+  `tools.cairn.appview.getRecordVersions` (`?uri=…&cid=…`) and
+  `tools.cairn.appview.listPrivatePosts` (exactly one of `author`,
+  `replyParent` or `quoteOf`; `limit` up to 25; `cursor`). The first
+  answers the version Horizon-Prism holds now of a kryphocron post or a
+  stored public record (posts, profiles, lists, starter packs, gates, polls,
+  labeler services, self records): its exact value when it re-encodes to
+  its CID, when that CID became current, and whether the relays are
+  behind; anything not held now is `RecordNotFound`. The second lists the
+  kryphocron posts held now, newest first, with their clear fields only.
+  Both serve hidden records and non-members' posts, and only to
+  `moderation.services` entries (not `kryphocron_services`); same auth and
+  `moderation` rate class as `getMemberships`.
+
 - **Kryphocron posts' exact values.** Each stored kryphocron post now keeps
   its record exactly as its CID names it, checked at ingest by encoding it
   again. A record that arrives in a form that cannot be checked (the relay's
@@ -23,7 +37,7 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
   labeler services and self records now note when their CID last changed.
   Storage shows the values; Health has a "Kryphocron post values" check.
   New metrics `private_values_cid_mismatch_total{source}` and
-  `private_value_repairs_total{outcome}`. Nothing serves the values yet.
+  `private_value_repairs_total{outcome}`. `getRecordVersions` serves them.
   **Upgrade:** start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration
   0066). It rewrites each kryphocron post row once and rebuilds three of
   that table's indexes, holding it locked until done, then queues every

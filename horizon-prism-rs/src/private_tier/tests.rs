@@ -57,6 +57,8 @@ mod takedowns;
 mod fill_guard;
 // Each post's lossless value and its repair.
 mod values;
+// The moderation methods' record reads.
+mod moderation_reads;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

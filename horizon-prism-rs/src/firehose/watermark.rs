@@ -168,6 +168,12 @@ impl Watermarks {
             .flatten()
     }
 
+    /// The newest watermark of any relay, or `None` when none has reported.
+    #[must_use]
+    pub fn freshest(&self) -> Option<DateTime<Utc>> {
+        self.lock().values().copied().max()
+    }
+
     /// The private relays holding private reads back as of `now`: each one
     /// with no watermark (`None`: it has never reported) or a watermark
     /// more than `silent_after` behind. Private reads wait for the slowest

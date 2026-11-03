@@ -248,7 +248,8 @@ fn xrpc(nsid: &str) -> String {
     crate::admin::usage::path("private", nsid)
 }
 
-/// The private router, merged into the app by `serve`.
+/// The private router, merged into the app by `serve`, with the moderation
+/// methods that read kryphocron posts.
 pub fn router(state: PrivateState) -> Router {
     Router::new()
         .route(&xrpc(GET_POSTS), get(get_posts))
@@ -277,6 +278,9 @@ pub fn router(state: PrivateState) -> Router {
         .route(&xrpc(UPDATE_AUDIENCE), post(update_audience))
         .route(&xrpc(DELETE_AUDIENCE), post(delete_audience))
         .route(&xrpc(LIST_AUDIENCES), get(list_audiences))
+        // The moderation methods' record reads (moderation services only).
+        .route(&xrpc(super::moderation::GET_RECORD_VERSIONS), get(super::moderation::get_record_versions))
+        .route(&xrpc(super::moderation::LIST_PRIVATE_POSTS), get(super::moderation::list_private_posts))
         .with_state(state)
 }
 

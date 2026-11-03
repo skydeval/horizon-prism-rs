@@ -312,6 +312,8 @@ pub const SERVED: &[Served] = &[
     // The moderation methods: a configured moderation service only, per DID.
     served("tools.cairn.appview.getMemberships", Family::Moderation, false),
     served("tools.cairn.appview.getRestoreStates", Family::Moderation, false),
+    served("tools.cairn.appview.getRecordVersions", Family::Moderation, false),
+    served("tools.cairn.appview.listPrivatePosts", Family::Moderation, false),
 ];
 
 /// Methods charged more than one token of their bucket. A private search

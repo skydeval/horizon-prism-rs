@@ -38,6 +38,7 @@ pub(crate) mod gauges;
 pub(crate) mod handlers;
 pub(crate) mod ingest;
 mod media;
+pub(crate) mod moderation;
 mod oracle;
 pub(crate) mod owners;
 pub(crate) mod push;

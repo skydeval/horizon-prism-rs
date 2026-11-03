@@ -170,8 +170,8 @@ async fn refusals_come_before_any_lookup() {
 /// A kryphocron service (`moderation.kryphocron_services`), bare or in the
 /// labeler form, is refused on `getMemberships` before anything is resolved
 /// or read; the same token from a public service is accepted. Its list is
-/// kept apart from the public one. (The other moderation methods answer
-/// 501 to everyone until they ship.)
+/// kept apart from the public one. (The record reads' cases are in
+/// `private_tier`'s tests.)
 #[tokio::test]
 async fn a_kryphocron_service_is_refused_here() {
     let pool = dead_pool();
@@ -358,11 +358,7 @@ async fn routed_in_every_mode_and_charged_by_the_callers_did() {
     assert_eq!((status, v["error"].as_str()), (429, Some("RateLimitExceeded")));
     let (status, _, _) = call(&base, GET_MEMBERSHIPS, "", Some(&token(OTHER, GET_MEMBERSHIPS))).await;
     assert_eq!(status, 200);
-    // The other two moderation methods are not routed yet: the router's 501.
-    for method in ["tools.cairn.appview.getRecordVersions", "tools.cairn.appview.listPrivatePosts"] {
-        let (status, _, v) = call(&base, method, "", Some(&token(SERVICE, method))).await;
-        assert_eq!((status, v["error"].as_str()), (501, Some("MethodNotImplemented")), "{method}");
-    }
+    // The record reads are the private router's, tested in `private_tier`.
 }
 
 /// A caller an enforced takedown names (a service's `!takedown` or
