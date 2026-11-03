@@ -488,6 +488,13 @@ pub async fn at_startup(reconciler: &Reconciler, services: &[String]) -> Result<
     Ok(done)
 }
 
+/// The rows [`FAILING_SQL`] counts, for a `WHERE` or a `FILTER`.
+macro_rules! failing_where {
+    () => {
+        "state IN ('removing', 'restoring') AND last_answer = 'failed' AND changed_at < now() - interval '1 hour'"
+    };
+}
+
 /// The takedowns in figures, for the Labels page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Figures {
@@ -497,6 +504,9 @@ pub struct Figures {
     pub restoring: i64,
     /// Restoring, waiting on the PDS.
     pub waiting: i64,
+    /// In work over an hour, its latest attempt failed at Prism's end
+    /// ([`FAILING_SQL`]).
+    pub failing: i64,
     /// Restores abandoned in the last 24 hours: subject, when, last error.
     pub abandoned: Vec<(String, DateTime<Utc>, Option<String>)>,
     /// The longest-waiting row in work: subject, since, last error.
@@ -513,10 +523,26 @@ pub struct KryphocronFigures {
     pub removing: i64,
     pub restoring: i64,
     pub waiting: i64,
+    pub failing: i64,
     pub abandoned: i64,
 }
 
 type Entry = (String, DateTime<Utc>, Option<String>);
+
+/// The counts behind [`Figures`]; `k*` are the kryphocron parts.
+#[derive(sqlx::FromRow)]
+struct Counts {
+    active: i64,
+    removing: i64,
+    restoring: i64,
+    waiting: i64,
+    failing: i64,
+    ka: i64,
+    km: i64,
+    kr: i64,
+    kw: i64,
+    kf: i64,
+}
 
 /// The takedowns in figures.
 ///
@@ -525,11 +551,16 @@ type Entry = (String, DateTime<Utc>, Option<String>);
 /// Database errors.
 pub async fn figures(pool: &PgPool) -> Result<Figures, sqlx::Error> {
     let k = KRYPHOCRON_SUBJECT;
-    let (active, removing, restoring, waiting, ka, km, kr, kw): (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(&format!(
-        "SELECT count(*) FILTER (WHERE state = 'active'), count(*) FILTER (WHERE state = 'removing'), \
-                count(*) FILTER (WHERE state = 'restoring'), count(*) FILTER (WHERE state = 'restoring' AND waiting_since IS NOT NULL), \
-                count(*) FILTER (WHERE state = 'active' AND {k}), count(*) FILTER (WHERE state = 'removing' AND {k}), \
-                count(*) FILTER (WHERE state = 'restoring' AND {k}), count(*) FILTER (WHERE state = 'restoring' AND waiting_since IS NOT NULL AND {k}) \
+    let f = failing_where!();
+    let Counts { active, removing, restoring, waiting, failing, ka, km, kr, kw, kf } = sqlx::query_as(&format!(
+        "SELECT count(*) FILTER (WHERE state = 'active') AS active, count(*) FILTER (WHERE state = 'removing') AS removing, \
+                count(*) FILTER (WHERE state = 'restoring') AS restoring, \
+                count(*) FILTER (WHERE state = 'restoring' AND waiting_since IS NOT NULL) AS waiting, \
+                count(*) FILTER (WHERE {f}) AS failing, \
+                count(*) FILTER (WHERE state = 'active' AND {k}) AS ka, count(*) FILTER (WHERE state = 'removing' AND {k}) AS km, \
+                count(*) FILTER (WHERE state = 'restoring' AND {k}) AS kr, \
+                count(*) FILTER (WHERE state = 'restoring' AND waiting_since IS NOT NULL AND {k}) AS kw, \
+                count(*) FILTER (WHERE {f} AND {k}) AS kf \
          FROM takedowns"
     ))
     .fetch_one(pool)
@@ -546,21 +577,39 @@ pub async fn figures(pool: &PgPool) -> Result<Figures, sqlx::Error> {
     .fetch_optional(pool)
     .await?;
     let ka_abandoned = i64::try_from(abandoned.iter().filter(|(s, _, _)| super::subscriber::kryphocron_subject(s)).count()).unwrap_or(i64::MAX);
-    let kryphocron = KryphocronFigures { active: ka, removing: km, restoring: kr, waiting: kw, abandoned: ka_abandoned };
-    Ok(Figures { active, removing, restoring, waiting, abandoned, oldest, kryphocron })
+    let kryphocron = KryphocronFigures { active: ka, removing: km, restoring: kr, waiting: kw, failing: kf, abandoned: ka_abandoned };
+    Ok(Figures { active, removing, restoring, waiting, failing, abandoned, oldest, kryphocron })
 }
 
-/// Rows in work longer than an hour that are not waiting on a PDS: what
-/// Health fails on.
-pub const OVERDUE_SQL: &str =
-    "SELECT count(*) FROM takedowns WHERE state IN ('removing', 'restoring') AND waiting_since IS NULL AND changed_at < now() - interval '1 hour'";
+/// Rows in work longer than an hour that are not waiting on a PDS and are
+/// not failing ([`FAILING_SQL`] counts those): what Health fails on.
+pub const OVERDUE_SQL: &str = "SELECT count(*) FROM takedowns WHERE state IN ('removing', 'restoring') AND waiting_since IS NULL \
+     AND changed_at < now() - interval '1 hour' AND last_answer IS DISTINCT FROM 'failed'";
 
-/// [`OVERDUE_SQL`] for one role's subjects: kryphocron records for a
-/// kryphocron service, the rest for a public one.
+/// Rows in work longer than an hour whose latest attempt failed at Prism's
+/// end (`last_answer` reads `failed`), waiting on a PDS or not: what Health
+/// also fails on. When the failures began is not stored, so the hour is the
+/// row's time in its state (`changed_at`), which no attempt moves; a row
+/// whose next attempt goes through leaves the count with its new answer.
+pub const FAILING_SQL: &str = concat!("SELECT count(*) FROM takedowns WHERE ", failing_where!());
+
+/// `sql` for one role's subjects: kryphocron records for a kryphocron
+/// service, the rest for a public one.
+fn for_role(sql: &str, role: super::subscriber::Role) -> String {
+    let not = if role == super::subscriber::Role::Kryphocron { "" } else { "NOT " };
+    format!("{sql} AND {not}{KRYPHOCRON_SUBJECT}")
+}
+
+/// [`OVERDUE_SQL`] for one role's subjects.
 #[must_use]
 pub fn overdue_sql(role: super::subscriber::Role) -> String {
-    let not = if role == super::subscriber::Role::Kryphocron { "" } else { "NOT " };
-    format!("{OVERDUE_SQL} AND {not}{KRYPHOCRON_SUBJECT}")
+    for_role(OVERDUE_SQL, role)
+}
+
+/// [`FAILING_SQL`] for one role's subjects.
+#[must_use]
+pub fn failing_sql(role: super::subscriber::Role) -> String {
+    for_role(FAILING_SQL, role)
 }
 
 /// The rows of `$1` whose current cycle `$2` took part in: the restore

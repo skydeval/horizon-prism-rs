@@ -169,6 +169,9 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Changed
 
+- **Failing takedowns on Health.** A takedown in work over an hour whose
+  latest attempt failed in Prism fails its moderation labels check, waiting
+  on its PDS or not, and shows on the Takedowns card.
 - **Admin:** Relays, Account lookups · lodestar, Profiles and caching and
   Request limits pages; About this server keeps only facts about the
   server.

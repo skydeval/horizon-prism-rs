@@ -39,6 +39,7 @@ What a service takes down, Prism removes, and fetches again when the takedown en
 <div class="fact"><span class="l">Removing</span><span class="v">{{ t.removing }}</span></div>
 <div class="fact"><span class="l">Restoring</span><span class="v">{{ t.restoring }}</span></div>
 <div class="fact"><span class="l">Waiting on the PDS</span><span class="v">{{ t.waiting }}</span></div>
+<div class="fact"><span class="l">Failing over an hour</span><span class="v">{{ t.failing }}</span></div>
 <div class="fact"><span class="l">Oldest in work</span><span class="v">{{ t.oldest }}</span></div>
 <div class="fact"><span class="l">Restores abandoned, last 24 hours</span><span class="v">{{ t.abandoned_count }}</span></div>
 {% for a in t.abandoned %}<p class="muted"><code>{{ a.subject }}</code> {{ a.when }}: {{ a.error }}</p>

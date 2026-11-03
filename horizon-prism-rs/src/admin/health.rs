@@ -481,10 +481,17 @@ pub struct ModerationInputs {
     pub unverified_day: Option<Vec<(String, i64)>>,
     /// Takedowns of subjects public services take (accounts and public
     /// records) removing or restoring for over an hour that are not
-    /// waiting on a PDS; `None` when the count did not finish.
+    /// waiting on a PDS and not failing; `None` when the count did not
+    /// finish.
     pub overdue: Option<i64>,
     /// The same for kryphocron records.
     pub overdue_kryphocron: Option<i64>,
+    /// Takedowns of those subjects removing or restoring for over an hour
+    /// whose latest attempt failed at Prism's end, waiting on a PDS or not
+    /// ([`crate::moderation::takedowns::FAILING_SQL`]).
+    pub failing: Option<i64>,
+    /// The same for kryphocron records.
+    pub failing_kryphocron: Option<i64>,
 }
 
 /// A service disconnected, or behind its stream's head, this long fails
@@ -499,7 +506,8 @@ pub const MODERATION_DISCONNECTED_MAX: TimeDelta = TimeDelta::minutes(5);
 /// disconnected counts), brought a label whose signature did not verify or
 /// for a subject its list does not take in the last 24 hours, or while a
 /// takedown of the role's subjects has been removing or restoring for over
-/// an hour without waiting on its PDS.
+/// an hour and either is not waiting on its PDS or failed at Prism's end on
+/// its latest attempt (each row counted once, as failing or as overdue).
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
 pub fn moderation_check(m: Option<&ModerationInputs>, role: Role, now: DateTime<Utc>) -> Check {
@@ -511,12 +519,19 @@ pub fn moderation_check(m: Option<&ModerationInputs>, role: Role, now: DateTime<
         return Check::no_data(name, "the label streams are not connected to these pages.");
     };
     let mut problems = Vec::new();
-    let overdue = match role {
-        Role::Public => m.overdue,
-        Role::Kryphocron => m.overdue_kryphocron,
+    let (overdue, failing) = match role {
+        Role::Public => (m.overdue, m.failing),
+        Role::Kryphocron => (m.overdue_kryphocron, m.failing_kryphocron),
     };
     if let Some(n) = overdue.filter(|n| *n > 0) {
         problems.push(format!("{n} takedown{} removing or restoring for over an hour.", if n == 1 { " has been" } else { "s have been" }));
+    }
+    if let Some(n) = failing.filter(|n| *n > 0) {
+        problems.push(format!(
+            "{n} takedown{} removing or restoring for over an hour failed in Prism on {} latest attempt.",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "its" } else { "their" }
+        ));
     }
     let sources: Vec<&SourceStatus> = m.sources.iter().filter(|s| s.role == role).collect();
     if sources.is_empty() && problems.is_empty() {
@@ -1087,7 +1102,13 @@ pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
     let sources = statuses.all();
     let dids: Vec<String> = sources.iter().map(|s| s.did.clone()).collect();
     let (public_sql, kryphocron_sql) = (crate::moderation::takedowns::overdue_sql(Role::Public), crate::moderation::takedowns::overdue_sql(Role::Kryphocron));
-    let (overdue, overdue_kryphocron) = tokio::join!(timed_count(&state.pool, &public_sql), timed_count(&state.pool, &kryphocron_sql));
+    let (public_failing, kryphocron_failing) = (crate::moderation::takedowns::failing_sql(Role::Public), crate::moderation::takedowns::failing_sql(Role::Kryphocron));
+    let (overdue, overdue_kryphocron, failing, failing_kryphocron) = tokio::join!(
+        timed_count(&state.pool, &public_sql),
+        timed_count(&state.pool, &kryphocron_sql),
+        timed_count(&state.pool, &public_failing),
+        timed_count(&state.pool, &kryphocron_failing)
+    );
     let unverified_day = if dids.is_empty() {
         Some(Vec::new())
     } else {
@@ -1111,7 +1132,7 @@ pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
             }
         }
     };
-    Some(ModerationInputs { sources, unverified_day, overdue, overdue_kryphocron })
+    Some(ModerationInputs { sources, unverified_day, overdue, overdue_kryphocron, failing, failing_kryphocron })
 }
 
 /// The checks now: the probes and the two counts run at once, the rest is

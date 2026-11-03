@@ -260,6 +260,8 @@ pub struct TakedownsCard {
     pub removing: String,
     pub restoring: String,
     pub waiting: String,
+    /// In work over an hour, its latest attempt failed in Prism.
+    pub failing: String,
     /// The longest-waiting row in work, with its last error.
     pub oldest: String,
     /// How many restores were abandoned in the last 24 hours, in words.
@@ -303,6 +305,7 @@ async fn takedowns_card(state: &AdminState, services: bool, kryphocron: bool) ->
         removing: figure(f.removing, k.removing),
         restoring: figure(f.restoring, k.restoring),
         waiting: figure(f.waiting, k.waiting),
+        failing: figure(f.failing, k.failing),
         abandoned_count: figure(i64::try_from(f.abandoned.len()).unwrap_or(i64::MAX), k.abandoned),
         oldest,
         abandoned: f

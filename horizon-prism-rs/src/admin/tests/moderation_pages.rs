@@ -116,6 +116,23 @@ async fn labels_health_and_look_up_show_the_services() {
     sqlx::query("UPDATE takedowns SET waiting_since = NULL WHERE state = 'restoring'").execute(p).await.expect("not waiting");
     let health = get(&alice, &url("/admin/health")).await;
     assert!(health.body.contains("1 takedown has been removing or restoring for over an hour."), "{}", health.body);
+    assert!(labels.body.contains("Failing over an hour</span><span class=\"v\">0"), "{}", labels.body);
+    // Waiting on its PDS again, its latest attempt failed in Prism: failing,
+    // counted once, on the card and in Health.
+    sqlx::query("UPDATE takedowns SET waiting_since = now(), last_answer = 'failed', attempts = 4 WHERE state = 'restoring'").execute(p).await.expect("failing");
+    let failing = "1 takedown removing or restoring for over an hour failed in Prism on its latest attempt.";
+    let health = get(&alice, &url("/admin/health")).await;
+    assert!(health.body.contains(failing), "{}", health.body);
+    assert!(!health.body.contains("has been removing or restoring for over an hour"), "counted once: {}", health.body);
+    let labels = get(&alice, &url("/admin/labels")).await;
+    assert!(labels.body.contains("Failing over an hour</span><span class=\"v\">1"), "{}", labels.body);
+    // Under an hour in its state, or answered otherwise since: not failing.
+    sqlx::query("UPDATE takedowns SET changed_at = now() - interval '50 minutes' WHERE state = 'restoring'").execute(p).await.expect("young");
+    let health = get(&alice, &url("/admin/health")).await;
+    assert!(!health.body.contains(failing), "{}", health.body);
+    sqlx::query("UPDATE takedowns SET changed_at = now() - interval '2 hours', last_answer = 'not_found' WHERE state = 'restoring'").execute(p).await.expect("answered");
+    let health = get(&alice, &url("/admin/health")).await;
+    assert!(!health.body.contains(failing) && !health.body.contains("for over an hour"), "{}", health.body);
     sqlx::query("DELETE FROM takedowns").execute(p).await.expect("clear");
 
     // Look up: each label with its source, the service's not removable

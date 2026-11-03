@@ -163,10 +163,75 @@ async fn takedown_figures_split_by_subject_kind() {
     }
     let f = super::takedowns::figures(p).await.expect("figures");
     assert_eq!((f.active, f.removing, f.restoring, f.abandoned.len()), (2, 1, 1, 1));
-    assert_eq!(f.kryphocron, super::takedowns::KryphocronFigures { active: 1, removing: 0, restoring: 1, waiting: 0, abandoned: 1 });
+    assert_eq!(f.kryphocron, super::takedowns::KryphocronFigures { active: 1, removing: 0, restoring: 1, waiting: 0, failing: 0, abandoned: 1 });
     let count = |sql: String| async move { sqlx::query_scalar::<_, i64>(&sql).fetch_one(p).await.expect("count") };
     assert_eq!(count(super::takedowns::overdue_sql(Role::Public)).await, 1);
     assert_eq!(count(super::takedowns::overdue_sql(Role::Kryphocron)).await, 1);
+    assert_eq!(count(super::takedowns::failing_sql(Role::Public)).await, 0);
+    assert_eq!(count(super::takedowns::failing_sql(Role::Kryphocron)).await, 0);
+    db.drop_db().await;
+}
+
+/// A takedown in work over an hour whose latest attempt failed in Prism is
+/// failing, waiting on its PDS or not, and not overdue as well; under an
+/// hour, or once an attempt answers otherwise, it is not. Split by subject
+/// kind like the rest.
+#[tokio::test]
+async fn failing_takedowns_split_by_subject_kind() {
+    let Some(db) = fresh_db("moderation_role_failing").await else { return };
+    let p = &db.pool;
+    let waiting_k = kpost(A, "3kaaaaaaaaaa2");
+    let plain_k = kpost(A, "3kbbbbbbbbbb2");
+    let young_k = kpost(A, "3kcccccccccc2");
+    let waiting_p = post(A);
+    // (subject, state, waiting on the PDS, age in minutes)
+    for (subject, state, waiting, age) in [
+        (waiting_k.clone(), "restoring", true, 120),
+        (plain_k.clone(), "restoring", false, 120),
+        (young_k.clone(), "restoring", true, 50),
+        (waiting_p.clone(), "restoring", true, 120),
+        (B.to_string(), "removing", false, 120),
+    ] {
+        sqlx::query(
+            "INSERT INTO takedowns (subject, state, last_answer, attempts, waiting_since, changed_at) \
+             VALUES ($1, $2, 'failed', 3, CASE WHEN $3 THEN now() - interval '3 hours' END, now() - make_interval(mins => $4))",
+        )
+        .bind(subject)
+        .bind(state)
+        .bind(waiting)
+        .bind(age)
+        .execute(p)
+        .await
+        .expect("takedown");
+    }
+    // (failing public, failing kryphocron, overdue public, overdue kryphocron)
+    async fn counts(p: &sqlx::PgPool) -> (i64, i64, i64, i64) {
+        let count = |sql: String| async move { sqlx::query_scalar::<_, i64>(&sql).fetch_one(p).await.expect("count") };
+        (
+            count(super::takedowns::failing_sql(Role::Public)).await,
+            count(super::takedowns::failing_sql(Role::Kryphocron)).await,
+            count(super::takedowns::overdue_sql(Role::Public)).await,
+            count(super::takedowns::overdue_sql(Role::Kryphocron)).await,
+        )
+    }
+    // Failing: the waiting and the plain kryphocron rows, the public post
+    // and the account; the 50-minute row not yet. None of them overdue.
+    assert_eq!(counts(p).await, (2, 2, 0, 0));
+    let f = super::takedowns::figures(p).await.expect("figures");
+    assert_eq!((f.failing, f.kryphocron.failing), (4, 2));
+    // The next attempt answers from the PDS: no longer failing. Not
+    // waiting, the account is overdue instead; waiting, the post is
+    // neither.
+    sqlx::query("UPDATE takedowns SET last_answer = 'transient' WHERE subject = $1").bind(B).execute(p).await.expect("recover");
+    sqlx::query("UPDATE takedowns SET last_answer = 'takedown' WHERE subject = $1").bind(&waiting_p).execute(p).await.expect("recover");
+    assert_eq!(counts(p).await, (0, 2, 1, 0));
+    // A finished step clears the answer; a fresh cycle restarts the hour.
+    sqlx::query("UPDATE takedowns SET last_answer = NULL WHERE subject = $1").bind(&plain_k).execute(p).await.expect("clear");
+    sqlx::query("UPDATE takedowns SET changed_at = now() WHERE subject = $1").bind(&waiting_k).execute(p).await.expect("flip");
+    assert_eq!(counts(p).await, (0, 0, 1, 1));
+    // Past the hour, the young one counts.
+    sqlx::query("UPDATE takedowns SET changed_at = now() - interval '61 minutes' WHERE subject = $1").bind(&young_k).execute(p).await.expect("age");
+    assert_eq!(counts(p).await, (0, 1, 1, 1));
     db.drop_db().await;
 }
 

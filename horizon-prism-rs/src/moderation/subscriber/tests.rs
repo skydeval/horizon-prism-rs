@@ -497,7 +497,7 @@ async fn frames_skipped_dropped_or_stuck() {
     assert_eq!(s.connection, Connection::Stuck { cursor: 3 });
     assert_eq!(s.dropped, 5, "one forged src, one oversize, three subjects");
     let check = crate::admin::health::moderation_check(
-        Some(&crate::admin::health::ModerationInputs { sources, unverified_day: Some(Vec::new()), overdue: Some(0), overdue_kryphocron: Some(0) }),
+        Some(&crate::admin::health::ModerationInputs { sources, unverified_day: Some(Vec::new()), overdue: Some(0), overdue_kryphocron: Some(0), failing: Some(0), failing_kryphocron: Some(0) }),
         Role::Public,
         Utc::now(),
     );
@@ -739,7 +739,7 @@ async fn labels_must_verify() {
     let status = run.statuses.get(SRC).expect("status");
     assert_eq!(status.rejected, 2);
     let check = crate::admin::health::moderation_check(
-        Some(&crate::admin::health::ModerationInputs { sources: vec![status], unverified_day: None, overdue: None, overdue_kryphocron: None }),
+        Some(&crate::admin::health::ModerationInputs { sources: vec![status], unverified_day: None, overdue: None, overdue_kryphocron: None, failing: None, failing_kryphocron: None }),
         Role::Public,
         Utc::now(),
     );
