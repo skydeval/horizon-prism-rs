@@ -64,6 +64,8 @@ Any other well-formed NSID Horizon-Prism does not know answers `501 MethodNotImp
 | `actor` | `getMembership` | Signed in |
 | `private` | `getPosts`, `getPostThread`, `getAuthorFeed`, `getTimeline`, `getReplies`, `searchPosts`, `getLikes`, `getRepostedBy`, `getQuotes`, `createBookmark`, `deleteBookmark`, `getBookmarks`, `listNotifications`, `getUnreadCount`, `updateSeen`, `getNotificationPreferences`, `putNotificationPreferences`, `putActivitySubscription`, `listActivitySubscriptions` | Ready member |
 | `private` (appearance) | `getAppearance`, `putAppearance`, `releaseAppearance` | Member (ready or not); a removed member may read and release its own retained appearance |
+| `private` (audiences) | `createAudience`, `updateAudience` (POST) | Ready member, its own audiences |
+| `private` (audiences) | `deleteAudience` (POST), `listAudiences` | Member (ready or not), its own audiences |
 | `threadLens` | `getThread`, `resolve` (both POST) | Any signed-in account (the default), or ready members only if the operator sets `threadlens.access = "members"` |
 | `refract` | `fill`, `getPostThread`, `getAuthorFeed`, `getAuthorReposts`, `getReplies`, `getTimeline`, `listNotifications`, `getUnreadCount`, `searchActors`, `searchActorsTypeahead`, `getCommunities` | Signed in; non-members are served as visitors |
 | `plural` | `getRecords`, `listMembers` | Public |
@@ -147,6 +149,7 @@ The call also enrolls an eligible caller, as loading the timeline does.
 | `private.publicRootGates` | A public root's threadgate hides the kryphocron replies it lists |
 | `private.appearance` | `getAppearance` and `putAppearance` |
 | `private.appearanceRetention` | A removed member's appearance kept 7 days; `releaseAppearance` |
+| `private.audiences` | Audiences are held here and managed with the audience methods; audience records in repositories are ignored |
 | `private.anyPds` | Posts from any PDS are served; unencoded posts are served to no one |
 | `private.push` | New notifications wake devices through the configured push service; the `push` preference applies |
 | `private.moderationLabels` | Kryphocron post views carry their kryphocron moderation services' labels |

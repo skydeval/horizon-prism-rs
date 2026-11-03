@@ -169,6 +169,10 @@ New entries go under `## [Unreleased]` and move into a phase when it closes.
 
 ### Changed
 
+- **Audience docs.** The kryphocron guide, the API guide and
+  `requestRecord`'s description now say that audiences are held by
+  Horizon-Prism and managed with the audience methods, not written to the
+  author's repository.
 - **Failing takedowns on Health.** A takedown in work over an hour whose
   latest attempt failed in Prism fails its moderation labels check, waiting
   on its PDS or not, and shows on the Takedowns card.

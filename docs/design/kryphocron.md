@@ -9,7 +9,9 @@ Horizon-Prism serves [kryphocron](https://github.com/skydeval/kryphocron) posts:
 | Post | `tools.kryphocron.feed.postPrivate` | Content, reply refs, the audience it names, index fields |
 | Audience | `tools.kryphocron.policy.audience` | `mode` and, for lists, `members` |
 
-The client writes both to the author's PDS. Horizon-Prism has no write method; records arrive through the relays. After a write, a client can call `app.nearhorizon.index.requestRecord`; once it answers `caughtUp: true`, the post reads at once. Content is decoded only inside an allowed read and never stored decoded.
+The client writes posts to the author's PDS; they arrive through the relays. After a write, a client can call `app.nearhorizon.index.requestRecord`; once it answers `caughtUp: true`, the post reads at once. Content is decoded only inside an allowed read and never stored decoded.
+
+Audiences are held by Horizon-Prism alone and never written to a repository; audience records on the firehose are ignored. Their owner manages them with `app.nearhorizon.private.createAudience`, `updateAudience` (against the version token from the last read) and `deleteAudience`, and reads them with `listAudiences`. No method gives anyone else an audience's members.
 
 Only members' posts are served, replies included. Members can be on any PDS.
 
