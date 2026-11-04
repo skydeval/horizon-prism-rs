@@ -57,4 +57,14 @@
 </tbody>
 </table>
 </div>
+
+<h2 id="reveal">Reveal</h2>
+<form class="filters card" method="get" action="/admin/audit#reveal">
+<label for="moderator">Moderator</label>
+<input type="text" id="moderator" name="moderator" value="{{ moderator }}" placeholder="handle or DID">
+<label for="author">Author</label>
+<input type="text" id="author" name="author" value="{{ author }}" placeholder="DID">
+<button type="submit">Filter</button>
+</form>
+{% include "reveals.html" %}
 {% endblock %}

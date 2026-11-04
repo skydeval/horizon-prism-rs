@@ -609,6 +609,13 @@ async fn seed(h: &Harness) {
     sqlx::query("INSERT INTO member_denials (did, reason, denied_by) VALUES ($1, 'a note', 'cli')").bind(CAROL).execute(p).await.expect("denial");
     sqlx::query("INSERT INTO labels (subject, val) VALUES ($1, 'porn')").bind(format!("at://{BOB}/app.bsky.feed.post/3kp")).execute(p).await.expect("label");
     sqlx::query("INSERT INTO scope_dids (did, reasons) VALUES ($1, 4)").bind(BOB).execute(p).await.expect("scope");
+    sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, 'shown')")
+        .bind(CAROL)
+        .bind(format!("at://{BOB}/app.bsky.feed.post/3kp"))
+        .bind(BOB)
+        .execute(p)
+        .await
+        .expect("reveal");
     sqlx::query("INSERT INTO backfill_jobs (did, depth, state, attempts, last_error) VALUES ($1, 'scope', 'failed', 3, $2)")
         .bind(BOB)
         .bind("x".repeat(200))
@@ -703,7 +710,8 @@ const TABLES: &[Expected] = &[
     ("/admin/health", &[("Check", &["name", "state", "text"])]),
     ("/admin/stats", &[("Request", &["name", "num", "num", "num", "num", "num", "num", "when"]), ("Request", &["name"])]),
     ("/admin/about", &[("Method", &["name", "text"])]),
-    ("/admin/audit", &[("When", &["when", "name", "text", "text"]), ("When", &["when", "name", "text", "name"])]),
+    ("/admin/audit", &[("When", &["when", "name", "text", "text"]), ("When", &["when", "name", "text", "name"]), ("When", &["when", "name", "text", "text"])]),
+    ("/admin/modules/aster", &[("When", &["when", "name", "text", "text"])]),
     (
         "/admin/settings",
         &[("Setting", &["name", "text", "name", "text", "state"]), ("Setting", &["name", "text"]), ("Setting", &["name", "text"]), ("Setting", &["name", "text"])],

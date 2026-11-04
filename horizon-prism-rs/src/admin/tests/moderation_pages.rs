@@ -218,3 +218,56 @@ async fn a_kryphocron_service_stands_apart() {
     assert!(look.body.contains(&format!("<code>{KRYPHOCRON}</code><br><span class=\"muted\">kryphocron</span>")), "{}", look.body);
     h.db.drop_db().await;
 }
+
+/// Reveal: the page lists the newest reveals, the moderator by stored
+/// handle, else DID; the Audit page's Reveal section filters by moderator
+/// (DID or handle) and by author.
+#[tokio::test]
+async fn reveals_show_on_their_page_and_the_audit_log() {
+    let Some(h) = harness("admin_reveals").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let url = |path: &str| format!("{}{path}", h.base);
+    let moderator = "did:plc:examplemoderatoraaaaaaaa";
+    let other = "did:plc:exampleotheraaaaaaaaaaaa";
+    crate::hydration::testing::actor(p, moderator, "mod.example.com", "Mod").await;
+    let empty = get(&alice, &url("/admin/modules/aster")).await;
+    assert!(empty.body.contains("<h2>Recent reveals</h2>") && empty.body.contains("No reveals yet."), "{}", empty.body);
+    for (viewer, author, rkey, outcome) in [(moderator, CAROL, "3kone", "shown"), (other, BOB, "3ktwo", "withheld"), (moderator, BOB, "3kthree", "not-found")] {
+        sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, $4)")
+            .bind(viewer)
+            .bind(format!("at://{author}/app.bsky.feed.post/{rkey}"))
+            .bind(author)
+            .bind(outcome)
+            .execute(p)
+            .await
+            .expect("row");
+    }
+    let page = get(&alice, &url("/admin/modules/aster")).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    for (who, rkey, words) in [("mod.example.com", "3kone", "shown"), (other, "3ktwo", "withheld by moderation"), ("mod.example.com", "3kthree", "not found")] {
+        assert!(body.contains(&format!("<td class=\"name\">{who}</td>")) && body.contains(&format!("/{rkey}</code>")) && body.contains(&format!("<div class=\"cell-text\">{words}</div>")), "{who} {rkey}: {body}");
+    }
+    assert!(body.find("3kthree") < body.find("3kone"), "newest first: {body}");
+    let audit = get(&alice, &url("/admin/audit")).await;
+    assert!(audit.body.contains("<h2 id=\"reveal\">Reveal</h2>") && audit.body.contains("3ktwo"), "{}", audit.body);
+    for (query, shown, hidden) in [
+        ("moderator=mod.example.com", &["3kone", "3kthree"][..], &["3ktwo"][..]),
+        (&format!("moderator={other}"), &["3ktwo"], &["3kone", "3kthree"]),
+        (&format!("author={BOB}"), &["3ktwo", "3kthree"], &["3kone"]),
+        (&format!("moderator={moderator}&author={BOB}"), &["3kthree"], &["3kone", "3ktwo"]),
+    ] {
+        let page = get(&alice, &url(&format!("/admin/audit?{query}"))).await;
+        let section = &page.body[page.body.find("<h2 id=\"reveal\">").expect("section")..];
+        for s in shown {
+            assert!(section.contains(&format!("/{s}</code>")), "{query}: {s} in {section}");
+        }
+        for s in hidden {
+            assert!(!section.contains(&format!("/{s}</code>")), "{query}: {s} not in {section}");
+        }
+    }
+    h.db.drop_db().await;
+}

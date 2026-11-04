@@ -3,7 +3,8 @@
 //! who, what, state, the outcome in words with the raw result behind
 //! `<details>`), and sign-ins and setup events. Filters by who, what and
 //! state. Settings changes join with S2. `/admin/activity` answers `308`
-//! here with its query (`menu::REDIRECTS`).
+//! here with its query (`menu::REDIRECTS`). Then the reveals, newest first,
+//! filtered by moderator and by the post's author.
 
 use std::net::SocketAddr;
 
@@ -43,6 +44,9 @@ struct AuditPage {
     what: String,
     state: String,
     command_names: Vec<&'static str>,
+    reveals: Vec<super::aster::RevealRow>,
+    moderator: String,
+    author: String,
     prev: Option<String>,
     next: Option<String>,
 }
@@ -53,6 +57,10 @@ pub struct Filters {
     pub what: Option<String>,
     pub state: Option<String>,
     pub page: Option<i64>,
+    /// Reveals by this moderator: a DID or a stored handle.
+    pub moderator: Option<String>,
+    /// Reveals of this author's posts: a DID.
+    pub author: Option<String>,
 }
 
 /// The command names the "what" filter offers.
@@ -101,7 +109,7 @@ fn outcome_words(outcome: &str) -> String {
 
 fn link(f: &Filters, page: i64) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
-    for (k, v) in [("who", &f.who), ("what", &f.what), ("state", &f.state)] {
+    for (k, v) in [("who", &f.who), ("what", &f.what), ("state", &f.state), ("moderator", &f.moderator), ("author", &f.author)] {
         if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
             query.append_pair(k, v);
         }
@@ -126,6 +134,8 @@ pub async fn page(
     let who = f.who.as_deref().map(str::trim).filter(|v| !v.is_empty());
     let what = f.what.as_deref().filter(|v| !v.is_empty());
     let st = f.state.as_deref().filter(|v| !v.is_empty());
+    let moderator = f.moderator.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let author = f.author.as_deref().map(str::trim).filter(|v| !v.is_empty());
     let read = async {
         let commands: Vec<CommandTuple> = sqlx::query_as(&format!(
             "SELECT {COMMAND_COLUMNS} FROM admin_commands c LEFT JOIN dids ad ON ad.did = c.requested_by LEFT JOIN actors a ON a.id = ad.id \
@@ -146,9 +156,10 @@ pub async fn page(
         )
         .fetch_all(&state.pool)
         .await?;
-        Ok::<_, sqlx::Error>((commands, logins))
+        let reveals = super::aster::recent_reveals(&state.pool, moderator, author, PAGE).await?;
+        Ok::<_, sqlx::Error>((commands, logins, reveals))
     };
-    let (mut commands, logins) = match read.await {
+    let (mut commands, logins, reveals) = match read.await {
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -175,6 +186,9 @@ pub async fn page(
             what: what.unwrap_or_default().to_string(),
             state: st.unwrap_or_default().to_string(),
             command_names: COMMAND_NAMES.to_vec(),
+            reveals,
+            moderator: moderator.unwrap_or_default().to_string(),
+            author: author.unwrap_or_default().to_string(),
             prev: (page > 0).then(|| link(&f, page - 1)),
             next: has_next.then(|| link(&f, page + 1)),
         },
