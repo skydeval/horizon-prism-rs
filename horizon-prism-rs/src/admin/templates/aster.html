@@ -19,9 +19,11 @@ Thread Lens is unchanged for everyone else.</p>
 </table>
 </div>
 
-<h2>Recent reveals</h2>
-{% include "reveals.html" %}
-
 <h2>Settings</h2>
 {% include "settings_block.html" %}
+
+<details class="advanced" id="recent"><summary>Recent reveals</summary>
+{% include "reveals.html" %}
+<p class="muted">The last {{ shown }}. <a href="/admin/audit#reveal">The full log is on the Audit page.</a></p>
+</details>
 {% endblock %}

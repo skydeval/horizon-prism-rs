@@ -394,7 +394,7 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
             named_at.get_or_insert_with(|| view::place(section).path());
             let resolved;
             let text = if matches!(f.kind, registry::Kind::Accounts) {
-                match resolve_accounts(state, text).await {
+                match resolve_accounts(state, text, &saved_value(&f.key, &rows, ctx)).await {
                     Ok(t) => {
                         resolved = t;
                         resolved.as_str()
@@ -447,11 +447,25 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
     enqueue(state, &op, &AdminCommand::SettingsSet { changes }).await
 }
 
-/// An accounts box with each handle replaced by its DID (resolved both
-/// ways), one per line; DIDs are kept as they are.
-async fn resolve_accounts(state: &AdminState, text: &str) -> Result<String, String> {
+/// An accounts box with each handle replaced by its DID, one per line; DIDs
+/// are kept as they are. A handle Prism stores for an account already in
+/// `current` stands for that account without a lookup (the page shows the
+/// list by those handles); any other handle is resolved both ways.
+async fn resolve_accounts(state: &AdminState, text: &str, current: &serde_json::Value) -> Result<String, String> {
+    let listed: Vec<String> = current.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    let known: std::collections::HashMap<String, String> = super::aster::moderators(&state.pool, &listed)
+        .await
+        .map_err(|_| "the list could not be read; try again".to_string())?
+        .into_iter()
+        .filter(|m| !m.handle.is_empty())
+        .map(|m| (m.handle.to_ascii_lowercase(), m.did))
+        .collect();
     let mut out = Vec::new();
     for item in text.lines().flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(did) = known.get(&item.trim_start_matches('@').to_ascii_lowercase()) {
+            out.push(did.clone());
+            continue;
+        }
         let did = super::members::account(state, item).await.map_err(|e| format!("{item}: {}", e.trim_end_matches('.')))?;
         out.push(did);
     }

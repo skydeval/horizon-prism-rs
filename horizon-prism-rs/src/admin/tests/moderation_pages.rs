@@ -264,6 +264,24 @@ async fn aster_moderators_take_handles_or_dids() {
     let listed = alice.get(&url("/admin/modules/aster")).await;
     assert!(listed.body.contains(&format!("<td class=\"name\">mod.example.com</td><td class=\"text\"><div class=\"cell-text\"><code>{moderator}</code>")), "{}", listed.body);
     assert!(listed.body.contains(&format!("not known here</span></td><td class=\"text\"><div class=\"cell-text\"><code>{other}</code>")), "{}", listed.body);
+
+    // Saved, the box shows the list by stored handle, the DID where none
+    // is stored; saving that box back is no change, and needs no lookup.
+    sqlx::query("INSERT INTO operator_settings (key, value, updated_by) VALUES ('aster.moderators', $1, 'cli')")
+        .bind(json!([moderator, other]))
+        .execute(p)
+        .await
+        .expect("row");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let boxed = alice.get(&url("/admin/modules/aster")).await;
+    assert!(boxed.body.contains(&format!("name=\"aster.moderators\" rows=\"4\" spellcheck=\"false\">mod.example.com\n{other}</textarea>")), "{}", boxed.body);
+    h.identity.handles.lock().expect("lock").clear();
+    let queued = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_commands").fetch_one(p).await.expect("count");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let same = format!("mod.example.com\n{other}");
+    let resaved = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("aster.moderators", &same)]).await;
+    assert!(resaved.body.contains("Nothing changed"), "{}", resaved.body);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_commands").fetch_one(p).await.expect("count"), queued);
     h.db.drop_db().await;
 }
 
@@ -282,7 +300,9 @@ async fn reveals_show_on_their_page_and_the_audit_log() {
     let other = "did:plc:exampleotheraaaaaaaaaaaa";
     crate::hydration::testing::actor(p, moderator, "mod.example.com", "Mod").await;
     let empty = get(&alice, &url("/admin/modules/aster")).await;
-    assert!(empty.body.contains("<h2>Recent reveals</h2>") && empty.body.contains("No reveals yet."), "{}", empty.body);
+    assert!(empty.body.contains("<summary>Recent reveals</summary>") && empty.body.contains("No reveals yet."), "{}", empty.body);
+    // Folded at the foot, after the settings.
+    assert!(empty.body.find("<h2>Settings</h2>") < empty.body.find("<summary>Recent reveals</summary>"), "{}", empty.body);
     for (viewer, author, rkey, outcome) in [(moderator, CAROL, "3kone", "shown"), (other, BOB, "3ktwo", "withheld"), (moderator, BOB, "3kthree", "not-found")] {
         sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, $4)")
             .bind(viewer)
@@ -300,7 +320,20 @@ async fn reveals_show_on_their_page_and_the_audit_log() {
         assert!(body.contains(&format!("<td class=\"name\">{who}</td>")) && body.contains(&format!("/{rkey}</code>")) && body.contains(&format!("<div class=\"cell-text\">{words}</div>")), "{who} {rkey}: {body}");
     }
     assert!(body.find("3kthree") < body.find("3kone"), "newest first: {body}");
+    // Only the last four on the page; the Audit page keeps them all.
+    for rkey in ["3kfour", "3kfive"] {
+        sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, 'shown')")
+            .bind(moderator)
+            .bind(format!("at://{BOB}/app.bsky.feed.post/{rkey}"))
+            .bind(BOB)
+            .execute(p)
+            .await
+            .expect("row");
+    }
+    let page = get(&alice, &url("/admin/modules/aster")).await;
+    assert!(page.body.contains("/3kfive</code>") && page.body.contains("/3ktwo</code>") && !page.body.contains("/3kone</code>"), "{}", page.body);
     let audit = get(&alice, &url("/admin/audit")).await;
+    assert!(audit.body.contains("/3kone</code>"), "{}", audit.body);
     assert!(audit.body.contains("<h2 id=\"reveal\">Reveal</h2>") && audit.body.contains("3ktwo"), "{}", audit.body);
     for (query, shown, hidden) in [
         ("moderator=mod.example.com", &["3kone", "3kthree"][..], &["3ktwo"][..]),

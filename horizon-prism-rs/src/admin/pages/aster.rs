@@ -1,6 +1,6 @@
-//! Reveal (`/admin/modules/aster`): what it is, the last 50 reveals, then
-//! its settings: the moderators, how long the log is kept, and, folded, the
-//! request limit. The Audit page reads the same log through
+//! Reveal (`/admin/modules/aster`): what it is, the listed moderators, its
+//! settings (the moderators, how long the log is kept and, folded, the
+//! request limit), then, folded at the foot, the last few reveals. The Audit page reads the same log through
 //! [`recent_reveals`].
 
 use std::net::SocketAddr;
@@ -68,8 +68,9 @@ pub async fn recent_reveals(pool: &PgPool, moderator: Option<&str>, author: Opti
         .collect())
 }
 
-/// Reveals shown on the page.
-pub const RECENT: i64 = 50;
+/// Reveals shown on the page, folded at its foot; the Audit page has the
+/// rest.
+pub const RECENT: i64 = 4;
 
 /// A listed moderator: its stored handle (empty when Prism has none) and
 /// DID.
@@ -100,9 +101,25 @@ struct AsterPage {
     nav: Option<Nav>,
     title: String,
     reveals: Vec<RevealRow>,
+    /// How many reveals the fold holds at most.
+    shown: i64,
     moderators: Vec<ModeratorRow>,
     /// The moderators, the log's days and the request limit.
     settings: SettingsBlock,
+}
+
+/// The moderators box written by stored handle, one per line, with the DID
+/// where Prism stores no handle. The save maps those handles back to the
+/// same accounts.
+async fn handles_in_box(pool: &PgPool, settings: &mut SettingsBlock) -> Result<(), sqlx::Error> {
+    for section in settings.everyday.iter_mut().chain(settings.advanced.iter_mut()) {
+        for f in section.fields.iter_mut().filter(|f| f.key == "aster.moderators") {
+            let dids: Vec<String> = f.value.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+            let rows = moderators(pool, &dids).await?;
+            f.value = rows.into_iter().map(|m| if m.handle.is_empty() { m.did } else { m.handle }).collect::<Vec<_>>().join("\n");
+        }
+    }
+    Ok(())
 }
 
 /// `GET /admin/modules/aster`.
@@ -112,10 +129,13 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(response) => return response,
     };
     let sections = view::sections_at(Place::Page(PageId::Aster), &state.settings.networks());
-    let settings = match view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
+    let mut settings = match view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
+    if let Err(e) = handles_in_box(&state.pool, &mut settings).await {
+        return super::internal_error(&state, &e);
+    }
     let reveals = match recent_reveals(&state.pool, None, None, RECENT).await {
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),
@@ -127,6 +147,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     };
     render(
         StatusCode::OK,
-        &AsterPage { css: css(), nav: Some(Nav::page(&op, PageId::Aster)), title: PageId::Aster.page().name.to_string(), reveals, moderators, settings },
+        &AsterPage { css: css(), nav: Some(Nav::page(&op, PageId::Aster)), title: PageId::Aster.page().name.to_string(), reveals, shown: RECENT, moderators, settings },
     )
 }
