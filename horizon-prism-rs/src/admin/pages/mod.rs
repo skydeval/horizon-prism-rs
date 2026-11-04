@@ -4,6 +4,7 @@
 
 pub mod appearance;
 pub mod apps;
+pub mod aster;
 pub mod audit;
 pub mod commands;
 pub mod communities;

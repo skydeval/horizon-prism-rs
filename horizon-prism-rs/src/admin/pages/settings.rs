@@ -307,6 +307,7 @@ fn typed_what(key: &str) -> &'static str {
         "moderation.kryphocron_services" => {
             "A new kryphocron moderation service is added after the next restart. Prism then reads its labels with its own service token, and what it takes down or hides among kryphocron records is hidden here. What it takes down is also removed from Prism. Of Prism's moderation methods it may call only getRestoreStates, to see what became of its own takedowns."
         }
+        "aster.moderators" => "A new moderator may reveal posts behind block placeholders at once, after their app next checks their membership. Every reveal is logged.",
         _ => "This change needs confirming.",
     }
 }

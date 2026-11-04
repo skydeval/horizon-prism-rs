@@ -2107,6 +2107,8 @@ pub struct RateLimitsConfig {
     /// The moderation methods (`tools.cairn.appview.*`), per caller DID
     /// after its token verifies. File-only.
     pub moderation: RateClassConfig,
+    /// `app.nearhorizon.aster.getPost`, per caller DID.
+    pub aster: RateClassConfig,
     /// NSID to family name: moves one served endpoint to another family.
     pub endpoint_class: BTreeMap<String, String>,
 }
@@ -2131,6 +2133,7 @@ impl Default for RateLimitsConfig {
             plural_auth: RateClassConfig::new(5.0, 30),
             system_accounts: RateClassConfig::new(1.0, 20),
             moderation: RateClassConfig::new(20.0, 100),
+            aster: RateClassConfig::new(2.0, 10),
             endpoint_class: BTreeMap::new(),
         }
     }
@@ -2139,7 +2142,7 @@ impl Default for RateLimitsConfig {
 impl RateLimitsConfig {
     /// Every class with its config key, in §10's order.
     #[must_use]
-    pub fn classes(&self) -> [(&'static str, RateClassConfig); 17] {
+    pub fn classes(&self) -> [(&'static str, RateClassConfig); 18] {
         [
             ("anon_read", self.anon_read),
             ("auth_read", self.auth_read),
@@ -2158,6 +2161,7 @@ impl RateLimitsConfig {
             ("plural_auth", self.plural_auth),
             ("system_accounts", self.system_accounts),
             ("moderation", self.moderation),
+            ("aster", self.aster),
         ]
     }
 }
@@ -2385,6 +2389,24 @@ impl Default for RefractConfig {
     }
 }
 
+/// `[aster]`: the accounts allowed `app.nearhorizon.aster.getPost`, and how
+/// long its log is kept. `moderators` is a live setting; empty (the
+/// default) turns the method off for everyone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AsterConfig {
+    /// DIDs, each checked at load.
+    pub moderators: Vec<String>,
+    /// Days a row of the method's log is kept (at least 1).
+    pub log_retention_days: u32,
+}
+
+impl Default for AsterConfig {
+    fn default() -> Self {
+        Self { moderators: Vec::new(), log_retention_days: 90 }
+    }
+}
+
 /// Everything read from `app.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -2447,6 +2469,7 @@ pub struct FileConfig {
     pub refract: RefractConfig,
     pub plural: PluralConfig,
     pub thread_outline: ThreadOutlineConfig,
+    pub aster: AsterConfig,
     /// The B-5 bench's head source; only under `bench-heads`.
     #[cfg(feature = "bench-heads")]
     pub bench: BenchConfig,

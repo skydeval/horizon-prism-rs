@@ -571,6 +571,32 @@ fn thread_outline_defaults_and_bounds() {
     }
 }
 
+/// `[aster]`: no moderators and 90 days by default; each moderator is a
+/// DID, listed once; the log is kept at least a day.
+#[test]
+fn aster_defaults_and_bounds() {
+    let a = load("").expect("defaults").file.aster;
+    assert!(a.moderators.is_empty());
+    assert_eq!(a.log_retention_days, 90);
+    assert_eq!(load("").expect("defaults").file.rate_limits.aster, crate::config::RateClassConfig::new(2.0, 10));
+    let ok = load("[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\", \"did:web:mod.example.com\"]\nlog_retention_days = 1\n").expect("valid");
+    assert_eq!(ok.file.aster.moderators, ["did:plc:exampleaaaaaaaaaaaaaaaaa", "did:web:mod.example.com"]);
+    for (text, needle) in [
+        ("[aster]\nmoderators = [\"mod.example.com\"]\n", "aster.moderators[0] = \"mod.example.com\" is not a DID"),
+        ("[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\", \"did:plc:exampleaaaaaaaaaaaaaaaaa\"]\n", "aster.moderators[1] = \"did:plc:exampleaaaaaaaaaaaaaaaaa\" is listed twice"),
+        ("[aster]\nlog_retention_days = 0\n", "aster.log_retention_days must be 1 to 36500"),
+        ("[aster]\nretention = 3\n", "unknown field"),
+        ("[rate_limits.aster]\nper_sec = 0.0\nburst = 10\n", "rate_limits.aster: per_sec"),
+    ] {
+        let problems = match load(text) {
+            Err(ConfigError::Invalid(p)) => p.join("; "),
+            Err(e) => e.to_string(),
+            Ok(_) => String::new(),
+        };
+        assert!(problems.contains(needle), "{text}: {problems}");
+    }
+}
+
 /// Refract T-15 (refract design §3.1): the default is off with no community
 /// listed; every communities rule is checked.
 #[test]

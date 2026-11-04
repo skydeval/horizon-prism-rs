@@ -19,6 +19,7 @@ pub enum PageId {
     Blocks,
     Communities,
     ThreadLens,
+    Aster,
     Indexing,
     Storage,
     Jobs,
@@ -45,6 +46,7 @@ pub enum SectionKey {
     Overview,
     People,
     Moderation,
+    Modules,
     Data,
     Private,
     Apps,
@@ -68,6 +70,7 @@ pub const SECTIONS: &[(SectionKey, &str, &str)] = &[
     (SectionKey::Overview, "overview", "Overview"),
     (SectionKey::People, "people", "People"),
     (SectionKey::Moderation, "moderation", "Moderation"),
+    (SectionKey::Modules, "modules", "Modules"),
     (SectionKey::Data, "data", "Data"),
     (SectionKey::Private, "private", "Private posts"),
     (SectionKey::Apps, "apps", "Apps"),
@@ -89,6 +92,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::Blocks, "/admin/blocks", "Blocks", Some("Farsight"), Some(SectionKey::Moderation)),
     page(PageId::Communities, "/admin/communities", "Communities", Some("Refract"), Some(SectionKey::Moderation)),
     page(PageId::ThreadLens, "/admin/thread-lens", "Thread Lens", None, Some(SectionKey::Moderation)),
+    page(PageId::Aster, "/admin/modules/aster", "Reveal", None, Some(SectionKey::Modules)),
     page(PageId::Indexing, "/admin/indexing", "Indexing", None, Some(SectionKey::Data)),
     page(PageId::Storage, "/admin/storage", "Storage", None, Some(SectionKey::Data)),
     page(PageId::Jobs, "/admin/jobs", "Jobs", None, Some(SectionKey::Data)),
@@ -115,6 +119,7 @@ pub const MENU: &[(SectionKey, &[PageId])] = &[
     (SectionKey::Overview, &[PageId::Home]),
     (SectionKey::People, &[PageId::Members, PageId::Operators, PageId::LookUp]),
     (SectionKey::Moderation, &[PageId::Labels, PageId::Blocks, PageId::Communities, PageId::ThreadLens]),
+    (SectionKey::Modules, &[PageId::Aster]),
     (SectionKey::Data, &[PageId::Indexing, PageId::Storage, PageId::Jobs, PageId::Problems]),
     (SectionKey::Private, &[PageId::Private]),
     (SectionKey::Apps, &[PageId::Apps, PageId::Services, PageId::PublicPage]),
@@ -401,7 +406,7 @@ pub fn location(to: &str, query: Option<&str>, fragment: &str) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [PageId; 26] = [
+    const ALL: [PageId; 27] = [
         PageId::Home,
         PageId::Members,
         PageId::Operators,
@@ -410,6 +415,7 @@ mod tests {
         PageId::Blocks,
         PageId::Communities,
         PageId::ThreadLens,
+        PageId::Aster,
         PageId::Indexing,
         PageId::Storage,
         PageId::Jobs,
@@ -459,7 +465,7 @@ mod tests {
                 assert_eq!(id.page().section, Some(*key), "{id:?}");
             }
         }
-        assert_eq!(menu.len(), 25);
+        assert_eq!(menu.len(), 26);
         // Every page is built.
         assert!(PAGES.iter().all(|p| p.id.built()));
     }
@@ -480,6 +486,8 @@ mod tests {
         assert_eq!(PageId::Private.title(), "Private posts · kryphocron");
         assert!(Tab::Accounts.built() && Tab::Pending.built() && PageId::ThreadLens.built());
         assert_eq!(Tab::Pending.title(), "Pending ends · Communities · Refract");
+        assert_eq!((PageId::Aster.title(), PageId::Aster.eyebrow()), ("Reveal".to_string(), "Modules".to_string()));
+        assert!(PageId::Aster.built());
     }
 
     #[test]
@@ -501,6 +509,7 @@ mod tests {
         assert_eq!(locate("/admin/communities/accounts/did:plc:abc"), Some((PageId::Communities, Current::Parent, Some(Tab::Accounts))));
         assert_eq!(locate("/admin/communities/pending"), Some((PageId::Communities, Current::Parent, Some(Tab::Pending))));
         assert_eq!(locate("/admin/thread-lens"), Some((PageId::ThreadLens, Current::Page, None)));
+        assert_eq!(locate("/admin/modules/aster"), Some((PageId::Aster, Current::Page, None)));
         assert_eq!(locate("/admin/commands/12"), Some((PageId::Audit, Current::Parent, None)));
         assert_eq!(locate("/admin/settings/running"), Some((PageId::Settings, Current::Parent, None)));
         assert_eq!(locate("/admin/appearance"), Some((PageId::Appearance, Current::Page, None)));
@@ -534,6 +543,7 @@ mod tests {
             "/admin/appearance",
             "/admin/communities/pending",
             "/admin/thread-lens",
+            "/admin/modules/aster",
             "/admin/indexing",
             "/admin/storage?open=advanced",
             "/admin/private?open=advanced",

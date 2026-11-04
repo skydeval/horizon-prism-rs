@@ -20,7 +20,7 @@ use crate::config::{FileConfig, RefractCommunity, SuggestedTopic, ThreadLensAcce
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 15] = [
+pub const LIVE_KEYS: [&str; 16] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -38,6 +38,8 @@ pub const LIVE_KEYS: [&str; 15] = [
     // The public page at `/`.
     "public_page.enabled",
     "public_page.name",
+    // Who may call `app.nearhorizon.aster.getPost`.
+    "aster.moderators",
 ];
 
 /// Whether `key` applies at once.
@@ -71,6 +73,9 @@ pub struct LiveValues {
     pub public_page_enabled: bool,
     /// `public_page.name`: the page's title; empty is the hostname.
     pub public_page_name: String,
+    /// `aster.moderators`: the accounts `app.nearhorizon.aster.getPost`
+    /// serves; empty serves none.
+    pub aster_moderators: Vec<String>,
 }
 
 impl LiveValues {
@@ -92,6 +97,7 @@ impl LiveValues {
             refract_visitor_viewer_state: f.refract.visitor_viewer_state,
             public_page_enabled: f.public_page.enabled,
             public_page_name: f.public_page.name.clone(),
+            aster_moderators: f.aster.moderators.clone(),
         }
     }
 }
@@ -215,6 +221,8 @@ mod tests {
         assert!(live.version() > v0);
         assert!(is_live("threadlens.access") && !is_live("retention.tombstone_days"));
         assert!(is_live("refract.enabled") && is_live("refract.communities") && !is_live("refract.grace_days"));
+        assert!(is_live("aster.moderators") && !is_live("aster.log_retention_days"));
+        assert!(live.load().aster_moderators.is_empty());
         // The watch channel sees every swap, coalesced.
         let mut rx = live.subscribe();
         live.update(|v| v.refract_enabled = true);

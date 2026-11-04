@@ -38,8 +38,8 @@ async fn settings_pages_and_their_forms() {
         .filter(|id| sections.iter().any(|s| s.home == **id))
         .map(|id| (id.page().href.to_string(), id.page().name))
         .collect();
-    // Labels holds the moderation services.
-    assert_eq!(homes.len(), 14);
+    // Labels holds the moderation services; Reveal its moderators.
+    assert_eq!(homes.len(), 15);
     for (path, title) in homes {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let page = alice.get(&url(&path)).await;

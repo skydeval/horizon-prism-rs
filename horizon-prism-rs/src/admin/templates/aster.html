@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="muted">Reveal lets the moderators listed here see a post that Thread Lens shows as a block placeholder,
+one post at a time, as someone signed out would see it. Prism checks the list on every reveal and logs each one.
+Thread Lens is unchanged for everyone else.</p>
+
+<h2>Settings</h2>
+{% include "settings_block.html" %}
+{% endblock %}

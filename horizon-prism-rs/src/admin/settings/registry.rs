@@ -173,7 +173,7 @@ const FLOORS: [(&str, &str); 12] = [
 ];
 
 /// The rate classes, with what each limits.
-const RATE_CLASSES: [(&str, &str, &str); 13] = [
+const RATE_CLASSES: [(&str, &str, &str); 14] = [
     ("anon_read", "Visitors not signed in", "Requests per second one visitor who is not signed in may make, and how many at once."),
     ("auth_read", "Signed-in accounts", "Requests per second one signed-in account may make to read, and how many at once."),
     ("search_anon", "Searches by visitors not signed in", "Searches per second one visitor who is not signed in may make, and how many at once."),
@@ -187,6 +187,7 @@ const RATE_CLASSES: [(&str, &str, &str); 13] = [
     ("service_proxy_member", "Extra services, members", "Requests per second one member may pass on to an extra service, and how many at once."),
     ("service_proxy_ip", "Extra services, others", "Requests per second one address may pass on to an extra service, and how many at once."),
     ("refract", "Accounts kept from other communities", "Requests per second one signed-in account may make for accounts other communities still host, and how many at once."),
+    ("aster", "Reveals", "Reveals per second one moderator may ask for, and how many at once."),
 ];
 
 /// Every editable setting, in page order. `networks` are the routing
@@ -252,6 +253,15 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
                 Field { typed: Typed::Growing("moderation"), ..field("moderation.kryphocron_services", "Kryphocron moderation services", Kind::Dids) },
             ],
         ),
+        // Modules: Reveal.
+        section(
+            PageId::Aster,
+            "Moderators",
+            "Moderators, by DID, one per line. In a Horizon app, each may reveal the post behind a block placeholder in Thread Lens, one post at a time, as someone signed out would see it; Prism checks this list on every reveal and logs each one. Nothing changes for anyone else. Empty turns Reveal off. Changes apply at once.",
+            true,
+            vec![Field { typed: Typed::Growing("REVEAL"), ..field("aster.moderators", "Moderators", Kind::Dids) }],
+        ),
+        one(PageId::Aster, "aster.log_retention_days", "Keep the reveal log for", "Reveals older than this are deleted from the log at the daily clean-up.", whole(1, 36_500, "days")),
         // Blocks.
         section(
             PageId::Blocks,
@@ -330,10 +340,12 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
     ];
     // Request limits.
     for (class, title, help) in RATE_CLASSES {
-        // Thread Lens's and Refract's rates sit on their own pages, folded.
+        // Thread Lens's, Refract's and Reveal's rates sit on their own
+        // pages, folded.
         let home = match class {
             "thread_lens" => Some(PageId::ThreadLens),
             "refract" => Some(PageId::Communities),
+            "aster" => Some(PageId::Aster),
             _ => None,
         };
         let s = many(
@@ -880,6 +892,8 @@ mod tests {
         add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
+        add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
+        add(PageId::Aster, true, &["rate_limits.aster.per_sec", "rate_limits.aster.burst"]);
         add(PageId::Indexing, false, &["indexing.fill_max_wait_hours"]);
         add(
             PageId::Storage,
@@ -930,7 +944,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 99);
+        assert_eq!(want.len(), 103);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -1044,5 +1058,27 @@ mod tests {
         assert_eq!(k.kind, Kind::Dids);
         assert_eq!(typed_word(&k, &json!([]), &json!([a])), Some("moderation"));
         assert_eq!(typed_word(&k, &json!([a]), &json!([])), None);
+    }
+
+    /// Reveal's moderators: DIDs one per line, live; adding one needs the
+    /// typed word, removing one does not. The log's days and the rate sit
+    /// on the same page, the rate folded.
+    #[test]
+    fn aster_moderators_take_dids_and_a_word_to_grow() {
+        let ctx = Context { networks: networks(), proxied: Vec::new() };
+        let (section, f) = lookup("aster.moderators", &ctx.networks).expect("key");
+        assert_eq!((section.home, section.advanced, section.live), (PageId::Aster, false, true));
+        assert_eq!(f.kind, Kind::Dids);
+        let a = "did:plc:exampleaaaaaaaaaaaaaaaaa";
+        let b = "did:plc:examplebbbbbbbbbbbbbbbbb";
+        assert_eq!(parse(&f.kind, &format!("{a}\n{b}\n{a}"), &ctx), Ok(json!([a, b])));
+        assert_eq!(typed_word(&f, &json!([]), &json!([a])), Some("REVEAL"));
+        assert_eq!(typed_word(&f, &json!([a]), &json!([a, b])), Some("REVEAL"));
+        assert_eq!(typed_word(&f, &json!([a, b]), &json!([a])), None);
+        assert_eq!(typed_word(&f, &json!([a]), &json!([])), None);
+        let (days, _) = lookup("aster.log_retention_days", &ctx.networks).expect("key");
+        assert_eq!((days.home, days.advanced, days.live), (PageId::Aster, false, false));
+        let (rate, _) = lookup("rate_limits.aster.burst", &ctx.networks).expect("key");
+        assert_eq!((rate.home, rate.advanced, rate.live), (PageId::Aster, true, false));
     }
 }

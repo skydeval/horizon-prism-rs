@@ -133,6 +133,17 @@ fn both_moderation_lists_set_aside_entry_by_entry() {
     assert_eq!(sources[3], (c.to_string(), crate::moderation::subscriber::Role::Kryphocron));
 }
 
+/// `aster.moderators`: an entry that is not a DID, or repeats one, is set
+/// aside alone; the good entries are kept in order.
+#[test]
+fn a_bad_aster_moderator_is_set_aside_alone() {
+    let loaded = loads("[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\", \"nope\", \"did:plc:exampleaaaaaaaaaaaaaaaaa\", \"did:web:mod.example.com\"]\n");
+    let mut aside = keys(&loaded);
+    aside.sort_unstable();
+    assert_eq!(aside, ["aster.moderators[1]", "aster.moderators[2]"]);
+    assert_eq!(loaded.cfg.file.aster.moderators, ["did:plc:exampleaaaaaaaaaaaaaaaaa", "did:web:mod.example.com"]);
+}
+
 #[test]
 fn a_bad_feature_url_turns_the_feature_off() {
     let loaded = loads("[private_push]\nurl = \"http://push.example.net\"\nservice_did = \"did:web:push.example.net\"\n");

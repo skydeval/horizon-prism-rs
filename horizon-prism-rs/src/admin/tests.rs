@@ -922,6 +922,7 @@ async fn t_a16_headers_everywhere() {
         "/admin/communities/accounts",
         "/admin/communities/pending",
         "/admin/thread-lens",
+        "/admin/modules/aster",
         "/admin/indexing",
         "/admin/storage",
         "/admin/private",
