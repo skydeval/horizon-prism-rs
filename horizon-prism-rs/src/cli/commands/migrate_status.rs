@@ -167,6 +167,8 @@ mod tests {
             // Kryphocron posts' values and their repairs; public records'
             // last CID change.
             "0066_private_values",
+            // The aster method's log.
+            "0067_aster_views",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

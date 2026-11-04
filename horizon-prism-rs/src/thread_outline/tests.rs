@@ -457,7 +457,7 @@ async fn t_o6_retention_in_composite_key_batches() {
     }
     let scope = crate::aggregations::ScopeState::new(Default::default(), crate::config::ScopePolicy::MembersAndOneHop, 10);
     let guard: &dyn ScopeGuard = &scope;
-    let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72 };
+    let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72, aster_log_days: 90 };
     let report = task.run(&db.pool, guard, &settings).await.expect("retention");
     assert_eq!(task.name(), "thread_outline");
     assert_eq!(report.deleted, [("outline_posts", 10_050), ("outline_deleted", 1), ("outline_holes", 1)]);

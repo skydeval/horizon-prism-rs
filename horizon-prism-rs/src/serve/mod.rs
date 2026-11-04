@@ -689,6 +689,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         retention,
         RetentionSettings {
             trend_aggregate_hours: cfg.file.trends.aggregate_retention_hours,
+            aster_log_days: cfg.file.aster.log_retention_days,
             ..RetentionSettings::from(&cfg.file.retention)
         },
         cfg.file.retention.run_at_utc,
