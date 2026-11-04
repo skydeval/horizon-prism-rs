@@ -162,7 +162,7 @@ fn live_with(dids: &[&str]) -> LiveSettings {
 
 /// Only a listed caller is served, and it need not be a member: a caller
 /// not listed, and every caller while the list is empty, is `403
-/// NotModerator`, rate-limited first and never logged. A change of the
+/// NotPermitted`, rate-limited first and never logged. A change of the
 /// list applies to the next call.
 #[tokio::test]
 async fn only_listed_callers_are_served() {
@@ -183,7 +183,7 @@ async fn only_listed_callers_are_served() {
     // The list empty: nobody, the would-be moderator included.
     for (caller, key) in [(MODERATOR, 3), (OTHER, 4)] {
         let (status, body) = call(&url, caller, key, &input).await;
-        assert!(status == 403 && body.contains("\"NotModerator\""), "{caller}: {status} {body}");
+        assert!(status == 403 && body.contains("\"NotPermitted\""), "{caller}: {status} {body}");
     }
     // Listed: served at once, and not a member of this AppView.
     live.update(|v| v.aster_moderators = vec![MODERATOR.to_string()]);

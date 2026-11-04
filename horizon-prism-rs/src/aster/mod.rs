@@ -4,7 +4,7 @@
 //! - A procedure (POST, JSON `{uri}`), with a service token whose `lxm` is
 //!   the method. Authentication only: the caller need not be a member.
 //! - The `aster` rate class is charged by the caller's DID before the list
-//!   is read. A caller not on the live list is `403 NotModerator`, the same
+//!   is read. A caller not on the live list is `403 NotPermitted`, the same
 //!   for an empty list; nothing is stored for it.
 //! - `uri` must be `at://<DID>/app.bsky.feed.post/<rkey>`; anything else is
 //!   `400 InvalidRequest`.
@@ -145,7 +145,7 @@ pub async fn get_post(
     // 3. The live list, read at each call.
     if !s.live.load().aster_moderators.contains(&caller.did) {
         metrics::counter!(METRIC_REFUSED, "reason" => "not_moderator").increment(1);
-        return Err(XrpcError::new(StatusCode::FORBIDDEN, "NotModerator", "This account may not use this method"));
+        return Err(XrpcError::new(StatusCode::FORBIDDEN, "NotPermitted", "This account may not use this method"));
     }
     let viewer = caller.did.as_str();
     // 4. The URI.

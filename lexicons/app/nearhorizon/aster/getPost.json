@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Get one post as a signed-out reader of this AppView would see it: no viewer state. Requires auth. Served only to accounts this AppView lists; any other caller is refused NotModerator.",
+      "description": "Get one post as a signed-out reader of this AppView would see it: no viewer state. Requires auth. Served only to accounts this AppView lists; any other caller is refused NotPermitted.",
       "input": {
         "encoding": "application/json",
         "schema": {
@@ -33,7 +33,7 @@
       },
       "errors": [
         { "name": "InvalidRequest", "description": "Malformed request body, or a uri that is not an app.bsky.feed.post at-uri in DID form." },
-        { "name": "NotModerator", "description": "The caller is not listed." },
+        { "name": "NotPermitted", "description": "The caller is not listed." },
         { "name": "Unavailable", "description": "The call could not be completed now; try again." }
       ]
     }
