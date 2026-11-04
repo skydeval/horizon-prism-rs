@@ -66,15 +66,20 @@ impl MembershipStatus {
 /// The `getMembership` output: the caller's own state, the families this
 /// build serves, the caller's `permissions` and how long the client may act
 /// on the answer (`validForSecs`, fast-reads design §4.1). No private fact
-/// is in it.
+/// is in it. For a caller on `aster.moderators` (`aster`), the `aster`
+/// object with its labels.
 #[must_use]
-pub fn membership(status: MembershipStatus, features: &[&str], permissions: Value, valid_for_secs: u64) -> PublicEmit<Value> {
-    PublicEmit::new(json!({
+pub fn membership(status: MembershipStatus, features: &[&str], permissions: Value, valid_for_secs: u64, aster: bool) -> PublicEmit<Value> {
+    let mut v = json!({
         "status": status.as_str(),
         "features": features,
         "permissions": permissions,
         "validForSecs": valid_for_secs,
-    }))
+    });
+    if aster {
+        v["aster"] = json!({"labels": {"reveal": "Reveal", "obscure": "Obscure", "revealed": "Revealed"}});
+    }
+    PublicEmit::new(v)
 }
 
 /// The `resolveDid` output.

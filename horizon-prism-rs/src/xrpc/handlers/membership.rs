@@ -347,16 +347,17 @@ pub async fn get_membership(State(s): State<AppState>, ConnectInfo(peer): Connec
     }
     let features = s.membership.features();
     let permissions = s.membership.permissions(status, &features);
-    let view = membership(
-        status,
-        &features,
-        json!({
-            "privateRead": permissions.private_read,
-            "privateIndexed": permissions.private_indexed,
-            "threadLens": permissions.thread_lens,
-        }),
-        s.membership.valid_for(status),
-    );
+    let mut answer = json!({
+        "privateRead": permissions.private_read,
+        "privateIndexed": permissions.private_indexed,
+        "threadLens": permissions.thread_lens,
+    });
+    // The live `aster.moderators` alone decides, whatever the status.
+    let aster = s.membership.live.load().aster_moderators.contains(&caller.did);
+    if aster {
+        answer["aster"] = json!(true);
+    }
+    let view = membership(status, &features, answer, s.membership.valid_for(status), aster);
     Ok((AppendHeaders(headers), Json(view)))
 }
 
@@ -780,6 +781,50 @@ mod tests {
         live.update(|v| v.threadlens_access = ThreadLensAccess::SignedIn);
         let (_, _, v) = call(&client, &base, Some(&token)).await;
         assert_eq!(v["features"], features(&both), "{v}");
+        db.drop_db().await;
+    }
+
+    /// `permissions.aster` and the top-level `aster` object go to a caller
+    /// on the live `aster.moderators` only, whatever its status (here
+    /// `notEligible`); `features` is the same for everyone. A change of the
+    /// list shows on the next call.
+    #[tokio::test]
+    async fn aster_goes_to_listed_callers_only() {
+        let Some(db) = fresh_db("xrpc_get_membership_aster").await else {
+            return;
+        };
+        let fetcher = StubFetcher::default();
+        fetcher.set_key(ALICE, signing_key(3));
+        fetcher.set_key(BOB, signing_key(4));
+        let (auth, _drainer) = verifier(fetcher, 10, 4);
+        let live = crate::admin::settings::LiveSettings::default();
+        let state = AppState {
+            hydrator: hydrator(&db.pool, ScopeSets::default()),
+            auth: Arc::new(auth),
+            limits: RateLimits::new(),
+            enroller: None,
+            trusted_proxy: "172.30.0.10".parse().expect("ip"),
+            did_document: Arc::new(json!({})),
+            membership: MembershipSettings::new(&KryphocronPrivateTier, &PrivateReadConfig::default()).with_live(live.clone()),
+        };
+        let base = serve(state).await;
+        let client = reqwest::Client::new();
+        let token = |key: u8, did: &str| mint(&signing_key(key), did, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
+        let labels = json!({"labels": {"reveal": "Reveal", "obscure": "Obscure", "revealed": "Revealed"}});
+
+        let (_, _, before) = call(&client, &base, Some(&token(3, ALICE))).await;
+        assert!(before.get("aster").is_none() && before["permissions"].get("aster").is_none(), "{before}");
+        live.update(|v| v.aster_moderators = vec![ALICE.to_string()]);
+        let (status, _, a) = call(&client, &base, Some(&token(3, ALICE))).await;
+        assert_eq!((status, &a["status"]), (200, &json!("notEligible")), "{a}");
+        assert_eq!((&a["permissions"]["aster"], &a["aster"]), (&json!(true), &labels), "{a}");
+        let (_, _, b) = call(&client, &base, Some(&token(4, BOB))).await;
+        assert!(b.get("aster").is_none() && b["permissions"].get("aster").is_none(), "{b}");
+        assert_eq!(a["features"], b["features"]);
+        assert_eq!(a["features"], before["features"]);
+        live.update(|v| v.aster_moderators.clear());
+        let (_, _, after) = call(&client, &base, Some(&token(3, ALICE))).await;
+        assert_eq!(after, before);
         db.drop_db().await;
     }
 
