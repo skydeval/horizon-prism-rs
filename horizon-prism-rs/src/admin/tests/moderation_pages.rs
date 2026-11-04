@@ -219,6 +219,54 @@ async fn a_kryphocron_service_stands_apart() {
     h.db.drop_db().await;
 }
 
+/// Reveal's moderators take handles or DIDs: a handle is saved as the DID
+/// it resolves to; one that does not resolve saves nothing; the page lists
+/// the live moderators with their stored handles.
+#[tokio::test]
+async fn aster_moderators_take_handles_or_dids() {
+    let Some(h) = harness("admin_aster_handles").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let url = |path: &str| format!("{}{path}", h.base);
+    let moderator = "did:plc:examplemoderatoraaaaaaaa";
+    let other = "did:plc:exampleotheraaaaaaaaaaaa";
+    h.identity.handles.lock().expect("lock").insert("mod.example.com".to_string(), moderator.to_string());
+    crate::hydration::testing::actor(p, moderator, "mod.example.com", "Mod").await;
+    let page = alice.get(&url("/admin/modules/aster")).await;
+    assert!(page.body.contains("No moderators yet"), "{}", page.body);
+    let csrf = csrf_of(&page);
+    let last = || async {
+        sqlx::query_scalar::<_, Value>("SELECT args FROM admin_commands ORDER BY id DESC LIMIT 1").fetch_optional(p).await.expect("commands")
+    };
+
+    // An unknown handle: nothing queued, the handle named in the problem.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let bad = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("aster.moderators", "@nobody.example.com"), ("confirm", "yes"), ("typed", "REVEAL")]).await;
+    assert_eq!(bad.status, 400, "{}", bad.body);
+    assert!(bad.body.contains("nobody.example.com"), "{}", bad.body);
+    assert!(last().await.is_none(), "nothing queued");
+
+    // A handle (with @) and a DID: both saved as DIDs, in order.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let both = format!("@Mod.example.com\n{other}");
+    let saved = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("aster.moderators", &both), ("confirm", "yes"), ("typed", "REVEAL")]).await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    assert_eq!(
+        last().await,
+        Some(json!({"changes": [{"key": "aster.moderators", "value": [moderator, other], "base_version": 0}]}))
+    );
+
+    // The page lists the live moderators, by stored handle where known.
+    h.live.update(|v| v.aster_moderators = vec![moderator.to_string(), other.to_string()]);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let listed = alice.get(&url("/admin/modules/aster")).await;
+    assert!(listed.body.contains(&format!("<td class=\"name\">mod.example.com</td><td class=\"text\"><div class=\"cell-text\"><code>{moderator}</code>")), "{}", listed.body);
+    assert!(listed.body.contains(&format!("not known here</span></td><td class=\"text\"><div class=\"cell-text\"><code>{other}</code>")), "{}", listed.body);
+    h.db.drop_db().await;
+}
+
 /// Reveal: the page lists the newest reveals, the moderator by stored
 /// handle, else DID; the Audit page's Reveal section filters by moderator
 /// (DID or handle) and by author.

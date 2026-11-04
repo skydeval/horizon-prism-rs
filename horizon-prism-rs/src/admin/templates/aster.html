@@ -5,6 +5,20 @@
 one post at a time, as someone signed out would see it. Prism checks the list on every reveal and logs each one.
 Thread Lens is unchanged for everyone else.</p>
 
+<h2>Moderators</h2>
+<div class="scroll">
+<table>
+<thead><tr><th class="name">Handle</th><th class="text">DID</th></tr></thead>
+<tbody>
+{% for m in moderators %}
+<tr><td class="name">{% if m.handle.is_empty() %}<span class="muted">not known here</span>{% else %}{{ m.handle }}{% endif %}</td><td class="text"><div class="cell-text"><code>{{ m.did }}</code></div></td></tr>
+{% else %}
+<tr><td colspan="2" class="muted">No moderators yet: Reveal is off. Add handles or DIDs under Settings below.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+
 <h2>Recent reveals</h2>
 {% include "reveals.html" %}
 

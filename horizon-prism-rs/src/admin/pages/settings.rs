@@ -392,6 +392,21 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
                 continue;
             };
             named_at.get_or_insert_with(|| view::place(section).path());
+            let resolved;
+            let text = if matches!(f.kind, registry::Kind::Accounts) {
+                match resolve_accounts(state, text).await {
+                    Ok(t) => {
+                        resolved = t;
+                        resolved.as_str()
+                    }
+                    Err(e) => {
+                        problems.push(format!("{}: {e}.", setting_name(&f.key)));
+                        continue;
+                    }
+                }
+            } else {
+                text
+            };
             let value = match registry::parse(&f.kind, text, &rctx) {
                 Ok(v) => v,
                 Err(e) => {
@@ -430,6 +445,17 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
         }
     }
     enqueue(state, &op, &AdminCommand::SettingsSet { changes }).await
+}
+
+/// An accounts box with each handle replaced by its DID (resolved both
+/// ways), one per line; DIDs are kept as they are.
+async fn resolve_accounts(state: &AdminState, text: &str) -> Result<String, String> {
+    let mut out = Vec::new();
+    for item in text.lines().flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
+        let did = super::members::account(state, item).await.map_err(|e| format!("{item}: {}", e.trim_end_matches('.')))?;
+        out.push(did);
+    }
+    Ok(out.join("\n"))
 }
 
 /// The key and version of a one-setting form.

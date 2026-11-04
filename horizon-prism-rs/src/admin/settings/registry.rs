@@ -39,6 +39,9 @@ pub enum Kind {
     Hosts,
     /// Accounts' DIDs, one per line.
     Dids,
+    /// Accounts, one per line, each a handle or a DID. The save resolves
+    /// handles (both ways) before parsing, so only DIDs are stored.
+    Accounts,
     /// `name: text`, one per line.
     Lines { left: &'static str },
     /// `did domain domain …`, one per line.
@@ -54,7 +57,7 @@ impl Kind {
     /// Whether the form shows a box of several lines.
     #[must_use]
     pub fn multiline(&self) -> bool {
-        matches!(self, Self::Hosts | Self::Dids | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
+        matches!(self, Self::Hosts | Self::Dids | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
     }
 }
 
@@ -257,9 +260,9 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         section(
             PageId::Aster,
             "Moderators",
-            "Moderators, by DID, one per line. In a Horizon app, each may reveal the post behind a block placeholder in Thread Lens, one post at a time, as someone signed out would see it; Prism checks this list on every reveal and logs each one. Nothing changes for anyone else. Empty turns Reveal off. Changes apply at once.",
+            "Moderators, by handle or DID, one per line; a handle is looked up when you save and kept as its account's DID, so a handle that later moves to another account does not move the place on this list. In a Horizon app, each may reveal the post behind a block placeholder in Thread Lens, one post at a time, as someone signed out would see it; Prism checks this list on every reveal and logs each one. Nothing changes for anyone else. Empty turns Reveal off. Changes apply at once.",
             true,
-            vec![Field { typed: Typed::Growing("REVEAL"), ..field("aster.moderators", "Moderators", Kind::Dids) }],
+            vec![Field { typed: Typed::Growing("REVEAL"), ..field("aster.moderators", "Moderators", Kind::Accounts) }],
         ),
         one(PageId::Aster, "aster.log_retention_days", "Keep the reveal log for", "Reveals older than this are deleted from the log at the daily clean-up.", whole(1, 36_500, "days")),
         // Blocks.
@@ -589,7 +592,7 @@ pub fn form_text(kind: &Kind, v: &Value) -> String {
         Kind::Whole { .. } => v.as_i64().map(|n| n.to_string()).or_else(|| v.as_u64().map(|n| n.to_string())).unwrap_or_default(),
         Kind::Gigabytes => v.as_u64().map(gigabytes).unwrap_or_default(),
         Kind::Decimal { .. } => decimal_text(v),
-        Kind::Hosts | Kind::Dids => v.as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
+        Kind::Hosts | Kind::Dids | Kind::Accounts => v.as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
         Kind::Lines { .. } => v
             .as_object()
             .map(|o| o.iter().map(|(k, t)| format!("{k}: {}", s(t))).collect::<Vec<_>>().join("\n"))
@@ -649,7 +652,7 @@ pub fn words(kind: &Kind, v: &Value, ctx: &Context) -> String {
         }
         Kind::TimeOfDay => format!("{text} UTC"),
         _ if text.is_empty() => "none".to_string(),
-        Kind::Hosts | Kind::Dids | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
+        Kind::Hosts | Kind::Dids | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
         _ => text,
     }
 }
@@ -725,7 +728,7 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
             }
             Ok(Value::Array(out))
         }
-        Kind::Dids => {
+        Kind::Dids | Kind::Accounts => {
             let mut out: Vec<Value> = Vec::new();
             for line in lines().flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
                 if !proto_blue::syntax::Did::is_valid(line) {
@@ -1060,15 +1063,17 @@ mod tests {
         assert_eq!(typed_word(&k, &json!([a]), &json!([])), None);
     }
 
-    /// Reveal's moderators: DIDs one per line, live; adding one needs the
-    /// typed word, removing one does not. The log's days and the rate sit
-    /// on the same page, the rate folded.
+    /// Reveal's moderators: accounts one per line (handles are resolved by
+    /// the save, so the parse sees DIDs), live; adding one needs the typed
+    /// word, removing one does not. The log's days and the rate sit on the
+    /// same page, the rate folded.
     #[test]
-    fn aster_moderators_take_dids_and_a_word_to_grow() {
+    fn aster_moderators_take_accounts_and_a_word_to_grow() {
         let ctx = Context { networks: networks(), proxied: Vec::new() };
         let (section, f) = lookup("aster.moderators", &ctx.networks).expect("key");
         assert_eq!((section.home, section.advanced, section.live), (PageId::Aster, false, true));
-        assert_eq!(f.kind, Kind::Dids);
+        assert_eq!(f.kind, Kind::Accounts);
+        assert!(f.kind.multiline());
         let a = "did:plc:exampleaaaaaaaaaaaaaaaaa";
         let b = "did:plc:examplebbbbbbbbbbbbbbbbb";
         assert_eq!(parse(&f.kind, &format!("{a}\n{b}\n{a}"), &ctx), Ok(json!([a, b])));

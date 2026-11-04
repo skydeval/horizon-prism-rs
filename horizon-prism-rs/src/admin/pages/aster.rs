@@ -71,6 +71,28 @@ pub async fn recent_reveals(pool: &PgPool, moderator: Option<&str>, author: Opti
 /// Reveals shown on the page.
 pub const RECENT: i64 = 50;
 
+/// A listed moderator: its stored handle (empty when Prism has none) and
+/// DID.
+pub struct ModeratorRow {
+    pub handle: String,
+    pub did: String,
+}
+
+/// The live `aster.moderators`, in list order, with stored handles.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn moderators(pool: &PgPool, dids: &[String]) -> Result<Vec<ModeratorRow>, sqlx::Error> {
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT d.did, a.handle FROM dids d JOIN actors a ON a.id = d.id WHERE d.did = ANY($1)").bind(dids).fetch_all(pool).await?;
+    let handles: std::collections::HashMap<String, Option<String>> = rows.into_iter().collect();
+    Ok(dids
+        .iter()
+        .map(|did| ModeratorRow { handle: handles.get(did).cloned().flatten().unwrap_or_default(), did: did.clone() })
+        .collect())
+}
+
 #[derive(Template)]
 #[template(path = "aster.html")]
 struct AsterPage {
@@ -78,6 +100,7 @@ struct AsterPage {
     nav: Option<Nav>,
     title: String,
     reveals: Vec<RevealRow>,
+    moderators: Vec<ModeratorRow>,
     /// The moderators, the log's days and the request limit.
     settings: SettingsBlock,
 }
@@ -97,5 +120,13 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),
     };
-    render(StatusCode::OK, &AsterPage { css: css(), nav: Some(Nav::page(&op, PageId::Aster)), title: PageId::Aster.page().name.to_string(), reveals, settings })
+    let listed = state.settings.live.load().aster_moderators.clone();
+    let moderators = match moderators(&state.pool, &listed).await {
+        Ok(m) => m,
+        Err(e) => return super::internal_error(&state, &e),
+    };
+    render(
+        StatusCode::OK,
+        &AsterPage { css: css(), nav: Some(Nav::page(&op, PageId::Aster)), title: PageId::Aster.page().name.to_string(), reveals, moderators, settings },
+    )
 }

@@ -711,7 +711,7 @@ const TABLES: &[Expected] = &[
     ("/admin/stats", &[("Request", &["name", "num", "num", "num", "num", "num", "num", "when"]), ("Request", &["name"])]),
     ("/admin/about", &[("Method", &["name", "text"])]),
     ("/admin/audit", &[("When", &["when", "name", "text", "text"]), ("When", &["when", "name", "text", "name"]), ("When", &["when", "name", "text", "text"])]),
-    ("/admin/modules/aster", &[("When", &["when", "name", "text", "text"])]),
+    ("/admin/modules/aster", &[("Handle", &["name", "text"]), ("When", &["when", "name", "text", "text"])]),
     (
         "/admin/settings",
         &[("Setting", &["name", "text", "name", "text", "state"]), ("Setting", &["name", "text"]), ("Setting", &["name", "text"]), ("Setting", &["name", "text"])],
@@ -754,6 +754,8 @@ async fn every_table_is_classed() {
     };
     seed(&h).await;
     h.identity.set(BOB, PDS);
+    // A moderator, for Reveal's list.
+    h.live.update(|v| v.aster_moderators = vec![BOB.to_string()]);
     let alice = complete_setup(&h, ALICE).await;
     // A command, for the audit log.
     let members = get(&alice, &format!("{}/admin/members", h.base)).await;
