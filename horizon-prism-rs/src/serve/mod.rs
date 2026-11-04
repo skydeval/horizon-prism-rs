@@ -1244,9 +1244,11 @@ pub async fn run() -> Result<Stopped, StartupError> {
     // The pending delay never runs before `serve` is up (refract §4.6).
     tasks.push(refract.spawn_delay());
     tracing::info!(event = "serve_started", bind = %cfg.file.http.bind, tasks = tasks.len(), "serving");
+    let ladder = Ladder::new(app.hydrator.clone(), did_router.clone(), cascade, slingshot);
+    let aster = crate::aster::AsterState { app: app.clone(), ladder: ladder.clone(), live: live.clone() };
     let thread_lens = ThreadLensState {
         app: app.clone(),
-        ladder: Ladder::new(app.hydrator.clone(), did_router.clone(), cascade, slingshot),
+        ladder,
         cfg: cfg.file.threadlens.clone(),
         live: live.clone(),
         // Without a configured key, cursors do not outlive the process.
@@ -1316,6 +1318,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(crate::private_tier::handlers::router(private_state))
         .merge(crate::constellation::resolve_did::router(resolve_did))
         .merge(crate::threadlens::router(thread_lens))
+        .merge(crate::aster::router(aster))
         .merge(crate::refract::handlers::router(crate::refract::handlers::RefractState {
             app: app.clone(),
             refract: refract.clone(),

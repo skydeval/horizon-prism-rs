@@ -1,0 +1,41 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.aster.getPost",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Get one post as a signed-out reader of this AppView would see it: no viewer state. Requires auth. Served only to accounts this AppView lists; any other caller is refused NotModerator.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["uri"],
+          "properties": {
+            "uri": { "type": "string", "format": "at-uri", "description": "An app.bsky.feed.post record, in DID form." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["node"],
+          "properties": {
+            "node": {
+              "type": "union",
+              "refs": [
+                "app.nearhorizon.threadLens.defs#postNode",
+                "app.nearhorizon.threadLens.defs#gapNode"
+              ]
+            }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "Malformed request body, or a uri that is not an app.bsky.feed.post at-uri in DID form." },
+        { "name": "NotModerator", "description": "The caller is not listed." },
+        { "name": "Unavailable", "description": "The call could not be completed now; try again." }
+      ]
+    }
+  }
+}

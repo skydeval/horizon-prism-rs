@@ -140,7 +140,7 @@ async fn gate(s: &ThreadLensState, headers: &HeaderMap, peer: SocketAddr, method
 /// labelers (threadlens-hydration design §3.6 (b)): those every scoped
 /// upstream answer said it applied (threadlens-quoted-posts design §3), and
 /// Prism's own when named. Absent otherwise.
-fn content_labelers(scope: Option<&LabelerScope>) -> HeaderMap {
+pub(crate) fn content_labelers(scope: Option<&LabelerScope>) -> HeaderMap {
     let mut out = HeaderMap::new();
     if let Some(value) = scope.and_then(LabelerScope::content_labelers) {
         out.insert(axum::http::HeaderName::from_static(CONTENT_LABELERS), value);
