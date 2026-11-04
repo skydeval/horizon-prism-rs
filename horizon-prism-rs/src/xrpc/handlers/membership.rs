@@ -810,7 +810,7 @@ mod tests {
         let base = serve(state).await;
         let client = reqwest::Client::new();
         let token = |key: u8, did: &str| mint(&signing_key(key), did, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
-        let labels = json!({"labels": {"reveal": "Reveal", "obscure": "Obscure", "revealed": "Revealed"}});
+        let labels = json!({"labels": {"action": "Reveal", "undo": "Obscure", "marker": "Revealed"}});
 
         let (_, _, before) = call(&client, &base, Some(&token(3, ALICE))).await;
         assert!(before.get("aster").is_none() && before["permissions"].get("aster").is_none(), "{before}");

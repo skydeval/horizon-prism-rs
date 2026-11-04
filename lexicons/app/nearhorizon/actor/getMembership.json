@@ -83,11 +83,11 @@
       "properties": {
         "labels": {
           "type": "object",
-          "required": ["reveal", "obscure", "revealed"],
+          "required": ["action", "undo", "marker"],
           "properties": {
-            "reveal": { "type": "string" },
-            "obscure": { "type": "string" },
-            "revealed": { "type": "string" }
+            "action": { "type": "string" },
+            "undo": { "type": "string" },
+            "marker": { "type": "string" }
           }
         }
       }

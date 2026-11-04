@@ -77,7 +77,7 @@ pub fn membership(status: MembershipStatus, features: &[&str], permissions: Valu
         "validForSecs": valid_for_secs,
     });
     if aster {
-        v["aster"] = json!({"labels": {"reveal": "Reveal", "obscure": "Obscure", "revealed": "Revealed"}});
+        v["aster"] = json!({"labels": {"action": "Reveal", "undo": "Obscure", "marker": "Revealed"}});
     }
     PublicEmit::new(v)
 }
