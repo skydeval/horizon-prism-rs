@@ -305,6 +305,18 @@ async fn record_versions_of_kryphocron_posts() {
         assert_eq!(versions(&behind, uri, None).await.1["degraded"], json!(true), "{uri}: every relay is behind");
     }
     assert_eq!(versions(&base, &public, None).await.1["degraded"], json!(false));
+    // A not-found in a collection this Prism holds says `degraded` under the
+    // same condition; a fresh one, or one it never holds, does not.
+    let missing = format!("at://{BOB}/{PUBLIC_POST}/3kmissing2222");
+    for uri in [&probe, &missing] {
+        let v = versions(&base, uri, None).await.1;
+        assert_eq!((&v["error"], v.get("degraded")), (&json!("RecordNotFound"), None), "{uri}: fresh: {v}");
+        let (status, v) = versions(&behind, uri, None).await;
+        assert_eq!((status, &v["error"], &v["degraded"]), (400, &json!("RecordNotFound"), &json!(true)), "{uri}: behind: {v}");
+    }
+    assert_eq!(versions(&stale, &probe, None).await.1["degraded"], json!(true), "the private watermark is behind");
+    assert_eq!(versions(&stale, &missing, None).await.1.get("degraded"), None, "a relay is current");
+    assert_eq!(versions(&behind, &aud, None).await.1.get("degraded"), None, "never held here");
     db.drop_db().await;
 }
 
