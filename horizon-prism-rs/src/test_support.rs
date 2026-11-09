@@ -271,6 +271,11 @@ pub mod hooks {
     pub const RECOVERY_SWEEP_BEFORE_ADD: &str = "i715_recovery_sweep_before_add";
     /// #715: a purge, its batches done, before its end. Key: the DID.
     pub const PURGE_BEFORE_END: &str = "i715_purge_before_end";
+    /// The unguarded deletion marker: after the concurrent marker, before
+    /// its row commits.
+    pub const PURGE_AFTER_MARKER_MAP: &str = "full_purge_after_marker_map";
+    /// A full trial's record is not written. Key: `<database>/*`.
+    pub const TRIAL_RECORD_OFF: &str = "full_trial_record_off";
     /// S10, #722: a job's or catch-up's settle, before its transaction and
     /// the gap lock. Key: `<database>/<did>` ([`pause_in`]).
     pub const SETTLE_BEFORE_GAP_LOCK: &str = "s10_settle_before_gap_lock";
@@ -306,6 +311,15 @@ pub mod hooks {
     /// at its top and goes on, never failing ([`delay`]). Key:
     /// `<database>/<repo>`.
     pub const WRITER_DELAY_REPO: &str = "pp_writer_delay_repo";
+    /// Writer lanes: `Writer::apply_copy` fails at its top as a deadlock
+    /// (`40P01`) would. Key: `<database>/<repo>`.
+    pub const WRITER_CONFLICT: &str = "fl_writer_conflict";
+    /// Writer lanes: a lane waits before it applies an entry of this repo.
+    /// Key: `<database>/<repo>`.
+    pub const LANE_BEFORE_ENTRY: &str = "fl_lane_before_entry";
+    /// The keyset counts repair holds a range's count rows locked, before
+    /// it recomputes them. Key: the database.
+    pub const KEYSET_AFTER_LOCK: &str = "fl_keyset_after_lock";
     /// Firehose throughput §2.4: the consumer sleeps for the armed delay
     /// before it processes an entry ([`delay`]). Key: the database.
     pub const CONSUMER_STALL: &str = "fh_consumer_stall";

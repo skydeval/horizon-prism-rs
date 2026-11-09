@@ -169,6 +169,11 @@ mod tests {
             "0066_private_values",
             // The aster method's log.
             "0067_aster_views",
+            "0068_full_indexing",
+            // Full trials and their record.
+            "0069_full_trials",
+            "0070_full_crawl",
+            "0071_full_labels",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

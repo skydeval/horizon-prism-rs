@@ -69,6 +69,11 @@ pub enum AdminCmd {
         #[command(subcommand)]
         action: StreamAction,
     },
+    /// The relays' stream readers.
+    Firehose {
+        #[command(subcommand)]
+        action: FirehoseAction,
+    },
     /// The admin command queue (read-only).
     Commands {
         #[command(subcommand)]
@@ -208,12 +213,116 @@ pub enum HostAction {
 #[derive(Debug, Subcommand)]
 pub enum IndexingAction {
     /// Set what Prism indexes: kryphocron_only (stored public data is
-    /// deleted in the background) or community (it is refilled).
+    /// deleted in the background), community (it is refilled) or full (the
+    /// whole network, from now on).
     PublicScope {
-        /// kryphocron_only | community
+        /// kryphocron_only | community | full
         value: String,
+        /// The confirm word: FULL to switch to full, COMMUNITY to leave it.
+        #[arg(long)]
+        confirm: Option<String>,
     },
     /// The setting, the running mode and phase, progress and any error.
+    Status,
+    /// A full network trial: full indexing for a bounded time, then back to
+    /// the mode it started from, with what it added removed and checked.
+    FullTrial {
+        #[command(subcommand)]
+        action: FullTrialAction,
+    },
+    /// Mark a record group's history (or every group's) complete by hand,
+    /// before every account was crawled: the accounts not crawled yet stay
+    /// on the group's incomplete list and keep reading today's sources.
+    FullComplete {
+        /// Required: the group is marked complete although accounts are
+        /// left.
+        #[arg(long)]
+        incomplete: bool,
+        /// One group (posts, likes, reposts, follows, blocks, lists,
+        /// profiles, starter_packs, polls); every group when left out.
+        group: Option<String>,
+    },
+    /// Advice only: whether this machine applies the full network as fast
+    /// as the relays send it. Builds a scratch database beside this one
+    /// (dropped after), seeds it, applies commits like the network's at
+    /// each lane count and compares with the relays' rate.
+    FullCheck {
+        /// Seeded accounts.
+        #[arg(long, default_value_t = 200_000)]
+        accounts: u32,
+        /// Seeded posts.
+        #[arg(long, default_value_t = 500_000)]
+        posts: u32,
+        /// Seeded likes.
+        #[arg(long, default_value_t = 2_000_000)]
+        likes: u32,
+        /// Seeded follows.
+        #[arg(long, default_value_t = 500_000)]
+        follows: u32,
+        /// Commits applied at each lane count.
+        #[arg(long, default_value_t = 20_000)]
+        commits: u32,
+        /// Lane counts to try, comma-separated.
+        #[arg(long, value_delimiter = ',', default_value = "1,2,4,8")]
+        lanes: Vec<u32>,
+        /// Keep the scratch database afterwards.
+        #[arg(long)]
+        keep: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FullTrialAction {
+    /// Start a trial from community or kryphocron_only. Unset limits take
+    /// `[full_trial]`'s.
+    Start {
+        /// End this many hours after the start (a fraction is allowed).
+        #[arg(long)]
+        hours: Option<f64>,
+        /// End when the database has grown by this many GB (a fraction is
+        /// allowed).
+        #[arg(long)]
+        max_added_gb: Option<f64>,
+        /// End when the database volume's free space falls under this share.
+        #[arg(long)]
+        end_below_free_percent: Option<u32>,
+        /// Crawl history too, as `[full_crawl]` says.
+        #[arg(long)]
+        history: bool,
+        /// The confirm word: FULL.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+    /// End the running trial now.
+    End {
+        /// The confirm word: END.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+    /// Keep full on for real; the trial's record is dropped.
+    Keep {
+        /// The confirm word: FULL.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+    /// Change the running trial's limits.
+    Bounds {
+        #[arg(long)]
+        hours: Option<f64>,
+        #[arg(long)]
+        max_added_gb: Option<f64>,
+        #[arg(long)]
+        end_below_free_percent: Option<u32>,
+    },
+    /// Run a failed trial's check again.
+    Check,
+    /// Drop a failed trial's record and keep its result as dismissed.
+    Dismiss {
+        /// The confirm word: DISMISS.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+    /// The trial, its figures and the last result.
     Status,
 }
 
@@ -282,6 +391,16 @@ pub enum LabelAction {
 #[derive(Debug, Subcommand)]
 pub enum StreamAction {
     Info,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FirehoseAction {
+    /// Forget the capability a relay's reader last stamped, so a reader
+    /// downgraded to one that stamps nothing counts as unfiltered again.
+    ForgetCap {
+        /// The relay's label (firehose.relay_labels).
+        label: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -356,6 +475,7 @@ impl AdminCmd {
             | Self::Identity { .. }
             | Self::Settings { action: SettingsAction::List | SettingsAction::Get { .. } }
             | Self::Refract { action: RefractAction::Status | RefractAction::List { .. } | RefractAction::Show { .. } }
+            | Self::Indexing { action: IndexingAction::FullCheck { .. } }
             | Self::Keygen => return Err("read-only commands run in the CLI".to_string()),
             // They read the saved row's version first: see `settings_change`.
             Self::Settings { action: SettingsAction::Set { .. } | SettingsAction::Reset { .. } } => {
@@ -409,10 +529,40 @@ impl AdminCmd {
             },
             Self::Lists { action: ListsAction::Sync { uri } } => AdminCommand::ListsSync { uri: uri.clone() },
             Self::Lists { action: ListsAction::Purge { did } } => AdminCommand::ListsPurge { did: did.clone() },
-            Self::Indexing { action: IndexingAction::PublicScope { value } } => AdminCommand::IndexingPublicScope {
-                value: ScopeValue::parse(value).ok_or_else(|| format!("public-scope takes kryphocron_only or community, not {value:?}"))?,
+            Self::Indexing { action: IndexingAction::PublicScope { value, .. } } => AdminCommand::IndexingPublicScope {
+                value: ScopeValue::parse(value).ok_or_else(|| format!("public-scope takes kryphocron_only, community or full, not {value:?}"))?,
             },
             Self::Indexing { action: IndexingAction::Status } => AdminCommand::IndexingStatus,
+            Self::Indexing { action: IndexingAction::FullComplete { incomplete, group } } => {
+                if !incomplete {
+                    return Err("full-complete marks a group complete with accounts left; pass --incomplete to say so".to_string());
+                }
+                if let Some(g) = group
+                    && crate::config::FullGroup::parse(g).is_none()
+                {
+                    return Err(format!("{g} is not a record group of full indexing"));
+                }
+                AdminCommand::FullComplete { group: group.clone() }
+            }
+            Self::Indexing { action: IndexingAction::FullTrial { action } } => match action {
+                FullTrialAction::Start { hours, max_added_gb, end_below_free_percent, history, .. } => AdminCommand::FullTrialStart {
+                    hours: hours.map(crate::config::Float),
+                    max_added_gb: max_added_gb.map(crate::config::Float),
+                    end_below_free_percent: *end_below_free_percent,
+                    history: *history,
+                },
+                FullTrialAction::End { .. } => AdminCommand::FullTrialEnd,
+                FullTrialAction::Keep { .. } => AdminCommand::FullTrialKeep,
+                FullTrialAction::Bounds { hours, max_added_gb, end_below_free_percent } => AdminCommand::FullTrialBounds {
+                    hours: hours.map(crate::config::Float),
+                    max_added_gb: max_added_gb.map(crate::config::Float),
+                    end_below_free_percent: *end_below_free_percent,
+                },
+                FullTrialAction::Check => AdminCommand::FullTrialCheck,
+                FullTrialAction::Dismiss { .. } => AdminCommand::FullTrialDismiss,
+                FullTrialAction::Status => AdminCommand::FullTrialStatus,
+            },
+            Self::Firehose { action: FirehoseAction::ForgetCap { label } } => AdminCommand::FirehoseForgetCap { label: label.clone() },
             Self::Refract { action: RefractAction::Check { did } } => AdminCommand::RefractCheck { did: did.clone() },
             Self::Refract { action: RefractAction::End { did, reason } } => AdminCommand::RefractEnd { did: did.clone(), reason: reason.clone() },
             Self::Refract { action: RefractAction::Keep { scope } } => AdminCommand::RefractKeep { scope: scope.clone(), keep: true },
@@ -421,6 +571,109 @@ impl AdminCmd {
         let (command, args) = cmd.to_row();
         AdminCommand::parse(command, &args).map_err(|e| e.to_string())
     }
+}
+
+/// The confirm word a switch into or out of full needs: `FULL` to switch to
+/// full, after its warnings; `COMMUNITY` to leave full for community.
+fn scope_word(value: ScopeValue, running_full: bool) -> Option<&'static str> {
+    match value {
+        ScopeValue::Full => Some("FULL"),
+        ScopeValue::Community if running_full => Some("COMMUNITY"),
+        _ => None,
+    }
+}
+
+/// Ask for the confirm word, showing what the switch means.
+async fn confirm_scope(pool: &PgPool, cfg: &crate::config::AppConfig, value: ScopeValue, confirm: Option<&str>) -> Result<(), String> {
+    let breadth: Option<String> = sqlx::query_scalar("SELECT value->>'breadth' FROM worker_state WHERE key = 'public_transition'")
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let Some(word) = scope_word(value, breadth.as_deref() == Some("full")) else {
+        return Ok(());
+    };
+    if confirm == Some(word) {
+        return Ok(());
+    }
+    let mut text = Vec::new();
+    if value == ScopeValue::Full {
+        let used: Option<i64> = sqlx::query_scalar("SELECT pg_database_size(current_database())").fetch_one(pool).await.ok();
+        let free = crate::indexing::full::database_free_bytes(&cfg.env.data_dir);
+        text.push("Switching to full: Prism stores and serves the public network for the enabled record groups.".to_string());
+        text.extend(crate::indexing::full::warnings(
+            &cfg.file.full.kinds,
+            used.and_then(|u| u64::try_from(u).ok()),
+            free,
+            cfg.file.storage.budget_bytes,
+            cfg.file.firehose.writer_lanes,
+        ));
+        let last = crate::indexing::full_check::last_words(pool).await.map_err(|e| e.to_string())?;
+        text.extend(crate::indexing::full::more_warnings(&cfg.file, last));
+    } else {
+        text.push(
+            "Leaving full for community: the rows full added are deleted in the background, then S is refilled; public requests answer 501 during that refill."
+                .to_string(),
+        );
+    }
+    text.push(format!("Run again with --confirm {word} to switch."));
+    Err(text.join("\n"))
+}
+
+/// A trial's confirm word: `FULL` to start (after its warnings, bounds and
+/// what it does not exercise or restore) or keep, `END` to end, `DISMISS`
+/// to dismiss.
+async fn confirm_trial(pool: &PgPool, cfg: &crate::config::AppConfig, action: &FullTrialAction) -> Result<(), String> {
+    let (word, confirm) = match action {
+        FullTrialAction::Start { confirm, .. } | FullTrialAction::Keep { confirm } => ("FULL", confirm),
+        FullTrialAction::End { confirm } => ("END", confirm),
+        FullTrialAction::Dismiss { confirm } => ("DISMISS", confirm),
+        FullTrialAction::Bounds { .. } | FullTrialAction::Check | FullTrialAction::Status => return Ok(()),
+    };
+    if confirm.as_deref() == Some(word) {
+        return Ok(());
+    }
+    let text = match action {
+        FullTrialAction::Start { hours, max_added_gb, end_below_free_percent, history, .. } => {
+            let d = &cfg.file.full_trial;
+            let bounds = crate::indexing::trial::Bounds {
+                hours: hours.unwrap_or(d.hours.0),
+                max_added_gb: max_added_gb.unwrap_or(d.max_added_gb.0),
+                end_below_free_percent: end_below_free_percent.unwrap_or(d.end_below_free_percent),
+                history: *history,
+            };
+            let phase: Option<String> = sqlx::query_scalar("SELECT value->>'phase' FROM worker_state WHERE key = 'public_transition'")
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| e.to_string())?
+                .flatten();
+            let from = if phase.as_deref() == Some("off") { ScopeValue::KryphocronOnly } else { ScopeValue::Community };
+            let used: Option<i64> = sqlx::query_scalar("SELECT pg_database_size(current_database())").fetch_one(pool).await.ok();
+            let free = crate::indexing::trial::volume(&cfg.env.data_dir);
+            let mut warnings = crate::indexing::full::warnings(&cfg.file.full.kinds, used.and_then(|u| u64::try_from(u).ok()), free.map(|f| f.0), cfg.file.storage.budget_bytes, cfg.file.firehose.writer_lanes);
+            let last = crate::indexing::full_check::last_words(pool).await.map_err(|e| e.to_string())?;
+            // A live-only trial subscribes from the tip whatever the option.
+            let mut file = cfg.file.clone();
+            file.full.label_backfill &= bounds.history;
+            warnings.extend(crate::indexing::full::more_warnings(&file, last));
+            // How long the last fill took: its last finished job after its start.
+            let last_fill: Option<i64> = sqlx::query_scalar(
+                "SELECT EXTRACT(EPOCH FROM (max(updated_at) - min(not_before)))::bigint FROM backfill_jobs WHERE depth = 'resync' AND state = 'done'",
+            )
+            .fetch_one(pool)
+            .await
+            .ok()
+            .flatten();
+            let first = crate::indexing::trial::first_bound(bounds, free, crate::indexing::full::GROWTH_BYTES_PER_DAY);
+            crate::indexing::trial::confirm_text(from, bounds, &warnings, last_fill.map(chrono::TimeDelta::seconds), first).join("\n")
+        }
+        FullTrialAction::Keep { .. } => {
+            "Keeping full: the trial's record is dropped and full indexing stays on for real.\nRun again with --confirm FULL to keep it.".to_string()
+        }
+        FullTrialAction::End { .. } => "Ending the trial: Prism leaves full, removes what it added and checks it.\nRun again with --confirm END to end it.".to_string(),
+        _ => "Dismissing drops the failed trial's record; its result is kept as dismissed.\nRun again with --confirm DISMISS to dismiss it.".to_string(),
+    };
+    Err(text)
 }
 
 /// Insert the row and notify `serve`, in one transaction. Returns the id.
@@ -512,6 +765,7 @@ async fn read_only(cmd: &AdminCmd) -> Option<Result<String, String>> {
             | AdminCmd::Identity { .. }
             | AdminCmd::Settings { action: SettingsAction::List | SettingsAction::Get { .. } }
             | AdminCmd::Refract { action: RefractAction::Status | RefractAction::List { .. } | RefractAction::Show { .. } }
+            | AdminCmd::Indexing { action: IndexingAction::FullCheck { .. } }
     );
     if !is_read_only {
         return None;
@@ -559,6 +813,19 @@ async fn read_only(cmd: &AdminCmd) -> Option<Result<String, String>> {
                     commands::refract::render_list(&commands::pool(&cfg).await?, state.as_deref()).await
                 }
                 AdminCmd::Refract { action: RefractAction::Show { did } } => commands::refract::render_show(&commands::pool(&cfg).await?, did).await,
+                AdminCmd::Indexing { action: IndexingAction::FullCheck { accounts, posts, likes, follows, commits, lanes, keep } } => {
+                    let params = crate::indexing::full_check::Params {
+                        accounts: *accounts,
+                        posts: *posts,
+                        likes: *likes,
+                        follows: *follows,
+                        commits: *commits,
+                        lanes: lanes.clone(),
+                        keep: *keep,
+                        ..crate::indexing::full_check::Params::default()
+                    };
+                    crate::indexing::full_check::run(&cfg, &params).await
+                }
                 _ => Err("not a read-only command".to_string()),
             }
         }
@@ -626,6 +893,19 @@ pub async fn run(args: &AdminArgs) -> u8 {
             return 1;
         }
     };
+    if let (AdminCmd::Indexing { action: IndexingAction::PublicScope { confirm, .. } }, Some(AdminCommand::IndexingPublicScope { value })) =
+        (&args.command, &early)
+        && let Err(e) = confirm_scope(&pool, &cfg, *value, confirm.as_deref()).await
+    {
+        eprintln!("{e}");
+        return 2;
+    }
+    if let AdminCmd::Indexing { action: IndexingAction::FullTrial { action } } = &args.command
+        && let Err(e) = confirm_trial(&pool, &cfg, action).await
+    {
+        eprintln!("{e}");
+        return 2;
+    }
     let cmd = match early {
         Some(c) => c,
         None => match settings_change(&args.command, &cfg, &pool).await {
@@ -692,10 +972,17 @@ mod tests {
                 depth: Some(Depth::Authz)
             })
         );
-        let off = AdminCmd::Indexing { action: IndexingAction::PublicScope { value: "kryphocron_only".into() } };
+        let off = AdminCmd::Indexing { action: IndexingAction::PublicScope { value: "kryphocron_only".into(), confirm: None } };
         assert_eq!(off.to_command(), Ok(AdminCommand::IndexingPublicScope { value: ScopeValue::KryphocronOnly }));
-        let full = AdminCmd::Indexing { action: IndexingAction::PublicScope { value: "full".into() } };
-        assert!(full.to_command().is_err());
+        let full = AdminCmd::Indexing { action: IndexingAction::PublicScope { value: "full".into(), confirm: None } };
+        assert_eq!(full.to_command(), Ok(AdminCommand::IndexingPublicScope { value: ScopeValue::Full }));
+        let wide = AdminCmd::Indexing { action: IndexingAction::PublicScope { value: "everything".into(), confirm: None } };
+        assert!(wide.to_command().is_err());
+        // The confirm words: FULL into full, COMMUNITY out of it.
+        assert_eq!(scope_word(ScopeValue::Full, false), Some("FULL"));
+        assert_eq!(scope_word(ScopeValue::Community, true), Some("COMMUNITY"));
+        assert_eq!(scope_word(ScopeValue::Community, false), None);
+        assert_eq!(scope_word(ScopeValue::KryphocronOnly, true), None);
         let status = AdminCmd::Indexing { action: IndexingAction::Status };
         assert_eq!(status.to_command(), Ok(AdminCommand::IndexingStatus));
         let did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";

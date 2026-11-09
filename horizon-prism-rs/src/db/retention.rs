@@ -170,6 +170,18 @@ pub trait RetentionInputs: Send + Sync {
     async fn subscription_tombstones_aged(&self) -> Result<(), sqlx::Error> {
         Ok(())
     }
+
+    /// The record groups full indexing stores for every account, while the
+    /// breadth is Full: their scope steps delete nothing. Empty otherwise.
+    async fn full_groups(&self) -> Vec<crate::config::FullGroup> {
+        Vec::new()
+    }
+
+    /// Whether the indexes the age cap reads are built: until then the age
+    /// cap does not run.
+    fn age_indexes_ready(&self) -> bool {
+        true
+    }
 }
 
 /// A bind parameter for one retention statement.
@@ -188,8 +200,8 @@ pub(crate) struct Step {
     /// parameter that follows the step's own bind.
     pub(crate) sql: String,
     /// Per-DID steps: the query listing DIDs that have deletable rows.
-    candidates: Option<String>,
-    bind: Bind,
+    pub(crate) candidates: Option<String>,
+    pub(crate) bind: Bind,
 }
 
 const NOT_IN_SCOPE: &str = "NOT EXISTS (SELECT 1 FROM scope_dids s WHERE s.did = {col})";
@@ -227,7 +239,7 @@ fn member_among(exprs: &[String]) -> String {
 }
 
 /// `DELETE FROM <table> WHERE <key> IN (SELECT <key> FROM <table> <alias> WHERE <pred> LIMIT n)`.
-fn batched(table: &'static str, key: &str, alias: &str, pred: &str, bind: Bind) -> Step {
+pub(crate) fn batched(table: &'static str, key: &str, alias: &str, pred: &str, bind: Bind) -> Step {
     Step {
         table,
         sql: format!(
@@ -306,7 +318,7 @@ fn did_of(col: &str) -> String {
 
 /// Class S / M deletes (§4.4 retention predicates), in dependency order:
 /// content first, then derived counts, then identity rows.
-fn scope_steps(private_row_authors: Vec<String>) -> Vec<Step> {
+pub(crate) fn scope_steps(private_row_authors: Vec<String>) -> Vec<Step> {
     let subject_member = |alias: &str| member_among(&[did_of(&format!("{alias}.subj_author"))]);
     let mut steps = vec![
         // A post's search row and odd references go with it.
@@ -605,7 +617,7 @@ fn age_cap_steps(max_age_days: u32) -> Vec<Step> {
 /// Run one batch under the scope read guard. The guard is taken before the
 /// statement acquires a pool connection and released after it commits (a
 /// single statement is its own transaction).
-async fn run_batch(pool: &PgPool, scope: &dyn ScopeGuard, step: &Step) -> Result<u64, sqlx::Error> {
+pub(crate) async fn run_batch(pool: &PgPool, scope: &dyn ScopeGuard, step: &Step) -> Result<u64, sqlx::Error> {
     let guard = scope.read().await;
     let query = sqlx::query::<sqlx::Postgres>(&step.sql);
     let query = match &step.bind {
@@ -679,6 +691,18 @@ async fn delete_for_did(
     step: &Step,
     did: &str,
 ) -> Result<u64, sqlx::Error> {
+    delete_did_rows(pool, scope, step, did, true).await
+}
+
+/// [`delete_for_did`] for a DID named by the caller rather than by the
+/// step's candidates: an empty first batch is not counted as a recheck.
+pub(crate) async fn delete_did_rows(
+    pool: &PgPool,
+    scope: &dyn ScopeGuard,
+    step: &Step,
+    did: &str,
+    count_recheck: bool,
+) -> Result<u64, sqlx::Error> {
     let mut total = 0u64;
     let mut first = true;
     loop {
@@ -694,7 +718,7 @@ async fn delete_for_did(
         let n = query.execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
         drop(guard);
-        if first && n == 0 {
+        if count_recheck && first && n == 0 {
             metrics::counter!(METRIC_SKIPPED_BY_RECHECK, "table" => step.table).increment(1);
             tracing::debug!(event = "retention_did_skipped_by_recheck", table = step.table, did, "DID re-entered scope before its rows were deleted");
         }
@@ -748,8 +772,14 @@ impl RetentionTask for PublicRetention {
         settings: &RetentionSettings,
     ) -> Result<RetentionReport, sqlx::Error> {
         let private_authors = self.inputs.private_row_authors().await?;
+        let full = self.inputs.full_groups().await;
         let mut steps = scope_steps(private_authors);
-        steps.extend(age_cap_steps(settings.max_age_days));
+        steps.retain(|s| !crate::indexing::full::retention_skips(s.table, &full));
+        if self.inputs.age_indexes_ready() {
+            steps.extend(age_cap_steps(settings.max_age_days));
+        } else if settings.max_age_days > 0 {
+            tracing::info!(event = "retention_age_cap_waiting", "the age cap waits for its indexes, which are still being built");
+        }
         steps.extend(time_steps(settings));
         let mut report = run_steps(pool, scope, &steps).await?;
         self.inputs.subscription_tombstones_aged().await?;
@@ -1180,6 +1210,34 @@ mod tests {
                 .run(pool, &lock_scope(), &settings)
                 .await
                 .expect("retention run")
+        }
+
+        /// The age cap waits for the indexes it reads: an old post of an
+        /// account in S stays while they are being built, and goes once
+        /// they are ready.
+        #[tokio::test]
+        async fn the_age_cap_waits_for_its_indexes() {
+            struct Building(bool);
+            #[async_trait]
+            impl RetentionInputs for Building {
+                async fn private_row_authors(&self) -> Result<Vec<String>, sqlx::Error> {
+                    Ok(Vec::new())
+                }
+                fn age_indexes_ready(&self) -> bool {
+                    self.0
+                }
+            }
+            let Some(db) = fresh_db().await else { return };
+            let p = &db.pool;
+            let uri = insert_post(p).await;
+            sqlx::query("INSERT INTO scope_dids (did, reasons) VALUES ($1, 2)").bind(DID).execute(p).await.expect("scope");
+            sqlx::query("UPDATE posts SET created_at = now() - interval '400 days'").execute(p).await.expect("old");
+            let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 30, trend_aggregate_hours: 72, aster_log_days: 90 };
+            PublicRetention::new(Arc::new(Building(false))).run(p, &lock_scope(), &settings).await.expect("run");
+            assert!(post_exists(p, &uri).await, "kept while the indexes are built");
+            PublicRetention::new(Arc::new(Building(true))).run(p, &lock_scope(), &settings).await.expect("run");
+            assert!(!post_exists(p, &uri).await, "aged out once they are ready");
+            db.drop_db().await;
         }
 
         #[tokio::test]

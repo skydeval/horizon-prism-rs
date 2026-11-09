@@ -19,7 +19,7 @@ use crate::config::{ScopePolicy, ScopeWindows};
 use crate::db::locks::uri_author;
 use crate::db::{ScopeGuard, ScopeReadGuard};
 use crate::identity::PersistencePolicy;
-use crate::indexing::{PublicMode, PublicState};
+use crate::indexing::{Breadth, PublicMode, PublicState};
 use crate::moderation::takedowns::{Mirror, Takedowns};
 use crate::private_tier::PrivateTier;
 
@@ -86,7 +86,124 @@ pub struct ScopeSets {
     /// refuses. Set only under the write guard, through
     /// [`ScopeState::set_takedowns`], which keeps the mirror in step.
     pub takedowns: Arc<Takedowns>,
+    /// What full indexing admits: the enabled groups, and the accounts
+    /// excluded after their Refract restoration ended.
+    pub full: FullSets,
+    /// A full trial riding the transition, as stored. Set only under the
+    /// write guard, through [`ScopeState::set_trial`].
+    pub trial: Option<crate::indexing::trial::Trial>,
 }
+
+/// Full indexing's admission inputs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FullSets {
+    /// `[full] kinds`, set at startup.
+    pub kinds: Vec<crate::config::FullGroup>,
+    /// Accounts whose Refract restoration ended: shared by every snapshot,
+    /// changed without the scope lock after the write that changes the
+    /// table commits.
+    pub excluded: Arc<ExcludedSet>,
+    /// The takedown relays whose non-active statuses hide an account and
+    /// keep its records out, under `suspended_accounts = "refract_only"`;
+    /// empty under `"all"`.
+    pub takedown_relays: Vec<String>,
+    /// Every takedown relay, whatever `suspended_accounts` says: their
+    /// statuses are recorded.
+    pub status_relays: Vec<String>,
+    /// Accounts whose deletion purge runs without the scope write guard:
+    /// writers re-read it after taking their DID locks.
+    pub purge_markers: Arc<ExcludedSet>,
+    /// Accounts members read whose history the crawl has not marked: moved
+    /// up the crawl queue (`[full] on_demand = "members"`).
+    pub on_demand: Option<Arc<crate::indexing::crawl::OnDemand>>,
+    /// A history cutoff is set (`[full_crawl] skip_older_than_days` or
+    /// `[retention] max_age_days`): crawled accounts outside S and the
+    /// members, and interaction data, keep reading today's sources, so an
+    /// aged-out record never reads as missing.
+    pub history_cutoff: bool,
+    /// Every account's blocks and list blocks are stored, lifting Rule M
+    /// (`[full] blocks_source = "local"` with the `blocks` and `lists`
+    /// groups on).
+    pub blocks_local: bool,
+    /// Counts read locally once their group's history is complete
+    /// (`[full] counts = "auto"`).
+    pub counts_auto: bool,
+    /// Third-party labels merged into views in breadth Full.
+    pub labels: Option<Arc<crate::indexing::labels::ExternalLabels>>,
+}
+
+/// Whether full indexing stores every account's blocks and list blocks:
+/// `blocks_source = "local"` with both the `blocks` and `lists` groups on.
+/// Otherwise blocks keep a member side.
+#[must_use]
+pub fn blocks_lifted(full: &crate::config::FullConfig) -> bool {
+    use crate::config::FullGroup;
+    full.blocks_source == crate::config::BlocksSource::Local
+        && full.kinds.contains(&FullGroup::Blocks)
+        && full.kinds.contains(&FullGroup::Lists)
+}
+
+/// A small concurrent set of DIDs (bounded by the Refract communities).
+#[derive(Default)]
+pub struct ExcludedSet(std::sync::RwLock<HashSet<String>>);
+
+impl ExcludedSet {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, HashSet<String>> {
+        self.0.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, HashSet<String>> {
+        self.0.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn contains(&self, did: &str) -> bool {
+        self.read().contains(did)
+    }
+
+    pub fn insert(&self, did: &str) {
+        self.write().insert(did.to_string());
+    }
+
+    pub fn remove(&self, did: &str) {
+        self.write().remove(did);
+    }
+
+    /// Replace the whole set.
+    pub fn replace(&self, dids: HashSet<String>) {
+        *self.write() = dids;
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.read().len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.read().is_empty()
+    }
+
+    /// Bytes the set holds, roughly, for Health.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.read().iter().map(|d| d.len() + 48).sum()
+    }
+}
+
+impl std::fmt::Debug for ExcludedSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.read().iter()).finish()
+    }
+}
+
+impl PartialEq for ExcludedSet {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other) || *self.read() == *other.read()
+    }
+}
+
+impl Eq for ExcludedSet {}
 
 /// What the copy rule looks up for every list-item write: which lists are
 /// subscribed, whose changes are tracked, and how full each is. Set only
@@ -114,6 +231,43 @@ impl Subscribed {
 }
 
 impl ScopeSets {
+    /// The own-repo rule: whether `did`'s own public records are read from
+    /// the local copy. In community, the mode is On and `did` is in S. In
+    /// full the same for S and the members; any other account would need a
+    /// current crawl mark of the record's group, which only the crawl
+    /// writes, so it reads today's sources. While narrowing, never.
+    #[must_use]
+    pub fn own_repo_local(&self, did: &str) -> bool {
+        self.public.mode.is_on() && (self.public.breadth != Breadth::Narrowing || self.trial_exit()) && self.in_scope(did)
+    }
+
+    /// A trial's narrowing: it never changes S's rows, so S reads local as
+    /// in community.
+    #[must_use]
+    pub fn trial_exit(&self) -> bool {
+        self.trial.as_ref().is_some_and(|t| t.state == crate::indexing::trial::TrialState::Ending)
+    }
+
+    /// The start mode's admission view while a trial records: in breadth
+    /// Full, with the trial running.
+    #[must_use]
+    pub fn recording(&self) -> Option<crate::indexing::trial::Recording> {
+        let t = self.trial.as_ref().filter(|t| t.state == crate::indexing::trial::TrialState::Running)?;
+        if self.public.breadth != Breadth::Full {
+            return None;
+        }
+        let (mode, breadth) = t.start_view();
+        Some(crate::indexing::trial::Recording { mode, breadth, from: t.from })
+    }
+
+    /// The own-repo rule for a stored handle: local for S and the members
+    /// in every mode, as before full, and never while narrowing. Any other
+    /// account would need a crawl mark, so it reads today's source.
+    #[must_use]
+    pub fn own_handle_local(&self, did: &str) -> bool {
+        (self.public.breadth != Breadth::Narrowing || self.trial_exit()) && (self.in_scope(did) || self.is_member(did))
+    }
+
     #[must_use]
     pub fn is_member(&self, did: &str) -> bool {
         self.members.contains(did)
@@ -175,6 +329,12 @@ pub struct ScopeState {
     /// `ScopeSets.takedowns`, readable without the guard. Stored under the
     /// write guard.
     takedown_mirror: Mirror,
+    /// `ScopeSets.public.breadth`, likewise.
+    breadth_mirror: Arc<AtomicU8>,
+    /// Whether a trial's exit runs, likewise.
+    trial_exit_mirror: Arc<std::sync::atomic::AtomicBool>,
+    /// A full trial's counters, which writers add to.
+    trial_counters: Arc<crate::indexing::trial::TrialCounters>,
 }
 
 impl ScopeState {
@@ -182,6 +342,7 @@ impl ScopeState {
     pub fn new(sets: ScopeSets, policy: ScopePolicy, max_follow_scope_per_member: u32) -> Self {
         let mirror = AtomicU8::new(sets.public.mode.as_u8());
         let takedown_mirror = Mirror::new(Arc::clone(&sets.takedowns));
+        let breadth = AtomicU8::new(sets.public.breadth.as_u8());
         Self {
             sets: Arc::new(RwLock::new(sets)),
             policy,
@@ -190,6 +351,9 @@ impl ScopeState {
             touched: Arc::default(),
             public_mirror: Arc::new(mirror),
             takedown_mirror,
+            breadth_mirror: Arc::new(breadth),
+            trial_exit_mirror: Arc::default(),
+            trial_counters: Arc::default(),
         }
     }
 
@@ -235,6 +399,20 @@ impl ScopeState {
     pub fn set_public(&self, sets: &mut ScopeSets, public: PublicState) {
         sets.public = public;
         self.public_mirror.store(public.mode.as_u8(), Ordering::Release);
+        self.breadth_mirror.store(public.breadth.as_u8(), Ordering::Release);
+    }
+
+    /// Set the trial and its mirror. `sets` is the write guard the caller
+    /// holds.
+    pub fn set_trial(&self, sets: &mut ScopeSets, trial: Option<crate::indexing::trial::Trial>) {
+        sets.trial = trial;
+        self.trial_exit_mirror.store(sets.trial_exit(), Ordering::Release);
+    }
+
+    /// A full trial's counters.
+    #[must_use]
+    pub fn trial_counters(&self) -> Arc<crate::indexing::trial::TrialCounters> {
+        Arc::clone(&self.trial_counters)
     }
 
     /// Set the standing takedowns and their mirror. `sets` is the write
@@ -260,6 +438,71 @@ impl ScopeState {
     #[must_use]
     pub fn public_mode(&self) -> PublicMode {
         PublicMode::from_u8(self.public_mirror.load(Ordering::Acquire))
+    }
+
+    /// Set full indexing's groups and read the accounts excluded after
+    /// their Refract restoration ended.
+    ///
+    /// # Errors
+    ///
+    /// Any database error.
+    /// The crawl's inputs on the read path: the on-demand queue (none when
+    /// `[full] on_demand = "off"`) and whether a history cutoff is set.
+    /// Third-party labels for views in breadth Full.
+    pub async fn set_full_labels(&self, labels: Arc<crate::indexing::labels::ExternalLabels>) {
+        self.write_guard().await.full.labels = Some(labels);
+    }
+
+    pub async fn set_crawl_reads(&self, on_demand: Option<Arc<crate::indexing::crawl::OnDemand>>, history_cutoff: bool) {
+        let mut sets = self.write_guard().await;
+        sets.full.on_demand = on_demand;
+        sets.full.history_cutoff = history_cutoff;
+    }
+
+    pub async fn load_full(&self, pool: &PgPool, full: &crate::config::FullConfig, relay_labels: &[String]) -> Result<(), sqlx::Error> {
+        let excluded: Vec<String> = sqlx::query_scalar("SELECT d.did FROM refract_excluded x JOIN dids d ON d.id = x.account")
+            .fetch_all(pool)
+            .await?;
+        let mut relays = Vec::new();
+        for r in &full.takedown_relays {
+            if relay_labels.contains(r) {
+                relays.push(r.clone());
+            } else {
+                tracing::warn!(event = "full_takedown_relay_set_aside", relay = %r, "full.takedown_relays: not a label in firehose.relay_labels; set aside");
+            }
+        }
+        if relays.is_empty() {
+            tracing::warn!(event = "full_no_takedown_relay", "full.takedown_relays names no configured relay: suspended_accounts has no effect");
+        }
+        let blocks_local = blocks_lifted(full);
+        if full.blocks_source == crate::config::BlocksSource::Local && !blocks_local {
+            tracing::warn!(
+                event = "full_blocks_source_set_aside",
+                "full.blocks_source = \"local\" needs the blocks and lists groups in full.kinds; set aside: blocks keep a member side, and inbound list blocks are read from Farsight when it is configured"
+            );
+        }
+        let mut sets = self.write_guard().await;
+        sets.full.kinds = full.kinds.clone();
+        sets.full.blocks_local = blocks_local;
+        sets.full.counts_auto = full.counts == crate::config::FullCounts::Auto;
+        sets.full.excluded.replace(excluded.into_iter().collect());
+        sets.full.takedown_relays = if full.suspended_accounts == crate::config::SuspendedAccounts::RefractOnly { relays.clone() } else { Vec::new() };
+        sets.full.status_relays = relays;
+        Ok(())
+    }
+
+    /// Whether S's public data is read locally at all: the mode is On and
+    /// the breadth is not Narrowing (the own-repo rule's mode test), read
+    /// from the mirrors without the guard.
+    #[must_use]
+    pub fn public_reads_local(&self) -> bool {
+        self.public_mode().is_on() && (self.public_breadth() != Breadth::Narrowing || self.trial_exit_mirror.load(Ordering::Acquire))
+    }
+
+    /// The public-indexing breadth, read from the mirror without the guard.
+    #[must_use]
+    pub fn public_breadth(&self) -> Breadth {
+        Breadth::from_u8(self.breadth_mirror.load(Ordering::Acquire))
     }
 
     /// Load the sets from the database at startup (§9.3).
@@ -387,6 +630,8 @@ impl ScopeState {
         let mut fresh = load_sets(pool, private).await?;
         let mut sets = self.write_guard().await;
         fresh.public = sets.public;
+        fresh.full = sets.full.clone();
+        fresh.trial = sets.trial.clone();
         fresh.restored = Arc::clone(&sets.restored);
         fresh.candidates = std::mem::take(&mut sets.candidates);
         fresh.refract_hidden = Arc::clone(&sets.refract_hidden);
@@ -458,6 +703,8 @@ async fn load_sets(pool: &PgPool, private: &dyn PrivateTier) -> Result<ScopeSets
         candidates: HashMap::new(),
         refract_hidden: Arc::default(),
         takedowns: Arc::new(crate::moderation::takedowns::load(pool).await?),
+        full: FullSets::default(),
+        trial: None,
     };
     // Members are always in S (reason bit 1), even before a rebuild wrote it.
     let members: Vec<String> = sets.members.iter().cloned().collect();
@@ -476,9 +723,14 @@ impl ScopeGuard for ScopeState {
 /// The `did_cache` persistence set (§6.7): members ∪ S. Called synchronously
 /// from identity code; if a write guard is held at that instant the answer is
 /// "not persisted", which only means the document stays in the bounded
-/// in-process cache.
+/// in-process cache. In full every document just resolved is persisted:
+/// retention removes it once it expires, so the table holds S, the members,
+/// R and the DIDs resolved recently.
 impl PersistencePolicy for ScopeState {
     fn in_persistence_set(&self, did: &str) -> bool {
+        if self.public_breadth() == Breadth::Full {
+            return true;
+        }
         // Refract's R is treated like S (refract design §5.4).
         self.sets
             .try_read()
@@ -539,10 +791,10 @@ mod tests {
     /// mirror follows every set.
     #[tokio::test]
     async fn public_state_defaults_to_on_and_the_mirror_follows() {
-        assert_eq!(ScopeSets::default().public, PublicState { mode: PublicMode::On, generation: 0, last_fill_since: None });
+        assert_eq!(ScopeSets::default().public, PublicState { mode: PublicMode::On, generation: 0, last_fill_since: None, ..PublicState::default() });
         let st = state();
         assert_eq!(st.public_mode(), PublicMode::On);
-        let off = PublicState { mode: PublicMode::Off, generation: 3, last_fill_since: None };
+        let off = PublicState { mode: PublicMode::Off, generation: 3, last_fill_since: None, ..PublicState::default() };
         {
             let mut sets = st.write_guard().await;
             st.set_public(&mut sets, off);

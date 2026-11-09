@@ -29,6 +29,25 @@ pub enum RecordKind {
 }
 
 impl RecordKind {
+    /// The full-indexing record group of a public kind; `None` for the
+    /// private kinds and the plural records (stored for any author anyway).
+    #[must_use]
+    pub fn full_group(self) -> Option<crate::config::FullGroup> {
+        use crate::config::FullGroup as G;
+        Some(match self {
+            Self::Post | Self::PublicRootGate | Self::Table("threadgates" | "postgates") => G::Posts,
+            Self::Like => G::Likes,
+            Self::Repost => G::Reposts,
+            Self::Follow => G::Follows,
+            Self::Block | Self::Table("list_blocks") => G::Blocks,
+            Self::Table("lists" | "list_items" | "list_optouts") => G::Lists,
+            Self::Profile | Self::Table("labeler_services" | "actor_self_records") => G::Profiles,
+            Self::Table("starter_packs") => G::StarterPacks,
+            Self::Table("nearhorizon_poll_posts") => G::Polls,
+            Self::Table(_) | Self::PrivatePost | Self::PrivateGate => return None,
+        })
+    }
+
     /// Private-tier kinds (`Kryphocron(Private)`, and gates of private posts).
     #[must_use]
     pub fn is_private(self) -> bool {
@@ -92,6 +111,9 @@ pub enum AdmitRule {
     /// The plural rule (plural-pronouns design §2.2): a record of the four
     /// pronouns and plural collections, by any author, in every mode.
     Plural,
+    /// Full indexing's arm of rule 1: any author's public record of an
+    /// enabled group, while the breadth is Full.
+    Full,
 }
 
 /// Why an op was rejected.
@@ -108,6 +130,14 @@ pub enum RejectReason {
     NoMemberSide,
     /// A moderation service's takedown of the record or its author stands.
     TakenDown,
+    /// Full indexing's arm would admit it, but the copy came from a relay
+    /// whose filter leaves out what full stores.
+    Aside,
+    /// Full indexing's arm, for an account a takedown relay reports
+    /// suspended (checked after the DID locks).
+    Suspended,
+    /// Full indexing's arm, for a deleted account.
+    Deleted,
 }
 
 impl RejectReason {
@@ -120,6 +150,9 @@ impl RejectReason {
             Self::PublicOff => "public_off",
             Self::NoMemberSide => "no_member_side",
             Self::TakenDown => "taken_down",
+            Self::Aside => "aside",
+            Self::Suspended => "suspended",
+            Self::Deleted => "deleted",
         }
     }
 }
@@ -145,12 +178,25 @@ impl Admission {
 /// admission-checked (§5.5).
 #[must_use]
 pub fn admit(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
+    admit_in(input, sets, (sets.public.mode, sets.public.breadth))
+}
+
+/// [`admit`] under another mode and breadth over the same sets: a full
+/// trial's shadow admission, which asks what the start mode would decide.
+#[must_use]
+pub fn admit_as(input: &AdmissionInput, sets: &ScopeSets, mode: crate::indexing::PublicMode, breadth: crate::indexing::Breadth) -> Admission {
+    admit_in(input, sets, (mode, breadth))
+}
+
+type View = (crate::indexing::PublicMode, crate::indexing::Breadth);
+
+fn admit_in(input: &AdmissionInput, sets: &ScopeSets, view: View) -> Admission {
     // A standing takedown comes first: no widening and no grow-only store
     // may write it.
     if sets.takedowns.refuses(&input.uri) {
         return Admission::Reject(RejectReason::TakenDown);
     }
-    let decision = admit_by_rules(input, sets);
+    let decision = admit_by_rules(input, sets, view);
     // Refract's restored-subject rule (refract-reposts design §1), in every
     // mode: it only widens what no other rule stores, and never overrides a
     // purge rejection.
@@ -164,7 +210,7 @@ pub fn admit(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
     decision
 }
 
-fn admit_by_rules(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
+fn admit_by_rules(input: &AdmissionInput, sets: &ScopeSets, view: View) -> Admission {
     // Purge-kind rejections (§6.11.7 table) come first.
     match sets.purge_kind(&input.author) {
         Some(PurgeKind::AccountDeleted) => {
@@ -186,7 +232,7 @@ fn admit_by_rules(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
     // Rule M (member-blocks-only design §2), in every mode and before the
     // off rule: a block kind is stored only with a member side.
     if input.kind.is_block_kind() {
-        return block_rule(input, sets);
+        return block_rule(input, sets, view);
     }
     // The public-root-gate rule (public-root-gates design §3.2), in every
     // mode: the public row as a `threadgates` record decides; when it is not
@@ -196,7 +242,7 @@ fn admit_by_rules(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
             kind: RecordKind::Table("threadgates"),
             ..input.clone()
         };
-        return match admit(&public, sets) {
+        return match admit_in(&public, sets, view) {
             admitted @ Admission::Admit(_) => admitted,
             _ => Admission::Admit(AdmitRule::PublicRootGate),
         };
@@ -207,7 +253,7 @@ fn admit_by_rules(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
         return decision;
     }
     // The off rule, in the off modes only (public-indexing design §5).
-    if sets.public.mode.off_rule()
+    if view.0.off_rule()
         && let Some(decision) = off_rule(input, sets)
     {
         return decision;
@@ -240,6 +286,16 @@ fn admit_by_rules(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
     }
     if removed_subject {
         return Admission::Reject(RejectReason::Purging(PurgeKind::MemberRemoved));
+    }
+    // Rule 1's full arm: after S, Refract and the member rules; never a
+    // private kind; an account whose Refract restoration ended stays out.
+    // The copy's tier and the account's status are checked by the writer.
+    if view.1 == crate::indexing::Breadth::Full
+        && !input.kind.is_private()
+        && input.kind.full_group().is_some_and(|g| sets.full.kinds.contains(&g))
+        && !sets.full.excluded.contains(&input.author)
+    {
+        return Admission::Admit(AdmitRule::Full);
     }
     Admission::Reject(RejectReason::NotInScope)
 }
@@ -275,7 +331,12 @@ fn restored_rule(input: &AdmissionInput, sets: &ScopeSets) -> Option<Admission> 
 /// member not being removed. Being in S, or a private owner, admits no block.
 /// A list block names a list, not an account, so it has no subjects and only
 /// the first arm admits it.
-fn block_rule(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
+///
+/// Full indexing lifts it (`[full] blocks_source = "local"` with the
+/// `blocks` and `lists` groups on, breadth Full): any other account's block
+/// or list block is admitted by the full arm, whose copy tier and account
+/// status the writer checks, as for every other full-arm op.
+fn block_rule(input: &AdmissionInput, sets: &ScopeSets, view: View) -> Admission {
     if sets.is_member(&input.author) {
         return Admission::Admit(AdmitRule::AuthorInScope);
     }
@@ -288,6 +349,13 @@ fn block_rule(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
     }
     if input.subjects.iter().any(|s| sets.purge_kind(s) == Some(PurgeKind::MemberRemoved)) {
         return Admission::Reject(RejectReason::Purging(PurgeKind::MemberRemoved));
+    }
+    if view.1 == crate::indexing::Breadth::Full
+        && sets.full.blocks_local
+        && [crate::config::FullGroup::Blocks, crate::config::FullGroup::Lists].iter().all(|g| sets.full.kinds.contains(g))
+        && !sets.full.excluded.contains(&input.author)
+    {
+        return Admission::Admit(AdmitRule::Full);
     }
     Admission::Reject(RejectReason::NoMemberSide)
 }
@@ -469,6 +537,47 @@ mod tests {
         assert_eq!(RejectReason::NoMemberSide.as_str(), "no_member_side");
         assert!(LIST_BLOCK.is_block_kind() && RecordKind::Block.is_block_kind());
         assert!(!RecordKind::Table("list_items").is_block_kind() && !RecordKind::Follow.is_block_kind());
+    }
+
+    /// Blocks by option: in breadth Full with every account's blocks stored,
+    /// a block or list block with no member side is admitted by the full
+    /// arm; members' arms keep their own answers; an account excluded after
+    /// its Refract restoration ended, community, and the trial's shadow
+    /// (community) view keep the member side.
+    #[test]
+    fn full_lifts_the_member_side_rule_for_blocks() {
+        use crate::config::FullGroup;
+        use crate::indexing::Breadth;
+        const LIST_BLOCK: RecordKind = RecordKind::Table("list_blocks");
+        let mut s = sets();
+        s.public.breadth = Breadth::Full;
+        s.full.kinds = FullGroup::ALL.to_vec();
+        s.full.blocks_local = true;
+        let full = Admission::Admit(AdmitRule::Full);
+        assert_eq!(admit(&input(STRANGER, RecordKind::Block, &[OTHER]), &s), full);
+        assert_eq!(admit(&input(SCOPED, LIST_BLOCK, &[]), &s), full);
+        assert_eq!(admit(&input(MEMBER, RecordKind::Block, &[OTHER]), &s), Admission::Admit(AdmitRule::AuthorInScope));
+        assert_eq!(admit(&input(STRANGER, RecordKind::Block, &[MEMBER]), &s), Admission::Admit(AdmitRule::InboundToMember));
+        let shadow = admit_as(&input(STRANGER, RecordKind::Block, &[OTHER]), &s, PublicMode::On, Breadth::Community);
+        assert_eq!(shadow, Admission::Reject(RejectReason::NoMemberSide), "the trial's start mode would not store it");
+        let mut excluded = s.clone();
+        excluded.full.excluded = std::sync::Arc::default();
+        excluded.full.excluded.replace([STRANGER.to_string()].into_iter().collect());
+        assert_eq!(admit(&input(STRANGER, RecordKind::Block, &[OTHER]), &excluded), Admission::Reject(RejectReason::NoMemberSide));
+        let mut farsight = s.clone();
+        farsight.full.blocks_local = false;
+        assert_eq!(admit(&input(STRANGER, RecordKind::Block, &[OTHER]), &farsight), Admission::Reject(RejectReason::NoMemberSide));
+        let mut no_lists = s.clone();
+        no_lists.full.kinds.retain(|g| *g != FullGroup::Lists);
+        assert_eq!(admit(&input(STRANGER, LIST_BLOCK, &[]), &no_lists), Admission::Reject(RejectReason::NoMemberSide));
+        let mut community = s.clone();
+        community.public.breadth = Breadth::Community;
+        assert_eq!(admit(&input(STRANGER, RecordKind::Block, &[OTHER]), &community), Admission::Reject(RejectReason::NoMemberSide));
+        // The lifted config, as read at startup.
+        let cfg = crate::config::FullConfig::default();
+        assert!(crate::aggregations::scope_state::blocks_lifted(&cfg));
+        assert!(!crate::aggregations::scope_state::blocks_lifted(&crate::config::FullConfig { blocks_source: crate::config::BlocksSource::Farsight, ..cfg.clone() }));
+        assert!(!crate::aggregations::scope_state::blocks_lifted(&crate::config::FullConfig { kinds: vec![FullGroup::Blocks], ..cfg }));
     }
 
     /// Private posting §4.4 (review 11, finding 6): an owner's gate on its

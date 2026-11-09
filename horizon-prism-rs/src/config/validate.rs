@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::sections::{
-    COMMUNITY_NETWORK, FileConfig, LOCAL_APPVIEW, NetworkAuth, PrivateReadFloors, PublicScope,
+    COMMUNITY_NETWORK, FileConfig, LOCAL_APPVIEW, NetworkAuth, PrivateReadFloors,
 };
 use crate::net::Intent;
 
@@ -441,9 +441,12 @@ fn lists_problems(cfg: &FileConfig, out: &mut Vec<String>) {
 }
 
 fn indexing(cfg: &FileConfig, out: &mut Vec<String>) {
-    // §9.1 / lock #4: `full` is recognized, then refused.
-    if cfg.indexing.public_scope == Some(PublicScope::Full) {
-        out.push("indexing.public_scope = \"full\" is not built yet".to_string());
+    // `[full] kinds` names each group once.
+    let mut seen = BTreeSet::new();
+    for g in &cfg.full.kinds {
+        if !seen.insert(*g) {
+            out.push(format!("full.kinds: {:?} is listed twice", g.as_str()));
+        }
     }
 }
 
@@ -653,11 +656,17 @@ fn with_leave(_cfg: &FileConfig, _value: &str, _intents: &[Intent], checked: Res
 }
 
 fn numbers(cfg: &FileConfig, out: &mut Vec<String>) {
-    let nonzero: [(&str, u64); 24] = [
+    let nonzero: [(&str, u64); 40] = [
         ("firehose.batch_size", u64::from(cfg.firehose.batch_size)),
+        ("firehose.writer_lanes", u64::from(cfg.firehose.writer_lanes)),
+        ("firehose.lane_queue", u64::from(cfg.firehose.lane_queue)),
+        ("firehose.dedupe_window_secs", cfg.firehose.dedupe_window_secs),
+        ("firehose.dedupe_repos", cfg.firehose.dedupe_repos),
         ("firehose.deterministic_attempts", u64::from(cfg.firehose.deterministic_attempts)),
         ("identity.did_fresh_secs", cfg.identity.did_fresh_secs),
         ("identity.jwt_issuer_tracker_max", cfg.identity.jwt_issuer_tracker_max),
+        ("identity.refresher_concurrency", u64::from(cfg.identity.refresher_concurrency)),
+        ("identity.refresher_queue_max", cfg.identity.refresher_queue_max),
         ("kryphocron.oracle_freshness_bound_secs", cfg.kryphocron.oracle_freshness_bound_secs),
         ("private_read.bind_concurrency", u64::from(cfg.private_read.bind_concurrency)),
         ("private_read.membership_retry_after_secs", cfg.private_read.membership_retry_after_secs),
@@ -678,10 +687,28 @@ fn numbers(cfg: &FileConfig, out: &mut Vec<String>) {
         ("cache.viewer_private_ttl_secs", cfg.cache.viewer_private_ttl_secs),
         ("cache.viewer_private_max", cfg.cache.viewer_private_max),
         ("cache.viewer_private_per_viewer_max", cfg.cache.viewer_private_per_viewer_max),
+        ("full_crawl.repos_per_sec", u64::from(cfg.full_crawl.repos_per_sec)),
+        ("full_crawl.per_pds_rate_per_sec", u64::from(cfg.full_crawl.per_pds_rate_per_sec)),
+        ("full_crawl.concurrency", u64::from(cfg.full_crawl.concurrency)),
+        ("full_crawl.max_car_bytes", cfg.full_crawl.max_car_bytes),
+        ("full_crawl.plc_rate_per_sec", u64::from(cfg.full_crawl.plc_rate_per_sec)),
+        ("full_crawl.max_attempts", u64::from(cfg.full_crawl.max_attempts)),
+        ("full_crawl.claim_lease_secs", u64::from(cfg.full_crawl.claim_lease_secs)),
+        ("full.relist_pages_per_sec", u64::from(cfg.full.relist_pages_per_sec)),
+        ("full.status_pass_pages_per_sec", u64::from(cfg.full.status_pass_pages_per_sec)),
+        ("full.label_cache_secs", u64::from(cfg.full.label_cache_secs)),
     ];
     for (key, value) in nonzero {
         if value == 0 {
             out.push(format!("{key} must be greater than 0"));
+        }
+    }
+    if cfg.full.pause_free_percent > 98 {
+        out.push("full.pause_free_percent must be at most 98".to_string());
+    }
+    for did in &cfg.full.label_sources {
+        if !proto_blue::syntax::Did::is_valid(did) {
+            out.push(format!("full.label_sources: {did:?} is not a DID"));
         }
     }
     // No budget is allowed; a budget of nothing is not.

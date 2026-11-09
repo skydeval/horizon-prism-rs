@@ -85,6 +85,7 @@ pub(crate) fn source_label(source: WriteSource) -> &'static str {
         WriteSource::Backfill => "backfill",
         WriteSource::CatchUp => "catch_up",
         WriteSource::Takedown => "takedown",
+        WriteSource::Crawl => "crawl",
     }
 }
 

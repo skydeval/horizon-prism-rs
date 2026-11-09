@@ -579,8 +579,8 @@ impl Hydrator {
         crate::db::tombstones::tombstoned(self.pool(), uris).await
     }
 
-    /// Whether the author's account is locally known to be `active`.
-    /// "Locally known" needs the author in scope or a member: the row of any
+    /// Whether the author's account is locally known to be `active`, and no
+    /// takedown relay's suspension hides it. "Locally known" needs the author in scope or a member: the row of any
     /// other DID (a private owner, the author of a private reply) is
     /// treated as absent (design-v3 §11 G-9, §II-10.4; R3-142).
     ///
@@ -591,10 +591,17 @@ impl Hydrator {
         if !self.in_scope_or_member(did).await {
             return Ok(false);
         }
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1) AND account_status = 'active')")
-            .bind(did)
-            .fetch_one(self.pool())
-            .await
+        let sql = format!(
+            "SELECT NOT {}",
+            crate::moderation::hidden_status_sql(
+                "NOT EXISTS (SELECT 1 FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1) AND account_status = 'active')",
+                "(SELECT id FROM dids WHERE did = $1)",
+                "$1",
+                "$2",
+            )
+        );
+        let relays = self.hidden_relays().await;
+        sqlx::query_scalar(&sql).bind(did).bind(relays).fetch_one(self.pool()).await
     }
 
     /// Of `uris`, the posts stored here, each with the parent its row
@@ -672,9 +679,11 @@ impl Hydrator {
     /// the replies its listing names from `cursor`, at most `limit`, and
     /// the listing's next cursor. `None` when the listing gave no answer
     /// (no budget, or Constellation did not respond). With no
-    /// Constellation configured there is no such phase: an empty page.
+    /// Constellation configured, or with full indexing holding every post
+    /// (the interaction rule: the local rows are every reply), there is no
+    /// such phase: an empty page.
     pub async fn lens_listed_replies(&self, req: &Requester, uri: &str, limit: u32, cursor: Option<&str>) -> Option<(Vec<String>, Option<String>)> {
-        if self.backlinks().is_none() {
+        if self.backlinks().is_none() || self.interactions().await.local(crate::config::FullGroup::Posts) {
             return Some((Vec::new(), None));
         }
         let page = self.links_page(req, uri, super::feed::NSID_POST, ".reply.parent.uri", limit, cursor).await.ok()??;

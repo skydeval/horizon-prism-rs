@@ -107,6 +107,8 @@ impl StartupError {
 struct ScopeRetentionInputs {
     scope: ScopeState,
     pool: sqlx::PgPool,
+    full_kinds: Vec<crate::config::FullGroup>,
+    schema: crate::db::schema_backfill::SchemaStatus,
 }
 
 #[async_trait]
@@ -117,6 +119,14 @@ impl RetentionInputs for ScopeRetentionInputs {
 
     async fn subscription_tombstones_aged(&self) -> Result<(), sqlx::Error> {
         self.scope.reload_tombstone_counts(&self.pool).await
+    }
+
+    async fn full_groups(&self) -> Vec<crate::config::FullGroup> {
+        if self.scope.public_breadth() == crate::indexing::Breadth::Full { self.full_kinds.clone() } else { Vec::new() }
+    }
+
+    fn age_indexes_ready(&self) -> bool {
+        self.schema.indexes_ready()
     }
 }
 
@@ -313,6 +323,11 @@ pub async fn run() -> Result<Stopped, StartupError> {
     .await
     .map_err(|e| StartupError::new(1, format!("loading scope state: {e}")))?
     .with_windows(cfg.file.scope.windows());
+    // Full indexing's admission inputs, before the first writer.
+    scope
+        .load_full(&pool, &cfg.file.full, &cfg.file.firehose.relay_labels.values().cloned().collect::<Vec<_>>())
+        .await
+        .map_err(|e| StartupError::new(1, format!("loading full indexing's sets: {e}")))?;
     if !crate::aggregations::policy::grows_on_interaction(cfg.file.scope.policy) {
         tracing::info!(
             event = "scope_windows_unused",
@@ -322,7 +337,10 @@ pub async fn run() -> Result<Stopped, StartupError> {
     // The public-indexing switch (public-indexing design §3.5): its startup
     // sequence runs before the first writer (`purger.resume_all` below) and
     // hands back the one task the state needs, spawned here.
-    let public = PublicIndexing::new(pool.clone(), scope.clone(), PublicModeSettings::from_config(&cfg.file.indexing));
+    let public = PublicIndexing::new(pool.clone(), scope.clone(), PublicModeSettings::from_config(&cfg.file.indexing))
+        .with_full_kinds(&cfg.file.full.kinds)
+        .with_data_dir(&cfg.env.data_dir)
+        .with_trial_defaults(&cfg.file.full_trial);
     let public_task = public
         .startup(&cfg.file.indexing)
         .await
@@ -389,7 +407,17 @@ pub async fn run() -> Result<Stopped, StartupError> {
     let live_hub = cfg.file.admin.web_ui.then(|| crate::admin::live::Hub::new(cfg.file.admin.live_feed_snippets));
     // One id interning for the process: every writer shares its cache.
     let ids = crate::db::ids::Ids::new(pool.clone());
-    let writer = Writer::new(pool.clone(), scope.clone(), Arc::clone(&private)).with_ids(ids);
+    // Full indexing's crawl queues: accounts first seen live, and accounts
+    // members read.
+    let first_sight = Arc::new(crate::indexing::crawl::FirstSight::new(crate::indexing::crawl::QUEUE_CAP));
+    let on_demand = Arc::new(crate::indexing::crawl::OnDemand::new(crate::indexing::crawl::QUEUE_CAP));
+    scope
+        .set_crawl_reads(
+            (cfg.file.full.on_demand == crate::config::OnDemand::Members).then(|| Arc::clone(&on_demand)),
+            cfg.file.full_crawl.skip_older_than_days > 0 || cfg.file.retention.max_age_days > 0,
+        )
+        .await;
+    let writer = Writer::new(pool.clone(), scope.clone(), Arc::clone(&private)).with_ids(ids).with_first_sight(Arc::clone(&first_sight));
     let writer = match &live_hub {
         Some(hub) => writer.with_feed(hub.tap()),
         None => writer,
@@ -595,11 +623,16 @@ pub async fn run() -> Result<Stopped, StartupError> {
     tasks.push(crate::aggregations::expiry::NeverReadyExpiry::new(pool.clone(), purger.clone(), live.clone()).spawn());
 
     // Identity refresher, with the account_deleted purge hook.
-    tasks.push(IdentityRefresher::new(pool.clone(), resolver.clone(), Arc::new(PurgeLifecycle::new(purger.clone()))).spawn());
+    tasks.push(
+        IdentityRefresher::new(pool.clone(), resolver.clone(), Arc::new(PurgeLifecycle::new(purger.clone())))
+            .with_bounds(cfg.file.identity.refresher_concurrency, cfg.file.identity.refresher_queue_max)
+            .spawn(),
+    );
 
     // Firehose: watermarks, coverage, consumer, lag sampler.
     let fh = cfg.file.firehose.clone();
     let watermarks = Watermarks::new(fh.relay_labels.clone(), fh.private_relays.clone())
+        .with_aliases(&fh.relay_aliases)
         .with_freshness_bound(Duration::from_secs(cfg.file.kryphocron.oracle_freshness_bound_secs));
     watermarks
         .restore(&pool)
@@ -648,6 +681,9 @@ pub async fn run() -> Result<Stopped, StartupError> {
         ),
         Err(error) => tracing::warn!(event = "thread_outline", enabled = to.enabled, %error, "thread outline: progress unreadable"),
     }
+    // A takedown relay back on its primary URL after a fallback: the
+    // consumer names it, and the crawl reads its account statuses again.
+    let back_on_primary = Arc::new(crate::indexing::crawl::DidQueue::new(64));
     let consumer = Consumer::new(
         fh.clone(),
         consumer_redis,
@@ -657,15 +693,74 @@ pub async fn run() -> Result<Stopped, StartupError> {
         Arc::clone(&status),
     )
     .with_sync_min_interval_secs(cfg.file.lists.sync_min_interval_secs)
-    .with_system_accounts(system_accounts.clone());
+    .with_system_accounts(system_accounts.clone())
+    .with_full_kinds(&cfg.file.full.kinds)
+    .with_tier_board(public.tier_board())
+    .with_back_on_primary(Arc::clone(&back_on_primary));
     let consumer = match outline_sender {
         Some(sender) => consumer.with_outline(sender),
         None => consumer,
     };
     let throughput = consumer.throughput_shared();
+    // Full indexing's history crawl, sweeper and re-list, on the
+    // consumer's clocks; idle outside breadth Full.
+    {
+        let relays: Vec<crate::indexing::crawl::task::Relay> = fh
+            .relay_labels
+            .iter()
+            .filter_map(|(url, label)| crate::indexing::crawl::client::relay_base(url).map(|base| crate::indexing::crawl::task::Relay { label: label.clone(), base }))
+            .collect();
+        let source = crate::indexing::crawl::client::NetCrawlSource::new(
+            nets.internal().client().clone(),
+            resolver.clone(),
+            cfg.file.full_crawl.plc_rate_per_sec,
+            cfg.file.full_crawl.per_pds_rate_per_sec,
+        )
+        .with_plc_url(&cfg.file.identity.plc_url);
+        let crawler = crate::indexing::crawl::task::Crawler::new(
+            writer.clone(),
+            Arc::new(source),
+            cfg.file.full_crawl.clone(),
+            cfg.file.full.clone(),
+            relays,
+            public.tier_board(),
+            fh.old_filtered_relays.clone(),
+            fh.dedupe_window_secs,
+        )
+        .with_clocks(consumer.low_water(), consumer.covered_clock())
+        .with_stream(redis.clone(), &fh.stream_key)
+        .with_data_dir(&cfg.env.data_dir)
+        .with_queues(Arc::clone(&first_sight), Arc::clone(&on_demand))
+        .with_back_on_primary(Arc::clone(&back_on_primary));
+        public.attach_crawl(crawler.board());
+        public.set_full_options_aside(crate::indexing::full::set_aside(&cfg.file));
+        tasks.push(crawler.spawn());
+    }
+    // Full indexing's third-party labels: the subscriptions and the views'
+    // reads; idle outside breadth Full.
+    {
+        let labelers = crate::refract::labels::Labelers::new(resolver.clone());
+        let settings = crate::indexing::labels::Settings::from_config(&cfg.file.full);
+        let upstream = crate::indexing::labels::upstream::Upstream::new(nets.internal().client().clone(), labelers.clone(), settings.cache_secs);
+        let labels = crate::indexing::labels::ExternalLabels::new(settings, upstream);
+        scope.set_full_labels(Arc::clone(&labels)).await;
+        let subscriber = crate::indexing::labels::subscriber::Subscriber::new(
+            pool.clone(),
+            scope.clone(),
+            labels,
+            labelers,
+            nets.internal().client().clone(),
+            &cfg.file.identity.plc_url,
+        );
+        tasks.push(subscriber.spawn());
+    }
     tasks.push(consumer.spawn());
     tasks.push(spawn_lag_sampler(redis.clone(), fh.clone(), throughput, LAG_SAMPLE_INTERVAL));
 
+    // The post-migration task, made here so retention's age cap can wait
+    // for its indexes; it is spawned once ingest runs (below).
+    let schema_backfill = SchemaBackfill::new(pool.clone(), schema_backfill::Settings::from_config(&cfg.file));
+    let schema_status = schema_backfill.status();
     // Retention and the storage sampler.
     // Private retention runs first (§3.2), so the public `actors` step sees
     // the private row authors that remain.
@@ -674,7 +769,11 @@ pub async fn run() -> Result<Stopped, StartupError> {
         Arc::new(PublicRetention::new(Arc::new(ScopeRetentionInputs {
             scope: scope.clone(),
             pool: pool.clone(),
+            full_kinds: cfg.file.full.kinds.clone(),
+            schema: schema_status.clone(),
         }))),
+        // In full, long-suspended accounts' public rows.
+        Arc::new(crate::indexing::full::SuspendedPurge::new(scope.clone(), cfg.file.full.suspended_purge_days)),
         // The memory's table (§5.14.18.1), with or without an engine.
         Arc::new(crate::farsight::retention::MemoryRetention::new(&cfg.file.farsight.memory, farsight.clone())),
         // Rule 4's daily safety net (design-v4 §14.1 R4).
@@ -702,6 +801,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             budget_bytes: cfg.file.storage.budget_bytes,
             subscribed_max_per_member: cfg.file.lists.subscribed_max_per_member,
             subscribed_max_items: cfg.file.lists.subscribed_max_items,
+            trial: Some(public.clone()),
         }
         .spawn(),
     );
@@ -823,7 +923,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     let rebuild = Rebuild::new(pool.clone(), scope.clone(), Arc::clone(&private), cfg.file.scope.rebuild_grace_days)
         .with_sync_min_interval_secs(lists.sync_min_interval_secs)
         .with_max_purges(cfg.file.scope.sweep_max_purges)
-        .with_retention_at(cfg.file.retention.run_at_utc);
+        .with_retention_at(cfg.file.retention.run_at_utc)
+        .with_full_weekly_repair(cfg.file.full.weekly_count_repair);
     if cfg.file.scope.rebuild_grace_days > 1 {
         tracing::warn!(
             event = "scope_grace_slows_unfollow",
@@ -1118,8 +1219,6 @@ pub async fn run() -> Result<Stopped, StartupError> {
     // The post-migration task (design-v3 §12.2): every migration is applied
     // and ingest is running, so old rows can be filled and the large
     // indexes built while the app serves.
-    let schema_backfill = SchemaBackfill::new(pool.clone(), schema_backfill::Settings::from_config(&cfg.file));
-    let schema_status = schema_backfill.status();
     tasks.push(schema_backfill.spawn());
     // Starter-pack joined counts (design-v3 §5.5).
     tasks.push(
@@ -1128,6 +1227,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             Some(constellation.clone()),
             Duration::from_secs(cfg.file.starter_packs.counts_refresh_secs),
         )
+        .with_scope(scope.clone())
         .spawn(),
     );
     // The one-time re-sync that fetches the new collections of DIDs known
@@ -1203,6 +1303,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         schema: Some(schema_status.clone()),
         farsight: health_farsight,
         moderation: Some(moderation_statuses),
+        public: Some(public.clone()),
     };
     // Pronouns and plural systems (plural-pronouns design §2.4, §2.8): the
     // listings run through the internal transport, with the background loop

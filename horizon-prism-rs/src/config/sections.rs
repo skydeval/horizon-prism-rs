@@ -68,8 +68,279 @@ pub enum PublicScope {
     KryphocronOnly,
     /// Public records of members and the accounts around them.
     Community,
-    /// The whole public network. Not built yet: refused by validation.
+    /// The whole public network, for the groups `[full] kinds` enables.
     Full,
+}
+
+/// A record group full indexing stores for every account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullGroup {
+    Posts,
+    Likes,
+    Reposts,
+    Follows,
+    Blocks,
+    Lists,
+    Profiles,
+    StarterPacks,
+    Polls,
+}
+
+impl FullGroup {
+    pub const ALL: [Self; 9] = [
+        Self::Posts,
+        Self::Likes,
+        Self::Reposts,
+        Self::Follows,
+        Self::Blocks,
+        Self::Lists,
+        Self::Profiles,
+        Self::StarterPacks,
+        Self::Polls,
+    ];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Posts => "posts",
+            Self::Likes => "likes",
+            Self::Reposts => "reposts",
+            Self::Follows => "follows",
+            Self::Blocks => "blocks",
+            Self::Lists => "lists",
+            Self::Profiles => "profiles",
+            Self::StarterPacks => "starter_packs",
+            Self::Polls => "polls",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.as_str() == s)
+    }
+}
+
+/// `[full] suspended_accounts`: who is served of the accounts a takedown
+/// relay reports suspended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuspendedAccounts {
+    /// Only those Refract lists.
+    #[default]
+    RefractOnly,
+    /// All of them, whenever any relay carries them.
+    All,
+}
+
+/// `[full]`: what full indexing stores.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FullConfig {
+    /// The record groups stored for every account. A group not listed
+    /// follows community rules.
+    pub kinds: Vec<FullGroup>,
+    pub suspended_accounts: SuspendedAccounts,
+    /// Relay labels whose `#account` statuses count as a suspension.
+    pub takedown_relays: Vec<String>,
+    /// A suspension lasting this many days removes the account's stored
+    /// public rows; 0 never does.
+    pub suspended_purge_days: u32,
+    /// Run the weekly counts repair while indexing the full network, in
+    /// the form that locks no table.
+    pub weekly_count_repair: bool,
+    /// What happens when the database volume's free space falls under
+    /// `pause_free_percent`. Live ingest never stops.
+    pub at_budget: AtBudget,
+    /// The free-space floor of `at_budget`, in percent of the volume.
+    pub pause_free_percent: u32,
+    /// Who moves an account up the crawl queue by reading it.
+    pub on_demand: OnDemand,
+    /// A periodic re-list of the relays, as a backstop; 0 never.
+    pub relist_every_days: u32,
+    /// Pages a second of every re-list pass.
+    pub relist_pages_per_sec: u32,
+    /// Pages a second of a status-only pass of the takedown relays.
+    pub status_pass_pages_per_sec: u32,
+    /// Where blocks and list blocks are answered from.
+    pub blocks_source: BlocksSource,
+    /// Where counts come from once a group's history is complete.
+    pub counts: FullCounts,
+    /// How third-party labels reach views.
+    pub labels: FullLabels,
+    /// The labelers subscribed to under `labels = "subscribe"`.
+    pub label_sources: Vec<String>,
+    /// Replay each subscribed labeler from its first label (a large
+    /// labeler's history is hours and several GB); off (the default), the
+    /// subscription starts at the tip and older subjects' labels are read
+    /// from the labeler.
+    pub label_backfill: bool,
+    /// How long a labeler's answer for a subject is kept.
+    pub label_cache_secs: u32,
+}
+
+/// Bluesky's moderation labeler.
+pub const BLUESKY_MODERATION_LABELER: &str = "did:plc:ar7c4by46qjdydhdevvrndac";
+
+/// `[full] labels`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullLabels {
+    /// Subscribe to `label_sources` and store their labels.
+    #[default]
+    Subscribe,
+    /// Ask each labeler a request accepts, per request, cached.
+    Upstream,
+}
+
+/// `[full] blocks_source`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlocksSource {
+    /// From stored rows: every account's blocks and list blocks are stored
+    /// (needs the `blocks` and `lists` groups).
+    #[default]
+    Local,
+    /// Through `[farsight]`; only blocks with a member side are stored.
+    Farsight,
+}
+
+/// `[full] counts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullCounts {
+    /// Local once the counted group's history is complete, else
+    /// Constellation.
+    #[default]
+    Auto,
+    /// Always Constellation.
+    Constellation,
+}
+
+impl Default for FullConfig {
+    fn default() -> Self {
+        Self {
+            kinds: FullGroup::ALL.to_vec(),
+            suspended_accounts: SuspendedAccounts::RefractOnly,
+            takedown_relays: vec!["bsky".to_string()],
+            suspended_purge_days: 30,
+            weekly_count_repair: false,
+            at_budget: AtBudget::PauseCrawl,
+            pause_free_percent: 5,
+            on_demand: OnDemand::Members,
+            relist_every_days: 7,
+            relist_pages_per_sec: 5,
+            status_pass_pages_per_sec: 5,
+            blocks_source: BlocksSource::Local,
+            counts: FullCounts::Auto,
+            labels: FullLabels::Subscribe,
+            label_sources: vec![BLUESKY_MODERATION_LABELER.to_string()],
+            label_backfill: false,
+            label_cache_secs: 60,
+        }
+    }
+}
+
+/// `[full] at_budget`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtBudget {
+    /// Pause the history crawl.
+    #[default]
+    PauseCrawl,
+    /// Nothing.
+    None,
+}
+
+/// `[full] on_demand`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnDemand {
+    /// Accounts members read move up the crawl queue.
+    #[default]
+    Members,
+    Off,
+}
+
+/// `[full_crawl] identity_source`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentitySource {
+    /// One directory read per repo, on the crawl's own budget.
+    #[default]
+    PerDid,
+    /// The directory's export, paged in bulk.
+    PlcExport,
+}
+
+/// `[full_crawl]`: full indexing's history crawl.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FullCrawlConfig {
+    /// Off: full indexing stores the network live only.
+    pub enabled: bool,
+    /// Repositories a second, overall.
+    pub repos_per_sec: u32,
+    /// Requests a second to one PDS host.
+    pub per_pds_rate_per_sec: u32,
+    /// Repositories fetched at once.
+    pub concurrency: u32,
+    /// A larger repository is read per collection instead.
+    pub max_car_bytes: u64,
+    /// Records older than this many days are not written; 0 writes all.
+    pub skip_older_than_days: u32,
+    pub identity_source: IdentitySource,
+    /// The crawl's own directory reads a second.
+    pub plc_rate_per_sec: u32,
+    /// Verify each repository's commit against the account's signing key.
+    pub verify_signatures: bool,
+    /// Retries of a failed repository before it stays incomplete.
+    pub max_attempts: u32,
+    /// How long a claimed repository is held before another claim may
+    /// take it.
+    pub claim_lease_secs: u32,
+}
+
+impl Default for FullCrawlConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            repos_per_sec: 20,
+            per_pds_rate_per_sec: 2,
+            concurrency: 4,
+            max_car_bytes: 67_108_864,
+            skip_older_than_days: 0,
+            identity_source: IdentitySource::PerDid,
+            plc_rate_per_sec: 10,
+            verify_signatures: true,
+            max_attempts: 10,
+            claim_lease_secs: 1800,
+        }
+    }
+}
+
+/// `[full_trial]`: the defaults of a new full trial. Each can be given per
+/// trial; none of them refuses a start.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FullTrialConfig {
+    /// The trial ends this many hours after it starts (a fraction is
+    /// allowed).
+    pub hours: Float,
+    /// The trial ends when the database has grown by this many GB since the
+    /// baseline (a fraction is allowed).
+    pub max_added_gb: Float,
+    /// The trial ends when the database volume's free space falls under
+    /// this share.
+    pub end_below_free_percent: u32,
+    /// Crawl history during the trial; live only when false.
+    pub history: bool,
+}
+
+impl Default for FullTrialConfig {
+    fn default() -> Self {
+        Self { hours: Float(24.0), max_added_gb: Float(50.0), end_below_free_percent: 10, history: false }
+    }
 }
 
 /// `[indexing]`.
@@ -224,6 +495,75 @@ pub struct FirehoseConfig {
     pub coverage_capacity: u64,
     /// Relay URL (the `_relay` field) to short metrics label.
     pub relay_labels: BTreeMap<String, String>,
+    /// Relay labels whose relay reader is older than stream capabilities
+    /// and runs a non-empty record filter: their copies are set aside for
+    /// full indexing.
+    pub old_filtered_relays: Vec<String>,
+    /// A fallback relay URL to the label of the relay it stands in for,
+    /// resolved before every per-relay rule.
+    pub relay_aliases: BTreeMap<String, String>,
+    /// Drop a relay's copy of a commit another relay's copy already
+    /// applied: `"auto"` while indexing the full network, or always on or
+    /// off.
+    pub dedupe: Dedupe,
+    /// How long a seen copy is remembered.
+    pub dedupe_window_secs: u64,
+    /// The most repos remembered; the least recently seen go first.
+    pub dedupe_repos: u64,
+    /// Writers applying entries side by side, each repo always on the same
+    /// one.
+    pub writer_lanes: u32,
+    /// The most entries one writer is handed at a time.
+    pub lane_queue: u32,
+}
+
+/// `[firehose] dedupe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dedupe {
+    /// On while indexing the full network.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Dedupe {
+    /// Whether duplicate copies are dropped in this breadth.
+    #[must_use]
+    pub fn on(self, full: bool) -> bool {
+        match self {
+            Self::Auto => full,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+impl Serialize for Dedupe {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => s.serialize_str("auto"),
+            Self::On => s.serialize_bool(true),
+            Self::Off => s.serialize_bool(false),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Dedupe {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Flag(bool),
+            Word(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Flag(true) => Ok(Self::On),
+            Raw::Flag(false) => Ok(Self::Off),
+            Raw::Word(w) if w == "auto" => Ok(Self::Auto),
+            Raw::Word(w) => Err(serde::de::Error::custom(format!("dedupe must be \"auto\", true or false, not {w:?}"))),
+        }
+    }
 }
 
 impl Default for FirehoseConfig {
@@ -248,6 +588,13 @@ impl Default for FirehoseConfig {
             coverage_window_secs: 600,
             coverage_capacity: 3_000_000,
             relay_labels,
+            old_filtered_relays: Vec::new(),
+            relay_aliases: BTreeMap::new(),
+            dedupe: Dedupe::Auto,
+            dedupe_window_secs: 600,
+            dedupe_repos: 2_000_000,
+            writer_lanes: 1,
+            lane_queue: 2000,
         }
     }
 }
@@ -289,6 +636,12 @@ pub struct IdentityConfig {
     /// The time limit of one lodestar call, capped by the request's
     /// deadline; 100 to 10 000.
     pub lodestar_timeout_ms: u64,
+    /// Accounts the identity refresher looks at side by side.
+    pub refresher_concurrency: u32,
+    /// The most accounts waiting for the refresher. Past it, waiting
+    /// handle and identity checks of accounts that are not members are
+    /// dropped; account-status and deletion checks never are.
+    pub refresher_queue_max: u64,
 }
 
 impl IdentityConfig {
@@ -320,6 +673,8 @@ impl Default for IdentityConfig {
             resolve_handle_cache_max: 100_000,
             resolve_handle_ttl_secs: 300,
             resolve_handle_negative_ttl_secs: 60,
+            refresher_concurrency: 4,
+            refresher_queue_max: 100_000,
         }
     }
 }
@@ -2443,6 +2798,9 @@ pub struct FileConfig {
     pub net: NetSectionConfig,
     pub metrics: MetricsConfig,
     pub indexing: IndexingConfig,
+    pub full: FullConfig,
+    pub full_crawl: FullCrawlConfig,
+    pub full_trial: FullTrialConfig,
     pub scope: ScopeConfig,
     pub community: CommunityConfig,
     pub firehose: FirehoseConfig,

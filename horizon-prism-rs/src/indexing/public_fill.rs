@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
-use super::public_mode::{FillPart, FillStage, FillState, Phase, PublicIndexing, PublicMode, PublicState, Spawn, Transition, g64, now, replace_if};
+use super::public_mode::{Breadth, FillPart, FillStage, FillState, Phase, PublicIndexing, PublicMode, PublicState, Spawn, Transition, g64, now, replace_if};
 use crate::aggregations::rebuild::repair_counts;
 use crate::firehose::jobs;
 
@@ -187,26 +187,56 @@ impl PublicIndexing {
         if check_memory && self.scope.read_guard().await.public.generation != generation {
             return Ok(());
         }
-        #[cfg(test)]
-        self.hooks.repairs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let started = Instant::now();
-        repair_counts(&self.pool).await?;
-        metrics::histogram!(METRIC_REPAIR_SECONDS).record(started.elapsed().as_secs_f64());
+        // In full, the locking repair would stop ingest for hours: the
+        // keyset repair, which locks no table, runs in the background.
+        if self.breadth() == Breadth::Full {
+            let pool = self.pool.clone();
+            drop(tokio::spawn(async move {
+                if let Err(error) = crate::aggregations::rebuild::repair_counts_keyset(&pool).await {
+                    tracing::warn!(event = "count_repair_keyset_failed", %error, "the keyset counts repair after the fill failed; the weekly repair or the admin command runs it again");
+                }
+            }));
+        } else {
+            #[cfg(test)]
+            self.hooks.repairs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            repair_counts(&self.pool).await?;
+            metrics::histogram!(METRIC_REPAIR_SECONDS).record(started.elapsed().as_secs_f64());
+        }
         let mut sets = self.scope.write_guard().await;
         if check_memory && sets.public.generation != generation {
             return Ok(());
         }
         let next = generation + 1;
         let last_fill_since = sets.public.last_fill_since;
-        let t = Transition::settled(Phase::On, next, now(), last_fill_since);
+        let (breadth, crawl_generation) = (sets.public.breadth, sets.public.crawl_generation);
+        let mut t = Transition::settled(Phase::On, next, now(), last_fill_since).in_breadth(breadth, crawl_generation);
+        // A trial's exit that refilled S: the check runs now.
+        let mut trial = sets.trial.clone();
+        let check = match trial.as_mut() {
+            Some(tr) if tr.state == super::trial::TrialState::Ending && breadth != Breadth::Full => {
+                tr.state = super::trial::TrialState::Checking;
+                tr.check = serde_json::json!({});
+                true
+            }
+            _ => false,
+        };
+        t.trial = self.with_counters(trial);
         let mut tx = self.pool.begin().await?;
         if !replace_if(&mut tx, Phase::Filling, generation, &t).await? {
             Self::superseded("checker", generation);
             return Ok(());
         }
+        if let Some(tr) = t.trial.as_ref().filter(|_| check) {
+            sqlx::query("UPDATE full_trials SET state = 'checking' WHERE id = $1").bind(tr.id).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
-        self.set_state(&mut sets, PublicState { mode: PublicMode::On, generation: next, last_fill_since });
+        self.set_state(&mut sets, PublicState { mode: PublicMode::On, generation: next, last_fill_since, breadth, crawl_generation });
+        self.scope.set_trial(&mut sets, t.trial.clone());
         drop(sets);
+        if check {
+            drop(self.spawn_trial_check());
+        }
         tracing::info!(event = "public_fill_done", generation = next, repair_secs = started.elapsed().as_secs_f64(), "public indexing is on");
         Ok(())
     }

@@ -46,6 +46,8 @@ pub const SENTINEL_REV: &str = "2222222222222";
 pub const METRIC_SKIPPED: &str = "firehose_ops_skipped_total";
 /// Metric: LWW skips.
 pub const METRIC_LWW_SKIPPED: &str = "lww_skipped";
+/// Metric: full-arm ops of Aside copies that were dropped, by relay.
+pub const METRIC_ASIDE_DROPPED: &str = "firehose_aside_dropped_total";
 
 /// A commit op's action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +140,17 @@ pub enum WriteSource {
     /// post's own gates, so the record can be fetched again when the
     /// takedown ends.
     Takedown,
+    /// Full indexing's history crawl: never notifies, never fans out, and
+    /// sends the private tier no notification, whatever a record's age.
+    Crawl,
+}
+
+/// Where a live copy was read: its stream entry id's milliseconds, and
+/// whether its relay reader stamped it with its capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveStream {
+    pub ms: i64,
+    pub stamped: bool,
 }
 
 /// The rev a takedown's delete runs at: the highest valid TID, so every
@@ -190,12 +203,47 @@ pub struct ApplyReport {
 
 /// A failure that must abort the call and retry it later (§5.3 transient).
 #[derive(Debug, thiserror::Error)]
-#[error("transient write failure: {0}")]
-pub struct Transient(pub String);
+#[error("transient write failure: {message}")]
+pub struct Transient {
+    message: String,
+    /// The database's SQLSTATE, when the database refused.
+    code: Option<String>,
+}
+
+impl Transient {
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self { message: message.into(), code: None }
+    }
+
+    /// A failure with the database's SQLSTATE `code`.
+    #[must_use]
+    pub fn with_code(message: impl Into<String>, code: &str) -> Self {
+        Self { message: message.into(), code: Some(code.to_string()) }
+    }
+
+    /// The failure, in words.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        self.message
+    }
+
+    /// The SQLSTATE of a deadlock (`40P01`) or a serialization failure
+    /// (`40001`): another writer's transaction conflicted, and the call can
+    /// be retried at once.
+    #[must_use]
+    pub fn conflict(&self) -> Option<&str> {
+        self.code.as_deref().filter(|c| matches!(*c, "40P01" | "40001"))
+    }
+}
 
 impl From<sqlx::Error> for Transient {
     fn from(e: sqlx::Error) -> Self {
-        Self(e.to_string())
+        let code = match &e {
+            sqlx::Error::Database(db) => db.code().map(|c| c.to_string()),
+            _ => None,
+        };
+        Self { message: e.to_string(), code }
     }
 }
 
@@ -769,11 +817,14 @@ struct MemoryEffects {
     owners_left: Vec<String>,
     /// A member's list-block references were derived again.
     list_references: bool,
+    /// A full trial's record entries, written before the commit.
+    trial: Vec<crate::indexing::trial::Entry>,
 }
 
 impl MemoryEffects {
     fn merge(&mut self, other: Self) {
         self.list_references |= other.list_references;
+        self.trial.extend(other.trial);
         self.growth_added.extend(other.growth_added);
         if other.new_member_follow.is_some() {
             self.new_member_follow = other.new_member_follow;
@@ -865,6 +916,9 @@ pub struct Writer {
     /// Collect thread outline ops for firehose commits (thread outline
     /// design §3.1).
     outline: bool,
+    /// Accounts full indexing saw for the first time live, for their
+    /// takedown relays' status.
+    first_sight: Option<Arc<crate::indexing::crawl::FirstSight>>,
 }
 
 /// The live feed's view of one call's ops (admin-ui-live-feed design
@@ -920,7 +974,16 @@ impl Writer {
             applier: None,
             feed: None,
             outline: false,
+            first_sight: None,
         }
+    }
+
+    /// Tell `queue` about every account full indexing sees for the first
+    /// time live.
+    #[must_use]
+    pub fn with_first_sight(mut self, queue: Arc<crate::indexing::crawl::FirstSight>) -> Self {
+        self.first_sight = Some(queue);
+        self
     }
 
     /// Use the process's shared id interning rather than one of its own.
@@ -1063,18 +1126,64 @@ impl Writer {
         ops: &[RawOp],
         options: ApplyOptions,
     ) -> Result<ApplyReport, Transient> {
+        self.apply_copy(relay, repo, rev, since, ops, options, super::tier::CopyTier::Whole).await
+    }
+
+    /// [`Writer::apply_commit`] for one relay's copy of a commit, of
+    /// `tier`: full indexing's arm admits nothing from an Aside copy.
+    ///
+    /// # Errors
+    ///
+    /// [`Transient`] when the call must be retried whole.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn apply_copy(
+        &self,
+        relay: Option<&str>,
+        repo: &str,
+        rev: &str,
+        since: Option<&str>,
+        ops: &[RawOp],
+        options: ApplyOptions,
+        tier: super::tier::CopyTier,
+    ) -> Result<ApplyReport, Transient> {
+        self.apply_live(relay, repo, rev, since, ops, options, tier, None).await
+    }
+
+    /// [`Writer::apply_copy`] for a copy read from the stream (`stream`:
+    /// its entry id's milliseconds, and whether the relay reader stamped
+    /// it): in breadth Full, every such copy also runs full indexing's
+    /// continuity statements, written or not.
+    ///
+    /// # Errors
+    ///
+    /// [`Transient`] when the call must be retried whole.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub async fn apply_live(
+        &self,
+        relay: Option<&str>,
+        repo: &str,
+        rev: &str,
+        since: Option<&str>,
+        ops: &[RawOp],
+        options: ApplyOptions,
+        tier: super::tier::CopyTier,
+        stream: Option<LiveStream>,
+    ) -> Result<ApplyReport, Transient> {
         // Firehose throughput design §2.4: a hung database, before the
         // nothing-to-write check so it holds every entry alike.
         #[cfg(test)]
         if let Some(db) = self.pool.connect_options().get_database()
             && crate::test_support::hooks::delay(crate::test_support::hooks::WRITER_HANG, db).await
         {
-            return Err(Transient("injected hang".into()));
+            return Err(Transient::new("injected hang"));
         }
         // Public page T-P17: one repo's commits take longer, and succeed.
         #[cfg(test)]
         if let Some(db) = self.pool.connect_options().get_database() {
             crate::test_support::hooks::delay(crate::test_support::hooks::WRITER_DELAY_REPO, &format!("{db}/{repo}")).await;
+            if crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_CONFLICT, &format!("{db}/{repo}")) {
+                return Err(Transient::with_code("injected deadlock", "40P01"));
+            }
         }
         let now = Utc::now();
         let prepared: Vec<Prepared> = ops.iter().map(|op| prepare(repo, op, now)).collect();
@@ -1096,7 +1205,14 @@ impl Writer {
         let mut lock_dids: Vec<String> = vec![repo.to_string()];
         for p in &prepared {
             if let Prepared::Upsert(u) = p {
-                let a = admit(&u.input, sets);
+                let mut a = admit(&u.input, sets);
+                // An Aside copy's full-arm ops are dropped, counted per relay;
+                // S's, the members' and member-involved ops are admitted as
+                // in community.
+                if a == Admission::Admit(AdmitRule::Full) && tier == super::tier::CopyTier::Aside {
+                    metrics::counter!(METRIC_ASIDE_DROPPED, "relay" => relay.unwrap_or("other").to_string()).increment(1);
+                    a = Admission::Reject(RejectReason::Aside);
+                }
                 // A grow-only post grows scope as an admitted one does, so
                 // its subjects' shared locks join the same sorted pass.
                 let plan = if matches!(a, Admission::Admit(_) | Admission::GrowOnly) {
@@ -1122,6 +1238,11 @@ impl Writer {
                     GrowthPlan::default()
                 };
                 lock_dids.extend(plan.lock_dids());
+                // A full trial's sanity line: the full arm's decisions,
+                // counted apart from the record.
+                if a == Admission::Admit(AdmitRule::Full) && sets.recording().is_some() {
+                    self.scope.trial_counters().full_decision();
+                }
                 admissions.push(Some(a));
                 plans.push(plan);
             } else {
@@ -1158,7 +1279,13 @@ impl Writer {
             || crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_FORCE_TX, "*");
         #[cfg(not(test))]
         let forced = false;
-        if !forced && nothing_to_write(&prepared, &admissions, ops, owner_side, tracked, options) {
+        // Full indexing's continuity: every live copy with a rev runs its
+        // statements, so the transaction always runs.
+        let continuity = match stream {
+            Some(s) if sets.public.breadth == crate::indexing::Breadth::Full && options.source == WriteSource::Firehose => Some(s),
+            _ => None,
+        };
+        if !forced && continuity.is_none() && nothing_to_write(&prepared, &admissions, ops, owner_side, tracked, options) {
             let mut report = report_without_writes(repo, &prepared, &admissions, ops, sets, owner_side);
             report.outline = outline;
             drop(guard);
@@ -1172,11 +1299,36 @@ impl Writer {
         // before the transaction, so a rollback leaves no cached id that
         // does not exist.
         let keyed = self.op_ids(repo, &prepared, &admissions).await?;
+        let repo_id = match continuity {
+            Some(_) => self.ids.account_ids(&[repo.to_string()]).await?.get(repo).copied(),
+            None => None,
+        };
 
         let mut tx = self.pool.begin().await?;
         // 2 and 3: DID locks, then per-URI locks.
         lock_dids_shared(&mut tx, &lock_dids).await?;
         lock_uris(&mut tx, &lock_uri_list).await?;
+        // After the locks: an account whose deletion purge runs without the
+        // scope write guard is re-read here, and full's arm checks the
+        // account's status. Every op of the commit is the repo's own.
+        let full_arm = admissions.contains(&Some(Admission::Admit(AdmitRule::Full)));
+        let marked = sets.full.purge_markers.contains(repo);
+        if marked || full_arm {
+            let refusal = if marked { Some(RejectReason::Purging(PurgeKind::AccountDeleted)) } else { full_arm_refusal(&mut tx, repo, sets).await? };
+            if let Some(reason) = refusal {
+                for (a, plan) in admissions.iter_mut().zip(plans.iter_mut()) {
+                    let drop = if marked {
+                        matches!(a, Some(Admission::Admit(_) | Admission::GrowOnly))
+                    } else {
+                        *a == Some(Admission::Admit(AdmitRule::Full))
+                    };
+                    if drop {
+                        *a = Some(Admission::Reject(reason));
+                        *plan = GrowthPlan::default();
+                    }
+                }
+            }
+        }
         // The repo's owner lock, once, before any op's row locks, when an op
         // may change its owner rows: a private post upsert or a private
         // delete (private-audiences design §11). The later takes inside
@@ -1195,6 +1347,7 @@ impl Writer {
         let mut report = ApplyReport { transaction: true, outline, ..ApplyReport::default() };
         let mut effects = MemoryEffects::default();
         let mut copied = copy::Effects::default();
+        let mut failed_enabled = false;
         for (i, (p, op)) in prepared.iter().zip(ops).enumerate() {
             if owner_side {
                 self.owner_side(&mut tx, repo, rev, op, sets, &mut copied, options.source).await?;
@@ -1241,6 +1394,10 @@ impl Writer {
                 }
             };
             if let OpOutcome::Failed(error) = &outcome {
+                // A failed op of an enabled group (not a malformed one) is a
+                // hole in full indexing's chain at once.
+                failed_enabled |= !matches!(p, Prepared::Invalid(_))
+                    && crate::indexing::full::group_of(&op.collection).is_some_and(|g| sets.full.kinds.contains(&g));
                 report.failed.push(FailedOp {
                     index: i,
                     action: op.action,
@@ -1252,6 +1409,14 @@ impl Writer {
                 });
             }
             report.outcomes.push(outcome);
+        }
+
+        // A full trial's record, in the transaction of the rows it names.
+        let entries = std::mem::take(&mut effects.trial);
+        #[cfg(test)]
+        let entries = if crate::test_support::hooks::injected_in(crate::test_support::hooks::TRIAL_RECORD_OFF, &self.pool, "*") { Vec::new() } else { entries };
+        if !entries.is_empty() {
+            crate::indexing::trial::insert_entries(&mut tx, &entries).await?;
         }
 
         // §6.11.6: failed ops of a tracked repo or a kryphocron path.
@@ -1282,14 +1447,85 @@ impl Writer {
         for plan in &plans {
             self.scope.touch(&plan.holds);
         }
+        // Full indexing's continuity, after every write that fires a count
+        // trigger.
+        let mut first_sight = false;
+        if let (Some(stream), Some(account)) = (continuity, repo_id) {
+            let stream_ms = stream.ms;
+            if tier == super::tier::CopyTier::Aside {
+                crate::indexing::crawl::continuity::on_aside(&mut tx, account, rev, stream_ms, relay.unwrap_or("other")).await?;
+            } else {
+                let groups: Vec<String> = sets.full.kinds.iter().map(|g| g.as_str().to_string()).collect();
+                let copy = crate::indexing::crawl::continuity::Copy {
+                    account,
+                    rev,
+                    since,
+                    stream_ms,
+                    crawl_generation: i64::try_from(sets.public.crawl_generation).unwrap_or(i64::MAX),
+                    groups: &groups,
+                    failed: failed_enabled,
+                    stamped: stream.stamped,
+                    carries_ops: !ops.is_empty(),
+                };
+                first_sight = crate::indexing::crawl::continuity::on_copy(&mut tx, &copy).await?.inserted;
+            }
+        }
         tx.commit().await?;
         drop(guard);
+        if first_sight && let Some(queue) = &self.first_sight {
+            queue.push(repo);
+        }
+        if !entries.is_empty() {
+            let counters = self.scope.trial_counters();
+            for e in &entries {
+                counters.recorded(e.tbl.name(), 1);
+            }
+        }
         self.commit_effects(effects).await;
         self.commit_copied(copied).await;
         if let Some(tap) = &self.feed {
             tap.observe(feed_view(&prepared, ops, &report), options.source, relay, repo);
         }
         Ok(report)
+    }
+
+    /// A relay's `#sync` of `repo` at `rev`, read from the stream at
+    /// `stream_ms`: in breadth Full, a Whole or Covered copy is a hole in
+    /// full indexing's chain at once. Anything else writes nothing.
+    /// Returns whether a transaction ran.
+    ///
+    /// # Errors
+    ///
+    /// [`Transient`] when the call must be retried whole.
+    pub async fn apply_sync(&self, repo: &str, rev: &str, tier: super::tier::CopyTier, stream_ms: i64) -> Result<bool, Transient> {
+        let guard = self.scope.read_guard().await;
+        if guard.public.breadth != crate::indexing::Breadth::Full || tier == super::tier::CopyTier::Aside || !proto_blue::syntax::Tid::is_valid(rev) {
+            return Ok(false);
+        }
+        let Some(account) = self.ids.account_ids(&[repo.to_string()]).await?.get(repo).copied() else {
+            return Ok(false);
+        };
+        let groups: Vec<String> = guard.full.kinds.iter().map(|g| g.as_str().to_string()).collect();
+        let copy = crate::indexing::crawl::continuity::Copy {
+            account,
+            rev,
+            since: None,
+            stream_ms,
+            crawl_generation: i64::try_from(guard.public.crawl_generation).unwrap_or(i64::MAX),
+            groups: &groups,
+            failed: false,
+            stamped: true,
+            carries_ops: false,
+        };
+        let mut tx = self.pool.begin().await?;
+        lock_dids_shared(&mut tx, &[repo.to_string()]).await?;
+        let inserted = crate::indexing::crawl::continuity::on_sync(&mut tx, &copy).await?.inserted;
+        tx.commit().await?;
+        drop(guard);
+        if inserted && let Some(queue) = &self.first_sight {
+            queue.push(repo);
+        }
+        Ok(true)
     }
 
     /// Rule 4's owner-side rules for one op of a repo in `O_sub` (design-v3
@@ -1614,6 +1850,9 @@ impl Writer {
         let mut dids: Vec<String> = Vec::new();
         let mut uris: Vec<String> = Vec::new();
         let mut times: Vec<DateTime<Utc>> = Vec::new();
+        // A full trial's rows: reposters the start mode would not store.
+        let recording = sets.recording();
+        let mut trial_dids: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (did, rkey) in reposters {
             if !proto_blue::syntax::Did::is_valid(did) || !proto_blue::syntax::RecordKey::is_valid(rkey) {
                 continue;
@@ -1627,6 +1866,9 @@ impl Writer {
                 public_post_subject: true,
             };
             if admit(&input, sets).is_admitted() && !uris.contains(&uri) {
+                if recording.as_ref().is_some_and(|r| !crate::aggregations::admit_as(&input, sets, r.mode, r.breadth).is_admitted()) {
+                    trial_dids.insert(did.clone());
+                }
                 dids.push(did.clone());
                 uris.push(uri);
                 times.push(crate::hydration::feed::tid_timestamp(rkey).map_or(now, |t| t.min(now)));
@@ -1668,11 +1910,11 @@ impl Writer {
         let mut tx = self.pool.begin().await?;
         lock_dids_shared(&mut tx, &dids).await?;
         lock_uris(&mut tx, &uris).await?;
-        let inserted = sqlx::query(
+        let inserted: Vec<(AccountId, i64)> = sqlx::query_as(
             "INSERT INTO reposts (author, rkey, subj_author, subj_coll, subj_rkey, subj_cid, rev, created_at) \
              SELECT a, k, $4, $5, $6, NULL, $7, c FROM unnest($1::int[], $2::bigint[], $3::timestamptz[]) AS t(a, k, c) \
              WHERE NOT EXISTS (SELECT 1 FROM record_tombstones rt WHERE rt.author = t.a AND rt.coll = 3 AND rt.rkey = t.k) \
-             ON CONFLICT (author, rkey) DO NOTHING",
+             ON CONFLICT (author, rkey) DO NOTHING RETURNING author, rkey",
         )
         .bind(&authors)
         .bind(&keyed)
@@ -1681,12 +1923,24 @@ impl Writer {
         .bind(subj_coll)
         .bind(subj_rkey)
         .bind(rev_value(SENTINEL_REV))
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        .fetch_all(&mut *tx)
+        .await?;
+        let trial_ids: std::collections::HashSet<AccountId> = trial_dids.iter().filter_map(|d| accounts.get(d).copied()).collect();
+        let entries: Vec<crate::indexing::trial::Entry> = inserted
+            .iter()
+            .filter(|(a, _)| trial_ids.contains(a))
+            .map(|(a, k)| crate::indexing::trial::Entry {
+                s: Some((subj_author, Some(subj_rkey))).filter(|_| subj_coll == COLL_POST),
+                ..crate::indexing::trial::Entry::new(crate::indexing::trial::TrialTable::Reposts, *a, *k, 0)
+            })
+            .collect();
+        crate::indexing::trial::insert_entries(&mut tx, &entries).await?;
         tx.commit().await?;
         drop(guard);
-        Ok(inserted)
+        if !entries.is_empty() {
+            self.scope.trial_counters().recorded(crate::indexing::trial::TrialTable::Reposts.name(), u64::try_from(entries.len()).unwrap_or(u64::MAX));
+        }
+        Ok(u64::try_from(inserted.len()).unwrap_or(u64::MAX))
     }
 
     /// Run one op in savepoints until it succeeds, fails transiently (abort)
@@ -1886,6 +2140,12 @@ impl Writer {
         let Some(cleared) = sets.takedowns.clear(&u.uri) else {
             return Ok((OpOutcome::Rejected(RejectReason::TakenDown.as_str()), eff));
         };
+        // A full trial's shadow admission: what the start mode would decide.
+        // A row it would not store is a trial row: recorded, and quiet.
+        let recording = sets.recording();
+        let shadow = recording.as_ref().map(|r| crate::aggregations::admit_as(&u.input, sets, r.mode, r.breadth));
+        let trial_row = shadow.is_some_and(|a| !matches!(a, Admission::Admit(rule) if rule != AdmitRule::PublicRootGate));
+        let grow_only_shadow = shadow == Some(Admission::GrowOnly);
         if matches!(u.body, Body::Private | Body::PrivateGate) {
             let op = self.private_op(u, rev, options);
             let applied = if u.body == Body::PrivateGate {
@@ -1977,9 +2237,20 @@ impl Writer {
             metrics::counter!(METRIC_LWW_SKIPPED, "reason" => "older_rev").increment(1);
             return Ok((unchanged, eff));
         }
+        if trial_row {
+            eff.trial.extend(trial_entries(u, ids, rev));
+        } else if recording.is_some()
+            && let Some(table) = trial_table_name(&u.body)
+        {
+            self.scope.trial_counters().start_write(table);
+        }
         // A public record naming a private post notifies privately, in
         // every mode, outside the `notify` flag below (private posting §4.8).
-        if let Some(n) = self.public_notify(u, options) {
+        // A trial row sends the private tier only what the start mode
+        // would: a member's post it would grow only.
+        if (!trial_row || grow_only_shadow)
+            && let Some(n) = self.public_notify(u, options)
+        {
             self.private.notify_public(conn, &n, cleared).await?;
         }
         // Under the off rule nothing notifies and no feed item is written
@@ -1988,7 +2259,7 @@ impl Writer {
         let off = sets.public.mode.off_rule();
         let before_fill = options.source == WriteSource::Backfill
             && sets.public.last_fill_since.is_some_and(|since| u.created_at < since);
-        let notify = !off && !before_fill;
+        let notify = !off && !before_fill && !trial_row && options.source != WriteSource::Crawl;
         if member_list_block {
             let list_after = list_block_target(conn, &u.uri).await?;
             for list in [&list_before, &list_after].into_iter().flatten() {
@@ -1999,17 +2270,25 @@ impl Writer {
         // Feed items only for public records whose author is in S, and for
         // a repost only of a post: an update that reposts anything else
         // takes the old item away.
-        if !off && sets.in_scope(author) {
+        // A trial records a feed item the start mode's rule would not write.
+        let start_feed = recording.as_ref().is_none_or(|r| !r.mode.off_rule() && sets.in_scope(author));
+        if !off && (sets.in_scope(author) || full_feed(sets, &u.body)) {
             match (&u.body, ids) {
                 (Body::Post(p), Some(OpIds::Post(k))) => {
                     let kind = if p.reply_parent.is_some() { FEED_REPLY } else { FEED_POST };
                     let item = FeedItemRow { originator: k.author, is_repost: false, src_rkey: k.rkey, kind, post: (k.author, k.rkey) };
                     upsert_feed_item(conn, &item, p.created_at).await?;
+                    if !start_feed {
+                        eff.trial.push(crate::indexing::trial::Entry::new(crate::indexing::trial::TrialTable::FeedItems, k.author, k.rkey, 0));
+                    }
                 }
                 (Body::Repost(s), Some(OpIds::Subject(k))) => match k.subject {
                     StoredRef::Whole { author: post_author, coll: COLL_POST, rkey: post_rkey } => {
                         let item = FeedItemRow { originator: k.author, is_repost: true, src_rkey: k.rkey, kind: FEED_REPOST, post: (post_author, post_rkey) };
                         upsert_feed_item(conn, &item, s.created_at).await?;
+                        if !start_feed {
+                            eff.trial.push(crate::indexing::trial::Entry::new(crate::indexing::trial::TrialTable::FeedItems, k.author, k.rkey, 1));
+                        }
                     }
                     _ => {
                         sqlx::query("DELETE FROM feed_items WHERE originator = $1 AND is_repost AND src_rkey = $2")
@@ -2266,8 +2545,27 @@ impl Writer {
         // A plural record's delete always leaves one (plural-pronouns design
         // §2.3), so a listing that read the record first cannot store it.
         let plural = d.kind == RecordKind::Table(rows::PLURAL_TABLE);
-        if removed || author_in_scope || in_r_or_candidate || plural || (d.kind == RecordKind::Follow && sets.is_tracked(repo)) {
+        // In full, every public delete of an enabled group, so the crawl
+        // never writes back a record deleted since its CAR.
+        let full = sets.public.breadth == crate::indexing::Breadth::Full && d.kind.full_group().is_some_and(|g| sets.full.kinds.contains(&g));
+        let start_reasons = author_in_scope || in_r_or_candidate || plural || (d.kind == RecordKind::Follow && sets.is_tracked(repo));
+        // While a trial's exit runs, a delete that only removed a row the
+        // trial recorded leaves no tombstone: the start mode never stored
+        // the row, so no older copy of it can come back.
+        let trial_row_gone = removed && !start_reasons && sets.trial_exit() && removed_row_recorded(conn, d.kind, &d.uri).await?;
+        if (removed || start_reasons || full) && !trial_row_gone {
+            // A full trial records a tombstone the start mode would not
+            // have written: none of its reasons, and no row removed but
+            // one the trial recorded.
+            let record = if sets.recording().is_some() && !start_reasons && (!removed || removed_row_recorded(conn, d.kind, &d.uri).await?) {
+                new_tombstone_key(conn, &d.uri).await?
+            } else {
+                None
+            };
             tombstones::put(&mut *conn, &d.uri, rev, Put::Highest).await?;
+            if let Some((a, rkey, coll)) = record {
+                eff.trial.push(crate::indexing::trial::Entry::new(crate::indexing::trial::TrialTable::RecordTombstones, a, rkey, coll));
+            }
         }
         // The URI's feed items and notifications go with the record, unless
         // a newer record lives at the URI: they are its own then, and a late
@@ -2425,6 +2723,132 @@ async fn list_block_target(conn: &mut PgConnection, uri: &str) -> Result<Option<
         .fetch_optional(conn)
         .await
         .map(Option::flatten)
+}
+
+/// Full's post-lock status check: a deleted account, or one a takedown
+/// relay reports non-active while `suspended_accounts = "refract_only"`
+/// and Refract does not list it, has no record admitted by full's arm.
+async fn full_arm_refusal(conn: &mut PgConnection, repo: &str, sets: &ScopeSets) -> Result<Option<RejectReason>, sqlx::Error> {
+    let relays: &[String] = if sets.is_restored(repo) { &[] } else { &sets.full.takedown_relays };
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT CASE \
+           WHEN EXISTS (SELECT 1 FROM actors a JOIN dids d ON d.id = a.id WHERE d.did = $1 AND a.account_status = 'deleted') THEN 'deleted' \
+           WHEN EXISTS (SELECT 1 FROM relay_account_status r JOIN dids d ON d.id = r.account WHERE d.did = $1 AND r.relay = ANY($2)) THEN 'suspended' \
+         END",
+    )
+    .bind(repo)
+    .bind(relays)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(match status.as_deref() {
+        Some("deleted") => Some(RejectReason::Deleted),
+        Some("suspended") => Some(RejectReason::Suspended),
+        _ => None,
+    })
+}
+
+/// In full, a post's or a repost's feed item is written for any author whose
+/// group is on.
+fn full_feed(sets: &ScopeSets, body: &Body) -> bool {
+    use crate::config::FullGroup;
+    let group = match body {
+        Body::Post(_) => FullGroup::Posts,
+        Body::Repost(_) => FullGroup::Reposts,
+        _ => return false,
+    };
+    sets.public.breadth == crate::indexing::Breadth::Full && sets.full.kinds.contains(&group)
+}
+
+/// The record table of an upsert's body, by name.
+fn trial_table_name(body: &Body) -> Option<&'static str> {
+    use crate::indexing::trial::TrialTable as T;
+    Some(match body {
+        Body::Post(_) => T::Posts.name(),
+        Body::Like(_) => T::Likes.name(),
+        Body::Repost(_) => T::Reposts.name(),
+        Body::Follow(_) => T::Follows.name(),
+        Body::Block(_) => T::Blocks.name(),
+        Body::Profile(_) => T::Actors.name(),
+        Body::Row(row) => T::of_table(row.table)?.name(),
+        Body::Private | Body::PrivateGate => return None,
+    })
+}
+
+/// A trial row's record entries, from the ids it was written with: its
+/// key, and the posts or account whose counts it moved.
+fn trial_entries(u: &Upsert, ids: Option<&OpIds>, rev: &str) -> Vec<crate::indexing::trial::Entry> {
+    use crate::indexing::trial::{Entry, TrialTable as T};
+    let post = |r: &Option<StoredRef>| match r {
+        Some(StoredRef::Whole { author, coll: COLL_POST, rkey }) => Some((*author, *rkey)),
+        _ => None,
+    };
+    let entry = match (&u.body, ids) {
+        (Body::Post(_), Some(OpIds::Post(k))) => Entry { s: post(&k.parent).map(|(a, r)| (a, Some(r))), q: post(&k.quote), ..Entry::new(T::Posts, k.author, k.rkey, 0) },
+        (Body::Like(_) | Body::Repost(_), Some(OpIds::Subject(k))) => {
+            let tbl = if matches!(u.body, Body::Like(_)) { T::Likes } else { T::Reposts };
+            Entry { s: post(&Some(k.subject.clone())).map(|(a, r)| (a, Some(r))), ..Entry::new(tbl, k.author, k.rkey, 0) }
+        }
+        (Body::Follow(_), Some(OpIds::Graph(g))) => Entry { s: Some((g.subject, None)), ..Entry::new(T::Follows, g.author, g.rkey, 0) },
+        (Body::Block(_), Some(OpIds::Graph(g))) => Entry::new(T::Blocks, g.author, g.rkey, 0),
+        (Body::Profile(_), Some(OpIds::Profile(p))) => Entry { rev: Some(rev_value(rev)), ..Entry::new(T::Actors, p.author, 0, 0) },
+        (Body::Row(row), Some(OpIds::Row(r))) => {
+            let Some(tbl) = T::of_table(row.table) else {
+                return Vec::new();
+            };
+            match row.layout {
+                Layout::Keyed { key: RowKey::Author, .. } => Entry::new(tbl, r.author, 0, 0),
+                Layout::Keyed { key: RowKey::Coll, .. } => Entry::new(tbl, r.author, 0, i16::try_from(r.key).unwrap_or(0)),
+                Layout::Keyed { key: RowKey::Rkey, .. } => Entry::new(tbl, r.author, r.key, 0),
+                Layout::ByUri { .. } => return Vec::new(),
+            }
+        }
+        _ => return Vec::new(),
+    };
+    vec![entry]
+}
+
+/// Whether the row a delete removed is in a full trial's record.
+async fn removed_row_recorded(conn: &mut PgConnection, kind: RecordKind, uri: &str) -> Result<bool, sqlx::Error> {
+    use crate::indexing::trial::TrialTable as T;
+    let (tbl, b, c) = match kind {
+        RecordKind::Post => (T::Posts, "k.rkey", "0"),
+        RecordKind::Like => (T::Likes, "k.rkey", "0"),
+        RecordKind::Repost => (T::Reposts, "k.rkey", "0"),
+        RecordKind::Follow => (T::Follows, "k.rkey", "0"),
+        RecordKind::Block => (T::Blocks, "k.rkey", "0"),
+        RecordKind::Profile => (T::Actors, "0", "0"),
+        RecordKind::Table("labeler_services") => (T::LabelerServices, "0", "0"),
+        RecordKind::Table("actor_self_records") => (T::ActorSelfRecords, "0", "k.coll"),
+        RecordKind::Table(t) => match T::of_table(t) {
+            Some(tbl) => (tbl, "k.rkey", "0"),
+            None => return Ok(false),
+        },
+        RecordKind::PublicRootGate => (T::Threadgates, "k.rkey", "0"),
+        RecordKind::PrivatePost | RecordKind::PrivateGate => return Ok(false),
+    };
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM ref_of($1) k JOIN full_trial_rows r ON r.tbl = $2 AND r.a = k.author AND r.b = {b} AND r.c = {c})"
+    ))
+    .bind(uri)
+    .bind(tbl.code())
+    .fetch_one(conn)
+    .await
+}
+
+/// The key a tombstone of `uri` would have, when no tombstone has it yet.
+async fn new_tombstone_key(conn: &mut PgConnection, uri: &str) -> Result<Option<(i32, i64, i16)>, sqlx::Error> {
+    type Key = (Option<i32>, Option<i64>, Option<i16>, bool);
+    let key: Option<Key> = sqlx::query_as(
+        "SELECT k.author, k.rkey, k.coll, EXISTS (SELECT 1 FROM record_tombstones t WHERE t.author = k.author AND t.coll = k.coll AND t.rkey = k.rkey) \
+         FROM ref_of($1) k",
+    )
+    .bind(uri)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match key {
+        Some((Some(a), Some(rkey), Some(coll), false)) => Some((a, rkey, coll)),
+        _ => None,
+    })
 }
 
 async fn tombstoned(conn: &mut PgConnection, uri: &str, rev: &str) -> Result<bool, sqlx::Error> {
@@ -5236,7 +5660,7 @@ mod tests {
 
         async fn set_public(w: &Writer, mode: PublicMode, last_fill_since: Option<DateTime<Utc>>) {
             let mut sets = w.scope().write_guard().await;
-            w.scope().set_public(&mut sets, PublicState { mode, generation: 1, last_fill_since });
+            w.scope().set_public(&mut sets, PublicState { mode, generation: 1, last_fill_since, ..PublicState::default() });
         }
 
         async fn count(pool: &PgPool, sql: &str) -> i64 {
