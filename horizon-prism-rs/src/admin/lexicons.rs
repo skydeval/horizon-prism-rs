@@ -62,7 +62,7 @@ mod tests {
     const VENDORED_MODERATION_SHA256: [(&str, &str); 5] = [
         ("tools/cairn/appview/defs.json", "497a3e16595c3e6c6a6b4791e3e0a4c19168465c7cb54a18c39882d8c486d0f2"),
         ("tools/cairn/appview/getMemberships.json", "940f8cf5c60b4d5dab7f4f982fb4117b8fefb9146ea5578063f3a5f174c7d2e7"),
-        ("tools/cairn/appview/getRecordVersions.json", "e8d9962b51f9fcd9c5eff1efeceecd176f13edd76f5436efea85974b5560515d"),
+        ("tools/cairn/appview/getRecordVersions.json", "d1cd1e172712b3de6088bef101f92eb738d738c1e929193adf29e4b480d5e834"),
         ("tools/cairn/appview/getRestoreStates.json", "d47ff5533d0cc8337db40c0f7491d743b593c894c947a636d89c908354e1b6db"),
         ("tools/cairn/appview/listPrivatePosts.json", "a5e92155b20efb0dab148a49366a7938d10bce142fa61b10fca11b48fd0ea87f"),
     ];
@@ -73,7 +73,7 @@ mod tests {
     const CAIRN_PUBLISHED_SHA256: [(&str, Option<&str>); 5] = [
         ("tools/cairn/appview/defs.json", Some("497a3e16595c3e6c6a6b4791e3e0a4c19168465c7cb54a18c39882d8c486d0f2")),
         ("tools/cairn/appview/getMemberships.json", Some("940f8cf5c60b4d5dab7f4f982fb4117b8fefb9146ea5578063f3a5f174c7d2e7")),
-        ("tools/cairn/appview/getRecordVersions.json", Some("e8d9962b51f9fcd9c5eff1efeceecd176f13edd76f5436efea85974b5560515d")),
+        ("tools/cairn/appview/getRecordVersions.json", Some("d1cd1e172712b3de6088bef101f92eb738d738c1e929193adf29e4b480d5e834")),
         ("tools/cairn/appview/getRestoreStates.json", Some("d47ff5533d0cc8337db40c0f7491d743b593c894c947a636d89c908354e1b6db")),
         ("tools/cairn/appview/listPrivatePosts.json", Some("a5e92155b20efb0dab148a49366a7938d10bce142fa61b10fca11b48fd0ea87f")),
     ];
