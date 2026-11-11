@@ -1,13 +1,121 @@
 # Changelog
 
-All notable changes to Horizon-Prism-rs (Horizon-Prism for short), grouped by
-development phase, newest first. **Read the upgrade notes of every phase you
-cross before upgrading.** Every schema migration needs one start with
-`APP_ALLOW_STARTUP_MIGRATE=1` (`docker/README.md`, "Schema migrations").
+All notable changes to Horizon-Prism-rs (Horizon-Prism for short), newest
+first: by version from 0.1.0, by development phase before it. **Read the
+upgrade notes of every version and phase you cross before upgrading.** Every
+schema migration needs one start with `APP_ALLOW_STARTUP_MIGRATE=1`
+(`docker/README.md`, "Schema migrations").
 
-New entries go under `## [Unreleased]` and move into a phase when it closes.
+New entries go under `## [Unreleased]` and move into a version when it is
+released.
 
 ## [Unreleased]
+
+## [0.2.1] (2026-11-10)
+
+Full indexing throughput and fixes.
+
+### Added
+
+- `[db] pool_size`: `"auto"` (the default) sizes the database pool from the
+  writer lanes, crawl claimers and backfill workers, in place of a fixed 20.
+  Prism warns when it comes within 5 of the server's `max_connections`, and
+  Health when writers wait for a connection.
+- Full's warnings, its confirm pages and `full-check` name the Postgres
+  settings left at Postgres's defaults that slow full down.
+- Full's writer transactions write strangers' likes, reposts and follows
+  that notify no member in multi-row statements (`[firehose] bulk_arm`).
+- The history crawl applies `[full_crawl] batch_ops` (500) records a
+  transaction, interns a repository's accounts and keys first, and waits
+  while live ingest is more than `yield_above_lag_secs` (30) behind.
+- Full ingest projects when the stream would drop unread entries. A trial
+  ends itself with cause `lag` within `[full_trial] trim_margin_minutes`
+  (15; `end_on_lag`, or `--no-end-on-lag` per trial), and full sheds
+  strangers' quiet commits within `[full] shed_margin_minutes` (10,
+  `at_lag = "shed"`), fetching those accounts again whole later; members',
+  tracked accounts' and anything involving them always apply. A trial writes a capacity
+  sample a minute and its result says what the server kept up with. Health
+  shows full ingest. **Upgrade:** migration 0068.
+- Metrics of where full's writers spend their time, of what Prism's own
+  database sessions wait on, and of each relay's copies; status's dedupe
+  share covers the last five minutes with dedupe on.
+
+### Changed
+
+- Writer lanes apply up to `[firehose] lane_batch` (64) commits in one
+  transaction, and a transaction's counts are applied once, in key order,
+  so lanes no longer deadlock on hot posts. Commits of members, of tracked
+  accounts and of the private tier still run alone. **Upgrade:** migration
+  0067.
+- **Published image.** `app` runs `ghcr.io/skydeval/horizon-prism-rs`, at the
+  version the checkout ships with (`APP_VERSION` in `.env` picks another).
+  Get it with `docker compose pull app`; `docker compose build` now builds
+  only the relay sidecars. To keep building from source, add
+  `COMPOSE_FILE=docker-compose.yml:compose.source.yml` to `.env`. A compose
+  override that sets `app`'s image or build keeps working.
+- The shipped `docker-compose.yml` runs Postgres with `shared_buffers=512MB`
+  (`POSTGRES_SHARED_BUFFERS` in `.env`), `max_wal_size=4GB`
+  (`POSTGRES_MAX_WAL_SIZE`), `checkpoint_timeout=15min`,
+  `effective_io_concurrency=200` and `random_page_cost=1.1`. Recreate `db`
+  to apply.
+- The shipped relay sidecar configs (`docker/firehose/*.toml`) turn on
+  `publish_sync` and `publish_resume`, which full indexing uses. A sidecar
+  config of your own needs the same two lines under `[publisher]`; restart
+  the sidecars after the change.
+
+### Fixed
+
+- Leaving community for `kryphocron_only` keeps the counts of posts that
+  members' stored likes and reposts name.
+- A full trial started from `kryphocron_only` keeps the post counts and tag
+  activity from before the trial, and puts its fill's jobs back as they
+  were. Its check now fails if any of these differ. **Upgrade:** migration
+  0066.
+- In full, kryphocron reads and counts hide an account a takedown relay
+  suspended, as public reads do.
+
+## [0.2.0] (2026-11-09)
+
+Full network indexing.
+
+### Added
+
+- **Full network indexing** (`[indexing] public_scope = "full"`): every
+  public account and record the relays carry, with the history crawl
+  (`[full_crawl]`), third-party labels (`[full]`), and blocks, counts and
+  interaction checks read locally once an account group's history is
+  complete. Plan for the space: see "Full network" in `docs/operations.md`.
+- **Full trials** (`admin indexing full-trial start`, or Try full network on
+  the admin Indexing page): a bounded full run that records every row it
+  adds, removes them when it ends and checks the result. Limits in
+  `[full_trial]`.
+- **Writer lanes and relay dedupe** (`[firehose] writer_lanes`, `dedupe`):
+  full needs 4 to 8 lanes.
+- `admin indexing full-check`, and Full network, crawl, labels,
+  suspensions and writer checks on Health; full figures in
+  `admin indexing status` and metrics.
+- The Blocks page shows Farsight's version.
+
+### Changed
+
+- The horizon-firehose sidecar is 0.2.0. Full uses its `sync` and `resume`
+  entries; an older sidecar still works, with a Health warning.
+
+### Known issues
+
+- Full ingest needs fast disk writes: one test host applied about a third of
+  what three relays sent. Watch the consumer lag on Health during a trial.
+
+### Upgrade notes
+
+- Migrations 0062 to 0065 (full indexing, trials, history crawl, full
+  labels). Back up first: going back to 0.1.0 needs the database restored
+  from before the upgrade.
+- Update the horizon-firehose image to 0.2.0 (`docker/docker-compose.yml`).
+
+## [0.1.0] (2026-11-02)
+
+Everything before full indexing: the phases below, then this.
 
 ### Added
 

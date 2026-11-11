@@ -27,7 +27,7 @@ use super::records::{GraphRecord, PostRecord, ProfileRecord, RecordError, Subjec
 use super::rows::{self, Cell, Layout, Row, RowKey};
 use crate::aggregations::growth::{self, GrowthPlan};
 use crate::aggregations::{Admission, AdmissionInput, AdmitRule, PurgeKind, RecordKind, RejectReason, ScopeSets, ScopeState, admit};
-use crate::db::ids::{AccountId, COLL_LIST, COLL_POST, Ids, OddTable, Slot, StoredRef, cid_to_db, ref_did, ref_rkey, rev_value, stored_ref};
+use crate::db::ids::{AccountId, COLL_LIKE, COLL_LIST, COLL_POST, COLL_REPOST, Ids, OddTable, Slot, StoredRef, cid_to_db, ref_did, ref_rkey, rev_value, stored_ref};
 use crate::db::posts::{FEED_POST, FEED_REPLY, FEED_REPOST, embed_kind};
 use crate::db::records;
 use crate::db::tombstones::{self, Put};
@@ -48,6 +48,81 @@ pub const METRIC_SKIPPED: &str = "firehose_ops_skipped_total";
 pub const METRIC_LWW_SKIPPED: &str = "lww_skipped";
 /// Metric: full-arm ops of Aside copies that were dropped, by relay.
 pub const METRIC_ASIDE_DROPPED: &str = "firehose_aside_dropped_total";
+
+/// Metric: transactions whose bulk statements failed, their ops then
+/// written one at a time.
+pub const METRIC_BULK_FALLBACK: &str = "firehose_bulk_arm_fallback_total";
+/// Metric: ops the bulk arm wrote or found unchanged, by table.
+pub const METRIC_BULK_OPS: &str = "firehose_bulk_arm_ops_total";
+/// `collections.id` of `app.bsky.graph.follow`.
+const COLL_FOLLOW: i16 = 4;
+
+/// Metric: the time a writer lane's transactions spend in each phase.
+pub const METRIC_PHASE: &str = "firehose_lane_phase_seconds";
+
+/// A phase of a writer transaction, for [`METRIC_PHASE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Interning ids, before the transaction.
+    Ids,
+    /// Waiting for a pooled connection and `BEGIN`.
+    Acquire,
+    /// Advisory locks and the checks after them.
+    Locks,
+    /// The ops' own statements.
+    Ops,
+    /// Applying the counts a transaction deferred.
+    Counts,
+    /// Full indexing's continuity statements.
+    Continuity,
+    /// `COMMIT`, and its flush.
+    Commit,
+}
+
+impl Phase {
+    pub const ALL: [Self; 7] = [Self::Ids, Self::Acquire, Self::Locks, Self::Ops, Self::Counts, Self::Continuity, Self::Commit];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ids => "ids",
+            Self::Acquire => "acquire",
+            Self::Locks => "locks",
+            Self::Ops => "ops",
+            Self::Counts => "counts",
+            Self::Continuity => "continuity",
+            Self::Commit => "commit",
+        }
+    }
+}
+
+/// A transaction's phase clock: each mark records the time since the last.
+struct Phases {
+    on: bool,
+    at: std::time::Instant,
+}
+
+impl Phases {
+    fn new(on: bool) -> Self {
+        Self { on, at: std::time::Instant::now() }
+    }
+
+    fn mark(&mut self, phase: Phase) -> std::time::Duration {
+        let now = std::time::Instant::now();
+        let took = now.duration_since(self.at);
+        self.at = now;
+        if self.on {
+            metrics::histogram!(METRIC_PHASE, "phase" => phase.as_str()).record(took.as_secs_f64());
+        }
+        took
+    }
+
+    /// The connection was acquired and the transaction begun.
+    fn acquired(&mut self) {
+        let took = self.mark(Phase::Acquire);
+        crate::db::pool::record_acquire(took);
+    }
+}
 
 /// A commit op's action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -819,12 +894,15 @@ struct MemoryEffects {
     list_references: bool,
     /// A full trial's record entries, written before the commit.
     trial: Vec<crate::indexing::trial::Entry>,
+    /// A full trial's start-mode writes, by table, counted after commit.
+    start_writes: Vec<&'static str>,
 }
 
 impl MemoryEffects {
     fn merge(&mut self, other: Self) {
         self.list_references |= other.list_references;
         self.trial.extend(other.trial);
+        self.start_writes.extend(other.start_writes);
         self.growth_added.extend(other.growth_added);
         if other.new_member_follow.is_some() {
             self.new_member_follow = other.new_member_follow;
@@ -919,6 +997,9 @@ pub struct Writer {
     /// Accounts full indexing saw for the first time live, for their
     /// takedown relays' status.
     first_sight: Option<Arc<crate::indexing::crawl::FirstSight>>,
+    /// Quiet full-arm likes, reposts and follows of a transaction are
+    /// written in multi-row statements.
+    bulk_arm: bool,
 }
 
 /// The live feed's view of one call's ops (admin-ui-live-feed design
@@ -975,7 +1056,16 @@ impl Writer {
             feed: None,
             outline: false,
             first_sight: None,
+            bulk_arm: true,
         }
+    }
+
+    /// Write quiet full-arm likes, reposts and follows in multi-row
+    /// statements (on by default).
+    #[must_use]
+    pub fn with_bulk_arm(mut self, on: bool) -> Self {
+        self.bulk_arm = on;
+        self
     }
 
     /// Tell `queue` about every account full indexing sees for the first
@@ -1157,7 +1247,7 @@ impl Writer {
     /// # Errors
     ///
     /// [`Transient`] when the call must be retried whole.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn apply_live(
         &self,
         relay: Option<&str>,
@@ -1169,23 +1259,359 @@ impl Writer {
         tier: super::tier::CopyTier,
         stream: Option<LiveStream>,
     ) -> Result<ApplyReport, Transient> {
+        let item = LiveCommit { relay, repo, rev, since, ops, options, tier, stream };
+        let mut reports = self.apply_batch(std::slice::from_ref(&item), 1).await?;
+        Ok(reports.pop().unwrap_or_default())
+    }
+
+    /// Apply commits in one writer transaction: the longest prefix of
+    /// `items`, at most `max`, whose commits may share one, or the first
+    /// alone when it may not. A commit shares a transaction only when it
+    /// cannot change the scope sets or the private tier: its repo is not
+    /// tracked, no owner-side rule applies, no op is a private-tier op, and
+    /// no op grows scope. Each commit's statements and outcomes are those
+    /// it has alone; the transaction defers counts and applies them once,
+    /// then runs continuity for every copy, in account order. One report
+    /// per commit applied, in order; at least one.
+    ///
+    /// # Errors
+    ///
+    /// [`Transient`] when the call must be retried whole: nothing of it
+    /// committed.
+    #[allow(clippy::too_many_lines)]
+    pub async fn apply_batch(&self, items: &[LiveCommit<'_>], max: usize) -> Result<Vec<ApplyReport>, Transient> {
+        let Some(first) = items.first() else {
+            return Ok(Vec::new());
+        };
+        #[cfg(test)]
+        self.test_hooks(first.repo).await?;
+        let now = Utc::now();
+        // 1. The read guard, once, before any connection, held to commit:
+        // a batch is wholly a trial batch or wholly not.
+        let guard = self.scope.read_guard().await;
+        let sets: &ScopeSets = &guard;
+        let mut preps: Vec<Prepped<'_>> = Vec::new();
+        for (i, item) in items.iter().enumerate().take(max.max(1)) {
+            #[cfg(test)]
+            if i > 0 {
+                self.test_hooks(item.repo).await?;
+            }
+            // 2. Admission and prepare, in order, from the guarded sets.
+            let p = self.prep(item, sets, now);
+            if !p.batchable && i > 0 {
+                break;
+            }
+            let alone = !p.batchable;
+            preps.push(p);
+            if alone {
+                break;
+            }
+        }
+        let writing: Vec<usize> = (0..preps.len()).filter(|&i| !preps[i].skip).collect();
+        // A commit with nothing to write is decided here, with no SQL.
+        let mut reports: Vec<ApplyReport> = preps
+            .iter_mut()
+            .map(|p| {
+                let outline = std::mem::take(&mut p.outline);
+                if p.skip {
+                    ApplyReport { outline, ..report_without_writes(p.item.repo, &p.prepared, &p.admissions, p.item.ops, sets, p.owner_side) }
+                } else {
+                    ApplyReport { outline, ..ApplyReport::default() }
+                }
+            })
+            .collect();
+        if writing.is_empty() {
+            drop(guard);
+            self.after_skips(&preps, &reports);
+            return Ok(reports);
+        }
+        let mut phases = Phases::new(first.options.source == WriteSource::Firehose);
+        // 3. Ids for the whole batch, in their own statements before the
+        // transaction, so a rollback leaves no cached id that does not exist.
+        let keyed = self.batch_ids(&preps, &writing).await?;
+        phases.mark(Phase::Ids);
+
+        let mut tx = self.pool.begin().await?;
+        phases.acquired();
+        // 4 and 5: counts deferred; every DID lock of the batch in one sorted
+        // statement, then every URI lock in one.
+        let mut lock_dids: Vec<String> = Vec::new();
+        let mut lock_uri_list: Vec<String> = Vec::new();
+        for &i in &writing {
+            lock_dids.extend(preps[i].lock_dids.iter().cloned());
+            lock_uri_list.extend(preps[i].lock_uris.iter().cloned());
+        }
+        #[cfg(test)]
+        let defer = !crate::test_support::hooks::injected_in(crate::test_support::hooks::WRITER_NO_DEFER, &self.pool, "*");
+        #[cfg(not(test))]
+        let defer = true;
+        lock_dids_shared_deferring(&mut tx, &lock_dids, defer).await?;
+        lock_uris(&mut tx, &lock_uri_list).await?;
+        // 6. After the locks: an account whose deletion purge runs without
+        // the scope write guard is re-read here, and full's arm checks the
+        // statuses of every repo with a full-arm op, in one statement.
+        let checked: Vec<(String, bool)> = writing
+            .iter()
+            .filter(|&&i| !sets.full.purge_markers.contains(preps[i].item.repo) && preps[i].admissions.contains(&Some(Admission::Admit(AdmitRule::Full))))
+            .map(|&i| (preps[i].item.repo.to_string(), sets.is_restored(preps[i].item.repo)))
+            .collect();
+        let refusals = full_arm_refusals(&mut tx, &checked, &sets.full.takedown_relays).await?;
+        for &i in &writing {
+            let p = &mut preps[i];
+            let marked = sets.full.purge_markers.contains(p.item.repo);
+            let refusal = if marked { Some(RejectReason::Purging(PurgeKind::AccountDeleted)) } else { refusals.get(p.item.repo).copied() };
+            if let Some(reason) = refusal {
+                for (a, plan) in p.admissions.iter_mut().zip(p.plans.iter_mut()) {
+                    let drop = if marked { matches!(a, Some(Admission::Admit(_) | Admission::GrowOnly)) } else { *a == Some(Admission::Admit(AdmitRule::Full)) };
+                    if drop {
+                        *a = Some(Admission::Reject(reason));
+                        *plan = GrowthPlan::default();
+                    }
+                }
+            }
+        }
+        phases.mark(Phase::Locks);
+
+        // 7. Ops, commit by commit in order, but for the bulk arm's, which
+        // follow in multi-row statements. A trial's record probe sees the
+        // batch's pending entries before `full_trial_rows`.
+        let recording = sets.recording().is_some();
+        let bulk = if self.bulk_arm { bulk_ops(&preps, &writing, &keyed, sets) } else { Vec::new() };
+        let mut in_bulk: Vec<Vec<bool>> = preps.iter().map(|p| vec![false; p.prepared.len()]).collect();
+        for b in &bulk {
+            in_bulk[b.commit][b.op] = true;
+        }
+        let mut entries: Vec<crate::indexing::trial::Entry> = Vec::new();
+        let mut outs: Vec<Option<CommitOut>> = (0..preps.len()).map(|_| None).collect();
+        for &i in &writing {
+            #[cfg(test)]
+            if crate::test_support::hooks::injected_in(crate::test_support::hooks::WRITER_FAIL_IN_BATCH, &self.pool, preps[i].item.repo) {
+                return Err(Transient::new("injected failure inside a writer transaction"));
+            }
+            let mut out = self.commit_ops(&mut tx, &preps[i], &keyed[i].0, &in_bulk[i], sets, if recording { &entries } else { &[] }).await?;
+            entries.extend(std::mem::take(&mut out.effects.trial));
+            outs[i] = Some(out);
+        }
+        if !bulk.is_empty() {
+            match self.bulk_write(&mut tx, &preps, &bulk, &keyed, sets).await? {
+                Some(written) => {
+                    for (b, w) in written.written {
+                        let table = match &preps[b.commit].prepared[b.op] {
+                            Prepared::Upsert(u) => trial_table_name(&u.body).unwrap_or("other"),
+                            _ => "other",
+                        };
+                        metrics::counter!(METRIC_BULK_OPS, "table" => table).increment(1);
+                        if !w {
+                            metrics::counter!(METRIC_LWW_SKIPPED, "reason" => "older_rev").increment(1);
+                        }
+                        if let Some(out) = &mut outs[b.commit] {
+                            out.report.outcomes[b.op] = if w { OpOutcome::Written } else { OpOutcome::Unchanged };
+                        }
+                    }
+                    entries.extend(written.entries);
+                }
+                // The bulk statements failed: the per-op path takes the ops.
+                None => {
+                    for b in &bulk {
+                        let p = &preps[b.commit];
+                        let Prepared::Upsert(u) = &p.prepared[b.op] else {
+                            continue;
+                        };
+                        let ctx = OpCtx { options: p.item.options, repo: p.item.repo, rev: p.item.rev, sets, pending: if recording { &entries } else { &[] } };
+                        let mut eff = MemoryEffects::default();
+                        let target = OpTarget::Upsert(u, &p.plans[b.op], keyed[b.commit].0.get(b.op).and_then(Option::as_ref));
+                        let outcome = self.run_with_attempts(&mut tx, &ctx, target, &mut eff).await?;
+                        entries.extend(std::mem::take(&mut eff.trial));
+                        if let Some(out) = &mut outs[b.commit] {
+                            if let OpOutcome::Failed(error) = &outcome {
+                                let op = &p.item.ops[b.op];
+                                out.failed_enabled |= crate::indexing::full::group_of(&op.collection).is_some_and(|g| sets.full.kinds.contains(&g));
+                                out.report.failed.push(FailedOp { index: b.op, action: op.action, path: op.path(), error: error.clone(), matters: true });
+                                out.report.failed.sort_by_key(|f| f.index);
+                            }
+                            out.report.outcomes[b.op] = outcome;
+                            out.effects.merge(eff);
+                        }
+                    }
+                }
+            }
+        }
+        phases.mark(Phase::Ops);
+        // 8. Counts, once, in key order.
+        sqlx::query("SELECT prism_apply_counts()").execute(&mut *tx).await?;
+        phases.mark(Phase::Counts);
+        // 9. A full trial's record, after the row statements, before
+        // continuity: one statement, entries merged by key.
+        #[cfg(test)]
+        let entries = if crate::test_support::hooks::injected_in(crate::test_support::hooks::TRIAL_RECORD_OFF, &self.pool, "*") { Vec::new() } else { entries };
+        crate::indexing::trial::insert_entries(&mut tx, &entries).await?;
+        // 10. Full indexing's continuity, after every count write, the
+        // batch's `full_crawl` rows in one ascending pass.
+        let copies: Vec<ContinuityCopy<'_>> = writing
+            .iter()
+            .filter_map(|&i| {
+                let p = &preps[i];
+                let (stream, account) = (p.continuity?, keyed[i].1?);
+                Some(ContinuityCopy { index: i, account, item: p.item, stream, failed: outs[i].as_ref().is_some_and(|o| o.failed_enabled) })
+            })
+            .collect();
+        let first_sights = if copies.is_empty() {
+            Vec::new()
+        } else {
+            let groups: Vec<String> = sets.full.kinds.iter().map(|g| g.as_str().to_string()).collect();
+            let generation = i64::try_from(sets.public.crawl_generation).unwrap_or(i64::MAX);
+            let sights = batch_continuity(&mut tx, &copies, &groups, generation).await?;
+            phases.mark(Phase::Continuity);
+            sights
+        };
+        tx.commit().await?;
+        phases.mark(Phase::Commit);
+        drop(guard);
+
+        // 12. After commit, in order: first sightings, the trial's counters,
+        // memory effects, the feed.
+        if let Some(queue) = &self.first_sight {
+            for i in first_sights {
+                queue.push(preps[i].item.repo);
+            }
+        }
+        let counters = (recording || preps.iter().any(|p| p.full_decisions > 0)).then(|| self.scope.trial_counters());
+        if let Some(counters) = &counters {
+            for e in &entries {
+                counters.recorded(e.tbl.name(), 1);
+            }
+        }
+        for (i, p) in preps.iter().enumerate() {
+            if let Some(counters) = &counters {
+                for _ in 0..p.full_decisions {
+                    counters.full_decision();
+                }
+            }
+            if let Some(out) = outs[i].take() {
+                if let Some(counters) = &counters {
+                    for table in &out.effects.start_writes {
+                        counters.start_write(table);
+                    }
+                }
+                let outline = std::mem::take(&mut reports[i].outline);
+                reports[i] = ApplyReport { outline, ..out.report };
+                self.commit_effects(out.effects).await;
+                self.commit_copied(out.copied).await;
+            }
+            if let Some(tap) = &self.feed {
+                tap.observe(feed_view(&p.prepared, p.item.ops, &reports[i]), p.item.options.source, p.item.relay, p.item.repo);
+            }
+        }
+        Ok(reports)
+    }
+
+    /// Intern every account and record key `repo`'s `ops` would write
+    /// with, as the ops are admitted now, in statements of at most `chunk`
+    /// names: a crawl's transactions then find them cached. Ids that end
+    /// unused are kept.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn prime_ids(&self, repo: &str, ops: &[RawOp], chunk: usize) -> Result<(), sqlx::Error> {
+        let now = Utc::now();
+        let prepared: Vec<Prepared> = ops.iter().map(|op| prepare(repo, op, now)).collect();
+        let admissions: Vec<Option<Admission>> = {
+            let sets = self.scope.read_guard().await;
+            prepared
+                .iter()
+                .map(|p| match p {
+                    Prepared::Upsert(u) => Some(admit(&u.input, &sets)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let Some(names) = op_names(repo, &prepared, &admissions) else {
+            return Ok(());
+        };
+        let mut dids = names.dids.clone();
+        dids.sort();
+        dids.dedup();
+        let mut accounts = std::collections::HashMap::new();
+        for part in dids.chunks(chunk.max(1)) {
+            accounts.extend(self.ids.account_ids(part).await?);
+        }
+        let mut keys = op_keys(repo, &names, &accounts);
+        keys.sort();
+        keys.dedup();
+        for part in keys.chunks(chunk.max(1)) {
+            self.ids.rkey_ids(part).await?;
+        }
+        Ok(())
+    }
+
+    /// For a commit full may shed while live ingest is far behind, its
+    /// thread outline ops; `None` when it must apply. A commit is shed only
+    /// in breadth Full, when at least one op is a quiet full-arm create or
+    /// update and every other op is of a collection full does not store; its
+    /// repo is not tracked, no owner-side rule applies and no op is a delete
+    /// or the private tier's. Decided under the read guard, with no SQL.
+    pub async fn shed_outline(&self, repo: &str, rev: &str, ops: &[RawOp], tier: super::tier::CopyTier) -> Option<Vec<crate::thread_outline::ops::Op>> {
+        let now = Utc::now();
+        let sets = self.scope.read_guard().await;
+        if sets.public.breadth != crate::indexing::Breadth::Full || tier == super::tier::CopyTier::Aside || sets.is_tracked(repo) || sets.subscribed.tracks(repo) {
+            return None;
+        }
+        let prepared: Vec<Prepared> = ops.iter().map(|op| prepare(repo, op, now)).collect();
+        let mut quiet = 0;
+        for p in &prepared {
+            match p {
+                Prepared::Skip(_) => {}
+                Prepared::Upsert(u) if matches!(u.body, Body::Like(_) | Body::Repost(_) | Body::Follow(_)) && quiet_full_arm(u, Some(admit(&u.input, &sets)), tier, &sets) => quiet += 1,
+                _ => return None,
+            }
+        }
+        drop(sets);
+        (quiet > 0).then(|| if self.outline { outline_from_prepared(repo, rev, ops, &prepared) } else { Vec::new() })
+    }
+
+    /// The writer's test hooks for one commit of `repo`.
+    #[cfg(test)]
+    async fn test_hooks(&self, repo: &str) -> Result<(), Transient> {
         // Firehose throughput design §2.4: a hung database, before the
         // nothing-to-write check so it holds every entry alike.
-        #[cfg(test)]
         if let Some(db) = self.pool.connect_options().get_database()
             && crate::test_support::hooks::delay(crate::test_support::hooks::WRITER_HANG, db).await
         {
             return Err(Transient::new("injected hang"));
         }
         // Public page T-P17: one repo's commits take longer, and succeed.
-        #[cfg(test)]
         if let Some(db) = self.pool.connect_options().get_database() {
             crate::test_support::hooks::delay(crate::test_support::hooks::WRITER_DELAY_REPO, &format!("{db}/{repo}")).await;
             if crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_CONFLICT, &format!("{db}/{repo}")) {
                 return Err(Transient::with_code("injected deadlock", "40P01"));
             }
         }
-        let now = Utc::now();
+        Ok(())
+    }
+
+    /// The feed and the trial's decision counter for a call whose commits
+    /// all had nothing to write.
+    fn after_skips(&self, preps: &[Prepped<'_>], reports: &[ApplyReport]) {
+        if preps.iter().any(|p| p.full_decisions > 0) {
+            let counters = self.scope.trial_counters();
+            for p in preps {
+                for _ in 0..p.full_decisions {
+                    counters.full_decision();
+                }
+            }
+        }
+        if let Some(tap) = &self.feed {
+            for (p, report) in preps.iter().zip(reports) {
+                tap.observe(feed_view(&p.prepared, p.item.ops, report), p.item.options.source, p.item.relay, p.item.repo);
+            }
+        }
+    }
+
+    /// One commit's preparation under the guard: its ops prepared and
+    /// admitted, its locks, and whether it may share a transaction.
+    fn prep<'a>(&self, item: &LiveCommit<'a>, sets: &ScopeSets, now: DateTime<Utc>) -> Prepped<'a> {
+        let LiveCommit { relay, repo, rev, ops, options, tier, stream, .. } = *item;
         let prepared: Vec<Prepared> = ops.iter().map(|op| prepare(repo, op, now)).collect();
         // Thread outline design §3.1: after `prepare`, for every DID and
         // every public-indexing mode, before admission decides anything.
@@ -1194,15 +1620,11 @@ impl Writer {
         } else {
             Vec::new()
         };
-
-        // 1. Read guard before any connection.
-        let guard = self.scope.read_guard().await;
-        let sets: &ScopeSets = &guard;
-
         // Admission and growth plans from the guarded sets.
         let mut admissions: Vec<Option<Admission>> = Vec::with_capacity(prepared.len());
         let mut plans: Vec<GrowthPlan> = Vec::with_capacity(prepared.len());
         let mut lock_dids: Vec<String> = vec![repo.to_string()];
+        let mut full_decisions = 0;
         for p in &prepared {
             if let Prepared::Upsert(u) = p {
                 let mut a = admit(&u.input, sets);
@@ -1227,21 +1649,15 @@ impl Writer {
                             _ => "reply",
                         },
                     };
-                    growth::plan(
-                        &u.input,
-                        sets,
-                        self.scope.policy(),
-                        self.scope.max_follow_scope_per_member(),
-                        &recency,
-                    )
+                    growth::plan(&u.input, sets, self.scope.policy(), self.scope.max_follow_scope_per_member(), &recency)
                 } else {
                     GrowthPlan::default()
                 };
                 lock_dids.extend(plan.lock_dids());
                 // A full trial's sanity line: the full arm's decisions,
-                // counted apart from the record.
+                // counted apart from the record, once the call succeeded.
                 if a == Admission::Admit(AdmitRule::Full) && sets.recording().is_some() {
-                    self.scope.trial_counters().full_decision();
+                    full_decisions += 1;
                 }
                 admissions.push(Some(a));
                 plans.push(plan);
@@ -1250,7 +1666,7 @@ impl Writer {
                 plans.push(GrowthPlan::default());
             }
         }
-        let mut lock_uri_list: Vec<String> = prepared.iter().filter_map(|p| p.uri().map(str::to_string)).collect();
+        let mut lock_uris: Vec<String> = prepared.iter().filter_map(|p| p.uri().map(str::to_string)).collect();
         // A post delete also deletes the post's canonical gates (design-v3
         // §14.1), so their URIs are locked with it, in the same sorted pass.
         // A private post's delete deletes its private gates (private posting
@@ -1259,7 +1675,7 @@ impl Writer {
             if let Prepared::Delete(d) = p
                 && matches!(d.kind, RecordKind::Post | RecordKind::PrivatePost)
             {
-                lock_uri_list.extend(canonical_gates(&d.uri));
+                lock_uris.extend(canonical_gates(&d.uri));
             }
         }
         // Rule 4 (§4.3): the owner-side rules run for a repo that owns a
@@ -1268,92 +1684,88 @@ impl Writer {
         let owner_side = options.subscription_rules && sets.subscribed.tracks(repo);
         if owner_side {
             let items = ops.iter().filter(|op| op.collection == NSID_LISTITEM && proto_blue::syntax::RecordKey::is_valid(&op.rkey));
-            lock_uri_list.extend(items.map(|op| format!("at://{repo}/{NSID_LISTITEM}/{}", op.rkey)));
+            lock_uris.extend(items.map(|op| format!("at://{repo}/{NSID_LISTITEM}/{}", op.rkey)));
         }
-
-        // §5.5 "Nothing to write": a commit whose transaction would run no
-        // statement besides its locks opens none.
         let tracked = sets.is_tracked(repo);
-        #[cfg(test)]
-        let forced = crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_FORCE_TX, repo)
-            || crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_FORCE_TX, "*");
-        #[cfg(not(test))]
-        let forced = false;
         // Full indexing's continuity: every live copy with a rev runs its
         // statements, so the transaction always runs.
         let continuity = match stream {
             Some(s) if sets.public.breadth == crate::indexing::Breadth::Full && options.source == WriteSource::Firehose => Some(s),
             _ => None,
         };
-        if !forced && continuity.is_none() && nothing_to_write(&prepared, &admissions, ops, owner_side, tracked, options) {
-            let mut report = report_without_writes(repo, &prepared, &admissions, ops, sets, owner_side);
-            report.outline = outline;
-            drop(guard);
-            if let Some(tap) = &self.feed {
-                tap.observe(feed_view(&prepared, ops, &report), options.source, relay, repo);
-            }
-            return Ok(report);
-        }
-
-        // Ids for the rows this commit writes, in their own statements
-        // before the transaction, so a rollback leaves no cached id that
-        // does not exist.
-        let keyed = self.op_ids(repo, &prepared, &admissions).await?;
-        let repo_id = match continuity {
-            Some(_) => self.ids.account_ids(&[repo.to_string()]).await?.get(repo).copied(),
-            None => None,
-        };
-
-        let mut tx = self.pool.begin().await?;
-        // 2 and 3: DID locks, then per-URI locks.
-        lock_dids_shared(&mut tx, &lock_dids).await?;
-        lock_uris(&mut tx, &lock_uri_list).await?;
-        // After the locks: an account whose deletion purge runs without the
-        // scope write guard is re-read here, and full's arm checks the
-        // account's status. Every op of the commit is the repo's own.
-        let full_arm = admissions.contains(&Some(Admission::Admit(AdmitRule::Full)));
-        let marked = sets.full.purge_markers.contains(repo);
-        if marked || full_arm {
-            let refusal = if marked { Some(RejectReason::Purging(PurgeKind::AccountDeleted)) } else { full_arm_refusal(&mut tx, repo, sets).await? };
-            if let Some(reason) = refusal {
-                for (a, plan) in admissions.iter_mut().zip(plans.iter_mut()) {
-                    let drop = if marked {
-                        matches!(a, Some(Admission::Admit(_) | Admission::GrowOnly))
-                    } else {
-                        *a == Some(Admission::Admit(AdmitRule::Full))
-                    };
-                    if drop {
-                        *a = Some(Admission::Reject(reason));
-                        *plan = GrowthPlan::default();
-                    }
-                }
-            }
-        }
-        // The repo's owner lock, once, before any op's row locks, when an op
-        // may change its owner rows: a private post upsert or a private
-        // delete (private-audiences design §11). The later takes inside
-        // `ingest` re-enter it.
+        // §5.5 "Nothing to write": a commit whose transaction would run no
+        // statement besides its locks opens none.
+        #[cfg(test)]
+        let forced = crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_FORCE_TX, repo)
+            || crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_FORCE_TX, "*");
+        #[cfg(not(test))]
+        let forced = false;
+        let skip = !forced && continuity.is_none() && nothing_to_write(&prepared, &admissions, ops, owner_side, tracked, options);
+        // The repo's owner lock is needed when an op may change its owner
+        // rows: a private post upsert or a private delete.
         let owner_rows = prepared.iter().any(|p| match p {
             Prepared::Upsert(u) => u.body == Body::Private,
             Prepared::Delete(d) => matches!(d.kind, RecordKind::PrivatePost | RecordKind::PrivateGate),
             Prepared::Skip(_) | Prepared::Invalid(_) => false,
         });
-        if owner_rows {
-            crate::private_tier::owners::lock(&mut tx, repo).await?;
+        let private = prepared.iter().any(|p| match p {
+            Prepared::Upsert(u) => matches!(u.body, Body::Private | Body::PrivateGate),
+            Prepared::Delete(d) => matches!(d.kind, RecordKind::PrivatePost | RecordKind::PrivateGate),
+            Prepared::Skip(_) | Prepared::Invalid(_) => false,
+        });
+        let grows = plans.iter().any(|p| !p.is_empty()) || admissions.contains(&Some(Admission::GrowOnly));
+        let batchable = !tracked && !owner_side && !private && !grows;
+        Prepped { item: *item, prepared, outline, admissions, plans, lock_dids, lock_uris, owner_side, tracked, continuity, skip, owner_rows, batchable, full_decisions }
+    }
+
+    /// One commit's statements inside the writer's transaction: the owner
+    /// lock and owner-side rules, its ops in savepoints, readiness, a
+    /// tracked repo's chain, and the holds it names.
+    async fn commit_ops(
+        &self,
+        tx: &mut PgConnection,
+        p: &Prepped<'_>,
+        keyed: &[Option<OpIds>],
+        bulk: &[bool],
+        sets: &ScopeSets,
+        pending: &[crate::indexing::trial::Entry],
+    ) -> Result<CommitOut, Transient> {
+        let LiveCommit { repo, rev, since, ops, options, .. } = p.item;
+        // The repo's owner lock, once, before any op's row locks, when an op
+        // may change its owner rows (private-audiences design §11). The
+        // later takes inside `ingest` re-enter it.
+        if p.owner_rows {
+            crate::private_tier::owners::lock(&mut *tx, repo).await?;
             #[cfg(test)]
             crate::test_support::hooks::pause_in(crate::test_support::hooks::WRITER_AFTER_OWNER_LOCK, &self.pool, repo).await;
         }
-
-        let mut report = ApplyReport { transaction: true, outline, ..ApplyReport::default() };
+        let tracked = p.tracked;
+        let (prepared, admissions, plans) = (&p.prepared, &p.admissions, &p.plans);
+        let mut report = ApplyReport { transaction: true, ..ApplyReport::default() };
         let mut effects = MemoryEffects::default();
         let mut copied = copy::Effects::default();
         let mut failed_enabled = false;
-        for (i, (p, op)) in prepared.iter().zip(ops).enumerate() {
-            if owner_side {
-                self.owner_side(&mut tx, repo, rev, op, sets, &mut copied, options.source).await?;
+        for (i, (prep, op)) in prepared.iter().zip(ops).enumerate() {
+            if p.owner_side {
+                self.owner_side(&mut *tx, repo, rev, op, sets, &mut copied, options.source).await?;
             }
-            let decided = outcome_without_sql(p, admissions[i], tracked);
-            let outcome = match (p, decided) {
+            // The bulk arm writes it after the batch's other ops.
+            if bulk.get(i).copied().unwrap_or(false) {
+                report.outcomes.push(OpOutcome::Unchanged);
+                continue;
+            }
+            // The trial's pending entries: the batch's earlier commits' and
+            // this commit's own earlier ops'.
+            let own: Vec<crate::indexing::trial::Entry>;
+            let pending: &[crate::indexing::trial::Entry] = if effects.trial.is_empty() {
+                pending
+            } else {
+                own = pending.iter().chain(&effects.trial).copied().collect();
+                &own
+            };
+            let ctx = OpCtx { options, repo, rev, sets, pending };
+            let decided = outcome_without_sql(prep, admissions[i], tracked);
+            let outcome = match (prep, decided) {
                 (_, Some(outcome)) => outcome,
                 (Prepared::Skip(_) | Prepared::Invalid(_), None) => unreachable!("decided without SQL"),
                 (Prepared::Upsert(u), None) => match admissions[i] {
@@ -1369,34 +1781,25 @@ impl Writer {
                         } else {
                             OpTarget::RejectedFollow(u, reason.as_str())
                         };
-                        self.run_with_attempts(&mut tx, options, target, repo, rev, sets, &mut effects)
-                            .await?
+                        self.run_with_attempts(&mut *tx, &ctx, target, &mut effects).await?
                     }
                     Some(Admission::GrowOnly) => {
-                        let target = OpTarget::GrowOnly(u, &plans[i], keyed[i].as_ref());
-                        self.run_with_attempts(&mut tx, options, target, repo, rev, sets, &mut effects)
-                            .await?
+                        let target = OpTarget::GrowOnly(u, &plans[i], keyed.get(i).and_then(Option::as_ref));
+                        self.run_with_attempts(&mut *tx, &ctx, target, &mut effects).await?
                     }
-                    Some(Admission::Admit(AdmitRule::PublicRootGate)) => {
-                        self.run_with_attempts(&mut tx, options, OpTarget::RootGate(u), repo, rev, sets, &mut effects)
-                            .await?
-                    }
+                    Some(Admission::Admit(AdmitRule::PublicRootGate)) => self.run_with_attempts(&mut *tx, &ctx, OpTarget::RootGate(u), &mut effects).await?,
                     // Reached by `Admit` only.
                     _ => {
-                        let target = OpTarget::Upsert(u, &plans[i], keyed[i].as_ref());
-                        self.run_with_attempts(&mut tx, options, target, repo, rev, sets, &mut effects)
-                            .await?
+                        let target = OpTarget::Upsert(u, &plans[i], keyed.get(i).and_then(Option::as_ref));
+                        self.run_with_attempts(&mut *tx, &ctx, target, &mut effects).await?
                     }
                 },
-                (Prepared::Delete(d), None) => {
-                    self.run_with_attempts(&mut tx, options, OpTarget::Delete(d), repo, rev, sets, &mut effects)
-                        .await?
-                }
+                (Prepared::Delete(d), None) => self.run_with_attempts(&mut *tx, &ctx, OpTarget::Delete(d), &mut effects).await?,
             };
             if let OpOutcome::Failed(error) = &outcome {
                 // A failed op of an enabled group (not a malformed one) is a
                 // hole in full indexing's chain at once.
-                failed_enabled |= !matches!(p, Prepared::Invalid(_))
+                failed_enabled |= !matches!(prep, Prepared::Invalid(_))
                     && crate::indexing::full::group_of(&op.collection).is_some_and(|g| sets.full.kinds.contains(&g));
                 report.failed.push(FailedOp {
                     index: i,
@@ -1405,88 +1808,73 @@ impl Writer {
                     error: error.clone(),
                     // An invalid op was decided without SQL; any other
                     // failure is of an op that ran SQL, which matters.
-                    matters: !matches!(p, Prepared::Invalid(_)) || invalid_op_matters(repo, op, sets, owner_side),
+                    matters: !matches!(prep, Prepared::Invalid(_)) || invalid_op_matters(repo, op, sets, p.owner_side),
                 });
             }
             report.outcomes.push(outcome);
         }
-
-        // A full trial's record, in the transaction of the rows it names.
-        let entries = std::mem::take(&mut effects.trial);
-        #[cfg(test)]
-        let entries = if crate::test_support::hooks::injected_in(crate::test_support::hooks::TRIAL_RECORD_OFF, &self.pool, "*") { Vec::new() } else { entries };
-        if !entries.is_empty() {
-            crate::indexing::trial::insert_entries(&mut tx, &entries).await?;
-        }
-
         // §6.11.6: failed ops of a tracked repo or a kryphocron path.
         if options.dead_letter_readiness
             && !report.failed.is_empty()
-            && (sets.is_tracked(repo)
-                || report.failed.iter().any(|f| f.path.starts_with("tools.kryphocron.")))
+            && (tracked || report.failed.iter().any(|f| f.path.starts_with("tools.kryphocron.")))
         {
-            clear_readiness(&mut tx, self.private.as_ref(), repo).await?;
+            clear_readiness(&mut *tx, self.private.as_ref(), repo).await?;
             report.readiness_cleared = true;
         }
         // §6.11.3: the worker advances applied_rev for a tracked repo once
         // every op committed or failed, whatever the ops were.
-        if options.advance_applied_rev && sets.is_tracked(repo) {
-            advance_applied_rev(&mut tx, repo, rev, true).await?;
+        if options.advance_applied_rev && tracked {
+            advance_applied_rev(&mut *tx, repo, rev, true).await?;
             // Degraded-mode design §2.4: the chain, for a commit with
             // `since` none of whose ops is dead-lettered.
             if let Some(since) = since
                 && !report.failed.iter().any(|f| f.matters)
             {
-                chain_commit(&mut tx, repo, rev, since).await?;
+                chain_commit(&mut *tx, repo, rev, since).await?;
             }
         }
         // Scope recency §3.2: the holds this commit names, recorded under
         // the read guard and before the commit, so a sweep that clears the
         // set under the write guard either sees the commit's rows or the
         // record. A failed op leaves an entry that only keeps a DID a day.
-        for plan in &plans {
+        for plan in plans {
             self.scope.touch(&plan.holds);
         }
-        // Full indexing's continuity, after every write that fires a count
-        // trigger.
-        let mut first_sight = false;
-        if let (Some(stream), Some(account)) = (continuity, repo_id) {
-            let stream_ms = stream.ms;
-            if tier == super::tier::CopyTier::Aside {
-                crate::indexing::crawl::continuity::on_aside(&mut tx, account, rev, stream_ms, relay.unwrap_or("other")).await?;
-            } else {
-                let groups: Vec<String> = sets.full.kinds.iter().map(|g| g.as_str().to_string()).collect();
-                let copy = crate::indexing::crawl::continuity::Copy {
-                    account,
-                    rev,
-                    since,
-                    stream_ms,
-                    crawl_generation: i64::try_from(sets.public.crawl_generation).unwrap_or(i64::MAX),
-                    groups: &groups,
-                    failed: failed_enabled,
-                    stamped: stream.stamped,
-                    carries_ops: !ops.is_empty(),
-                };
-                first_sight = crate::indexing::crawl::continuity::on_copy(&mut tx, &copy).await?.inserted;
+        Ok(CommitOut { report, effects, copied, failed_enabled })
+    }
+
+    /// Ids for every writing commit of a batch: one interning of accounts
+    /// and one of record keys for the whole batch, in their own statements.
+    /// Per commit: its ops' ids and, for continuity, its repo's account.
+    async fn batch_ids(&self, preps: &[Prepped<'_>], writing: &[usize]) -> Result<Vec<(Vec<Option<OpIds>>, Option<AccountId>)>, sqlx::Error> {
+        let names: Vec<Option<OpNames<'_>>> = preps.iter().enumerate().map(|(i, p)| if writing.contains(&i) { op_names(p.item.repo, &p.prepared, &p.admissions) } else { None }).collect();
+        let mut dids: Vec<String> = Vec::new();
+        for (i, p) in preps.iter().enumerate() {
+            if let Some(n) = &names[i] {
+                dids.extend(n.dids.iter().cloned());
+            }
+            if p.continuity.is_some() && writing.contains(&i) {
+                dids.push(p.item.repo.to_string());
             }
         }
-        tx.commit().await?;
-        drop(guard);
-        if first_sight && let Some(queue) = &self.first_sight {
-            queue.push(repo);
-        }
-        if !entries.is_empty() {
-            let counters = self.scope.trial_counters();
-            for e in &entries {
-                counters.recorded(e.tbl.name(), 1);
+        let accounts = if dids.is_empty() { std::collections::HashMap::new() } else { self.ids.account_ids(&dids).await? };
+        let mut keys: Vec<(AccountId, String)> = Vec::new();
+        for (i, p) in preps.iter().enumerate() {
+            if let Some(n) = &names[i] {
+                keys.extend(op_keys(p.item.repo, n, &accounts));
             }
         }
-        self.commit_effects(effects).await;
-        self.commit_copied(copied).await;
-        if let Some(tap) = &self.feed {
-            tap.observe(feed_view(&prepared, ops, &report), options.source, relay, repo);
+        let rkeys = if keys.is_empty() { std::collections::HashMap::new() } else { self.ids.rkey_ids(&keys).await? };
+        let mut out = Vec::with_capacity(preps.len());
+        for (i, p) in preps.iter().enumerate() {
+            let ids = match &names[i] {
+                Some(n) => self.op_build(p.item.repo, &p.prepared, n, &accounts, &rkeys).await?,
+                None => vec![None; p.prepared.len()],
+            };
+            let account = if p.continuity.is_some() { accounts.get(p.item.repo).copied() } else { None };
+            out.push((ids, account));
         }
-        Ok(report)
+        Ok(out)
     }
 
     /// A relay's `#sync` of `repo` at `rev`, read from the stream at
@@ -1702,105 +2090,21 @@ impl Writer {
         Ok(inserted)
     }
 
-    /// The ids every admitted upsert of a commit writes with, interned in
-    /// their own statements: for a follow or block its key, subject and
-    /// `via`; for a like or repost its key, subject and `via`; for a post
-    /// its key, its references and the accounts it mentions, with its
-    /// record encoded. A delete's author and key, and a rejected follow's
-    /// or block's, are interned too, for the tombstone it may leave, and
-    /// get no entry. `None` for any other op, and for one whose author, key
-    /// or subject is not valid.
-    async fn op_ids(&self, repo: &str, prepared: &[Prepared], admissions: &[Option<Admission>]) -> Result<Vec<Option<OpIds>>, sqlx::Error> {
-        let admitted: Vec<Option<&Upsert>> = prepared
-            .iter()
-            .zip(admissions)
-            .map(|(p, a)| match (p, a) {
-                (Prepared::Upsert(u), Some(Admission::Admit(rule))) if *rule != AdmitRule::PublicRootGate => match &u.body {
-                    Body::Follow(_) | Body::Block(_) | Body::Like(_) | Body::Repost(_) | Body::Post(_) | Body::Profile(_) => Some(u.as_ref()),
-                    Body::Row(row) if matches!(row.layout, Layout::Keyed { .. }) => Some(u.as_ref()),
-                    _ => None,
-                },
-                // A member's post under the off rule writes its reference.
-                (Prepared::Upsert(u), Some(Admission::GrowOnly)) if matches!(u.body, Body::Post(_)) => Some(u.as_ref()),
-                _ => None,
-            })
-            .collect();
-        // The ops that may leave a tombstone: deletes of public records, and
-        // the rejected follows and blocks that take their own path.
-        let tombstoning: Vec<&str> = prepared
-            .iter()
-            .zip(admissions)
-            .filter_map(|(p, a)| match (p, a) {
-                (Prepared::Delete(d), _) if !matches!(d.kind, RecordKind::PrivatePost | RecordKind::PrivateGate) => {
-                    d.uri.rsplit('/').next()
-                }
-                (Prepared::Upsert(u), Some(Admission::Reject(_))) if matches!(u.body, Body::Follow(_) | Body::Block(_)) => Some(u.rkey.as_str()),
-                _ => None,
-            })
-            .collect();
-        if admitted.iter().all(Option::is_none) && tombstoning.is_empty() {
-            return Ok(vec![None; prepared.len()]);
-        }
-        // The references the rows name, as URIs.
-        let mut dids = vec![repo.to_string()];
-        let mut uris: Vec<&str> = Vec::new();
-        for u in admitted.iter().flatten() {
-            match &u.body {
-                Body::Follow(g) | Body::Block(g) => {
-                    dids.push(g.subject_did.clone());
-                    uris.extend(g.via.as_ref().map(|v| v.uri.as_str()));
-                }
-                Body::Like(s) | Body::Repost(s) => {
-                    uris.push(&s.subject.uri);
-                    uris.extend(s.via.as_ref().map(|v| v.uri.as_str()));
-                }
-                Body::Post(p) => {
-                    uris.extend(post_references(p));
-                    dids.extend(p.mention_dids.iter().cloned());
-                }
-                Body::Row(row) => {
-                    for (_, cell) in &row.cells {
-                        match cell {
-                            Cell::Ref(_, uri) => uris.push(uri),
-                            Cell::Account(did) => dids.push(did.clone()),
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        dids.extend(uris.iter().filter_map(|u| ref_did(u)));
-        let accounts = self.ids.account_ids(&dids).await?;
+    /// A commit's op ids from ids already interned (see [`op_names`]).
+    async fn op_build(
+        &self,
+        repo: &str,
+        prepared: &[Prepared],
+        names: &OpNames<'_>,
+        accounts: &std::collections::HashMap<String, AccountId>,
+        rkeys: &std::collections::HashMap<(AccountId, String), i64>,
+    ) -> Result<Vec<Option<OpIds>>, sqlx::Error> {
         let Some(&author) = accounts.get(repo) else {
             return Ok(vec![None; prepared.len()]);
         };
-        // A row keyed by its author or collection, and a profile, has no key
-        // of its own.
-        let own_key = |u: &Upsert| {
-            !matches!(&u.body, Body::Profile(_) | Body::Row(Row { layout: Layout::Keyed { key: RowKey::Author | RowKey::Coll, .. }, .. }))
-        };
-        let mut keys: Vec<(AccountId, String)> = admitted.iter().flatten().filter(|u| own_key(u)).map(|u| (author, u.rkey.clone())).collect();
-        for u in admitted.iter().flatten() {
-            if let Body::Row(row) = &u.body {
-                keys.extend(row.cells.iter().filter_map(|(_, cell)| match cell {
-                    Cell::OwnRkey(rkey) => Some((author, rkey.clone())),
-                    _ => None,
-                }));
-            }
-        }
-        keys.extend(tombstoning.iter().map(|rkey| (author, (*rkey).to_string())));
-        for uri in &uris {
-            if let Some((did, rkey)) = ref_rkey(uri)
-                && let Some(a) = accounts.get(&did)
-            {
-                keys.push((*a, rkey));
-            }
-        }
-        let rkeys = self.ids.rkey_ids(&keys).await?;
-        let stored = |r: &super::records::StrongRef| (stored_ref(&r.uri, &accounts, &rkeys), r.cid.as_deref().map(cid_to_db));
-        let mut out = Vec::with_capacity(admitted.len());
-        for u in admitted {
+        let stored = |r: &super::records::StrongRef| (stored_ref(&r.uri, accounts, rkeys), r.cid.as_deref().map(cid_to_db));
+        let mut out = Vec::with_capacity(names.admitted.len());
+        for u in &names.admitted {
             let Some(u) = u else {
                 out.push(None);
                 continue;
@@ -1816,10 +2120,10 @@ impl Writer {
                     OpIds::Subject(SubjectIds { author, rkey, subject, subject_cid, via: s.via.as_ref().map(stored) })
                 }),
                 Body::Post(p) => match rkey {
-                    Some(rkey) => Some(OpIds::Post(Box::new(post_ids(&self.pool, &accounts, &rkeys, (author, rkey), u, p).await?))),
+                    Some(rkey) => Some(OpIds::Post(Box::new(post_ids(&self.pool, accounts, rkeys, (author, rkey), u, p).await?))),
                     None => None,
                 },
-                Body::Row(row) => row_ids(&self.pool, &accounts, &rkeys, author, rkey, u, row).await?.map(|ids| OpIds::Row(Box::new(ids))),
+                Body::Row(row) => row_ids(&self.pool, accounts, rkeys, author, rkey, u, row).await?.map(|ids| OpIds::Row(Box::new(ids))),
                 Body::Profile(_) => Some(OpIds::Profile(Box::new(ProfileIds {
                     author,
                     record: records::encode(&self.pool, records::FAMILY_PROFILES, &u.record).await?,
@@ -1946,16 +2250,8 @@ impl Writer {
     /// Run one op in savepoints until it succeeds, fails transiently (abort)
     /// or exhausts its deterministic attempts.
     #[allow(clippy::too_many_arguments)]
-    async fn run_with_attempts(
-        &self,
-        tx: &mut PgConnection,
-        options: ApplyOptions,
-        target: OpTarget<'_>,
-        repo: &str,
-        rev: &str,
-        sets: &ScopeSets,
-        effects: &mut MemoryEffects,
-    ) -> Result<OpOutcome, Transient> {
+    async fn run_with_attempts(&self, tx: &mut PgConnection, ctx: &OpCtx<'_>, target: OpTarget<'_>, effects: &mut MemoryEffects) -> Result<OpOutcome, Transient> {
+        let OpCtx { options, repo, rev, sets, pending } = *ctx;
         // A private-tier op from the live firehose: the relays deliver the
         // private tier (`private_tier_last_event_age_seconds`).
         if options.source == WriteSource::Firehose {
@@ -1977,7 +2273,7 @@ impl Writer {
             let result = match target {
                 OpTarget::Upsert(u, plan, ids) => self.apply_upsert(&mut sp, u, plan, ids, rev, sets, options).await,
                 OpTarget::GrowOnly(u, plan, ids) => self.apply_grow_only(&mut sp, u, plan, ids, rev, sets, options).await,
-                OpTarget::Delete(d) => self.apply_delete(&mut sp, d, repo, rev, sets, options.source).await,
+                OpTarget::Delete(d) => self.apply_delete(&mut sp, d, repo, rev, sets, options.source, pending).await,
                 OpTarget::RejectedFollow(u, reason) => self.apply_rejected_follow(&mut sp, u, reason, repo, rev, sets).await,
                 OpTarget::RejectedBlock(u, reason) => self.apply_rejected_block(&mut sp, u, reason, rev).await,
                 OpTarget::RootGate(u) => self.apply_root_gate(&mut sp, u, rev, sets, options).await.map(|written| {
@@ -2242,7 +2538,8 @@ impl Writer {
         } else if recording.is_some()
             && let Some(table) = trial_table_name(&u.body)
         {
-            self.scope.trial_counters().start_write(table);
+            // Counted once the transaction committed.
+            eff.start_writes.push(table);
         }
         // A public record naming a private post notifies privately, in
         // every mode, outside the `notify` flag below (private posting §4.8).
@@ -2431,6 +2728,7 @@ impl Writer {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn apply_delete(
         &self,
         conn: &mut PgConnection,
@@ -2439,6 +2737,7 @@ impl Writer {
         rev: &str,
         sets: &ScopeSets,
         source: WriteSource,
+        pending: &[crate::indexing::trial::Entry],
     ) -> Result<(OpOutcome, MemoryEffects), OpError> {
         let mut eff = MemoryEffects::default();
         let author_in_scope = sets.in_scope(repo);
@@ -2552,12 +2851,12 @@ impl Writer {
         // While a trial's exit runs, a delete that only removed a row the
         // trial recorded leaves no tombstone: the start mode never stored
         // the row, so no older copy of it can come back.
-        let trial_row_gone = removed && !start_reasons && sets.trial_exit() && removed_row_recorded(conn, d.kind, &d.uri).await?;
+        let trial_row_gone = removed && !start_reasons && sets.trial_exit() && removed_row_recorded(conn, d.kind, &d.uri, &[]).await?;
         if (removed || start_reasons || full) && !trial_row_gone {
             // A full trial records a tombstone the start mode would not
             // have written: none of its reasons, and no row removed but
             // one the trial recorded.
-            let record = if sets.recording().is_some() && !start_reasons && (!removed || removed_row_recorded(conn, d.kind, &d.uri).await?) {
+            let record = if sets.recording().is_some() && !start_reasons && (!removed || removed_row_recorded(conn, d.kind, &d.uri, pending).await?) {
                 new_tombstone_key(conn, &d.uri).await?
             } else {
                 None
@@ -2695,6 +2994,746 @@ impl Writer {
     }
 }
 
+/// Whether an admitted upsert is a quiet full-arm op: admitted by full's
+/// arm from a Whole or Covered copy, of a repo Refract does not restore, and
+/// it writes only its row: no member notification, no via-repost reason for
+/// a member, and no subject in the private tier. Decided from the prepared
+/// op and the guarded sets, with no SQL.
+fn quiet_full_arm(u: &Upsert, admission: Option<Admission>, tier: super::tier::CopyTier, sets: &ScopeSets) -> bool {
+    if admission != Some(Admission::Admit(AdmitRule::Full)) || tier == super::tier::CopyTier::Aside || sets.is_restored(&u.input.author) {
+        return false;
+    }
+    let author = u.input.author.as_str();
+    if !notifications_for(author, &u.body, sets).is_empty() {
+        return false;
+    }
+    match &u.body {
+        Body::Like(s) | Body::Repost(s) => {
+            let via_member = s.via.as_ref().is_some_and(|via| {
+                via.uri.contains("/app.bsky.feed.repost/") && uri_author(&via.uri).is_some_and(|r| r != author && sets.is_member(r))
+            });
+            !via_member && !is_private_uri(&s.subject.uri)
+        }
+        Body::Follow(_) => true,
+        _ => false,
+    }
+}
+
+/// An op the bulk arm writes: its commit's place in the batch and its own
+/// place in the commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BulkOp {
+    commit: usize,
+    op: usize,
+}
+
+/// The ops of a batch the bulk arm writes: creates and updates of likes,
+/// reposts and follows that are quiet full-arm ops with their ids, on the
+/// final admissions, each the only op of its record key in the batch. A
+/// record key with any other op in the batch takes the per-op path for all
+/// its ops.
+fn bulk_ops(preps: &[Prepped<'_>], writing: &[usize], keyed: &[(Vec<Option<OpIds>>, Option<AccountId>)], sets: &ScopeSets) -> Vec<BulkOp> {
+    let mut eligible: Vec<BulkOp> = Vec::new();
+    let mut refused: std::collections::HashSet<(&str, &str, &str)> = std::collections::HashSet::new();
+    for &i in writing {
+        let p = &preps[i];
+        if !p.batchable {
+            continue;
+        }
+        for (j, prep) in p.prepared.iter().enumerate() {
+            let op = &p.item.ops[j];
+            let key = (p.item.repo, op.collection.as_str(), op.rkey.as_str());
+            let ok = match prep {
+                Prepared::Upsert(u) => {
+                    matches!(u.body, Body::Like(_) | Body::Repost(_) | Body::Follow(_))
+                        && keyed[i].0.get(j).is_some_and(|ids| matches!(ids, Some(OpIds::Subject(_) | OpIds::Graph(_))))
+                        && quiet_full_arm(u, p.admissions[j], p.item.tier, sets)
+                }
+                _ => false,
+            };
+            // A test's injected follow failure is the per-op path's.
+            #[cfg(test)]
+            let ok = ok && !matches!(prep, Prepared::Upsert(u) if crate::test_support::hooks::armed(crate::test_support::hooks::FOLLOW_WRITE_FAILS, &u.uri));
+            if ok {
+                eligible.push(BulkOp { commit: i, op: j });
+            } else {
+                refused.insert(key);
+            }
+        }
+    }
+    // A key written more than once in the batch takes the per-op path too,
+    // so each op's outcome is the one it has in order.
+    let mut seen: std::collections::HashMap<(&str, &str, &str), usize> = std::collections::HashMap::new();
+    for b in &eligible {
+        let p = &preps[b.commit];
+        let op = &p.item.ops[b.op];
+        *seen.entry((p.item.repo, op.collection.as_str(), op.rkey.as_str())).or_default() += 1;
+    }
+    eligible.retain(|b| {
+        let p = &preps[b.commit];
+        let op = &p.item.ops[b.op];
+        let key = (p.item.repo, op.collection.as_str(), op.rkey.as_str());
+        !refused.contains(&key) && seen.get(&key).copied().unwrap_or(0) == 1
+    });
+    eligible
+}
+
+/// What the bulk arm wrote, per op it took: whether the row was written.
+struct BulkWritten {
+    written: Vec<(BulkOp, bool)>,
+    /// A full trial's entries of the rows written.
+    entries: Vec<crate::indexing::trial::Entry>,
+}
+
+impl Writer {
+    /// Write the bulk arm's ops in multi-row statements, one per table, each
+    /// key's highest rev only, with the per-op path's values, tombstone test
+    /// and last-writer-wins rule, odd references in the same statement, and
+    /// a repost's feed item. Under a savepoint: any error rolls it back and
+    /// `None` is returned, for the per-op path to take the ops.
+    async fn bulk_write(&self, conn: &mut PgConnection, preps: &[Prepped<'_>], ops: &[BulkOp], keyed: &[(Vec<Option<OpIds>>, Option<AccountId>)], sets: &ScopeSets) -> Result<Option<BulkWritten>, Transient> {
+        let mut sp = conn.begin().await?;
+        match self.bulk_statements(&mut sp, preps, ops, keyed, sets).await {
+            Ok(written) => {
+                sp.commit().await?;
+                Ok(Some(written))
+            }
+            Err(error) => {
+                tracing::debug!(event = "firehose_bulk_arm_failed", %error, "the bulk arm failed; its ops take the per-op path");
+                metrics::counter!(METRIC_BULK_FALLBACK).increment(1);
+                sp.rollback().await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn bulk_statements(&self, conn: &mut PgConnection, preps: &[Prepped<'_>], ops: &[BulkOp], keyed: &[(Vec<Option<OpIds>>, Option<AccountId>)], sets: &ScopeSets) -> Result<BulkWritten, sqlx::Error> {
+        #[cfg(test)]
+        if crate::test_support::hooks::injected_in(crate::test_support::hooks::WRITER_BULK_FAILS, &self.pool, "*") {
+            return Err(sqlx::Error::Protocol("injected bulk arm failure".into()));
+        }
+        let upsert = |b: &BulkOp| -> &Upsert {
+            match &preps[b.commit].prepared[b.op] {
+                Prepared::Upsert(u) => u,
+                _ => unreachable!("the bulk arm takes upserts only"),
+            }
+        };
+        let rev_of = |b: &BulkOp| rev_value(preps[b.commit].item.rev);
+        // Collapse: each record key's op with the highest rev.
+        let mut best: std::collections::BTreeMap<(i16, AccountId, i64), BulkOp> = std::collections::BTreeMap::new();
+        for b in ops {
+            let (table, author, rkey) = match &keyed[b.commit].0[b.op] {
+                Some(OpIds::Subject(s)) => (if matches!(upsert(b).body, Body::Like(_)) { COLL_LIKE } else { COLL_REPOST }, s.author, s.rkey),
+                Some(OpIds::Graph(g)) => (COLL_FOLLOW, g.author, g.rkey),
+                _ => continue,
+            };
+            best.entry((table, author, rkey)).and_modify(|kept| {
+                if rev_of(b) > rev_of(kept) {
+                    *kept = *b;
+                }
+            }).or_insert(*b);
+        }
+        let mut written: std::collections::HashMap<(i16, AccountId, i64), bool> = std::collections::HashMap::new();
+        let mut updated: Vec<(i16, AccountId, i64)> = Vec::new();
+        let mut entries = Vec::new();
+        let recording = sets.recording();
+        for table in [COLL_LIKE, COLL_REPOST, COLL_FOLLOW] {
+            let rows: Vec<&BulkOp> = best.iter().filter(|((t, ..), _)| *t == table).map(|(_, b)| b).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let returned: Vec<(AccountId, i64, bool)> = if table == COLL_FOLLOW {
+                bulk_follows(conn, &rows.iter().map(|b| (keyed[b.commit].0[b.op].as_ref(), upsert(b), rev_of(b))).collect::<Vec<_>>()).await?
+            } else {
+                bulk_subjects(conn, table, &rows.iter().map(|b| (keyed[b.commit].0[b.op].as_ref(), upsert(b), rev_of(b))).collect::<Vec<_>>()).await?
+            };
+            for (author, rkey, inserted) in returned {
+                written.insert((table, author, rkey), true);
+                if !inserted {
+                    updated.push((table, author, rkey));
+                }
+            }
+            // Side effects of the rows written: a repost's feed item, and a
+            // trial's entries.
+            let mut feed: Vec<(AccountId, i64, AccountId, i64, DateTime<Utc>)> = Vec::new();
+            let mut unfed: Vec<(AccountId, i64)> = Vec::new();
+            for b in &rows {
+                let u = upsert(b);
+                let ids = keyed[b.commit].0[b.op].as_ref();
+                let key = match ids {
+                    Some(OpIds::Subject(s)) => (s.author, s.rkey),
+                    Some(OpIds::Graph(g)) => (g.author, g.rkey),
+                    _ => continue,
+                };
+                if !written.contains_key(&(table, key.0, key.1)) {
+                    continue;
+                }
+                let shadow = recording.as_ref().map(|r| crate::aggregations::admit_as(&u.input, sets, r.mode, r.breadth));
+                let trial_row = shadow.is_some_and(|a| !matches!(a, Admission::Admit(rule) if rule != AdmitRule::PublicRootGate));
+                if trial_row {
+                    entries.extend(trial_entries(u, ids, preps[b.commit].item.rev));
+                }
+                if table == COLL_REPOST && !sets.public.mode.off_rule() && full_feed(sets, &u.body)
+                    && let (Body::Repost(s), Some(OpIds::Subject(k))) = (&u.body, ids)
+                {
+                    match k.subject {
+                        StoredRef::Whole { author: post_author, coll: COLL_POST, rkey: post_rkey } => {
+                            feed.push((k.author, k.rkey, post_author, post_rkey, s.created_at));
+                            let start_feed = recording.as_ref().is_none_or(|r| !r.mode.off_rule() && sets.in_scope(&u.input.author));
+                            if !start_feed {
+                                entries.push(crate::indexing::trial::Entry::new(crate::indexing::trial::TrialTable::FeedItems, k.author, k.rkey, 1));
+                            }
+                        }
+                        _ => unfed.push((k.author, k.rkey)),
+                    }
+                }
+            }
+            if !feed.is_empty() {
+                let o: Vec<AccountId> = feed.iter().map(|f| f.0).collect();
+                let r: Vec<i64> = feed.iter().map(|f| f.1).collect();
+                let pa: Vec<AccountId> = feed.iter().map(|f| f.2).collect();
+                let pr: Vec<i64> = feed.iter().map(|f| f.3).collect();
+                let at: Vec<DateTime<Utc>> = feed.iter().map(|f| f.4).collect();
+                sqlx::query(
+                    "INSERT INTO feed_items (originator, is_repost, src_rkey, kind, post_author, post_rkey, sort_at) \
+                     SELECT o, true, r, $6, pa, pr, at FROM unnest($1::int[], $2::bigint[], $3::int[], $4::bigint[], $5::timestamptz[]) AS t(o, r, pa, pr, at) \
+                     ORDER BY o, r \
+                     ON CONFLICT (originator, is_repost, src_rkey) DO UPDATE SET kind = EXCLUDED.kind, \
+                       post_author = EXCLUDED.post_author, post_rkey = EXCLUDED.post_rkey, sort_at = EXCLUDED.sort_at",
+                )
+                .bind(&o)
+                .bind(&r)
+                .bind(&pa)
+                .bind(&pr)
+                .bind(&at)
+                .bind(FEED_REPOST)
+                .execute(&mut *conn)
+                .await?;
+            }
+            if !unfed.is_empty() {
+                let (o, r): (Vec<AccountId>, Vec<i64>) = unfed.into_iter().unzip();
+                sqlx::query("DELETE FROM feed_items f USING unnest($1::int[], $2::bigint[]) AS t(o, r) WHERE f.originator = t.o AND f.is_repost AND f.src_rkey = t.r")
+                    .bind(&o)
+                    .bind(&r)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+        // An updated row's odd references that its new version no longer has.
+        let mut stale: (Vec<i16>, Vec<AccountId>, Vec<i64>, Vec<i16>) = Default::default();
+        for (table, author, rkey) in &updated {
+            let Some(b) = best.get(&(*table, *author, *rkey)) else {
+                continue;
+            };
+            let (odd_table, slots): (OddTable, Vec<(Slot, bool)>) = match &keyed[b.commit].0[b.op] {
+                Some(OpIds::Subject(s)) => (
+                    if *table == COLL_LIKE { OddTable::Likes } else { OddTable::Reposts },
+                    vec![(Slot::Subject, s.subject.odd_raw().is_some()), (Slot::Via, s.via.as_ref().and_then(|(r, _)| r.odd_raw()).is_some())],
+                ),
+                Some(OpIds::Graph(g)) => (OddTable::Follows, vec![(Slot::Via, g.via.as_ref().and_then(|(r, _)| r.odd_raw()).is_some())]),
+                _ => continue,
+            };
+            for (slot, odd) in slots {
+                if !odd {
+                    stale.0.push(odd_table.id());
+                    stale.1.push(*author);
+                    stale.2.push(*rkey);
+                    stale.3.push(slot.id());
+                }
+            }
+        }
+        if !stale.0.is_empty() {
+            sqlx::query(
+                "DELETE FROM odd_refs o USING unnest($1::smallint[], $2::int[], $3::bigint[], $4::smallint[]) AS d(tbl, author, rkey, slot) \
+                 WHERE o.tbl = d.tbl AND o.author = d.author AND o.rkey = d.rkey AND o.slot = d.slot",
+            )
+            .bind(&stale.0)
+            .bind(&stale.1)
+            .bind(&stale.2)
+            .bind(&stale.3)
+            .execute(&mut *conn)
+            .await?;
+        }
+        // Each op's outcome: its key's, as the per-op path in order would
+        // leave it.
+        let out = ops
+            .iter()
+            .map(|b| {
+                let key = match &keyed[b.commit].0[b.op] {
+                    Some(OpIds::Subject(s)) => (if matches!(upsert(b).body, Body::Like(_)) { COLL_LIKE } else { COLL_REPOST }, s.author, s.rkey),
+                    Some(OpIds::Graph(g)) => (COLL_FOLLOW, g.author, g.rkey),
+                    _ => (0, 0, 0),
+                };
+                (*b, written.contains_key(&key))
+            })
+            .collect();
+        Ok(BulkWritten { written: out, entries })
+    }
+}
+
+/// Columns of the subject tables' rows, one array each.
+#[derive(Default)]
+struct SubjectRows {
+    author: Vec<AccountId>,
+    rkey: Vec<i64>,
+    subj_author: Vec<Option<AccountId>>,
+    subj_coll: Vec<i16>,
+    subj_rkey: Vec<Option<i64>>,
+    subj_cid: Vec<Option<Vec<u8>>>,
+    rev: Vec<i64>,
+    created_at: Vec<DateTime<Utc>>,
+    via_author: Vec<Option<AccountId>>,
+    via_coll: Vec<Option<i16>>,
+    via_rkey: Vec<Option<i64>>,
+    via_cid: Vec<Option<Vec<u8>>>,
+    odd_subject: Vec<Option<String>>,
+    odd_via: Vec<Option<String>>,
+}
+
+/// Likes or reposts (`coll`) in one statement: the rows written, and
+/// whether each was inserted.
+async fn bulk_subjects(conn: &mut PgConnection, coll: i16, rows: &[(Option<&OpIds>, &Upsert, i64)]) -> Result<Vec<(AccountId, i64, bool)>, sqlx::Error> {
+    let (table, odd) = if coll == COLL_LIKE { ("likes", OddTable::Likes) } else { ("reposts", OddTable::Reposts) };
+    let mut c: SubjectRows = Default::default();
+    for (ids, u, rev) in rows {
+        let (Some(OpIds::Subject(ids)), Body::Like(s) | Body::Repost(s)) = (ids, &u.body) else {
+            continue;
+        };
+        let (sa, sc, sr) = ids.subject.columns();
+        let (va, vc, vr) = match &ids.via {
+            Some((r, _)) => {
+                let (a, c, k) = r.columns();
+                (a, Some(c), k)
+            }
+            None => (None, None, None),
+        };
+        c.author.push(ids.author);
+        c.rkey.push(ids.rkey);
+        c.subj_author.push(sa);
+        c.subj_coll.push(sc);
+        c.subj_rkey.push(sr);
+        c.subj_cid.push(ids.subject_cid.clone());
+        c.rev.push(*rev);
+        c.created_at.push(s.created_at);
+        c.via_author.push(va);
+        c.via_coll.push(vc);
+        c.via_rkey.push(vr);
+        c.via_cid.push(ids.via.as_ref().and_then(|(_, cid)| cid.clone()));
+        c.odd_subject.push(ids.subject.odd_raw().map(str::to_string));
+        c.odd_via.push(ids.via.as_ref().and_then(|(r, _)| r.odd_raw()).map(str::to_string));
+    }
+    sqlx::query_as(&format!(
+        "WITH t AS (SELECT * FROM unnest($1::int[], $2::bigint[], $3::int[], $4::smallint[], $5::bigint[], $6::bytea[], $7::bigint[], $8::timestamptz[], \
+                                         $9::int[], $10::smallint[], $11::bigint[], $12::bytea[], $13::text[], $14::text[]) \
+                    AS t(author, rkey, subj_author, subj_coll, subj_rkey, subj_cid, rev, created_at, via_author, via_coll, via_rkey, via_cid, odd_subject, odd_via)), \
+         up AS ( \
+           INSERT INTO {table} (author, rkey, subj_author, subj_coll, subj_rkey, subj_cid, rev, created_at, via_author, via_coll, via_rkey, via_cid) \
+           SELECT author, rkey, subj_author, subj_coll, subj_rkey, subj_cid, rev, created_at, via_author, via_coll, via_rkey, via_cid FROM t \
+           WHERE NOT EXISTS (SELECT 1 FROM record_tombstones rt WHERE rt.author = t.author AND rt.coll = $15 AND rt.rkey = t.rkey AND rt.rev >= t.rev) \
+           ORDER BY author, rkey \
+           ON CONFLICT (author, rkey) DO UPDATE SET subj_author = EXCLUDED.subj_author, subj_coll = EXCLUDED.subj_coll, \
+             subj_rkey = EXCLUDED.subj_rkey, subj_cid = EXCLUDED.subj_cid, rev = EXCLUDED.rev, \
+             created_at = EXCLUDED.created_at, via_author = EXCLUDED.via_author, via_coll = EXCLUDED.via_coll, \
+             via_rkey = EXCLUDED.via_rkey, via_cid = EXCLUDED.via_cid \
+           WHERE {table}.rev < EXCLUDED.rev \
+           RETURNING author, rkey, (xmax = 0) AS inserted), \
+         odd AS ( \
+           INSERT INTO odd_refs (tbl, author, rkey, slot, raw) \
+           SELECT $16, up.author, up.rkey, v.slot, v.raw FROM up JOIN t ON t.author = up.author AND t.rkey = up.rkey \
+           CROSS JOIN LATERAL (VALUES ($17::smallint, t.odd_subject), ($18::smallint, t.odd_via)) AS v(slot, raw) \
+           WHERE v.raw IS NOT NULL \
+           ON CONFLICT (tbl, author, rkey, slot) DO UPDATE SET raw = EXCLUDED.raw) \
+         SELECT author, rkey, inserted FROM up"
+    ))
+    .bind(&c.author)
+    .bind(&c.rkey)
+    .bind(&c.subj_author)
+    .bind(&c.subj_coll)
+    .bind(&c.subj_rkey)
+    .bind(&c.subj_cid)
+    .bind(&c.rev)
+    .bind(&c.created_at)
+    .bind(&c.via_author)
+    .bind(&c.via_coll)
+    .bind(&c.via_rkey)
+    .bind(&c.via_cid)
+    .bind(&c.odd_subject)
+    .bind(&c.odd_via)
+    .bind(coll)
+    .bind(odd.id())
+    .bind(Slot::Subject.id())
+    .bind(Slot::Via.id())
+    .fetch_all(conn)
+    .await
+}
+
+/// Follows in one statement: the rows written, and whether each was
+/// inserted.
+async fn bulk_follows(conn: &mut PgConnection, rows: &[(Option<&OpIds>, &Upsert, i64)]) -> Result<Vec<(AccountId, i64, bool)>, sqlx::Error> {
+    #[allow(clippy::type_complexity)]
+    let mut c: (Vec<AccountId>, Vec<i64>, Vec<AccountId>, Vec<i64>, Vec<DateTime<Utc>>, Vec<Option<AccountId>>, Vec<Option<i16>>, Vec<Option<i64>>, Vec<Option<Vec<u8>>>, Vec<Option<String>>) = Default::default();
+    for (ids, u, rev) in rows {
+        let (Some(OpIds::Graph(ids)), Body::Follow(g)) = (ids, &u.body) else {
+            continue;
+        };
+        let (va, vc, vr) = match &ids.via {
+            Some((r, _)) => {
+                let (a, c, k) = r.columns();
+                (a, Some(c), k)
+            }
+            None => (None, None, None),
+        };
+        c.0.push(ids.author);
+        c.1.push(ids.rkey);
+        c.2.push(ids.subject);
+        c.3.push(*rev);
+        c.4.push(g.created_at);
+        c.5.push(va);
+        c.6.push(vc);
+        c.7.push(vr);
+        c.8.push(ids.via.as_ref().and_then(|(_, cid)| cid.clone()));
+        c.9.push(ids.via.as_ref().and_then(|(r, _)| r.odd_raw()).map(str::to_string));
+    }
+    sqlx::query_as(
+        "WITH t AS (SELECT * FROM unnest($1::int[], $2::bigint[], $3::int[], $4::bigint[], $5::timestamptz[], $6::int[], $7::smallint[], $8::bigint[], $9::bytea[], $10::text[]) \
+                    AS t(author, rkey, subject, rev, created_at, via_author, via_coll, via_rkey, via_cid, odd_via)), \
+         up AS ( \
+           INSERT INTO follows (author, rkey, subject, rev, created_at, via_author, via_coll, via_rkey, via_cid) \
+           SELECT author, rkey, subject, rev, created_at, via_author, via_coll, via_rkey, via_cid FROM t \
+           WHERE NOT EXISTS (SELECT 1 FROM record_tombstones rt WHERE rt.author = t.author AND rt.coll = $11 AND rt.rkey = t.rkey AND rt.rev >= t.rev) \
+           ORDER BY author, rkey \
+           ON CONFLICT (author, rkey) DO UPDATE SET subject = EXCLUDED.subject, rev = EXCLUDED.rev, \
+             created_at = EXCLUDED.created_at, via_author = EXCLUDED.via_author, via_coll = EXCLUDED.via_coll, \
+             via_rkey = EXCLUDED.via_rkey, via_cid = EXCLUDED.via_cid \
+           WHERE follows.rev < EXCLUDED.rev \
+           RETURNING author, rkey, (xmax = 0) AS inserted), \
+         odd AS ( \
+           INSERT INTO odd_refs (tbl, author, rkey, slot, raw) \
+           SELECT $12, up.author, up.rkey, $13, t.odd_via FROM up JOIN t ON t.author = up.author AND t.rkey = up.rkey \
+           WHERE t.odd_via IS NOT NULL \
+           ON CONFLICT (tbl, author, rkey, slot) DO UPDATE SET raw = EXCLUDED.raw) \
+         SELECT author, rkey, inserted FROM up",
+    )
+    .bind(&c.0)
+    .bind(&c.1)
+    .bind(&c.2)
+    .bind(&c.3)
+    .bind(&c.4)
+    .bind(&c.5)
+    .bind(&c.6)
+    .bind(&c.7)
+    .bind(&c.8)
+    .bind(&c.9)
+    .bind(COLL_FOLLOW)
+    .bind(OddTable::Follows.id())
+    .bind(Slot::Via.id())
+    .fetch_all(conn)
+    .await
+}
+
+/// One commit as the stream delivered it, for [`Writer::apply_batch`].
+#[derive(Debug, Clone, Copy)]
+pub struct LiveCommit<'a> {
+    pub relay: Option<&'a str>,
+    pub repo: &'a str,
+    pub rev: &'a str,
+    pub since: Option<&'a str>,
+    pub ops: &'a [RawOp],
+    pub options: ApplyOptions,
+    pub tier: super::tier::CopyTier,
+    pub stream: Option<LiveStream>,
+}
+
+/// A commit prepared under the read guard.
+struct Prepped<'a> {
+    item: LiveCommit<'a>,
+    prepared: Vec<Prepared>,
+    outline: Vec<crate::thread_outline::ops::Op>,
+    admissions: Vec<Option<Admission>>,
+    plans: Vec<GrowthPlan>,
+    lock_dids: Vec<String>,
+    lock_uris: Vec<String>,
+    owner_side: bool,
+    tracked: bool,
+    /// Full indexing's continuity runs for it.
+    continuity: Option<LiveStream>,
+    /// Nothing to write: no transaction.
+    skip: bool,
+    /// An op may change the repo's owner rows.
+    owner_rows: bool,
+    /// It may share a transaction with other commits.
+    batchable: bool,
+    /// Its full-arm admissions while a trial records.
+    full_decisions: u64,
+}
+
+/// One commit's results inside the transaction.
+struct CommitOut {
+    report: ApplyReport,
+    effects: MemoryEffects,
+    copied: copy::Effects,
+    /// A failed op of an enabled group: a hole in full's chain.
+    failed_enabled: bool,
+}
+
+/// What every op of one commit is applied with.
+struct OpCtx<'a> {
+    options: ApplyOptions,
+    repo: &'a str,
+    rev: &'a str,
+    sets: &'a ScopeSets,
+    /// A full trial's entries written earlier in the transaction and not
+    /// yet in `full_trial_rows`.
+    pending: &'a [crate::indexing::trial::Entry],
+}
+
+/// The names one commit's op ids need, before interning.
+struct OpNames<'a> {
+    /// Per op, the admitted upsert that writes ids.
+    admitted: Vec<Option<&'a Upsert>>,
+    /// Record keys a delete or a rejected follow or block may tombstone.
+    tombstoning: Vec<&'a str>,
+    /// Every account named, the repo first.
+    dids: Vec<String>,
+    /// Every reference named, as URIs.
+    uris: Vec<&'a str>,
+}
+
+/// The names a commit's ops intern, or `None` when they intern nothing.
+fn op_names<'a>(repo: &str, prepared: &'a [Prepared], admissions: &[Option<Admission>]) -> Option<OpNames<'a>> {
+    let admitted: Vec<Option<&Upsert>> = prepared
+        .iter()
+        .zip(admissions)
+        .map(|(p, a)| match (p, a) {
+            (Prepared::Upsert(u), Some(Admission::Admit(rule))) if *rule != AdmitRule::PublicRootGate => match &u.body {
+                Body::Follow(_) | Body::Block(_) | Body::Like(_) | Body::Repost(_) | Body::Post(_) | Body::Profile(_) => Some(u.as_ref()),
+                Body::Row(row) if matches!(row.layout, Layout::Keyed { .. }) => Some(u.as_ref()),
+                _ => None,
+            },
+            // A member's post under the off rule writes its reference.
+            (Prepared::Upsert(u), Some(Admission::GrowOnly)) if matches!(u.body, Body::Post(_)) => Some(u.as_ref()),
+            _ => None,
+        })
+        .collect();
+    // The ops that may leave a tombstone: deletes of public records, and
+    // the rejected follows and blocks that take their own path.
+    let tombstoning: Vec<&str> = prepared
+        .iter()
+        .zip(admissions)
+        .filter_map(|(p, a)| match (p, a) {
+            (Prepared::Delete(d), _) if !matches!(d.kind, RecordKind::PrivatePost | RecordKind::PrivateGate) => d.uri.rsplit('/').next(),
+            (Prepared::Upsert(u), Some(Admission::Reject(_))) if matches!(u.body, Body::Follow(_) | Body::Block(_)) => Some(u.rkey.as_str()),
+            _ => None,
+        })
+        .collect();
+    if admitted.iter().all(Option::is_none) && tombstoning.is_empty() {
+        return None;
+    }
+    // The references the rows name, as URIs.
+    let mut dids = vec![repo.to_string()];
+    let mut uris: Vec<&str> = Vec::new();
+    for u in admitted.iter().flatten() {
+        match &u.body {
+            Body::Follow(g) | Body::Block(g) => {
+                dids.push(g.subject_did.clone());
+                uris.extend(g.via.as_ref().map(|v| v.uri.as_str()));
+            }
+            Body::Like(s) | Body::Repost(s) => {
+                uris.push(&s.subject.uri);
+                uris.extend(s.via.as_ref().map(|v| v.uri.as_str()));
+            }
+            Body::Post(p) => {
+                uris.extend(post_references(p));
+                dids.extend(p.mention_dids.iter().cloned());
+            }
+            Body::Row(row) => {
+                for (_, cell) in &row.cells {
+                    match cell {
+                        Cell::Ref(_, uri) => uris.push(uri),
+                        Cell::Account(did) => dids.push(did.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    dids.extend(uris.iter().filter_map(|u| ref_did(u)));
+    Some(OpNames { admitted, tombstoning, dids, uris })
+}
+
+/// The record keys a commit's ops intern, once its accounts are.
+fn op_keys(repo: &str, names: &OpNames<'_>, accounts: &std::collections::HashMap<String, AccountId>) -> Vec<(AccountId, String)> {
+    let Some(&author) = accounts.get(repo) else {
+        return Vec::new();
+    };
+    // A row keyed by its author or collection, and a profile, has no key
+    // of its own.
+    let own_key = |u: &Upsert| !matches!(&u.body, Body::Profile(_) | Body::Row(Row { layout: Layout::Keyed { key: RowKey::Author | RowKey::Coll, .. }, .. }));
+    let mut keys: Vec<(AccountId, String)> = names.admitted.iter().flatten().filter(|u| own_key(u)).map(|u| (author, u.rkey.clone())).collect();
+    for u in names.admitted.iter().flatten() {
+        if let Body::Row(row) = &u.body {
+            keys.extend(row.cells.iter().filter_map(|(_, cell)| match cell {
+                Cell::OwnRkey(rkey) => Some((author, rkey.clone())),
+                _ => None,
+            }));
+        }
+    }
+    keys.extend(names.tombstoning.iter().map(|rkey| (author, (*rkey).to_string())));
+    for uri in &names.uris {
+        if let Some((did, rkey)) = ref_rkey(uri)
+            && let Some(a) = accounts.get(&did)
+        {
+            keys.push((*a, rkey));
+        }
+    }
+    keys
+}
+
+/// Shared DID locks for every DID in `dids`, in ascending key order, as
+/// [`lock_dids_shared`]; with `defer`, the statement also defers the
+/// transaction's counts (`prism_defer_counts`), in the same round trip.
+async fn lock_dids_shared_deferring(conn: &mut PgConnection, dids: &[String], defer: bool) -> Result<(), sqlx::Error> {
+    if !defer {
+        return lock_dids_shared(conn, dids).await;
+    }
+    sqlx::query(
+        "SELECT prism_defer_counts() FROM (SELECT count(pg_advisory_xact_lock_shared(k)) FROM \
+         (SELECT DISTINCT hashtextextended('did:' || d, 0) AS k FROM unnest($1::text[]) AS d ORDER BY k) AS s) AS l",
+    )
+    .bind(dids)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Full's post-lock status check for every repo of `repos` (with whether
+/// Refract lists it): a deleted account, or one a takedown relay reports
+/// non-active while `suspended_accounts = "refract_only"` and Refract does
+/// not list it, has no record admitted by full's arm. One statement.
+async fn full_arm_refusals(conn: &mut PgConnection, repos: &[(String, bool)], takedown_relays: &[String]) -> Result<std::collections::HashMap<String, RejectReason>, sqlx::Error> {
+    if repos.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let (dids, restored): (Vec<String>, Vec<bool>) = repos.iter().cloned().unzip();
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT u.did, CASE \
+           WHEN EXISTS (SELECT 1 FROM actors a WHERE a.id = d.id AND a.account_status = 'deleted') THEN 'deleted' \
+           WHEN NOT u.restored AND EXISTS (SELECT 1 FROM relay_account_status r WHERE r.account = d.id AND r.relay = ANY($3)) THEN 'suspended' \
+         END \
+         FROM unnest($1::text[], $2::bool[]) AS u(did, restored) JOIN dids d ON d.did = u.did",
+    )
+    .bind(&dids)
+    .bind(&restored)
+    .bind(takedown_relays)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(did, status)| match status.as_deref() {
+            Some("deleted") => Some((did, RejectReason::Deleted)),
+            Some("suspended") => Some((did, RejectReason::Suspended)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// One copy's continuity in a batch.
+struct ContinuityCopy<'a> {
+    /// Its commit's place in the batch.
+    index: usize,
+    account: AccountId,
+    item: LiveCommit<'a>,
+    stream: LiveStream,
+    failed: bool,
+}
+
+/// Continuity for every copy of a batch, after its counts: the accounts'
+/// existing `full_crawl` rows locked in account order; then, for each
+/// account whose first copy in the batch is Whole or Covered and simply
+/// chains (its row exists at the current generation, no Aside field, no
+/// open link, `since` at or below `chain_rev`), `last_rev` and `chain_rev`
+/// raised in one statement; then `on_copy` or `on_aside` for every other
+/// copy, in account order and, within an account, in stream order. The
+/// commits whose account was seen for the first time.
+async fn batch_continuity(conn: &mut PgConnection, copies: &[ContinuityCopy<'_>], groups: &[String], crawl_generation: i64) -> Result<Vec<usize>, sqlx::Error> {
+    use crate::indexing::crawl::continuity;
+    let mut accounts: Vec<AccountId> = copies.iter().map(|c| c.account).collect();
+    accounts.sort_unstable();
+    accounts.dedup();
+    if accounts.len() > 1 {
+        sqlx::query("SELECT 1 FROM full_crawl WHERE account = ANY($1) ORDER BY account FOR UPDATE")
+            .bind(&accounts)
+            .execute(&mut *conn)
+            .await?;
+    }
+    // Each account's first copy, when it may take the one statement.
+    let mut fast: Vec<(AccountId, String, String)> = Vec::new();
+    for &a in &accounts {
+        if let Some(c) = copies.iter().find(|c| c.account == a)
+            && c.item.tier != super::tier::CopyTier::Aside
+            && !c.failed
+            && let Some(since) = c.item.since
+        {
+            fast.push((a, c.item.rev.to_string(), since.to_string()));
+        }
+    }
+    let chained: std::collections::HashSet<AccountId> = if fast.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        let (a, r, s): (Vec<AccountId>, Vec<String>, Vec<String>) = fast.into_iter().fold((Vec::new(), Vec::new(), Vec::new()), |mut acc, (a, r, s)| {
+            acc.0.push(a);
+            acc.1.push(r);
+            acc.2.push(s);
+            acc
+        });
+        let rows: Vec<AccountId> = sqlx::query_scalar(
+            "UPDATE full_crawl f SET last_rev = GREATEST(f.last_rev, c.rev COLLATE \"C\"), chain_rev = c.rev COLLATE \"C\" \
+             FROM unnest($1::int[], $2::text[], $3::text[]) AS c(account, rev, since) \
+             WHERE f.account = c.account AND f.chain_generation = $4 AND f.chain_rev IS NOT NULL \
+               AND f.aside_rev IS NULL AND NOT f.uncovered \
+               AND c.since COLLATE \"C\" <= f.chain_rev AND c.rev COLLATE \"C\" > f.chain_rev \
+               AND NOT EXISTS (SELECT 1 FROM full_chain_links l WHERE l.account = f.account) \
+             RETURNING f.account",
+        )
+        .bind(&a)
+        .bind(&r)
+        .bind(&s)
+        .bind(crawl_generation)
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.into_iter().collect()
+    };
+    let mut first_sights = Vec::new();
+    for &a in &accounts {
+        let mut mine = copies.iter().filter(|c| c.account == a);
+        if chained.contains(&a) {
+            mine.next();
+        }
+        for c in mine {
+            if c.item.tier == super::tier::CopyTier::Aside {
+                continuity::on_aside(&mut *conn, c.account, c.item.rev, c.stream.ms, c.item.relay.unwrap_or("other")).await?;
+            } else {
+                let copy = continuity::Copy {
+                    account: c.account,
+                    rev: c.item.rev,
+                    since: c.item.since,
+                    stream_ms: c.stream.ms,
+                    crawl_generation,
+                    groups,
+                    failed: c.failed,
+                    stamped: c.stream.stamped,
+                    carries_ops: !c.item.ops.is_empty(),
+                };
+                if continuity::on_copy(&mut *conn, &copy).await?.inserted {
+                    first_sights.push(c.index);
+                }
+            }
+        }
+    }
+    Ok(first_sights)
+}
+
 /// Whether the inbound-block pass writes a block with this admission, a
 /// rejection being counted. A block is never grow-only (public-indexing
 /// design §4.1); were it one, it would not be written.
@@ -2723,28 +3762,6 @@ async fn list_block_target(conn: &mut PgConnection, uri: &str) -> Result<Option<
         .fetch_optional(conn)
         .await
         .map(Option::flatten)
-}
-
-/// Full's post-lock status check: a deleted account, or one a takedown
-/// relay reports non-active while `suspended_accounts = "refract_only"`
-/// and Refract does not list it, has no record admitted by full's arm.
-async fn full_arm_refusal(conn: &mut PgConnection, repo: &str, sets: &ScopeSets) -> Result<Option<RejectReason>, sqlx::Error> {
-    let relays: &[String] = if sets.is_restored(repo) { &[] } else { &sets.full.takedown_relays };
-    let status: Option<String> = sqlx::query_scalar(
-        "SELECT CASE \
-           WHEN EXISTS (SELECT 1 FROM actors a JOIN dids d ON d.id = a.id WHERE d.did = $1 AND a.account_status = 'deleted') THEN 'deleted' \
-           WHEN EXISTS (SELECT 1 FROM relay_account_status r JOIN dids d ON d.id = r.account WHERE d.did = $1 AND r.relay = ANY($2)) THEN 'suspended' \
-         END",
-    )
-    .bind(repo)
-    .bind(relays)
-    .fetch_one(&mut *conn)
-    .await?;
-    Ok(match status.as_deref() {
-        Some("deleted") => Some(RejectReason::Deleted),
-        Some("suspended") => Some(RejectReason::Suspended),
-        _ => None,
-    })
 }
 
 /// In full, a post's or a repost's feed item is written for any author whose
@@ -2807,8 +3824,10 @@ fn trial_entries(u: &Upsert, ids: Option<&OpIds>, rev: &str) -> Vec<crate::index
     vec![entry]
 }
 
-/// Whether the row a delete removed is in a full trial's record.
-async fn removed_row_recorded(conn: &mut PgConnection, kind: RecordKind, uri: &str) -> Result<bool, sqlx::Error> {
+/// Whether the row a delete removed is in a full trial's record: among
+/// `pending`, the entries the transaction wrote that are not in
+/// `full_trial_rows` yet, or there.
+async fn removed_row_recorded(conn: &mut PgConnection, kind: RecordKind, uri: &str, pending: &[crate::indexing::trial::Entry]) -> Result<bool, sqlx::Error> {
     use crate::indexing::trial::TrialTable as T;
     let (tbl, b, c) = match kind {
         RecordKind::Post => (T::Posts, "k.rkey", "0"),
@@ -2826,11 +3845,17 @@ async fn removed_row_recorded(conn: &mut PgConnection, kind: RecordKind, uri: &s
         RecordKind::PublicRootGate => (T::Threadgates, "k.rkey", "0"),
         RecordKind::PrivatePost | RecordKind::PrivateGate => return Ok(false),
     };
+    let pending: Vec<&crate::indexing::trial::Entry> = pending.iter().filter(|e| e.tbl == tbl).collect();
+    let (pa, pb, pc): (Vec<i32>, Vec<i64>, Vec<i16>) = (pending.iter().map(|e| e.a).collect(), pending.iter().map(|e| e.b).collect(), pending.iter().map(|e| e.c).collect());
     sqlx::query_scalar(&format!(
-        "SELECT EXISTS (SELECT 1 FROM ref_of($1) k JOIN full_trial_rows r ON r.tbl = $2 AND r.a = k.author AND r.b = {b} AND r.c = {c})"
+        "SELECT EXISTS (SELECT 1 FROM ref_of($1) k JOIN unnest($3::int[], $4::bigint[], $5::smallint[]) AS r(a, b, c) ON r.a = k.author AND r.b = {b} AND r.c = {c}) \
+             OR EXISTS (SELECT 1 FROM ref_of($1) k JOIN full_trial_rows r ON r.tbl = $2 AND r.a = k.author AND r.b = {b} AND r.c = {c})"
     ))
     .bind(uri)
     .bind(tbl.code())
+    .bind(&pa)
+    .bind(&pb)
+    .bind(&pc)
     .fetch_one(conn)
     .await
 }
@@ -2918,7 +3943,7 @@ async fn upsert_post(conn: &mut PgConnection, ids: &PostIds, p: &PostRecord, rev
              embed_kind = EXCLUDED.embed_kind, mention_ids = EXCLUDED.mention_ids, record = EXCLUDED.record, \
              updated_at = CASE WHEN posts.cid IS DISTINCT FROM EXCLUDED.cid THEN now() ELSE posts.updated_at END \
            WHERE posts.rev < EXCLUDED.rev \
-           RETURNING author, rkey), \
+           RETURNING (xmax = 0) AS inserted, author, rkey), \
          odd AS ( \
            INSERT INTO odd_refs (tbl, author, rkey, slot, raw) \
            SELECT 1, up.author, up.rkey, v.slot, v.raw \
@@ -2932,7 +3957,7 @@ async fn upsert_post(conn: &mut PgConnection, ids: &PostIds, p: &PostRecord, rev
              search_tsv = EXCLUDED.search_tsv, tags = EXCLUDED.tags, link_domains = EXCLUDED.link_domains, \
              link_urls = EXCLUDED.link_urls, lang_prefixes = EXCLUDED.lang_prefixes, mention_ids = EXCLUDED.mention_ids), \
          unsearched AS (DELETE FROM post_search s USING up WHERE NOT $26 AND s.author = up.author AND s.rkey = up.rkey) \
-         SELECT true FROM up",
+         SELECT inserted FROM up",
     )
     .bind(ids.author)
     .bind(ids.rkey)
@@ -2967,7 +3992,8 @@ async fn upsert_post(conn: &mut PgConnection, ids: &PostIds, p: &PostRecord, rev
         .filter(|(_, r)| odd(r).is_none())
         .map(|(slot, _)| slot.id())
         .collect();
-    if written.is_some() && !whole.is_empty() {
+    // Only an updated row can hold an odd reference an older version left.
+    if written == Some(false) && !whole.is_empty() {
         sqlx::query("DELETE FROM odd_refs WHERE tbl = $1 AND author = $2 AND rkey = $3 AND slot = ANY($4)")
             .bind(OddTable::Posts.id())
             .bind(ids.author)
@@ -3045,14 +4071,14 @@ async fn upsert_subject(conn: &mut PgConnection, tbl: OddTable, ids: &SubjectIds
              created_at = EXCLUDED.created_at, via_author = EXCLUDED.via_author, via_coll = EXCLUDED.via_coll, \
              via_rkey = EXCLUDED.via_rkey, via_cid = EXCLUDED.via_cid \
            WHERE {table}.rev < EXCLUDED.rev \
-           RETURNING author, rkey), \
+           RETURNING (xmax = 0) AS inserted, author, rkey), \
          odd AS ( \
            INSERT INTO odd_refs (tbl, author, rkey, slot, raw) \
            SELECT $13, up.author, up.rkey, v.slot, v.raw \
            FROM up, (VALUES ($14::smallint, $15::text), ($16::smallint, $17::text)) AS v(slot, raw) \
            WHERE v.raw IS NOT NULL \
            ON CONFLICT (tbl, author, rkey, slot) DO UPDATE SET raw = EXCLUDED.raw) \
-         SELECT true FROM up"
+         SELECT inserted FROM up"
     ))
     .bind(ids.author)
     .bind(ids.rkey)
@@ -3078,7 +4104,8 @@ async fn upsert_subject(conn: &mut PgConnection, tbl: OddTable, ids: &SubjectIds
         .filter(|(_, odd)| odd.is_none())
         .map(|(slot, _)| slot.id())
         .collect();
-    if written.is_some() && !whole.is_empty() {
+    // Only an updated row can hold an odd reference an older version left.
+    if written == Some(false) && !whole.is_empty() {
         sqlx::query("DELETE FROM odd_refs WHERE tbl = $1 AND author = $2 AND rkey = $3 AND slot = ANY($4)")
             .bind(tbl.id())
             .bind(ids.author)
@@ -3135,7 +4162,9 @@ async fn upsert_follow(conn: &mut PgConnection, ids: &GraphIds, g: &GraphRecord,
     .bind(odd)
     .fetch_optional(&mut *conn)
     .await?;
-    if inserted.is_some() && odd.is_none() {
+    // A row just inserted has no odd reference an older version left: a
+    // deleted row's went with it.
+    if inserted == Some(false) && odd.is_none() {
         sqlx::query("DELETE FROM odd_refs WHERE tbl = $1 AND author = $2 AND rkey = $3 AND slot = $4")
             .bind(OddTable::Follows.id())
             .bind(ids.author)
@@ -4282,6 +5311,9 @@ pub(crate) mod fixtures {
         upsert_feed_item(&mut conn, &row, sort_at).await.expect("feed item");
     }
 }
+
+#[cfg(test)]
+mod batch_tests;
 
 #[cfg(test)]
 mod tests {

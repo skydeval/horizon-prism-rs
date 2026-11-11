@@ -53,7 +53,19 @@ use crate::config::FirehoseConfig;
 mod lanes;
 
 use lanes::{Done, Lane, Work};
-pub use lanes::{CONFLICT_RETRIES, LowWater, METRIC_LANE_BUSY, METRIC_LANE_QUEUE, METRIC_LANE_RETRIES, lane_of};
+pub use lanes::{CONFLICT_RETRIES, LowWater, METRIC_LANE_BATCH_SPLITS, METRIC_LANE_BUSY, METRIC_LANE_QUEUE, METRIC_LANE_RETRIES, lane_of};
+
+/// Metric: commits shed unapplied, by relay.
+pub const METRIC_SHED: &str = "firehose_shed_total";
+/// Metric: 1 while full sheds.
+pub const METRIC_SHEDDING: &str = "firehose_shedding";
+
+/// The span status reports the dedupe share over.
+pub const DEDUPE_WINDOW: Duration = Duration::from_secs(300);
+
+/// Metric: wall time of every round times its lanes. Less the lanes' busy
+/// time, it is the time lanes stood idle in rounds.
+pub const METRIC_LANE_CAPACITY: &str = "firehose_lane_capacity_seconds_total";
 
 /// `XAUTOCLAIM` min-idle (§5.3).
 pub const AUTOCLAIM_MIN_IDLE_MS: u64 = 60_000;
@@ -397,12 +409,19 @@ fn micros(d: Duration) -> u64 {
 #[derive(Debug, Default)]
 pub struct ThroughputShared {
     backlog_busy_us: AtomicU64,
+    /// Entries booked since the start, every path.
+    processed: AtomicU64,
 }
 
 impl ThroughputShared {
     #[must_use]
     pub fn backlog_busy_us(&self) -> u64 {
         self.backlog_busy_us.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn processed(&self) -> u64 {
+        self.processed.load(Ordering::Relaxed)
     }
 }
 
@@ -427,6 +446,8 @@ pub(crate) struct TestTuning {
     pub entry_delay: Duration,
     paced_until: Option<tokio::time::Instant>,
     pub ring_reset: bool,
+    /// The projection shedding reads, in place of the process's.
+    pub projection: Option<super::projection::Projection>,
     /// The database's name: the key of the consumer's hooks.
     pub db: String,
     pub record: Arc<std::sync::Mutex<Record>>,
@@ -501,6 +522,22 @@ pub struct Consumer {
     /// Where a relay whose entries come from its primary URL again is
     /// named, so its account statuses are read again (full indexing).
     back_on_primary: Option<Arc<crate::indexing::crawl::DidQueue>>,
+    /// The batch being processed was read with dedupe on.
+    batch_dedupe: bool,
+    /// Entries booked from batches read with dedupe on, and their
+    /// duplicates; snapshots of both over [`DEDUPE_WINDOW`].
+    dedupe_on_entries: u64,
+    dedupe_on_deduped: u64,
+    dedupe_ring: VecDeque<(Instant, u64, u64)>,
+    /// Duplicates dropped at dispatch, for the delay's sampling.
+    drops_seen: u64,
+    /// Full's shedding: whether `[full] at_lag` is "shed", its margin, and
+    /// whether it sheds now; the repos shed in the batch in progress, whose
+    /// holes commit before any of their entries is booked.
+    shed_on: bool,
+    shed_margin: Duration,
+    shedding: bool,
+    shed_repos: Vec<String>,
     #[cfg(test)]
     pub(crate) test: TestTuning,
 }
@@ -529,6 +566,7 @@ impl Consumer {
                 entry_delay: Duration::ZERO,
                 paced_until: None,
                 ring_reset: true,
+                projection: None,
                 db: pool.connect_options().get_database().unwrap_or_default().to_string(),
                 record: Arc::default(),
             },
@@ -556,7 +594,98 @@ impl Consumer {
             covered: Arc::default(),
             via_alias: std::collections::HashSet::new(),
             back_on_primary: None,
+            batch_dedupe: false,
+            dedupe_on_entries: 0,
+            dedupe_on_deduped: 0,
+            dedupe_ring: VecDeque::new(),
+            drops_seen: 0,
+            shed_on: false,
+            shed_margin: Duration::from_secs(600),
+            shedding: false,
+            shed_repos: Vec::new(),
         }
+    }
+
+    /// Shed strangers' quiet commits while live ingest would lose unread
+    /// entries within `margin` (`[full] at_lag = "shed"`).
+    #[must_use]
+    pub fn with_shedding(mut self, on: bool, margin: Duration) -> Self {
+        self.shed_on = on;
+        self.shed_margin = margin;
+        self
+    }
+
+    /// The projection shedding reads; a test may set its own.
+    fn projection(&self) -> Option<super::projection::Projection> {
+        #[cfg(test)]
+        if let Some(p) = self.test.projection {
+            return Some(p);
+        }
+        super::projection::published().get()
+    }
+
+    /// Whether to shed in the batch about to be read: on once the
+    /// projection says unread entries would be trimmed within the margin,
+    /// off once the backlog is under a tenth of the stream. Stopping
+    /// resolves the shed gap.
+    async fn update_shedding(&mut self) -> Result<(), ConsumerError> {
+        let full = self.writer.scope().public_breadth() == crate::indexing::Breadth::Full;
+        let p = self.projection();
+        let next = if !self.shed_on || !full {
+            false
+        } else if self.shedding {
+            p.is_none_or(|p| (p.lag + p.pending).saturating_mul(10) >= p.length)
+        } else {
+            p.is_some_and(|p| p.trims_within(self.shed_margin))
+        };
+        if next != self.shedding {
+            metrics::gauge!(METRIC_SHEDDING).set(if next { 1.0 } else { 0.0 });
+            if next {
+                tracing::warn!(event = "firehose_shedding", "live ingest would lose unread entries soon: strangers' quiet commits are acked unapplied, their accounts fetched again whole later");
+            } else {
+                sqlx::query("UPDATE full_gaps SET resolved_at = now() WHERE kind = 'shed' AND resolved_at IS NULL").execute(&self.pool).await?;
+                tracing::info!(event = "firehose_shedding_stopped", "live ingest caught up; every entry is applied again");
+            }
+            self.shedding = next;
+        }
+        Ok(())
+    }
+
+    /// The shed repos of the batch: a blocking gap row, then one
+    /// transaction that gives every shed account a hole (its row created
+    /// pending when it has none), committed before any shed entry is booked.
+    async fn shed_holes(&mut self) -> Result<(), ConsumerError> {
+        if self.shed_repos.is_empty() {
+            return Ok(());
+        }
+        let mut repos = std::mem::take(&mut self.shed_repos);
+        repos.sort();
+        repos.dedup();
+        let open: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM full_gaps WHERE kind = 'shed' AND resolved_at IS NULL)").fetch_one(&self.pool).await?;
+        if !open {
+            crate::indexing::crawl::relist::open_gap(&self.pool, "shed", None, true, serde_json::json!({})).await?;
+        }
+        let ids = self.writer.ids().account_ids(&repos).await?;
+        let mut accounts: Vec<crate::db::ids::AccountId> = ids.values().copied().collect();
+        accounts.sort_unstable();
+        let (groups, generation) = {
+            let sets = self.writer.scope().read_guard().await;
+            (sets.full.kinds.iter().map(|g| g.as_str().to_string()).collect::<Vec<String>>(), i64::try_from(sets.public.crawl_generation).unwrap_or(i64::MAX))
+        };
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT 1 FROM full_crawl WHERE account = ANY($1) ORDER BY account FOR UPDATE").bind(&accounts).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO full_crawl (account, generation, groups) SELECT a, $2, $3 FROM unnest($1::int[]) AS a ORDER BY a ON CONFLICT (account) DO NOTHING")
+            .bind(&accounts)
+            .bind(generation)
+            .bind(&groups)
+            .execute(&mut *tx)
+            .await?;
+        for &a in &accounts {
+            crate::indexing::crawl::continuity::clear_uncovered(&mut tx, a, &groups).await?;
+            crate::indexing::crawl::continuity::hole(&mut tx, a, generation, &groups, "shed").await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Name each relay whose entries come from its primary URL again after
@@ -1086,16 +1215,31 @@ impl Consumer {
         self.test.record.lock().expect("record").batches.push((Instant::now(), entries.len()));
         let entries = Arc::new(entries);
         let dedupe = self.dedupe_on();
+        self.batch_dedupe = dedupe;
+        self.update_shedding().await?;
         let mut start = 0;
         let mut carry = None;
         while start < entries.len() {
             self.low_water.set(Some(&entries[start].id));
+            let round = Instant::now();
             let (end, outcome, next) = if self.lanes() == 1 {
                 (entries.len(), self.run_inline(&entries, start, dedupe).await, None)
             } else {
                 self.run_lanes(&entries, start, carry.take(), dedupe).await
             };
-            self.finish(&entries[start..end], outcome).await?;
+            // Shed accounts take their holes before any entry is booked.
+            if let Err(e) = self.shed_holes().await {
+                self.shed_repos.clear();
+                return Err(e);
+            }
+            let finished = self.finish(&entries[start..end], outcome).await;
+            // Every lane's time in the round, busy or not: the share the
+            // lanes were not busy is the round's barrier and the consumer's
+            // serial reading and booking.
+            #[allow(clippy::cast_precision_loss)]
+            metrics::gauge!(METRIC_LANE_CAPACITY).increment(round.elapsed().as_secs_f64() * self.lanes() as f64);
+            super::projection::totals().lanes_capacity_us.fetch_add(micros(round.elapsed()).saturating_mul(self.lanes() as u64), Ordering::Relaxed);
+            finished?;
             start = end;
             carry = next;
         }
@@ -1128,6 +1272,7 @@ impl Consumer {
             system_accounts: self.system_accounts.clone(),
             sync_min_interval_secs: self.sync_min_interval_secs,
             seen: HashMap::new(),
+            batch: usize::try_from(self.cfg.lane_batch).unwrap_or(1).max(1),
         }
     }
 
@@ -1135,22 +1280,54 @@ impl Consumer {
     /// is read, as a single writer always has. Stops at the first failure.
     async fn run_inline(&mut self, entries: &Arc<Vec<StreamEntry>>, start: usize, dedupe: bool) -> Vec<Option<Result<Done, ConsumerError>>> {
         let mut lane = self.lane(0);
-        let mut out = Vec::with_capacity(entries.len() - start);
+        let mut out: Vec<Option<Result<Done, ConsumerError>>> = (start..entries.len()).map(|_| None).collect();
         let started = Instant::now();
-        for entry in &entries[start..] {
-            let result = match self.dispatch(entry, dedupe).await {
+        // Consecutive commits, read ahead at most a batch, then applied.
+        let mut run: Vec<lanes::CommitWork<'_>> = Vec::new();
+        let mut failed = false;
+        for (at, entry) in entries[start..].iter().enumerate() {
+            let work = self.dispatch(entry, dedupe).await;
+            if let Ok(Work::Commit { commit, label, tier, key }) = work {
+                run.push(lanes::CommitWork { at, entry, commit, label, tier, key });
+                if run.len() >= lane.batch && Self::flush(&mut lane, &mut run, &mut out).await {
+                    failed = true;
+                    break;
+                }
+                continue;
+            }
+            if Self::flush(&mut lane, &mut run, &mut out).await {
+                failed = true;
+                break;
+            }
+            let result = match work {
                 Ok(work) => lane.run(entry, work).await,
                 Err(e) => Err(e),
             };
-            let failed = result.is_err();
-            out.push(Some(result));
-            if failed {
+            let stop = result.is_err();
+            out[at] = Some(result);
+            if stop {
+                failed = true;
                 break;
             }
         }
+        if !failed {
+            Self::flush(&mut lane, &mut run, &mut out).await;
+        }
         lane.book_busy(started.elapsed());
-        out.resize_with(entries.len() - start, || None);
         out
+    }
+
+    /// Apply a lane's pending commits; whether one failed.
+    async fn flush(lane: &mut Lane, run: &mut Vec<lanes::CommitWork<'_>>, out: &mut [Option<Result<Done, ConsumerError>>]) -> bool {
+        if run.is_empty() {
+            return false;
+        }
+        let mut failed = false;
+        for (at, result) in lane.commits(std::mem::take(run), None).await {
+            failed |= result.is_err();
+            out[at] = Some(result);
+        }
+        failed
     }
 
     /// The lanes, each in a task of its own. Entries are read in stream
@@ -1210,9 +1387,28 @@ impl Consumer {
             tasks.push(tokio::spawn(async move {
                 let started = Instant::now();
                 let mut done = Vec::with_capacity(queue.len());
-                for (at, work) in queue {
+                let mut queue = queue.into_iter().peekable();
+                'lane: while let Some((at, work)) = queue.next() {
                     if stop.load(Ordering::Acquire) {
                         break;
+                    }
+                    // Consecutive commits go to the writer together.
+                    if let Work::Commit { commit, label, tier, key } = work {
+                        let mut run = vec![lanes::CommitWork { at, entry: &entries[start + at], commit, label, tier, key }];
+                        while let Some((_, Work::Commit { .. })) = queue.peek() {
+                            if let Some((at, Work::Commit { commit, label, tier, key })) = queue.next() {
+                                run.push(lanes::CommitWork { at, entry: &entries[start + at], commit, label, tier, key });
+                            }
+                        }
+                        for (at, result) in lane.commits(run, Some(&*stop)).await {
+                            let failed = result.is_err();
+                            done.push((at, result));
+                            if failed {
+                                stop.store(true, Ordering::Release);
+                                break 'lane;
+                            }
+                        }
+                        continue;
                     }
                     let result = lane.run(&entries[start + at], work).await;
                     if result.is_err() {
@@ -1269,11 +1465,14 @@ impl Consumer {
                 Some(Ok(_)) | None => stopped = true,
             }
         }
+        let (window_entries, window_deduped) = self.dedupe_window();
         self.tiers.board().set_writer(super::tier::WriterFigures {
             lanes: u32::try_from(self.lanes()).unwrap_or(u32::MAX),
             dedupe: self.dedupe_on(),
             entries: self.throughput.processed,
             deduped: self.throughput.deduped,
+            window_entries,
+            window_deduped,
         });
         // The low-water entry: the oldest not committed, else the last read.
         match entries.get(acks.len()) {
@@ -1304,6 +1503,11 @@ impl Consumer {
         self.count(entry, done.path);
         if done.duplicate {
             self.throughput.deduped += 1;
+            super::projection::totals().deduped.fetch_add(1, Ordering::Relaxed);
+        }
+        if self.batch_dedupe {
+            self.dedupe_on_entries += 1;
+            self.dedupe_on_deduped += u64::from(done.duplicate);
         }
         if let Some((label, c)) = done.watermark {
             self.watermarks.observe(&label, c);
@@ -1315,8 +1519,9 @@ impl Consumer {
         if let Some(o) = &mut self.outline {
             o.commit(&entry.id, done.outline);
         }
-        if let Some((repo, key)) = done.seen {
-            self.dedupe.insert(&repo, key, Instant::now());
+        if let Some(seen) = done.seen {
+            metrics::counter!(super::dedupe::METRIC_FIRST, "relay" => seen.relay).increment(1);
+            self.dedupe.insert_at(&seen.repo, seen.key, Instant::now(), seen.ms);
         }
     }
 
@@ -1330,7 +1535,13 @@ impl Consumer {
 
     /// Book one processed entry (§4.2).
     fn count(&mut self, entry: &StreamEntry, path: EntryPath) {
+        let totals = super::projection::totals();
+        totals.processed.fetch_add(1, Ordering::Relaxed);
+        if path == EntryPath::Tx {
+            totals.applied.fetch_add(1, Ordering::Relaxed);
+        }
         self.throughput.processed += 1;
+        self.shared.processed.fetch_add(1, Ordering::Relaxed);
         if let Some(i) = EntryPath::ALL.iter().position(|p| *p == path) {
             self.throughput.by_path[i] += 1;
         }
@@ -1392,9 +1603,9 @@ impl Consumer {
                 tracing::debug!(event = "firehose_sync", id = %entry.id, relay = %label, tier = tier.as_str(), repo = %sync.did, rev = %sync.rev, "repo sync received");
                 metrics::counter!(METRIC_STREAM_EVENTS, "type" => "sync").increment(1);
                 let key = if dedupe { CopyKey::of(&sync.rev, CopyKind::Sync, tier, sync.cap.as_ref()) } else { None };
-                match key {
-                    Some(k) if self.dedupe.drops(&sync.did, &k, Instant::now()) => Work::Done(Done::duplicate(&label, None)),
-                    key => Work::Sync { did: sync.did, rev: sync.rev, tier, key, label },
+                match key.and_then(|k| self.copy_dropped(&sync.did, &k, &label, entry.id_ms())) {
+                    Some(()) => Work::Done(Done::duplicate(&label, None)),
+                    None => Work::Sync { did: sync.did, rev: sync.rev, tier, key, label },
                 }
             }
             Event::Resume(resume) => {
@@ -1438,15 +1649,62 @@ impl Consumer {
                     "commit received"
                 );
                 let key = if dedupe { CopyKey::of(&commit.rev, CopyKind::Commit, tier, commit.cap.as_ref()) } else { None };
-                match key {
-                    Some(k) if self.dedupe.drops(&commit.repo, &k, Instant::now()) => {
+                match key.and_then(|k| self.copy_dropped(&commit.repo, &k, &label, entry.id_ms())) {
+                    Some(()) => {
                         let watermark = contribution(entry.id_ms(), commit.time).map(|c| (label.clone(), c));
                         Work::Done(Done::duplicate(&label, watermark))
                     }
-                    key => Work::Commit { commit, label, tier, key },
+                    None => {
+                        let shed = if self.shedding { self.writer.shed_outline(&commit.repo, &commit.rev, &commit.ops, tier).await } else { None };
+                        match shed {
+                            // Acked unapplied: its outline ops and watermark
+                            // are booked, its copy is not marked seen, and
+                            // its account takes a hole.
+                            Some(outline) => {
+                                metrics::counter!(METRIC_SHED, "relay" => label.clone()).increment(1);
+                                super::projection::totals().shed.fetch_add(1, Ordering::Relaxed);
+                                self.shed_repos.push(commit.repo.clone());
+                                let watermark = contribution(entry.id_ms(), commit.time).map(|c| (label.clone(), c));
+                                Work::Done(Done { outline, watermark, ..Done::nothing() })
+                            }
+                            None => Work::Commit { commit, label, tier, key },
+                        }
+                    }
                 }
             }
         })
+    }
+
+    /// A keyed copy read while dedupe is on: counted per relay, and
+    /// whether an applied copy makes it a duplicate. One drop in
+    /// [`super::dedupe::DELAY_SAMPLE_EVERY`] records how long after the
+    /// applied copy it arrived.
+    fn copy_dropped(&mut self, repo: &str, key: &CopyKey, label: &str, ms: Option<i64>) -> Option<()> {
+        metrics::counter!(super::dedupe::METRIC_COPIES, "relay" => label.to_string()).increment(1);
+        let first = self.dedupe.dropped_by(repo, key, Instant::now())?;
+        self.drops_seen += 1;
+        if self.drops_seen % super::dedupe::DELAY_SAMPLE_EVERY == 1
+            && let (Some(first), Some(ms)) = (first, ms)
+        {
+            #[allow(clippy::cast_precision_loss)]
+            metrics::histogram!(super::dedupe::METRIC_DELAY).record((ms - first).max(0) as f64 / 1000.0);
+        }
+        Some(())
+    }
+
+    /// The dedupe share over the last [`DEDUPE_WINDOW`] of batches read
+    /// with dedupe on: entries and duplicates.
+    fn dedupe_window(&mut self) -> (u64, u64) {
+        let now = Instant::now();
+        let current = (self.dedupe_on_entries, self.dedupe_on_deduped);
+        if self.dedupe_ring.back().is_none_or(|(t, ..)| now.duration_since(*t) >= Duration::from_secs(10)) {
+            self.dedupe_ring.push_back((now, current.0, current.1));
+        }
+        while self.dedupe_ring.get(1).is_some_and(|(t, ..)| now.duration_since(*t) >= DEDUPE_WINDOW) {
+            self.dedupe_ring.pop_front();
+        }
+        let (_, e0, d0) = self.dedupe_ring.front().copied().unwrap_or((now, current.0, current.1));
+        (current.0.saturating_sub(e0), current.1.saturating_sub(d0))
     }
 
     async fn ack(&mut self, ids: &[String]) -> Result<(), ConsumerError> {
@@ -1488,6 +1746,7 @@ fn register_series() {
         metrics::counter!(METRIC_SAMPLE_FAILURES, "call" => call.as_str()).increment(0);
     }
     metrics::gauge!(METRIC_BUSY).increment(0.0);
+    metrics::gauge!(METRIC_LANE_CAPACITY).increment(0.0);
     metrics::gauge!(METRIC_BACKLOG_BUSY).increment(0.0);
     metrics::counter!(METRIC_BACKLOG_PROCESSED).increment(0);
     metrics::gauge!(METRIC_GROUP_PRESENT).set(1.0);
@@ -1602,6 +1861,9 @@ pub(crate) struct SamplerState {
     backlog: VecDeque<(Instant, u64)>,
     headroom_above_since: Option<Instant>,
     headroom_warned: bool,
+    /// This tick's readings, for the projection.
+    pub reading: super::projection::Reading,
+    projector: super::projection::Projector,
 }
 
 /// What `entries-added` adds to the input counter: the growth since the
@@ -1616,12 +1878,15 @@ pub(crate) fn stream_added_delta(prev: &mut Option<u64>, now: u64) -> u64 {
 /// One sampler tick (§4.2): three independent calls, each with its own
 /// timeout, classed as success, missing key or group, or failure.
 pub(crate) async fn sample_once<C: SampleCalls>(calls: &mut C, cfg: &FirehoseConfig, state: &mut SamplerState) {
+    state.reading = super::projection::Reading::default();
     // 1. The stream: its input, and its length for a missing group's lag.
     let length = match classify_call(SampleCall::Stream, calls.stream_info()).await {
         Reply::Ok(info) => {
             if let Some(added) = flat_u64(&info, "entries-added") {
                 metrics::counter!(METRIC_STREAM_ADDED).increment(stream_added_delta(&mut state.prev_added, added));
+                state.reading.added = Some(added);
             }
+            state.reading.length = flat_u64(&info, "length");
             flat_u64(&info, "length")
         }
         Reply::Missing => Some(0),
@@ -1631,13 +1896,17 @@ pub(crate) async fn sample_once<C: SampleCalls>(calls: &mut C, cfg: &FirehoseCon
     let listed = match classify_call(SampleCall::Groups, calls.groups()).await {
         Reply::Ok(groups) => group_field(&groups, &cfg.group, "name").map(|_| groups),
         Reply::Missing => None,
-        Reply::Failed => return sample_pending(calls).await,
+        Reply::Failed => {
+            state.reading.pending = sample_pending(calls).await;
+            return;
+        }
     };
     match listed {
         Some(groups) => {
             metrics::gauge!(METRIC_GROUP_PRESENT).set(1.0);
             if let Some(lag) = group_field(&groups, &cfg.group, "lag").and_then(|v| as_u64(&v)) {
                 set_lag(state, cfg, lag);
+                state.reading.lag = Some(lag);
             }
         }
         None => {
@@ -1645,21 +1914,27 @@ pub(crate) async fn sample_once<C: SampleCalls>(calls: &mut C, cfg: &FirehoseCon
             // This tick's length; unchanged when the stream call failed.
             if let Some(length) = length {
                 set_lag(state, cfg, length);
+                state.reading.lag = Some(length);
             }
         }
     }
-    sample_pending(calls).await;
+    state.reading.pending = sample_pending(calls).await;
 }
 
-async fn sample_pending<C: SampleCalls>(calls: &mut C) {
+/// The group's pending count, when the call answered.
+async fn sample_pending<C: SampleCalls>(calls: &mut C) -> Option<u64> {
     match classify_call(SampleCall::Pending, calls.pending()).await {
         Reply::Ok(Value::Array(parts)) => {
             let count = parts.first().and_then(as_u64).unwrap_or(0);
             #[allow(clippy::cast_precision_loss)]
             metrics::gauge!(METRIC_PENDING).set(count as f64);
+            Some(count)
         }
-        Reply::Ok(_) | Reply::Missing => metrics::gauge!(METRIC_PENDING).set(0.0),
-        Reply::Failed => {}
+        Reply::Ok(_) | Reply::Missing => {
+            metrics::gauge!(METRIC_PENDING).set(0.0);
+            Some(0)
+        }
+        Reply::Failed => None,
     }
 }
 
@@ -1727,6 +2002,11 @@ pub fn spawn_lag_sampler(
             tick.tick().await;
             sample_once(&mut calls, &cfg, &mut state).await;
             headroom_tick(&mut state, Instant::now(), shared.backlog_busy_us());
+            // The backlog against the stream's bound, for the crawl's yield,
+            // full's shedding and a trial's end.
+            let reading = super::projection::Reading { processed: shared.processed(), ..state.reading };
+            let projection = state.projector.tick(Instant::now(), reading);
+            super::projection::published().set(projection);
         }
     })
 }

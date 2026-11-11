@@ -265,6 +265,12 @@ pub enum IndexingAction {
         /// Lane counts to try, comma-separated.
         #[arg(long, value_delimiter = ',', default_value = "1,2,4,8")]
         lanes: Vec<u32>,
+        /// Commits per writer transaction; firehose.lane_batch when not given.
+        #[arg(long)]
+        lane_batch: Option<u32>,
+        /// Write every op one at a time, without the bulk arm.
+        #[arg(long)]
+        no_bulk_arm: bool,
         /// Keep the scratch database afterwards.
         #[arg(long)]
         keep: bool,
@@ -289,6 +295,13 @@ pub enum FullTrialAction {
         /// Crawl history too, as `[full_crawl]` says.
         #[arg(long)]
         history: bool,
+        /// Run on when live ingest falls far behind, instead of ending.
+        #[arg(long)]
+        no_end_on_lag: bool,
+        /// End when live ingest's backlog would be trimmed within this many
+        /// minutes; `[full_trial] trim_margin_minutes` when not given.
+        #[arg(long)]
+        trim_margin_minutes: Option<u32>,
         /// The confirm word: FULL.
         #[arg(long)]
         confirm: Option<String>,
@@ -545,11 +558,13 @@ impl AdminCmd {
                 AdminCommand::FullComplete { group: group.clone() }
             }
             Self::Indexing { action: IndexingAction::FullTrial { action } } => match action {
-                FullTrialAction::Start { hours, max_added_gb, end_below_free_percent, history, .. } => AdminCommand::FullTrialStart {
+                FullTrialAction::Start { hours, max_added_gb, end_below_free_percent, history, no_end_on_lag, trim_margin_minutes, .. } => AdminCommand::FullTrialStart {
                     hours: hours.map(crate::config::Float),
                     max_added_gb: max_added_gb.map(crate::config::Float),
                     end_below_free_percent: *end_below_free_percent,
                     history: *history,
+                    end_on_lag: no_end_on_lag.then_some(false),
+                    trim_margin_minutes: *trim_margin_minutes,
                 },
                 FullTrialAction::End { .. } => AdminCommand::FullTrialEnd,
                 FullTrialAction::Keep { .. } => AdminCommand::FullTrialKeep,
@@ -610,6 +625,7 @@ async fn confirm_scope(pool: &PgPool, cfg: &crate::config::AppConfig, value: Sco
         ));
         let last = crate::indexing::full_check::last_words(pool).await.map_err(|e| e.to_string())?;
         text.extend(crate::indexing::full::more_warnings(&cfg.file, last));
+        text.extend(crate::indexing::full::postgres_warnings(pool).await);
     } else {
         text.push(
             "Leaving full for community: the rows full added are deleted in the background, then S is refilled; public requests answer 501 during that refill."
@@ -634,13 +650,15 @@ async fn confirm_trial(pool: &PgPool, cfg: &crate::config::AppConfig, action: &F
         return Ok(());
     }
     let text = match action {
-        FullTrialAction::Start { hours, max_added_gb, end_below_free_percent, history, .. } => {
+        FullTrialAction::Start { hours, max_added_gb, end_below_free_percent, history, no_end_on_lag, trim_margin_minutes, .. } => {
             let d = &cfg.file.full_trial;
             let bounds = crate::indexing::trial::Bounds {
                 hours: hours.unwrap_or(d.hours.0),
                 max_added_gb: max_added_gb.unwrap_or(d.max_added_gb.0),
                 end_below_free_percent: end_below_free_percent.unwrap_or(d.end_below_free_percent),
                 history: *history,
+                end_on_lag: !*no_end_on_lag && d.end_on_lag,
+                trim_margin_minutes: trim_margin_minutes.unwrap_or(d.trim_margin_minutes),
             };
             let phase: Option<String> = sqlx::query_scalar("SELECT value->>'phase' FROM worker_state WHERE key = 'public_transition'")
                 .fetch_optional(pool)
@@ -656,6 +674,7 @@ async fn confirm_trial(pool: &PgPool, cfg: &crate::config::AppConfig, action: &F
             let mut file = cfg.file.clone();
             file.full.label_backfill &= bounds.history;
             warnings.extend(crate::indexing::full::more_warnings(&file, last));
+            warnings.extend(crate::indexing::full::postgres_warnings(pool).await);
             // How long the last fill took: its last finished job after its start.
             let last_fill: Option<i64> = sqlx::query_scalar(
                 "SELECT EXTRACT(EPOCH FROM (max(updated_at) - min(not_before)))::bigint FROM backfill_jobs WHERE depth = 'resync' AND state = 'done'",
@@ -813,7 +832,7 @@ async fn read_only(cmd: &AdminCmd) -> Option<Result<String, String>> {
                     commands::refract::render_list(&commands::pool(&cfg).await?, state.as_deref()).await
                 }
                 AdminCmd::Refract { action: RefractAction::Show { did } } => commands::refract::render_show(&commands::pool(&cfg).await?, did).await,
-                AdminCmd::Indexing { action: IndexingAction::FullCheck { accounts, posts, likes, follows, commits, lanes, keep } } => {
+                AdminCmd::Indexing { action: IndexingAction::FullCheck { accounts, posts, likes, follows, commits, lanes, lane_batch, no_bulk_arm, keep } } => {
                     let params = crate::indexing::full_check::Params {
                         accounts: *accounts,
                         posts: *posts,
@@ -821,6 +840,8 @@ async fn read_only(cmd: &AdminCmd) -> Option<Result<String, String>> {
                         follows: *follows,
                         commits: *commits,
                         lanes: lanes.clone(),
+                        lane_batch: lane_batch.unwrap_or(cfg.file.firehose.lane_batch).max(1),
+                        bulk_arm: !*no_bulk_arm && cfg.file.firehose.bulk_arm,
                         keep: *keep,
                         ..crate::indexing::full_check::Params::default()
                     };

@@ -417,7 +417,10 @@ pub async fn run() -> Result<Stopped, StartupError> {
             cfg.file.full_crawl.skip_older_than_days > 0 || cfg.file.retention.max_age_days > 0,
         )
         .await;
-    let writer = Writer::new(pool.clone(), scope.clone(), Arc::clone(&private)).with_ids(ids).with_first_sight(Arc::clone(&first_sight));
+    let writer = Writer::new(pool.clone(), scope.clone(), Arc::clone(&private))
+        .with_ids(ids)
+        .with_first_sight(Arc::clone(&first_sight))
+        .with_bulk_arm(cfg.file.firehose.bulk_arm);
     let writer = match &live_hub {
         Some(hub) => writer.with_feed(hub.tap()),
         None => writer,
@@ -696,7 +699,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     .with_system_accounts(system_accounts.clone())
     .with_full_kinds(&cfg.file.full.kinds)
     .with_tier_board(public.tier_board())
-    .with_back_on_primary(Arc::clone(&back_on_primary));
+    .with_back_on_primary(Arc::clone(&back_on_primary))
+    .with_shedding(cfg.file.full.at_lag == crate::config::AtLag::Shed, std::time::Duration::from_secs(60 * u64::from(cfg.file.full.shed_margin_minutes)));
     let consumer = match outline_sender {
         Some(sender) => consumer.with_outline(sender),
         None => consumer,
@@ -756,6 +760,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     }
     tasks.push(consumer.spawn());
     tasks.push(spawn_lag_sampler(redis.clone(), fh.clone(), throughput, LAG_SAMPLE_INTERVAL));
+    // The pool's use, and what Prism's backends wait on while full runs.
+    tasks.push(crate::db::waits::spawn(pool.clone(), scope.clone()));
 
     // The post-migration task, made here so retention's age cap can wait
     // for its indexes; it is spawned once ingest runs (below).

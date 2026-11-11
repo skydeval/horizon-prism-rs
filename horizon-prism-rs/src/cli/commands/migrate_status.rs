@@ -174,6 +174,12 @@ mod tests {
             "0069_full_trials",
             "0070_full_crawl",
             "0071_full_labels",
+            // A full trial's record of its fill's jobs.
+            "0072_full_trial_jobs",
+            // Counts deferred inside a writer transaction.
+            "0073_deferred_counts",
+            // A full trial's capacity samples.
+            "0074_full_trial_samples",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

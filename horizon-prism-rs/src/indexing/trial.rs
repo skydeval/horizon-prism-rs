@@ -86,6 +86,10 @@ pub struct Trial {
     pub max_added_bytes: u64,
     pub end_below_free_percent: u32,
     pub history: bool,
+    /// It ends when live ingest's backlog would be trimmed within
+    /// `trim_margin_minutes`.
+    pub end_on_lag: bool,
+    pub trim_margin_minutes: u32,
     pub baseline_db_bytes: u64,
     /// The transition's `last_fill_since` before the switch.
     pub start_last_fill_since: Option<DateTime<Utc>>,
@@ -114,6 +118,8 @@ impl Trial {
             "max_added_bytes": self.max_added_bytes,
             "end_below_free_percent": self.end_below_free_percent,
             "history": self.history,
+            "end_on_lag": self.end_on_lag,
+            "trim_margin_minutes": self.trim_margin_minutes,
             "baseline_db_bytes": self.baseline_db_bytes,
             "start_last_fill_since": self.start_last_fill_since.as_ref().map(rfc3339),
             "ended_by": self.ended_by,
@@ -156,6 +162,9 @@ impl Trial {
             max_added_bytes: v.get("max_added_bytes")?.as_u64()?,
             end_below_free_percent: u32::try_from(v.get("end_below_free_percent")?.as_u64()?).ok().filter(|p| *p <= 100)?,
             history: v.get("history")?.as_bool()?,
+            // A trial stored before these existed ends on lag by default.
+            end_on_lag: v.get("end_on_lag").and_then(Value::as_bool).unwrap_or(true),
+            trim_margin_minutes: v.get("trim_margin_minutes").and_then(Value::as_u64).and_then(|m| u32::try_from(m).ok()).filter(|m| *m > 0).unwrap_or(15),
             baseline_db_bytes: v.get("baseline_db_bytes")?.as_u64()?,
             start_last_fill_since,
             ended_by,
@@ -456,6 +465,179 @@ pub async fn insert_entries(conn: &mut PgConnection, entries: &[Entry]) -> Resul
     Ok(())
 }
 
+/// Drop the record: its rows, emptied with `TRUNCATE`, which returns their
+/// disk at once, and the fill's jobs, deleted (a few rows per member and S
+/// account), so a fill batch still open does not hold the drop up.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn drop_record(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("TRUNCATE full_trial_rows").execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM full_trial_jobs").execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// Record the `resync` jobs of `dids` that the fill's enqueue is about to
+/// touch, as they are now, in the enqueue's transaction: a missing job, or
+/// one not queued (a queued job the enqueue leaves alone). A job already
+/// recorded keeps its first entry.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn record_fill_jobs(conn: &mut PgConnection, dids: &[String]) -> Result<(), sqlx::Error> {
+    if dids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO full_trial_jobs (did, depth, existed, state, attempts, not_before, last_error, updated_at, generation, gap_epoch, \
+           rerun_requested, priority, refract_cursor, fill_generation) \
+         SELECT d, 'resync', j.did IS NOT NULL, j.state, j.attempts, j.not_before, j.last_error, j.updated_at, j.generation, j.gap_epoch, \
+           j.rerun_requested, j.priority, j.refract_cursor, COALESCE(j.generation + 1, 0) \
+         FROM unnest($1::text[]) AS t(d) LEFT JOIN backfill_jobs j ON j.did = t.d AND j.depth = 'resync' \
+         WHERE j.did IS NULL OR j.state <> 'queued' \
+         ON CONFLICT (did, depth) DO NOTHING",
+    )
+    .bind(dids)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A recorded job the fill still holds: a job it created that is still
+/// there with the fill's generation, or one it queued again that is still
+/// queued or running with it.
+const FILL_JOB_HELD: &str = "j.generation = r.fill_generation AND (NOT r.existed OR j.state IN ('queued', 'running'))";
+
+/// Put the fill's jobs back as they were before the trial. A job the fill
+/// created goes; one it queued again gets its earlier state, unless the
+/// start mode queued it again since (a newer generation, still queued or
+/// running), which is left for the start mode. A job that was running
+/// before is queued once more, with a new generation, since its run was
+/// superseded. A worker still running the fill's generation finds its row
+/// changed and leaves it. Returns the jobs put back and removed.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn restore_fill_jobs(conn: &mut PgConnection) -> Result<(u64, u64), sqlx::Error> {
+    let restored = sqlx::query(
+        "UPDATE backfill_jobs j SET \
+           state = CASE WHEN r.state = 'running' THEN 'queued' ELSE r.state END, \
+           attempts = r.attempts, \
+           not_before = CASE WHEN r.state = 'running' THEN now() ELSE r.not_before END, \
+           last_error = r.last_error, \
+           updated_at = CASE WHEN r.state = 'running' THEN now() ELSE r.updated_at END, \
+           generation = CASE WHEN r.state = 'running' THEN j.generation + 1 ELSE r.generation END, \
+           gap_epoch = r.gap_epoch, rerun_requested = r.rerun_requested, priority = r.priority, refract_cursor = r.refract_cursor \
+         FROM full_trial_jobs r \
+         WHERE r.existed AND j.did = r.did AND j.depth = r.depth \
+           AND (j.generation = r.fill_generation OR (j.generation > r.fill_generation AND j.state NOT IN ('queued', 'running')))",
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    let removed = sqlx::query(
+        "DELETE FROM backfill_jobs j USING full_trial_jobs r \
+         WHERE NOT r.existed AND j.did = r.did AND j.depth = r.depth \
+           AND (j.generation = r.fill_generation OR j.state NOT IN ('queued', 'running'))",
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok((restored, removed))
+}
+
+/// The recorded jobs the fill still holds (none once they are put back).
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn fill_jobs_held(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(&format!("SELECT count(*) FROM full_trial_jobs r JOIN backfill_jobs j ON j.did = r.did AND j.depth = r.depth WHERE {FILL_JOB_HELD}"))
+        .fetch_one(pool)
+        .await
+}
+
+/// Account ids per statement when the count rows are compared.
+const COUNT_RANGE: i32 = 1 << 20;
+
+/// Posts that stored likes, reposts, replies or quotes name and that have
+/// no count row above zero: rows the counts should hold and do not. Read
+/// in ranges of the subject's account id, one short statement each.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn missing_post_counts(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    let max: Option<i32> = sqlx::query_scalar("SELECT max(id) FROM dids").fetch_one(pool).await?;
+    let max = max.unwrap_or(0);
+    let mut total = 0;
+    let mut lo = 0;
+    while lo <= max {
+        let hi = lo.saturating_add(COUNT_RANGE);
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ( \
+               SELECT subj_author AS a, subj_rkey AS k FROM likes WHERE subj_coll = 1 AND subj_author >= $1 AND subj_author < $2 \
+               UNION SELECT subj_author, subj_rkey FROM reposts WHERE subj_coll = 1 AND subj_author >= $1 AND subj_author < $2 \
+               UNION SELECT parent_author, parent_rkey FROM posts WHERE parent_coll = 1 AND parent_author >= $1 AND parent_author < $2 \
+               UNION SELECT quote_author, quote_rkey FROM posts WHERE quote_coll = 1 AND quote_author >= $1 AND quote_author < $2 \
+             ) s WHERE a IS NOT NULL AND k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM post_counts c WHERE c.author = s.a AND c.rkey = s.k \
+               AND (c.like_count > 0 OR c.repost_count > 0 OR c.reply_count > 0 OR c.quote_count > 0))",
+        )
+        .bind(lo)
+        .bind(hi)
+        .fetch_one(pool)
+        .await?;
+        total += n;
+        if hi == i32::MAX {
+            break;
+        }
+        lo = hi;
+    }
+    Ok(total)
+}
+
+/// The trend hours still within the trends cutoff, each with its rows that
+/// count anything: `{hour: rows}`.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn trend_hours(pool: &PgPool) -> Result<BTreeMap<String, i64>, sqlx::Error> {
+    let rows: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(
+        "SELECT hour, count(*) FILTER (WHERE posts > 0 OR likes > 0 OR reposts > 0 OR replies > 0) FROM tag_activity_hourly \
+         WHERE hour >= trends_cutoff() GROUP BY hour",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(h, n)| (rfc3339(&h), n)).collect())
+}
+
+/// The trend rows of a trial from kryphocron_only, as its baseline keeps
+/// them: `[[tag, hour as epoch seconds], …]`. That mode writes few, so the
+/// whole set is kept, and any row outside it afterwards is the trial's: its
+/// trigger could not take back a reply's count when the drain removed the
+/// reply's parent first.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn trend_keys(pool: &PgPool) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_array(tag, extract(epoch FROM hour)::bigint)), '[]'::jsonb) FROM tag_activity_hourly")
+        .fetch_one(pool)
+        .await
+}
+
+/// A trend row `ta` that is not in the running trial's baseline keys
+/// ([`trend_keys`]): false when the baseline has none (a trial from
+/// community), so nothing is taken then.
+pub const TREND_ROW_ADDED: &str = "EXISTS (SELECT 1 FROM full_trials tft \
+       WHERE tft.id = (SELECT (tw.value #>> '{trial,id}')::bigint FROM worker_state tw WHERE tw.key = 'public_transition') \
+         AND jsonb_typeof(tft.baseline->'trend_keys') = 'array' \
+         AND NOT tft.baseline->'trend_keys' @> jsonb_build_array(jsonb_build_array(ta.tag, extract(epoch FROM ta.hour)::bigint)))";
+
 /// How the trial treats a table of the schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
@@ -504,7 +686,7 @@ pub fn class_of(table: &str) -> Option<Class> {
         "post_counts" | "actor_counts" | "starter_pack_counts" | "odd_refs" | "post_search" | "tag_activity_hourly" => Class::Derived,
         "did_cache" | "constellation_counts" | "identity_refresh" | "learned_inbound_blocks" | "refract_record_reads" => Class::Cache,
         "dids" | "rkey_aliases" | "collections" | "record_dicts" => Class::Kept,
-        "_sqlx_migrations" | "full_trials" | "full_trial_rows" | "members" | "scope_dids" | "operator_settings" | "operator_settings_history"
+        "_sqlx_migrations" | "full_trials" | "full_trial_rows" | "full_trial_jobs" | "full_trial_samples" | "members" | "scope_dids" | "operator_settings" | "operator_settings_history"
         | "worker_state" | "backfill_jobs" | "sync_state" | "sync_chain_links" | "purging_dids" | "labels" | "mutes" | "list_mutes"
         | "thread_mutes" | "bookmarks" | "drafts" | "activity_subscriptions" | "notifications" | "purging" => Class::ModeIndependent,
         // The aster log: written whatever the breadth, never by full.
@@ -516,6 +698,97 @@ pub fn class_of(table: &str) -> Option<Class> {
     })
 }
 
+/// How often a running trial writes a capacity sample.
+pub const SAMPLE_EVERY: Duration = Duration::from_secs(60);
+
+/// The database's wait tally when the running trial's sampling began.
+fn trial_waits() -> &'static std::sync::Mutex<std::collections::BTreeMap<crate::db::waits::WaitClass, u64>> {
+    static START: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<crate::db::waits::WaitClass, u64>>> = std::sync::LazyLock::new(Default::default);
+    &START
+}
+
+/// The database's largest wait class since the trial's sampling began,
+/// when one is over half.
+#[must_use]
+pub fn trial_largest_wait() -> Option<crate::db::waits::WaitClass> {
+    let start = trial_waits().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    crate::db::waits::tally().largest_since(&start)
+}
+
+fn trial_waits_start() {
+    *trial_waits().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = crate::db::waits::tally().snapshot();
+}
+
+/// One minute's sample, as the capacity words read it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    pub input: Option<f64>,
+    pub processed: f64,
+    pub deduped: f64,
+    pub applied: f64,
+    pub lanes_busy: Option<f64>,
+    pub filling: bool,
+}
+
+/// What a trial says of the server's capacity, from its samples (the first
+/// five minutes left out), the fill's minutes apart from the rest, and the
+/// database's largest wait class when one is over half. `None` without
+/// samples.
+#[must_use]
+pub fn capacity_words(samples: &[Sample], ended_on_lag: bool, waits: Option<crate::db::waits::WaitClass>) -> Option<String> {
+    let steady: Vec<&Sample> = samples.iter().skip(5).collect();
+    if steady.is_empty() {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let mean = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v.get(v.len() / 2).copied().unwrap_or(0.0)
+    };
+    let all_input: Vec<f64> = steady.iter().filter_map(|s| s.input).collect();
+    let deduped: Vec<f64> = steady.iter().map(|s| s.deduped).collect();
+    let (input, dup) = (mean(&all_input), mean(&deduped));
+    let mut out = vec![format!(
+        "Capacity: the relays sent {:.0} entries a second; {:.0} were copies of the same commits from other relays, so {:.0} needed applying.",
+        input,
+        dup,
+        (input - dup).max(0.0)
+    )];
+    let window = |filling: bool| -> Option<String> {
+        let w: Vec<&&Sample> = steady.iter().filter(|s| s.filling == filling).collect();
+        if w.is_empty() {
+            return None;
+        }
+        let behind = w.iter().filter(|s| s.input.is_some_and(|i| s.processed < i * 0.98)).count();
+        let applied: Vec<f64> = w.iter().map(|s| s.applied).collect();
+        let busy: Vec<f64> = w.iter().filter_map(|s| s.lanes_busy).collect();
+        let busy_share = mean(&busy);
+        let while_ = if filling { "While community's fill ran, this server" } else { "This server" };
+        Some(if behind * 2 > w.len() {
+            format!("{while_} applied {:.0} a second with its writer lanes {:.0} % busy and could not keep up.", median(applied), busy_share * 100.0)
+        } else if busy_share > 0.0 {
+            let rate = mean(&applied);
+            format!(
+                "{while_} applied {rate:.0} a second with its writer lanes {:.0} % busy: it kept up, and the lanes' load suggests a ceiling near {:.0} a second (an estimate).",
+                busy_share * 100.0,
+                rate / busy_share
+            )
+        } else {
+            format!("{while_} applied {:.0} a second: it kept up.", mean(&applied))
+        })
+    };
+    out.extend(window(true));
+    out.extend(window(false));
+    if ended_on_lag {
+        out.push("It ended itself when the backlog would have reached the stream's limit within its margin.".to_string());
+    }
+    if let Some(class) = waits {
+        out.push(format!("The database spent most of its time {} (see Health).", class.words()));
+    }
+    Some(out.join(" "))
+}
+
 /// The bounds of a new trial.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
@@ -523,12 +796,21 @@ pub struct Bounds {
     pub max_added_gb: f64,
     pub end_below_free_percent: u32,
     pub history: bool,
+    pub end_on_lag: bool,
+    pub trim_margin_minutes: u32,
 }
 
 impl Bounds {
     #[must_use]
     pub fn from_config(c: &crate::config::FullTrialConfig) -> Self {
-        Self { hours: c.hours.0, max_added_gb: c.max_added_gb.0, end_below_free_percent: c.end_below_free_percent, history: c.history }
+        Self {
+            hours: c.hours.0,
+            max_added_gb: c.max_added_gb.0,
+            end_below_free_percent: c.end_below_free_percent,
+            history: c.history,
+            end_on_lag: c.end_on_lag,
+            trim_margin_minutes: c.trim_margin_minutes,
+        }
     }
 
     #[must_use]
@@ -545,7 +827,14 @@ impl Bounds {
 
     #[must_use]
     pub fn to_json(self) -> Value {
-        json!({ "hours": self.hours, "max_added_gb": self.max_added_gb, "end_below_free_percent": self.end_below_free_percent, "history": self.history })
+        json!({
+            "hours": self.hours,
+            "max_added_gb": self.max_added_gb,
+            "end_below_free_percent": self.end_below_free_percent,
+            "history": self.history,
+            "end_on_lag": self.end_on_lag,
+            "trim_margin_minutes": self.trim_margin_minutes,
+        })
     }
 }
 
@@ -629,7 +918,7 @@ pub async fn database_bytes(pool: &PgPool) -> Result<u64, sqlx::Error> {
 /// # Errors
 ///
 /// Database errors.
-pub async fn baseline(pool: &PgPool, free: Option<(u64, u64)>) -> Result<Value, sqlx::Error> {
+pub async fn baseline(pool: &PgPool, free: Option<(u64, u64)>, from: ScopeValue) -> Result<Value, sqlx::Error> {
     let tables = table_figures(pool).await?;
     let db = database_bytes(pool).await?;
     let dids_max: Option<i32> = sqlx::query_scalar("SELECT max(id) FROM dids").fetch_one(pool).await?;
@@ -637,7 +926,13 @@ pub async fn baseline(pool: &PgPool, free: Option<(u64, u64)>) -> Result<Value, 
     let collections: i64 = sqlx::query_scalar("SELECT count(*) FROM collections").fetch_one(pool).await?;
     let dicts: i64 = sqlx::query_scalar("SELECT count(*) FROM record_dicts").fetch_one(pool).await?;
     let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM worker_state ORDER BY key").fetch_all(pool).await?;
+    let missing_counts = missing_post_counts(pool).await?;
+    let trends = trend_hours(pool).await?;
+    let keys_of_trends = if from == ScopeValue::KryphocronOnly { trend_keys(pool).await? } else { Value::Null };
     Ok(json!({
+        "trend_keys": keys_of_trends,
+        "post_counts_missing": missing_counts,
+        "trend_hours": trends,
         "tables": tables,
         "database_bytes": db,
         "free_bytes": free.map(|f| f.0),
@@ -729,6 +1024,10 @@ pub fn confirm_text(from: ScopeValue, bounds: Bounds, warnings: &[String], last_
             ),
             None => "From kryphocron_only, S's community fill runs first; the time limit includes it.".to_string(),
         });
+        out.push(
+            "As a test of this server's capacity, a trial from community measures better: from kryphocron_only, the fill competes with the trial's writes for the database while it runs."
+                .to_string(),
+        );
     }
     out.extend(warnings.iter().cloned());
     if let Some(b) = first_bound {
@@ -774,7 +1073,7 @@ impl PublicIndexing {
             .map_err(db)?;
         self.pause("trial_measuring").await;
         let free = self.volume_now();
-        let base = baseline(&self.pool, free).await.map_err(db)?;
+        let base = baseline(&self.pool, free, from).await.map_err(db)?;
         let baseline_db = base["database_bytes"].as_u64().unwrap_or(0);
         let started_at = now();
         let trial = Trial {
@@ -788,6 +1087,8 @@ impl PublicIndexing {
             max_added_bytes: bounds.max_added_bytes(),
             end_below_free_percent: bounds.end_below_free_percent,
             history: bounds.history,
+            end_on_lag: bounds.end_on_lag,
+            trim_margin_minutes: bounds.trim_margin_minutes,
             baseline_db_bytes: baseline_db,
             start_last_fill_since: None,
             ended_by: None,
@@ -834,7 +1135,8 @@ impl PublicIndexing {
             };
             return Ok(Err(Refused(format!("No trial started: {what}."))));
         }
-        let record: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM full_trial_rows)").fetch_one(&self.pool).await?;
+        let record: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM full_trial_rows) OR EXISTS (SELECT 1 FROM full_trial_jobs)").fetch_one(&self.pool).await?;
         if record {
             return Ok(Err(Refused("No trial started: an earlier trial's record has not been dropped; run `full-trial dismiss` first.".into())));
         }
@@ -847,6 +1149,15 @@ impl PublicIndexing {
             (PublicMode::Draining, _) => Err(Refused("No trial started: the drain is running; wait until it is Off.".into())),
             (PublicMode::Held, _) => Err(Refused("No trial started: the stored state is Held; switch with `public-scope` first.".into())),
         })
+    }
+
+    /// The live ingest projection the lag cause reads; a test may set it.
+    pub(super) fn lag_projection(&self) -> Option<crate::firehose::projection::Projection> {
+        #[cfg(test)]
+        if let Some(p) = *self.hooks.projection.lock().expect("hooks") {
+            return Some(p);
+        }
+        crate::firehose::projection::published().get()
     }
 
     /// The database volume's free and total bytes; a test may set them.
@@ -872,7 +1183,10 @@ impl PublicIndexing {
         let db = database_bytes(&self.pool).await?;
         #[allow(clippy::cast_precision_loss)]
         metrics::gauge!(METRIC_GROWTH).set(db.saturating_sub(t.baseline_db_bytes) as f64);
-        let Some(cause) = bound_passed(&t, now(), Some(db), self.volume_now()) else {
+        // The lag cause is judged only while Prism runs, from a projection
+        // that has its rates: never at startup.
+        let lagging = path != "startup" && t.end_on_lag && self.lag_projection().is_some_and(|p| p.trims_within(Duration::from_secs(60 * u64::from(t.trim_margin_minutes))));
+        let Some(cause) = bound_passed(&t, now(), Some(db), self.volume_now()).or(lagging.then_some("lag")) else {
             return Ok(None);
         };
         let cause = if path == "startup" { "startup" } else { cause };
@@ -976,9 +1290,23 @@ impl PublicIndexing {
     }
 
     async fn trial_bounds_loop(self) {
+        let mut last: Option<(std::time::Instant, crate::firehose::projection::TotalsNow)> = None;
         loop {
             if !self.trial_running().await {
                 return;
+            }
+            // A capacity sample a minute.
+            if last.is_none_or(|(at, _)| at.elapsed() >= SAMPLE_EVERY) {
+                let now_totals = crate::firehose::projection::totals().now();
+                if let Some((at, before)) = last
+                    && let Err(error) = self.sample_trial(at.elapsed(), before, now_totals).await
+                {
+                    tracing::warn!(event = "full_trial_sample_failed", %error, "writing the trial's capacity sample failed");
+                }
+                if last.is_none() {
+                    trial_waits_start();
+                }
+                last = Some((std::time::Instant::now(), now_totals));
             }
             #[cfg(test)]
             if self.hooks.checker_panics.swap(false, Ordering::SeqCst) {
@@ -1001,6 +1329,43 @@ impl PublicIndexing {
             }
             tokio::time::sleep(self.settings.trial_check_every).await;
         }
+    }
+
+    /// One capacity sample of the running trial over `span`, from the
+    /// ingest totals `before` and `now`.
+    async fn sample_trial(&self, span: Duration, before: crate::firehose::projection::TotalsNow, now_totals: crate::firehose::projection::TotalsNow) -> Result<(), sqlx::Error> {
+        let Some(t) = self.trial().await.filter(|t| t.state == TrialState::Running) else {
+            return Ok(());
+        };
+        let secs = span.as_secs_f64().max(1.0);
+        #[allow(clippy::cast_precision_loss)]
+        let rate = |a: u64, b: u64| b.saturating_sub(a) as f64 / secs;
+        let projection = crate::firehose::projection::published().get();
+        #[allow(clippy::cast_precision_loss)]
+        let busy = {
+            let cap = now_totals.lanes_capacity_us.saturating_sub(before.lanes_capacity_us);
+            (cap > 0).then(|| (now_totals.lanes_busy_us.saturating_sub(before.lanes_busy_us) as f64 / cap as f64).min(1.0))
+        };
+        let filling = self.scope.read_guard().await.public.mode == PublicMode::Filling;
+        sqlx::query(
+            "INSERT INTO full_trial_samples (trial, at, input, processed, deduped, shed, applied, lag, pending, time_to_trim, lanes_busy, crawl_records, filling) \
+             VALUES ($1, now(), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING",
+        )
+        .bind(t.id)
+        .bind(projection.map(|p| p.input_per_sec))
+        .bind(rate(before.processed, now_totals.processed))
+        .bind(rate(before.deduped, now_totals.deduped))
+        .bind(rate(before.shed, now_totals.shed))
+        .bind(rate(before.applied, now_totals.applied))
+        .bind(projection.map(|p| i64::try_from(p.lag).unwrap_or(i64::MAX)))
+        .bind(projection.map(|p| i64::try_from(p.pending).unwrap_or(i64::MAX)))
+        .bind(projection.and_then(|p| p.time_to_trim))
+        .bind(busy)
+        .bind(rate(before.crawl_records, now_totals.crawl_records))
+        .bind(filling)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// `full_trial_state{state}`.
@@ -1074,7 +1439,7 @@ impl PublicIndexing {
             return Err(Refused(format!("The trial is {}; only a failed trial's record is dismissed.", t.state.as_str())));
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
-        sqlx::query("TRUNCATE full_trial_rows").execute(&mut *tx).await.map_err(db)?;
+        drop_record(&mut tx).await.map_err(db)?;
         sqlx::query("UPDATE worker_state SET value = value - 'trial', updated_at = now() WHERE key = 'public_transition'")
             .execute(&mut *tx)
             .await

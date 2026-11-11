@@ -656,8 +656,9 @@ fn with_leave(_cfg: &FileConfig, _value: &str, _intents: &[Intent], checked: Res
 }
 
 fn numbers(cfg: &FileConfig, out: &mut Vec<String>) {
-    let nonzero: [(&str, u64); 40] = [
+    let nonzero: [(&str, u64); 45] = [
         ("firehose.batch_size", u64::from(cfg.firehose.batch_size)),
+        ("firehose.lane_batch", u64::from(cfg.firehose.lane_batch)),
         ("firehose.writer_lanes", u64::from(cfg.firehose.writer_lanes)),
         ("firehose.lane_queue", u64::from(cfg.firehose.lane_queue)),
         ("firehose.dedupe_window_secs", cfg.firehose.dedupe_window_secs),
@@ -694,14 +695,21 @@ fn numbers(cfg: &FileConfig, out: &mut Vec<String>) {
         ("full_crawl.plc_rate_per_sec", u64::from(cfg.full_crawl.plc_rate_per_sec)),
         ("full_crawl.max_attempts", u64::from(cfg.full_crawl.max_attempts)),
         ("full_crawl.claim_lease_secs", u64::from(cfg.full_crawl.claim_lease_secs)),
+        ("full_crawl.batch_ops", u64::from(cfg.full_crawl.batch_ops)),
+        ("full_crawl.yield_above_lag_secs", u64::from(cfg.full_crawl.yield_above_lag_secs)),
         ("full.relist_pages_per_sec", u64::from(cfg.full.relist_pages_per_sec)),
         ("full.status_pass_pages_per_sec", u64::from(cfg.full.status_pass_pages_per_sec)),
         ("full.label_cache_secs", u64::from(cfg.full.label_cache_secs)),
+        ("full_trial.trim_margin_minutes", u64::from(cfg.full_trial.trim_margin_minutes)),
+        ("full.shed_margin_minutes", u64::from(cfg.full.shed_margin_minutes)),
     ];
     for (key, value) in nonzero {
         if value == 0 {
             out.push(format!("{key} must be greater than 0"));
         }
+    }
+    if cfg.db.pool_size == crate::config::PoolSize::Fixed(0) {
+        out.push("db.pool_size must be \"auto\" or greater than 0".to_string());
     }
     if cfg.full.pause_free_percent > 98 {
         out.push("full.pause_free_percent must be at most 98".to_string());

@@ -177,6 +177,23 @@ pub struct FullConfig {
     pub label_backfill: bool,
     /// How long a labeler's answer for a subject is kept.
     pub label_cache_secs: u32,
+    /// What full does when live ingest would lose unread entries within
+    /// `shed_margin_minutes`.
+    pub at_lag: AtLag,
+    pub shed_margin_minutes: u32,
+}
+
+/// `[full] at_lag`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtLag {
+    /// Strangers' quiet commits are acked unapplied, and their accounts
+    /// fetched again whole; members', tracked accounts' and everything that involves
+    /// them always apply.
+    #[default]
+    Shed,
+    /// Nothing; a stream trim is handled as a gap.
+    None,
 }
 
 /// Bluesky's moderation labeler.
@@ -237,6 +254,8 @@ impl Default for FullConfig {
             label_sources: vec![BLUESKY_MODERATION_LABELER.to_string()],
             label_backfill: false,
             label_cache_secs: 60,
+            at_lag: AtLag::Shed,
+            shed_margin_minutes: 10,
         }
     }
 }
@@ -299,6 +318,11 @@ pub struct FullCrawlConfig {
     /// How long a claimed repository is held before another claim may
     /// take it.
     pub claim_lease_secs: u32,
+    /// Records applied in one crawl transaction.
+    pub batch_ops: u32,
+    /// A claimer starts no transaction while live ingest is this many
+    /// seconds of input behind, and resumes below a third of it.
+    pub yield_above_lag_secs: u32,
 }
 
 impl Default for FullCrawlConfig {
@@ -315,6 +339,8 @@ impl Default for FullCrawlConfig {
             verify_signatures: true,
             max_attempts: 10,
             claim_lease_secs: 1800,
+            batch_ops: 500,
+            yield_above_lag_secs: 30,
         }
     }
 }
@@ -335,11 +361,15 @@ pub struct FullTrialConfig {
     pub end_below_free_percent: u32,
     /// Crawl history during the trial; live only when false.
     pub history: bool,
+    /// The trial ends when live ingest's backlog would reach the stream's
+    /// bound within `trim_margin_minutes`.
+    pub end_on_lag: bool,
+    pub trim_margin_minutes: u32,
 }
 
 impl Default for FullTrialConfig {
     fn default() -> Self {
-        Self { hours: Float(24.0), max_added_gb: Float(50.0), end_below_free_percent: 10, history: false }
+        Self { hours: Float(24.0), max_added_gb: Float(50.0), end_below_free_percent: 10, history: false, end_on_lag: true, trim_margin_minutes: 15 }
     }
 }
 
@@ -515,6 +545,12 @@ pub struct FirehoseConfig {
     pub writer_lanes: u32,
     /// The most entries one writer is handed at a time.
     pub lane_queue: u32,
+    /// The most commits a writer lane applies in one transaction; 1 is one
+    /// transaction per commit. A lane never waits to fill one.
+    pub lane_batch: u32,
+    /// Write quiet full-arm likes, reposts and follows of a transaction in
+    /// multi-row statements.
+    pub bulk_arm: bool,
 }
 
 /// `[firehose] dedupe`.
@@ -595,6 +631,8 @@ impl Default for FirehoseConfig {
             dedupe_repos: 2_000_000,
             writer_lanes: 1,
             lane_queue: 2000,
+            lane_batch: 64,
+            bulk_arm: true,
         }
     }
 }
@@ -1103,12 +1141,69 @@ impl Default for IndexRequestConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct DbConfig {
     pub lock_timeout_secs: u64,
+    /// The database connections Prism opens at most: `"auto"` sizes the
+    /// pool from the writers that hold connections, or a number.
+    pub pool_size: PoolSize,
 }
 
 impl Default for DbConfig {
     fn default() -> Self {
         Self {
             lock_timeout_secs: 30,
+            pool_size: PoolSize::Auto,
+        }
+    }
+}
+
+/// `[db] pool_size`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PoolSize {
+    /// 16, plus one connection for each writer lane, history-crawl claimer
+    /// and backfill worker.
+    #[default]
+    Auto,
+    Fixed(u32),
+}
+
+impl PoolSize {
+    /// Connections that are not a writer's: HTTP reads, samplers and the
+    /// other background tasks.
+    pub const BASE: u32 = 16;
+
+    /// The pool's size for `file`.
+    #[must_use]
+    pub fn connections(self, file: &FileConfig) -> u32 {
+        match self {
+            Self::Fixed(n) => n,
+            Self::Auto => Self::BASE
+                .saturating_add(file.firehose.writer_lanes)
+                .saturating_add(file.full_crawl.concurrency)
+                .saturating_add(file.backfill.concurrency),
+        }
+    }
+}
+
+impl Serialize for PoolSize {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => s.serialize_str("auto"),
+            Self::Fixed(n) => s.serialize_u32(*n),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PoolSize {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Number(u32),
+            Word(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Number(n) => Ok(Self::Fixed(n)),
+            Raw::Word(w) if w == "auto" => Ok(Self::Auto),
+            Raw::Word(w) => Err(serde::de::Error::custom(format!("pool_size must be \"auto\" or a number, not {w:?}"))),
         }
     }
 }

@@ -396,6 +396,7 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
             let running = &state.settings.running;
             let mut warnings = crate::indexing::full::warnings(&running.full.kinds, used.and_then(|u| u64::try_from(u).ok()), free, running.storage.budget_bytes, running.firehose.writer_lanes);
             warnings.extend(writer_words(&state).await);
+            warnings.extend(crate::indexing::full::postgres_warnings(&state.pool).await);
             warnings.extend(crate::indexing::full::more_warnings(running, crate::indexing::full_check::last_words(&state.pool).await.ok().flatten()));
             Some((
                 "FULL",
@@ -502,13 +503,14 @@ pub async fn trial(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
     let volume = crate::indexing::trial::volume(&state.disks.data);
     let mut warnings = crate::indexing::full::warnings(&running.full.kinds, used.and_then(|u| u64::try_from(u).ok()), volume.map(|v| v.0), running.storage.budget_bytes, running.firehose.writer_lanes);
     warnings.extend(writer_words(&state).await);
+    warnings.extend(crate::indexing::full::postgres_warnings(&state.pool).await);
     let mut file = running.clone();
     file.full.label_backfill &= bounds.history;
     warnings.extend(crate::indexing::full::more_warnings(&file, crate::indexing::full_check::last_words(&state.pool).await.ok().flatten()));
     let from = if state.scope.public_mode() == PublicMode::Off { ScopeValue::KryphocronOnly } else { ScopeValue::Community };
     let first = crate::indexing::trial::first_bound(bounds, volume, crate::indexing::full::GROWTH_BYTES_PER_DAY);
     let what = crate::indexing::trial::confirm_text(from, bounds, &warnings, None, first).join(" ");
-    let cmd = AdminCommand::FullTrialStart { hours: None, max_added_gb: None, end_below_free_percent: None, history: bounds.history };
+    let cmd = AdminCommand::FullTrialStart { hours: None, max_added_gb: None, end_below_free_percent: None, history: bounds.history, end_on_lag: None, trim_margin_minutes: None };
     trial_form(
         &state,
         &op,

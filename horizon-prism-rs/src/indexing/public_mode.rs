@@ -1245,7 +1245,7 @@ impl PublicIndexing {
                     .bind(TRANSITION_KEY)
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query("TRUNCATE full_trial_rows").execute(&mut *tx).await?;
+                super::trial::drop_record(&mut tx).await?;
                 sqlx::query("UPDATE full_crawl SET state = 'pending', reason = NULL WHERE state = 'skipped' AND reason = 'trial'")
                     .execute(&mut *tx)
                     .await?;
@@ -1392,7 +1392,16 @@ impl PublicIndexing {
         .await?;
         upsert_transition(&mut tx, &change).await?;
         if drop_record {
-            sqlx::query("TRUNCATE full_trial_rows").execute(&mut *tx).await?;
+            super::trial::drop_record(&mut tx).await?;
+        }
+        // A trial's exit to kryphocron_only stops its fill and puts the
+        // fill's jobs back, so none is left queued for the mode it returns
+        // to. An exit to community fills S again anyway.
+        if trial_row == Some("ending") && next_trial.as_ref().is_some_and(|t| t.to == ScopeValue::KryphocronOnly) {
+            let (restored, removed) = super::trial::restore_fill_jobs(&mut tx).await?;
+            if restored + removed > 0 {
+                tracing::info!(event = "full_trial_jobs_restored", restored, removed, "the trial's fill jobs are back as they were before it");
+            }
         }
         if let (Some(state), Some(t)) = (trial_row, carried.as_ref()) {
             let ended_by = next_trial.as_ref().and_then(|n| n.ended_by.clone()).unwrap_or_else(|| state.to_string());
@@ -1523,8 +1532,15 @@ impl PublicIndexing {
         };
         let w = self.tier_board.writer();
         #[allow(clippy::cast_precision_loss)]
-        let dedupe_rate = if w.entries == 0 { 0.0 } else { w.deduped as f64 / w.entries as f64 };
-        let writer = json!({ "lanes": w.lanes, "dedupe": w.dedupe, "entries": w.entries, "deduped": w.deduped, "dedupe_rate": dedupe_rate });
+        let dedupe_rate = if w.window_entries == 0 { 0.0 } else { w.window_deduped as f64 / w.window_entries as f64 };
+        let writer = json!({
+            "lanes": w.lanes,
+            "dedupe": w.dedupe,
+            "entries": w.entries,
+            "deduped": w.deduped,
+            "dedupe_rate": dedupe_rate,
+            "dedupe_rate_window_secs": crate::firehose::consumer::DEDUPE_WINDOW.as_secs(),
+        });
         let trial = self.trial_status().await?;
         let full = self.full_status().await?;
         Ok(json!({
@@ -1686,6 +1702,8 @@ pub(super) mod hooks {
         pauses: Mutex<HashMap<&'static str, Pause>>,
         /// The database volume's `(free, total)` bytes a trial reads.
         pub volume: Mutex<Option<(u64, u64)>>,
+        /// The live ingest projection a trial's lag cause reads.
+        pub projection: Mutex<Option<crate::firehose::projection::Projection>>,
         /// The trial's bounds checker panics once.
         pub checker_panics: std::sync::atomic::AtomicBool,
         /// The trial's bounds checker looks at nothing.

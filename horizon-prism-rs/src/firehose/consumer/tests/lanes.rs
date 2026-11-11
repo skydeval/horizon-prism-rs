@@ -292,3 +292,178 @@ async fn a_lane_failure_loses_nothing() {
     drop(failing);
     f.cleanup().await;
 }
+
+/// Three relays deliver the same commits: two copies of every three are
+/// dropped, each relay's copies and the applied (first) copies are counted,
+/// and status's share covers only the batches read with dedupe on.
+#[tokio::test]
+async fn three_relays_of_the_same_commits_drop_two_copies_of_three() {
+    const THIRD: &str = "wss://relay.third.example/xrpc/com.atproto.sync.subscribeRepos";
+    let (rec, handle) = recorder();
+    let _local = metrics::set_default_local_recorder(&rec);
+    let repos = repos_in_distinct_lanes(4, 3);
+    let opts = Options { members: repos.clone(), ..Options::default() };
+    let Some(mut f) = Fixture::new("fl_dedupe_three", opts).await else {
+        return;
+    };
+    f.cfg.writer_lanes = 4;
+    f.cfg.relay_labels.insert(THIRD.to_string(), "third".to_string());
+    f.cfg.dedupe = Dedupe::Off;
+    // Off: both copies of one commit apply, and status counts neither.
+    f.add(&post_commit(&repos[0], "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
+    f.add(&post_commit(&repos[0], "3kaaaaaaaaab2", "3kaaaaaaaaab2", MICROCOSM), None).await;
+    let (mut c, _) = f.consumer().await;
+    c.startup().await.expect("startup");
+    assert!(c.run_until(|c| c.throughput.processed >= 2, Duration::from_secs(10)).await);
+    assert_eq!(c.throughput.deduped, 0);
+    // On: three commits, three copies each.
+    c.cfg.dedupe = Dedupe::On;
+    for (i, repo) in repos.iter().enumerate() {
+        let rev = format!("3kaaaaaaaaac{}", i + 2);
+        for relay in [BSKY, MICROCOSM, THIRD] {
+            f.add(&post_commit(repo, &rev, &rev, relay), None).await;
+        }
+    }
+    assert!(c.run_until(|c| c.throughput.processed >= 11, Duration::from_secs(10)).await);
+    assert_eq!(c.throughput.deduped, 6, "two of every three copies dropped");
+    assert_eq!(c.throughput.by_path, [6, 5, 0, 0], "five applied: two before dedupe, three after");
+    for (i, repo) in repos.iter().enumerate() {
+        let rkey = format!("3kaaaaaaaaac{}", i + 2);
+        assert!(posts::stored(&f.db.pool, &post_uri(repo, &rkey)).await);
+    }
+    let copies: f64 = ["bsky", "microcosm", "third"]
+        .iter()
+        .map(|r| rendered(&handle, crate::firehose::dedupe::METRIC_COPIES, &[&format!("relay=\"{r}\"")]).unwrap_or(0.0))
+        .sum();
+    assert_eq!(copies, 9.0, "every keyed copy is counted by its relay");
+    let first: f64 = ["bsky", "microcosm", "third"]
+        .iter()
+        .map(|r| rendered(&handle, crate::firehose::dedupe::METRIC_FIRST, &[&format!("relay=\"{r}\"")]).unwrap_or(0.0))
+        .sum();
+    assert_eq!(first, 3.0, "one applied copy per commit");
+    let w = c.tiers.board().writer();
+    assert_eq!((w.window_entries, w.window_deduped), (9, 6), "the share covers only the batches read with dedupe on");
+    assert_eq!((w.entries, w.deduped), (11, 6));
+    assert_eq!(pending(&mut f).await, 0);
+    f.cleanup().await;
+}
+
+/// Accounts in S that are not members: their commits share transactions.
+async fn in_scope(f: &Fixture, dids: &[String]) {
+    let mut sets = f.writer.scope().write_guard().await;
+    for d in dids {
+        sets.scope.insert(d.clone());
+    }
+}
+
+/// A batch whose third commit fails is rolled back and run again one
+/// commit per transaction: the two before it commit and are booked, it
+/// stops the lane, and once it passes everything is applied; nothing is
+/// acked past an entry that did not commit.
+#[tokio::test]
+async fn a_failed_batch_runs_again_one_commit_at_a_time() {
+    let (rec, handle) = recorder();
+    let _local = metrics::set_default_local_recorder(&rec);
+    let repos: Vec<String> = (0..5).map(|i| format!("did:plc:batchlane{i}aaaaaaaaaaaaaaa")).collect();
+    let opts = Options { members: Vec::new(), ..Options::default() };
+    let Some(mut f) = Fixture::new("fl_batch_split", opts).await else {
+        return;
+    };
+    in_scope(&f, &repos).await;
+    f.cfg.writer_lanes = 1;
+    for repo in &repos {
+        f.add(&post_commit(repo, "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
+    }
+    // Fails the batch, then the third commit alone; passes the third time.
+    let failing = hooks::arm_times(hooks::WRITER_FAIL_IN_BATCH, &format!("{}/{}", f.key(), repos[2]), 2);
+    let (mut c, _) = f.consumer().await;
+    c.startup().await.expect("startup");
+    assert!(c.run_until(|c| c.throughput.processed >= 5, Duration::from_secs(20)).await);
+    assert_eq!(failing.hits(), 2);
+    for repo in &repos {
+        assert!(posts::stored(&f.db.pool, &post_uri(repo, "3kaaaaaaaaab2")).await, "{repo}");
+    }
+    assert_eq!(c.throughput.by_path, [0, 5, 0, 0], "each entry booked once");
+    assert_eq!(rendered(&handle, METRIC_LANE_BATCH_SPLITS, &["lane=\"0\""]), Some(1.0));
+    assert_eq!(pending(&mut f).await, 0);
+    drop(failing);
+    f.cleanup().await;
+}
+
+/// Another relay's copy behind its original in the same batch is dropped
+/// as a duplicate and booked with the batch.
+#[tokio::test]
+async fn a_copy_behind_its_original_in_one_batch_is_dropped_with_it() {
+    let repos: Vec<String> = (0..2).map(|i| format!("did:plc:batchdup{i}aaaaaaaaaaaaaaaa")).collect();
+    let opts = Options { members: Vec::new(), ..Options::default() };
+    let Some(mut f) = Fixture::new("fl_batch_dup", opts).await else {
+        return;
+    };
+    in_scope(&f, &repos).await;
+    f.cfg.writer_lanes = 1;
+    f.cfg.dedupe = Dedupe::On;
+    f.add(&post_commit(&repos[0], "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
+    f.add(&post_commit(&repos[1], "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
+    f.add(&post_commit(&repos[0], "3kaaaaaaaaab2", "3kaaaaaaaaab2", MICROCOSM), None).await;
+    let (mut c, _) = f.consumer().await;
+    c.startup().await.expect("startup");
+    assert!(c.run_until(|c| c.throughput.processed >= 3, Duration::from_secs(10)).await);
+    assert_eq!(c.throughput.deduped, 1);
+    assert_eq!(c.throughput.by_path, [1, 2, 0, 0]);
+    assert!(c.watermarks.get("microcosm").is_some(), "the dropped copy's relay still moves its watermark");
+    assert_eq!(pending(&mut f).await, 0);
+    f.cleanup().await;
+}
+
+/// While live ingest would lose unread entries within the margin, full
+/// sheds a stranger's quiet like: acked unapplied and counted, its account
+/// holed and queued, a blocking shed gap open before the ack; a member's
+/// commit still applies. Once the backlog is small again, shedding stops
+/// and the gap resolves.
+#[tokio::test]
+async fn full_sheds_a_strangers_quiet_like_and_never_a_members_commit() {
+    const STRANGER: &str = "did:plc:shedstrangeraaaaaaaaaaaa";
+    const OTHER: &str = "did:plc:shedotheraaaaaaaaaaaaaaa";
+    let (rec, handle) = recorder();
+    let _local = metrics::set_default_local_recorder(&rec);
+    let opts = Options::default();
+    let Some(mut f) = Fixture::new("fl_shed", opts).await else {
+        return;
+    };
+    {
+        let scope = f.writer.scope().clone();
+        let mut sets = scope.write_guard().await;
+        sets.full.kinds = crate::config::FullGroup::ALL.to_vec();
+        scope.set_public(&mut sets, crate::indexing::PublicState { mode: crate::indexing::PublicMode::On, breadth: crate::indexing::Breadth::Full, generation: 1, ..crate::indexing::PublicState::default() });
+    }
+    f.cfg.writer_lanes = 1;
+    let like = json!({"repo": STRANGER, "rev": "3kaaaaaaaaab2", "_relay": BSKY, "time": chrono::Utc::now().to_rfc3339(), "ops": [{"action": "create", "path": "app.bsky.feed.like/3kaaaaaaaaab2", "cid": "bafyop",
+        "record": {"$type": "app.bsky.feed.like", "subject": {"uri": format!("at://{OTHER}/app.bsky.feed.post/3kaaaaaaaaaa2"), "cid": "bafyop"}, "createdAt": chrono::Utc::now().to_rfc3339()}}]});
+    f.add(&[("type", "commit".to_string()), ("data", like.to_string()), ("seq", "1".to_string())], None).await;
+    f.add(&post_commit(super::live::MEMBER, "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
+    let (c, _) = f.consumer().await;
+    let mut c = c.with_shedding(true, Duration::from_secs(600));
+    let behind = crate::firehose::projection::Projection { at: Instant::now(), input_per_sec: 1000.0, processed_per_sec: 400.0, lag: 900_000, pending: 0, length: 1_000_000, time_to_trim: Some(120.0) };
+    c.test.projection = Some(behind);
+    c.startup().await.expect("startup");
+    assert!(c.run_until(|c| c.throughput.processed >= 2, Duration::from_secs(10)).await);
+    let pool = f.db.pool.clone();
+    let p = &pool;
+    let likes: i64 = sqlx::query_scalar("SELECT count(*) FROM likes").fetch_one(p).await.expect("likes");
+    assert_eq!(likes, 0, "the stranger's like was shed");
+    assert!(posts::stored(p, &post_uri(super::live::MEMBER, "3kaaaaaaaaab2")).await, "the member's post applied");
+    assert_eq!(rendered(&handle, METRIC_SHED, &["relay=\"bsky\""]), Some(1.0));
+    let gap: i64 = sqlx::query_scalar("SELECT count(*) FROM full_gaps WHERE kind = 'shed' AND blocking AND resolved_at IS NULL").fetch_one(p).await.expect("gap");
+    assert_eq!(gap, 1);
+    let (state, epoch): (String, i64) = sqlx::query_as("SELECT f.state, f.epoch FROM full_crawl f JOIN dids d ON d.id = f.account WHERE d.did = $1").bind(STRANGER).fetch_one(p).await.expect("row");
+    assert_eq!(state, "pending");
+    assert!(epoch >= 1, "the shed account took a hole");
+    assert_eq!(pending(&mut f).await, 0);
+    // Caught up: the next batch stops shedding and the gap resolves.
+    c.test.projection = Some(crate::firehose::projection::Projection { lag: 0, time_to_trim: None, ..behind });
+    f.add(&post_commit(super::live::MEMBER, "3kaaaaaaaaab3", "3kaaaaaaaaab3", BSKY), None).await;
+    assert!(c.run_until(|c| c.throughput.processed >= 3, Duration::from_secs(10)).await);
+    let open: i64 = sqlx::query_scalar("SELECT count(*) FROM full_gaps WHERE kind = 'shed' AND resolved_at IS NULL").fetch_one(p).await.expect("gap");
+    assert_eq!(open, 0);
+    f.cleanup().await;
+}
