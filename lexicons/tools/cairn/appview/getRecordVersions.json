@@ -27,7 +27,7 @@
         }
       },
       "errors": [
-        { "name": "RecordNotFound", "description": "This AppView does not hold this record now: never indexed, deleted, purged, outside what it stores, or taken down." }
+        { "name": "RecordNotFound", "description": "This AppView does not hold this record now: never indexed, deleted, purged, outside what it stores, or taken down. The error body carries \"degraded\": true under the same condition as the output's degraded (the relay this AppView reads this record's collection from is behind), so the not-found may be stale. It is absent or false when fresh, and never sent for something this AppView never stores." }
       ]
     }
   }

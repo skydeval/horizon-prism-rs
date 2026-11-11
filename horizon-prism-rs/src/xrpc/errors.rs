@@ -45,6 +45,9 @@ pub struct XrpcError {
     /// `retryAfter` in the body as well as the header: for clients behind a
     /// proxy that drops `Retry-After` (degraded-mode design §3.3, §3.5).
     pub retry_after_in_body: bool,
+    /// `degraded: true` in the body: a moderation read's not-found while
+    /// this Prism is behind, so the answer may not be final.
+    pub degraded: bool,
 }
 
 impl XrpcError {
@@ -57,7 +60,14 @@ impl XrpcError {
             retry_after: None,
             not_ready: false,
             retry_after_in_body: false,
+            degraded: false,
         }
+    }
+
+    /// The same error with `degraded: true` in the body when `degraded`.
+    #[must_use]
+    pub fn with_degraded(self, degraded: bool) -> Self {
+        Self { degraded, ..self }
     }
 
     /// The same error with `Retry-After: secs`.
@@ -148,6 +158,7 @@ impl From<Limited> for XrpcError {
             retry_after: Some(l.retry_after_secs(now)),
             not_ready: false,
             retry_after_in_body: false,
+            degraded: false,
         }
     }
 }
@@ -212,10 +223,13 @@ pub(crate) fn assert_retry_after(retry_after: Option<&str>, reset: Option<&str>)
 
 impl IntoResponse for XrpcError {
     fn into_response(self) -> Response {
-        let body = match self.retry_after.filter(|_| self.retry_after_in_body) {
+        let mut body = match self.retry_after.filter(|_| self.retry_after_in_body) {
             Some(secs) => json!({ "error": self.error, "message": self.message, "retryAfter": secs }),
             None => json!({ "error": self.error, "message": self.message }),
         };
+        if self.degraded {
+            body["degraded"] = json!(true);
+        }
         let mut response = (self.status, Json(body)).into_response();
         if let Some(reset) = self.reset
             && let Ok(v) = HeaderValue::from_str(&reset.to_string())

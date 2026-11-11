@@ -14,7 +14,9 @@
 //!   found. Only configured services reach this.
 //! - Only what is held now: no older version, nothing deleted.
 //! - `degraded`: the private watermark for a kryphocron post and for the
-//!   listing; the freshest relay's watermark for a public record.
+//!   listing; the freshest relay's watermark for a public record. A
+//!   `RecordNotFound` for a collection this Prism holds carries
+//!   `degraded: true` under the same condition; nothing otherwise.
 //! - `Cache-Control: private, no-store`.
 
 use std::collections::HashMap;
@@ -201,7 +203,7 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
     if collection == NSID_POST_PRIVATE {
         let row: Option<PrivateRow> = sqlx::query_as(PRIVATE_SQL).bind(&uri).fetch_optional(pool).await?;
         let Some((cid, record, record_ok, cid_at)) = row else {
-            return Err(not_found());
+            return Err(not_found().with_degraded(!s.env.watermark_fresh()));
         };
         let held = if record_ok { stored_value(record.as_deref()) } else { None };
         return answer(json!({
@@ -216,7 +218,7 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
         return Err(not_found());
     };
     let Some((cid, stored, at)) = public_record(pool, kind, &uri, did, rkey).await? else {
-        return Err(not_found());
+        return Err(not_found().with_degraded(public_degraded(&s)));
     };
     // The stored value is checked against its CID now: one that does not
     // hash to it is left out, with the live state still given.
