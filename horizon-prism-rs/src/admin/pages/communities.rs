@@ -113,7 +113,6 @@ struct CommunitiesPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     enabled: bool,
     communities: Vec<CommunityView>,
     /// How many pending ends there are; the Pending ends tab lists them.
@@ -130,7 +129,6 @@ struct PendingPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     pending: Vec<PendingView>,
 }
 
@@ -245,7 +243,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::tab_with(&op, Tab::Communities, pending)),
             title: "Communities".to_string(),
-            csrf: op.csrf.clone(),
             enabled,
             communities: list.iter().map(|c| view(c, &counts)).collect(),
             pending,
@@ -274,7 +271,6 @@ pub async fn pending_page(State(state): State<AdminState>, ConnectInfo(peer): Co
             css: css(),
             nav: Some(Nav::tab_with(&op, Tab::Pending, n)),
             title: PageId::Communities.page().name.to_string(),
-            csrf: op.csrf.clone(),
             pending,
         },
     )

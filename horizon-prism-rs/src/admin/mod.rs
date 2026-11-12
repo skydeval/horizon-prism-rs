@@ -44,7 +44,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Path, RawQuery, Request};
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path, RawQuery, Request};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -295,6 +295,24 @@ async fn headers(request: Request, next: Next) -> Response {
     response
 }
 
+/// The request header holding the page's own path and query, written by
+/// [`here`] for every request; what a client sent under it is replaced.
+pub const HERE_HEADER: &str = "x-prism-here";
+
+/// The outermost layer: the request's original path and query (the router
+/// is nested at `/admin`) into [`HERE_HEADER`], so every form can carry
+/// where it was.
+async fn here(mut request: Request, next: Next) -> Response {
+    let uri = request.extensions().get::<OriginalUri>().map_or_else(|| request.uri().clone(), |o| o.0.clone());
+    let value = uri.path_and_query().map_or_else(|| uri.path().to_string(), |pq| pq.as_str().to_string());
+    let headers = request.headers_mut();
+    headers.remove(HERE_HEADER);
+    if let Ok(v) = HeaderValue::try_from(value) {
+        headers.insert(HeaderName::from_static(HERE_HEADER), v);
+    }
+    next.run(request).await
+}
+
 /// The hashed stylesheet and script (§4; admin-ui-live-feed design §5.3).
 async fn static_file(Path(file): Path<String>) -> Response {
     let path = format!("/admin/static/{file}");
@@ -444,6 +462,7 @@ pub fn router(state: AdminState) -> Router {
         .fallback(pages::not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(headers))
+        .layer(middleware::from_fn(here))
         .with_state(state);
     Router::new().nest("/admin", admin)
 }

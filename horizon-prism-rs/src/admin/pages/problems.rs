@@ -40,7 +40,6 @@ struct ProblemsPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     /// `None`: Redis could not be read.
     letters: Option<Vec<DeadLetter>>,
     /// The network stream in one phrase.
@@ -123,7 +122,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, crate::admin::menu::PageId::Problems)),
             title: "Problems".to_string(),
-            csrf: op.csrf.clone(),
             letters,
             stream,
         },

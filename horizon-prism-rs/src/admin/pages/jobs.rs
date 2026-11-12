@@ -104,7 +104,6 @@ struct JobsPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     /// `None`: the counts did not finish in time.
     depths: Option<Vec<DepthRow>>,
     failed: Option<Vec<FailedRow>>,
@@ -278,7 +277,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, crate::admin::menu::PageId::Jobs)),
             title: "Jobs".to_string(),
-            csrf: op.csrf.clone(),
             depths,
             failed,
             failed_elsewhere,

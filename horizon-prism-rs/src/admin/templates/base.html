@@ -1,4 +1,4 @@
-<!doctype html>
+{% import "macros.html" as m %}<!doctype html>
 <html lang="en"{% if let Some(nav) = nav %} class="{{ nav.theme }}"{% endif %}>
 <head>
 <meta charset="utf-8">
@@ -48,7 +48,12 @@
 {% endif %}
 {% if nav.banners.waiting > 0 %}
 <div class="banner">Changes waiting for a restart: {{ nav.banners.waiting }} saved change{% if nav.banners.waiting != 1 %}s{% endif %} will apply when Prism restarts. <a href="/admin/settings#waiting">See which</a>.
-{% if nav.banners.supervised %}<form class="inline" method="post" action="/admin/restart"><input type="hidden" name="csrf" value="{{ nav.csrf }}"> <button class="secondary" type="submit">Restart Prism…</button></form>{% else %} Ask whoever runs the server to restart Prism.{% endif %}</div>
+{% if nav.banners.supervised %}<form class="inline" method="post" action="/admin/restart" data-full><input type="hidden" name="csrf" value="{{ nav.csrf }}"><input type="hidden" name="back" value="{{ nav.here }}"> <button class="secondary" type="submit">Restart Prism…</button></form>{% else %} Ask whoever runs the server to restart Prism.{% endif %}</div>
+{% endif %}
+{% if let Some(parent) = nav.parent() %}<nav class="crumbs" aria-label="Breadcrumb"><ol>
+{% for c in nav.trail %}<li><a href="{{ c.href }}">{{ c.name }}</a></li>{% endfor %}
+<li aria-current="page">{{ nav.crumb_title(title) }}</li></ol></nav>
+<p class="back"><a href="{{ parent.href }}">← {{ parent.name }}</a></p>
 {% endif %}
 <p class="eyebrow">{{ nav.eyebrow() }}</p>
 {% endif %}

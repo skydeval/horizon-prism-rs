@@ -20,6 +20,8 @@
 that server in one step.</p>
 <form method="post" action="/admin/operators/add">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="back" value="/admin/operators">
+<input type="hidden" name="at" value="operator-add">
 <input type="hidden" name="input" value="{{ o.input }}">
 <input type="hidden" name="note" value="{{ o.note }}">
 <input type="hidden" name="add_host" value="yes">

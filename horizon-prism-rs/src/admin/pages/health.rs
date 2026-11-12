@@ -74,7 +74,6 @@ struct HealthPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     started: String,
     /// Under five minutes since the start: say why checks show no data.
     young: bool,
@@ -311,7 +310,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav { banners: b, ..Nav::page(&op, crate::admin::menu::PageId::Health) }),
             title: "Health".to_string(),
-            csrf: op.csrf.clone(),
             started: format!("{} ({})", when(started), ago(started)),
             young: chrono::Utc::now() - started < chrono::TimeDelta::minutes(5),
             checks: checks.into_iter().map(CheckView::from).collect(),

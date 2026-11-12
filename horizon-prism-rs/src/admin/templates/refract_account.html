@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block main_class %} class="wide"{% endblock %}
 {% block content %}
 <h1>{{ title }}</h1>
@@ -32,11 +33,11 @@
 <h2>Actions</h2>
 <div class="card">
 {% if can_check && enabled %}
-<form class="inline" method="post" action="/admin/communities/accounts/check"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ did }}"><button class="secondary" type="submit">Check again</button></form>
+<form class="inline" method="post" action="/admin/communities/accounts/check">{% call m::meta(nav, "account-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ did }}"><button class="secondary" type="submit">Check again</button></form>
 {% endif %}
 {% if can_end %}
 <form class="stack" method="post" action="/admin/communities/accounts/end">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "account-actions") %}{% endcall %}
 <input type="hidden" name="did" value="{{ did }}">
 <label for="end-reason">Your note (optional)</label>
 <input type="text" id="end-reason" name="reason">

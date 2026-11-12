@@ -36,7 +36,6 @@ struct IndexPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     /// The search's words, as asked.
     q: String,
     /// The settings the search found, or every setting without one.
@@ -244,7 +243,6 @@ pub async fn index(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
             css: css(),
             nav: Some(Nav::page(&op, PageId::Settings)),
             title: "All settings".to_string(),
-            csrf: op.csrf.clone(),
             q,
             found,
             aside,

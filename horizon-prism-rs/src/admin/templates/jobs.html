@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
 <p class="muted">Sync jobs read accounts from their own servers: a new member's first sync, the accounts around members,
@@ -58,7 +59,7 @@ hours. The 100 most recent. "Try again" queues the same kind of sync for that ac
 <td class="num">{{ f.attempts }}</td>
 <td class="text"><div class="cell-text">{{ f.error }}</div></td>
 <td class="when">{{ f.when }}</td>
-<td class="actions">{% if f.retry %}<form class="inline" method="post" action="/admin/jobs/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><input type="hidden" name="depth" value="{{ f.depth }}"><button class="secondary" type="submit">Try again</button></form>{% endif %}</td>
+<td class="actions">{% if f.retry %}<form class="inline" method="post" action="/admin/jobs/retry">{% call m::meta(nav, "jobs-failed") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><input type="hidden" name="depth" value="{{ f.depth }}"><button class="secondary" type="submit">Try again</button></form>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
@@ -78,8 +79,8 @@ lately, or subscribes to a list of theirs. Their stored public data is deleted a
 <div class="fact"><span class="l">Runs that failed since Prism started</span><span class="v">{{ sweep.failed }}</span></div>
 <div class="fact"><span class="l">Weekly count repair, last run</span><span class="v">{{ sweep.weekly }}</span></div>
 <div class="row">
-<form class="inline" method="post" action="/admin/jobs/scope-check"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" type="submit">Check (changes nothing)</button></form>
-<form class="inline" method="post" action="/admin/jobs/scope-rebuild"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" type="submit">Clean up now…</button></form>
+<form class="inline" method="post" action="/admin/jobs/scope-check">{% call m::meta(nav, "jobs-cleanup") %}{% endcall %}<button class="secondary" type="submit">Check (changes nothing)</button></form>
+<form class="inline" method="post" action="/admin/jobs/scope-rebuild">{% call m::meta(nav, "jobs-cleanup") %}{% endcall %}<button class="secondary" type="submit">Clean up now…</button></form>
 </div>
 <p class="muted">"Check" counts what the next clean-up would add and remove, and changes nothing. The timing and the limit
 are on <a href="/admin/storage">Storage</a>.</p>

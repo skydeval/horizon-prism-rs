@@ -197,6 +197,9 @@ pub struct Operator {
     pub banners: Banners,
     /// Their own look of the pages (#810).
     pub theme: Theme,
+    /// Where the request is: its path and query, without the return's own
+    /// `done`, `at` and `draft`. Every form carries it as `back`.
+    pub here: String,
 }
 
 /// The two banners of every page (admin-ui design §6, §8.4, §8.5).
@@ -238,6 +241,17 @@ impl Operator {
         self.handle.as_deref().unwrap_or(&self.did)
     }
 }
+
+/// The page's own path and query, as [`super::here`] wrote it, without
+/// the return's parameters.
+#[must_use]
+pub fn here_of(headers: &HeaderMap) -> String {
+    let raw = headers.get(super::HERE_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("/admin");
+    super::menu::without_params(raw, RETURN_PARAMS)
+}
+
+/// The query pairs a return adds: the command, the section, the draft.
+pub const RETURN_PARAMS: &[&str] = &["done", "at", "draft"];
 
 /// What a request is about to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -575,7 +589,7 @@ pub async fn require(
     let (handle, theme) = row.map_or((None, Theme::default()), |(h, mode, scheme, font)| (h, Theme::from_stored(&mode, &scheme, &font)));
     // Watching needs no banners.
     let banners = if need == Need::Poll { Banners::default() } else { banners(state).await.map_err(internal)? };
-    Ok(Operator { did, handle, csrf, banners, theme })
+    Ok(Operator { did, handle, csrf, banners, theme, here: here_of(headers) })
 }
 
 #[cfg(test)]

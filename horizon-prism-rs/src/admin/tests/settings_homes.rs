@@ -930,7 +930,7 @@ async fn all_settings_offers_restart_under_a_supervisor() {
     let body = &index.body;
     let card = &body[body.find("<div class=\"card\" id=\"restart\">").expect("restart card")..];
     let card = &card[..card.find("</div>").expect("card end")];
-    assert!(card.contains("<form method=\"post\" action=\"/admin/restart\">") && card.contains(&format!("name=\"csrf\" value=\"{}\"", csrf_of(&index))), "{card}");
+    assert!(card.contains("<form method=\"post\" action=\"/admin/restart\" data-full>") && card.contains(&format!("name=\"csrf\" value=\"{}\"", csrf_of(&index))), "{card}");
     assert!(!card.contains("cannot restart itself"), "{card}");
     let before = queued(h.pool()).await.len();
     let confirm = post(&alice, &format!("{}/admin/restart", h.base), &[("csrf", &csrf_of(&index))]).await;

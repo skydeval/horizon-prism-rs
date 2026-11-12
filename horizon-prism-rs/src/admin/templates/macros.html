@@ -1,0 +1,4 @@
+{#- Shared pieces of the admin pages. Macros see only their arguments, so
+    each takes the page's `nav`. -#}
+{% macro meta(nav, at) %}{% if let Some(nav) = nav %}<input type="hidden" name="csrf" value="{{ nav.csrf }}"><input type="hidden" name="back" value="{{ nav.here }}"><input type="hidden" name="at" value="{{ at }}">{% endif %}{% endmacro %}
+{% macro meta_full(nav) %}{% if let Some(nav) = nav %}<input type="hidden" name="csrf" value="{{ nav.csrf }}"><input type="hidden" name="back" value="{{ nav.here }}">{% endif %}{% endmacro %}

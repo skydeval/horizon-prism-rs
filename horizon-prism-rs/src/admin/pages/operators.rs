@@ -46,7 +46,6 @@ struct OperatorsPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     operators: Vec<OperatorRow>,
     hosts: Vec<HostRow>,
 }
@@ -123,7 +122,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, PageId::Operators)),
             title: "Operators".to_string(),
-            csrf: op.csrf.clone(),
             operators,
             hosts,
         },

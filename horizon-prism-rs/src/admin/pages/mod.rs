@@ -37,7 +37,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::auth::{Banners, Operator};
-use super::menu::{self, Current, MENU, PageId, SECTIONS, TABS, Tab};
+use super::menu::{self, Crumb, Current, MENU, PageId, SECTIONS, TABS, Tab};
 use super::{AdminState, CSS_HREF};
 use crate::admin_executor::AdminCommand;
 use crate::cli::dispatch::submit_as;
@@ -73,6 +73,11 @@ pub struct Nav {
     pub theme: String,
     /// The pending ends, counted on the Pending ends tab's link.
     pub pending_ends: i64,
+    /// The page's ancestors, outermost first: its breadcrumbs. Empty on a
+    /// menu page.
+    pub trail: Vec<Crumb>,
+    /// Where the page is, which every form carries as `back`.
+    pub here: String,
 }
 
 /// A heading of the sidebar with its items.
@@ -113,6 +118,8 @@ impl Nav {
             banners: op.banners,
             theme: op.theme.class(),
             pending_ends: 0,
+            trail: Vec::new(),
+            here: op.here.clone(),
         }
     }
 
@@ -127,7 +134,7 @@ impl Nav {
     #[must_use]
     pub fn under(op: &Operator, id: PageId) -> Self {
         let tab = (id == PageId::Communities).then_some(Tab::Accounts);
-        Self::with(op, id, Current::Parent, tab, TitleFrom::Own)
+        Self { trail: menu::trail(&op.here), ..Self::with(op, id, Current::Parent, tab, TitleFrom::Own) }
     }
 
     /// A Communities tab.
@@ -135,17 +142,38 @@ impl Nav {
     pub fn tab(op: &Operator, tab: Tab) -> Self {
         debug_assert!(tab.built(), "{tab:?} is not built");
         let mark = if tab == Tab::Communities { Current::Page } else { Current::Parent };
-        Self::with(op, PageId::Communities, mark, Some(tab), TitleFrom::Tab)
+        Self { trail: menu::trail(tab.href()), ..Self::with(op, PageId::Communities, mark, Some(tab), TitleFrom::Tab) }
     }
 
     /// A page with no page of its own (a confirmation, a message, a
     /// refusal): it marks the page `back` is on.
     #[must_use]
     pub fn at(op: &Operator, back: &str) -> Self {
-        match menu::locate(back) {
+        let nav = match menu::locate(back) {
             Some((id, mark, tab)) => Self::with(op, id, mark, tab, TitleFrom::Own),
-            None => Self::under(op, PageId::Settings),
+            None => Self::with(op, PageId::Settings, Current::Parent, None, TitleFrom::Own),
+        };
+        let mut trail = menu::trail(back);
+        if let Some(name) = menu::name_of(back) {
+            trail.push(Crumb { href: back.to_string(), name });
         }
+        Self { trail, ..nav }
+    }
+
+    /// The breadcrumbs' last step, the page shown: a tab's own name, else
+    /// the page's title.
+    #[must_use]
+    pub fn crumb_title(&self, title: &str) -> String {
+        match (self.title_from, self.tab) {
+            (TitleFrom::Tab, Some(tab)) => tab.name().to_string(),
+            _ => title.to_string(),
+        }
+    }
+
+    /// The last crumb: where the back link goes.
+    #[must_use]
+    pub fn parent(&self) -> Option<&Crumb> {
+        self.trail.last()
     }
 
     /// The sidebar's headings with their built items, the current one

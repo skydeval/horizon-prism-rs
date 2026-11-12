@@ -22,6 +22,9 @@ mod frame_pages;
 // Settings on their feature pages, the one save, and Look up's Refract
 // state.
 mod settings_homes;
+// Breadcrumbs and the way back, where every action lands, notices, drafts,
+// sections and the sign-in's return.
+mod nav_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

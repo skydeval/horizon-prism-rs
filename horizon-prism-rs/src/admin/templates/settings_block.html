@@ -1,5 +1,6 @@
+{% import "macros.html" as m %}
 <form id="settings" class="stack" method="post" action="/admin/settings/save">
-<input type="hidden" name="csrf" value="{{ settings.csrf }}">
+{% call m::meta(nav, "settings") %}{% endcall %}
 {% if settings.is_table() %}
 {% if let Some(applies) = settings.applies() %}<p><span class="pill{% if settings.applies_now() %} on{% endif %}">{{ applies }}</span></p>{% endif %}
 {% for s in settings.cards() %}{% for f in s.fields %}{% if let Some(file) = f.file_notice %}<div class="banner">{{ s.title }}, {{ f.label }}: app.toml now says {{ file }}; your saved value {{ f.current }} still applies.
@@ -42,6 +43,6 @@
 <div class="row"><button type="submit">Save changes</button></div>
 </form>
 {% for s in settings.cards() %}{% for f in s.fields %}{% if f.reset.is_some() %}
-<form id="reset-{{ f.key }}" method="post" action="/admin/settings/reset"><input type="hidden" name="csrf" value="{{ settings.csrf }}"><input type="hidden" name="key" value="{{ f.key }}"><input type="hidden" name="version" value="{{ f.version }}"></form>
-<form id="keep-{{ f.key }}" method="post" action="/admin/settings/keep"><input type="hidden" name="csrf" value="{{ settings.csrf }}"><input type="hidden" name="key" value="{{ f.key }}"><input type="hidden" name="version" value="{{ f.version }}"></form>
+<form id="reset-{{ f.key }}" method="post" action="/admin/settings/reset">{% call m::meta(nav, "settings") %}{% endcall %}<input type="hidden" name="key" value="{{ f.key }}"><input type="hidden" name="version" value="{{ f.version }}"></form>
+<form id="keep-{{ f.key }}" method="post" action="/admin/settings/keep">{% call m::meta(nav, "settings") %}{% endcall %}<input type="hidden" name="key" value="{{ f.key }}"><input type="hidden" name="version" value="{{ f.version }}"></form>
 {% endif %}{% endfor %}{% endfor %}

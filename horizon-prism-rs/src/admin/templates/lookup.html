@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
 <form class="filters" method="get" action="/admin/lookup">
@@ -80,7 +81,7 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 <td class="name">{{ l.kind }}<br><code>{{ l.subject }}</code></td>
 <td class="name">{{ l.name }}<br><span class="muted tech">{{ l.val }}</span></td>
 <td class="when">{{ l.when }}</td>
-<td class="actions"><form class="inline" method="post" action="/admin/labels/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form></td>
+<td class="actions"><form class="inline" method="post" action="/admin/labels/remove">{% call m::meta(nav, "lookup-labels") %}{% endcall %}<input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form></td>
 </tr>
 {% else %}
 <tr><td colspan="4" class="muted">No labels on this account or its posts.</td></tr>
@@ -91,7 +92,7 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 <div class="card">
 <h3>Add a label{% if f.record.is_some() %} to this post{% else %} to this account{% endif %}</h3>
 <form class="stack" method="post" action="/admin/labels/add">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "lookup-label-add") %}{% endcall %}
 <input type="hidden" name="subject" value="{{ f.label_subject }}">
 <label for="add-val">Label</label>
 <select id="add-val" name="val">
@@ -119,19 +120,19 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 <h2>Actions</h2>
 <div class="card">
 <div class="row">
-{% if f.member || f.in_scope %}<form class="inline" method="post" action="/admin/members/resync"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Sync again</button></form>{% endif %}
+{% if f.member || f.in_scope %}<form class="inline" method="post" action="/admin/members/resync">{% call m::meta(nav, "lookup-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Sync again</button></form>{% endif %}
 {% if f.member %}
-{% if f.farsight %}<form class="inline" method="post" action="/admin/members/farsight-prime"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Ask Farsight to read again</button></form>{% endif %}
-{% if f.memory %}<form class="inline" method="post" action="/admin/members/farsight-forget"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Forget remembered blocks…</button></form>{% endif %}
-<form class="inline" method="post" action="/admin/members/lists-purge"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Clean up lists…</button></form>
-<form class="inline" method="post" action="/admin/members/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Remove member…</button></form>
+{% if f.farsight %}<form class="inline" method="post" action="/admin/members/farsight-prime">{% call m::meta(nav, "lookup-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Ask Farsight to read again</button></form>{% endif %}
+{% if f.memory %}<form class="inline" method="post" action="/admin/members/farsight-forget">{% call m::meta(nav, "lookup-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Forget remembered blocks…</button></form>{% endif %}
+<form class="inline" method="post" action="/admin/members/lists-purge">{% call m::meta(nav, "lookup-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Clean up lists…</button></form>
+<form class="inline" method="post" action="/admin/members/remove">{% call m::meta(nav, "lookup-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Remove member…</button></form>
 {% else if !f.denied %}
-<form class="inline" method="post" action="/admin/members/add"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="input" value="{{ f.did }}"><button class="secondary" type="submit">Add as a member</button></form>
+<form class="inline" method="post" action="/admin/members/add">{% call m::meta(nav, "lookup-actions") %}{% endcall %}<input type="hidden" name="input" value="{{ f.did }}"><button class="secondary" type="submit">Add as a member</button></form>
 {% endif %}
 {% if f.denied %}
-<form class="inline" method="post" action="/admin/members/allow"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Lift denial</button></form>
+<form class="inline" method="post" action="/admin/members/allow">{% call m::meta(nav, "lookup-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Lift denial</button></form>
 {% else %}
-<form class="inline" method="post" action="/admin/members/deny"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Deny…</button></form>
+<form class="inline" method="post" action="/admin/members/deny">{% call m::meta(nav, "lookup-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><button class="secondary" type="submit">Deny…</button></form>
 {% endif %}
 </div>
 </div>

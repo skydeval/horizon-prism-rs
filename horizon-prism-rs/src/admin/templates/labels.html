@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
 <p class="muted">Labels are this Prism's own moderation: what you put on an account or a post here applies to everyone
@@ -7,7 +8,7 @@ who uses this Prism.</p>
 <div class="card">
 <h2>Add a label</h2>
 <form class="stack" method="post" action="/admin/labels/add">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "label-add") %}{% endcall %}
 <label for="add-subject">Account or post</label>
 <input type="text" id="add-subject" name="subject" spellcheck="false" value="{{ subject }}" placeholder="someone.example.com, did:…, or a post's link" required>
 <p class="hint">A handle, a DID, a post's link, or an at:// address.</p>
@@ -48,7 +49,7 @@ who uses this Prism.</p>
 <td class="name">{{ l.kind }} of <strong>{{ l.who }}</strong><br><code>{{ l.subject }}</code></td>
 <td class="name">{{ l.name }}<br><span class="muted tech">{{ l.val }}</span></td>
 <td class="when">{{ l.when }}</td>
-<td class="actions"><form class="inline" method="post" action="/admin/labels/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form></td>
+<td class="actions"><form class="inline" method="post" action="/admin/labels/remove">{% call m::meta(nav, "labels-list") %}{% endcall %}<input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form></td>
 </tr>
 {% else %}
 <tr><td colspan="4" class="muted">No labels{% if !q.is_empty() || !val.is_empty() %} match{% endif %}.</td></tr>

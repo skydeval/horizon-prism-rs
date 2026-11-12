@@ -71,7 +71,6 @@ struct IndexingPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     public: PublicView,
     /// A refill's progress, while one runs.
     refill: Vec<Figure>,
@@ -348,7 +347,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, PageId::Indexing)),
             title: PageId::Indexing.page().name.to_string(),
-            csrf: op.csrf.clone(),
             public: PublicView { phase: phase_words(mode).to_string(), chosen },
             refill,
             full,

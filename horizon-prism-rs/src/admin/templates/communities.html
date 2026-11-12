@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block main_class %} class="wide"{% endblock %}
 {% block content %}
 <h1>{{ title }}</h1>
@@ -10,17 +11,17 @@ without a restart. The accounts themselves, one by one, are on <a href="/admin/c
 {% for c in file_changes %}
 <div class="banner">{{ c.what }}: app.toml now says {{ c.file }}; the value saved here still applies.
 To use app.toml's instead, change it below.
-<form class="inline" method="post" action="/admin/settings/keep"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="version" value="{{ c.version }}"><button class="secondary" type="submit">Keep the saved value</button></form></div>
+<form class="inline" method="post" action="/admin/settings/keep">{% call m::meta(nav, "refract-files") %}{% endcall %}<input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="version" value="{{ c.version }}"><button class="secondary" type="submit">Keep the saved value</button></form></div>
 {% endfor %}
 
 <div class="card" id="refract-switch">
 <h2>Keep these accounts</h2>
 {% if enabled %}
 <p class="ok">On: accounts of the enabled communities below are kept.</p>
-<form class="inline" method="post" action="/admin/communities/switch"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="enabled" value="false"><button class="secondary" type="submit">Turn off…</button></form>
+<form class="inline" method="post" action="/admin/communities/switch">{% call m::meta(nav, "refract-switch") %}{% endcall %}<input type="hidden" name="enabled" value="false"><button class="secondary" type="submit">Turn off…</button></form>
 {% else %}
 <p class="muted">Off: no account is kept, and none is looked at.</p>
-<form class="inline" method="post" action="/admin/communities/switch"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="enabled" value="true"><button type="submit">Turn on</button></form>
+<form class="inline" method="post" action="/admin/communities/switch">{% call m::meta(nav, "refract-switch") %}{% endcall %}<input type="hidden" name="enabled" value="true"><button type="submit">Turn on</button></form>
 {% endif %}
 </div>
 
@@ -37,8 +38,8 @@ To use app.toml's instead, change it below.
 <td class="list"><div class="chips">{% for g in c.gone_list %}<code class="chip">{{ g }}</code>{% endfor %}</div></td>
 <td class="list"><div class="counts">{% for n in c.counts %}<a href="{{ n.href }}"{% if n.n == 0 %} class="zero"{% endif %}>{{ n.n }} {{ n.state }}</a>{% endfor %}</div></td>
 <td class="actions">
-<form class="inline" method="post" action="/admin/communities/toggle"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">{% if c.enabled %}Disable…{% else %}Enable{% endif %}</button></form>
-<form class="inline" method="post" action="/admin/communities/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">Remove…</button></form>
+<form class="inline" method="post" action="/admin/communities/toggle">{% call m::meta(nav, "refract-list") %}{% endcall %}<input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">{% if c.enabled %}Disable…{% else %}Enable{% endif %}</button></form>
+<form class="inline" method="post" action="/admin/communities/remove">{% call m::meta(nav, "refract-list") %}{% endcall %}<input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">Remove…</button></form>
 </td>
 </tr>
 {% else %}
@@ -61,7 +62,7 @@ To use app.toml's instead, change it below.
 <div class="card">
 <h3>{{ c.name }}</h3>
 <form class="stack" method="post" action="/admin/communities/save">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "refract-list") %}{% endcall %}
 <input type="hidden" name="original" value="{{ c.name }}">
 <label>Name</label><input type="text" name="name" value="{{ c.name }}" spellcheck="false" required>
 <label>Tier</label><select name="tier"><option value="1"{% if c.tier == 1 %} selected{% endif %}>1: its own servers and AppView</option><option value="2"{% if c.tier == 2 %} selected{% endif %}>2: its own servers and labeler</option></select>
@@ -79,7 +80,7 @@ To use app.toml's instead, change it below.
 <div class="card">
 <h3>Add a community</h3>
 <form class="stack" method="post" action="/admin/communities/save">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "refract-list") %}{% endcall %}
 <label>Name</label><input type="text" name="name" spellcheck="false" required>
 <label>Tier</label><select name="tier"><option value="1">1: its own servers and AppView</option><option value="2">2: its own servers and labeler</option></select>
 <label>Servers</label><input type="text" name="pds_patterns" spellcheck="false" placeholder="*.example.social">
