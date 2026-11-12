@@ -58,13 +58,13 @@ async fn every_menu_item_renders() {
             assert!(page.body.contains(&format!("<title>{} · Horizon-Prism admin</title>", id.title())), "{}: {}", p.href, page.body);
         }
     }
-    // The whole menu: nine headings, twenty-six pages, four products.
+    // The whole menu: nine headings, twenty-six pages, five products.
     assert_eq!(MENU.len(), 9);
     assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 26);
     let labels: Vec<&str> = MENU.iter().filter_map(|(_, ids)| ids.first().and_then(|id| id.section_label())).collect();
     assert_eq!(labels, ["Overview", "People", "Moderation", "Modules", "Data", "Private posts", "Apps", "Network", "System"]);
     let tags: Vec<&str> = MENU.iter().flat_map(|(_, ids)| ids.iter().filter_map(|id| id.page().tag)).collect();
-    assert_eq!(tags, ["Farsight", "Refract", "kryphocron", "lodestar"]);
+    assert_eq!(tags, ["Farsight", "Refract", "Cairn", "kryphocron", "lodestar"]);
     // A tag makes the title differ from the h1.
     let blocks = get(&alice, &format!("{}/admin/blocks", h.base)).await;
     assert!(blocks.body.contains("<title>Blocks · Farsight · Horizon-Prism admin</title>") && blocks.body.contains("<h1>Blocks</h1>"), "{}", blocks.body);
@@ -113,7 +113,7 @@ async fn the_sidebar_markup_is_the_mocks() {
                 ("/admin/thread-lens", "Thread Lens", None),
             ],
         ),
-        ("modules", "Modules", &[("/admin/modules/aster", "Reveal", None)]),
+        ("modules", "Modules", &[("/admin/modules/aster", "Reveal", Some("Cairn"))]),
         (
             "data",
             "Data",
