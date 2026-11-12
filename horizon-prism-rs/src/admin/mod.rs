@@ -23,6 +23,7 @@
 //! same code as the CLI's. Reads query the database directly.
 
 pub mod auth;
+pub mod blocks;
 pub mod fonts;
 pub mod health;
 pub mod lexicons;
@@ -60,6 +61,9 @@ use crate::config::AppConfig;
 use auth::Limits;
 use operators::OperatorIdentity;
 use settings::SettingsContext;
+
+/// How long an action waits for its command by default.
+pub const COMMAND_WAIT: Duration = Duration::from_secs(2);
 
 /// Request bodies the admin router accepts (§3).
 pub const BODY_LIMIT: usize = 64 * 1024;
@@ -159,6 +163,9 @@ pub struct Inner {
     /// Endpoint usage since the start (§10.3); empty until
     /// [`AdminState::with_usage`].
     pub usage: usage::Usage,
+    /// How long an action waits for its command before it returns to its
+    /// page; past it, the page says the command is still running.
+    pub command_wait: Duration,
 }
 
 /// The admin router's state. Cheap to clone.
@@ -204,7 +211,19 @@ impl AdminState {
             farsight_report: pages::farsight::ReportCache::default(),
             disks: settings.disks,
             usage: usage::Usage::default(),
+            command_wait: COMMAND_WAIT,
         }))
+    }
+
+    /// The same state, an action waiting up to `wait` for its command.
+    /// Call it before the state is cloned.
+    #[must_use]
+    pub fn with_command_wait(mut self, wait: Duration) -> Self {
+        match Arc::get_mut(&mut self.0) {
+            Some(inner) => inner.command_wait = wait,
+            None => tracing::error!(event = "admin_command_wait_not_set", "the admin state was shared before its command wait was set"),
+        }
+        self
     }
 
     /// The same state, reading `usage` for the stats page: the counters

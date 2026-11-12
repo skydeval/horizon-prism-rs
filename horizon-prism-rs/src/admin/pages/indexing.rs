@@ -15,7 +15,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::health::Figure;
-use super::{ConfirmPage, Hidden, Nav, ago, back_to, css, enqueue, message, render, typed_matches, when};
+use super::{ConfirmPage, Hidden, Nav, Return, ago, back_to, css, enqueue_back, message, render, typed_matches, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::health::count;
@@ -365,8 +365,10 @@ pub struct SwitchForm {
     pub value: String,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// `POST /admin/indexing/switch`, also at `/admin/settings/public-scope`
@@ -426,6 +428,7 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
             typed: Some(word.to_string()),
             button: "Switch".to_string(),
             error: None,
+            at: crate::admin::menu::checked_at(form.at.as_deref()),
         };
         if form.confirm.as_deref() != Some("yes") {
             return render(StatusCode::OK, &page);
@@ -435,7 +438,7 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
             return render(StatusCode::BAD_REQUEST, &page);
         }
     }
-    enqueue(&state, &op, &AdminCommand::IndexingPublicScope { value }).await
+    enqueue_back(&state, &op, &AdminCommand::IndexingPublicScope { value }, Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), HERE)).await
 }
 
 /// The live writer against the relays over the last 10 minutes, in words,
@@ -454,8 +457,10 @@ pub struct TrialForm {
     pub csrf: String,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// One trial form's confirm page and command: `word` typed, then `cmd`.
@@ -475,6 +480,7 @@ async fn trial_form(state: &AdminState, op: &crate::admin::auth::Operator, heade
         typed: Some(word.to_string()),
         button: button.to_string(),
         error: None,
+        at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
     if form.confirm.as_deref() != Some("yes") {
         return render(StatusCode::OK, &page);
@@ -483,7 +489,7 @@ async fn trial_form(state: &AdminState, op: &crate::admin::auth::Operator, heade
         page.error = Some(format!("Type {word} exactly to confirm."));
         return render(StatusCode::BAD_REQUEST, &page);
     }
-    enqueue(state, op, &cmd).await
+    enqueue_back(state, op, &cmd, Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), HERE)).await
 }
 
 /// `POST /admin/indexing/trial`: "Try full network", typed `FULL`, with the

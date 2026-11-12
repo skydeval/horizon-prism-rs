@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::communities::PendingView;
-use super::{ConfirmPage, Hidden, Nav, back_to, confirmed, css, enqueue, message, render, typed_word, when, when_opt};
+use super::{ConfirmPage, Hidden, Nav, Return, back_to, confirmed, css, enqueue_back, enqueue_wait, message, render, see_other, typed_word, when, when_opt};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
 use crate::admin::menu::{PageId, Tab, account_href, lookup_href};
@@ -506,6 +506,9 @@ pub struct AddForm {
     pub csrf: String,
     #[serde(default)]
     pub input: String,
+    /// The page the form was on, and its section.
+    pub back: Option<String>,
+    pub at: Option<String>,
 }
 
 /// `POST /admin/communities/accounts/add` (and the old `/admin/refract/add`):
@@ -520,7 +523,17 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         return r;
     }
     match super::members::account(&state, &form.input).await {
-        Ok(did) => enqueue(&state, &op, &AdminCommand::RefractCheck { did }).await,
+        Ok(did) => {
+            // The new account's page once its check has run; until then
+            // that page knows nothing of it, so the form's section says it
+            // is still running.
+            let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), ACCOUNTS);
+            match enqueue_wait(&state, &op, &AdminCommand::RefractCheck { did: did.clone() }).await {
+                Ok((id, Some(last))) if last == "done" => see_other(&account_href(&did), &[("done", &id.to_string())], None),
+                Ok((id, _)) => see_other(&ret.to, &[("done", &id.to_string())], ret.at.as_deref()),
+                Err(response) => response,
+            }
+        }
         Err(problem) => refuse(&state, &op, "Not added", &problem),
     }
 }
@@ -534,8 +547,10 @@ pub struct DidForm {
     pub confirm: Option<String>,
     pub typed: Option<String>,
     pub reason: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 fn invalid_did(state: &AdminState, op: &Operator, did: &str) -> Option<Response> {
@@ -552,7 +567,8 @@ pub async fn check(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
     if let Some(r) = invalid_did(&state, &op, &form.did).or_else(|| off(&state, &op)) {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::RefractCheck { did: form.did.clone() }).await
+    let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), &account_href(&form.did));
+    enqueue_back(&state, &op, &AdminCommand::RefractCheck { did: form.did.clone() }, ret).await
 }
 
 /// `POST /admin/communities/accounts/end` (and the old
@@ -599,11 +615,17 @@ pub async fn end(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         typed: Some(word),
         button: "Remove".to_string(),
         error: None,
+        at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
     if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
         return response;
     }
-    enqueue(&state, &op, &AdminCommand::RefractEnd { did: form.did.clone(), reason }).await
+    // The account's page is gone with it: back to the list it was on, the
+    // notice at the top.
+    match enqueue_wait(&state, &op, &AdminCommand::RefractEnd { did: form.did.clone(), reason }).await {
+        Ok((id, _)) => see_other(ACCOUNTS, &[("done", &id.to_string())], None),
+        Err(response) => response,
+    }
 }
 
 #[cfg(test)]

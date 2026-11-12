@@ -2,7 +2,7 @@
 {% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
-<div class="card">
+{% call m::section(nav, "indexing-switch") %}{% endcall %}<div class="card">
 <h2>Public data</h2>
 <p>What Prism indexes. 'Kryphocron only' keeps only what kryphocron posts and Horizon features need (blocks, follows
 involving members, profiles, members' own records), and Prism stops answering public Bluesky requests. Switching to it
@@ -26,9 +26,9 @@ added.</p>
 <div class="row"><button type="submit">Save public data</button></div>
 </form>
 <p class="muted tech">technical name: indexing.public_scope</p>
-</div>
+</div>{% call m::end_section("indexing-switch") %}{% endcall %}
 
-{% if full.shown %}
+{% call m::refreshed(nav, "indexing-full", false) %}{% endcall %}{% if full.shown %}
 <h2>Full network</h2>
 <div class="card">
 {% for w in full.warnings %}<div class="banner">{{ w }}</div>
@@ -42,10 +42,10 @@ added.</p>
 {% for f in full.suspended %}<div class="fact"><span class="l">{{ f.label }}</span><span class="v">{{ f.value }}</span></div>
 {% endfor %}
 </div>
-{% endif %}
+{% endif %}{% call m::end_refreshed("indexing-full") %}{% endcall %}
 
 <h2>Full network trial</h2>
-<div class="card">
+{% call m::refreshed(nav, "indexing-trial", true) %}{% endcall %}<div class="card">
 <p>A trial indexes the full network for a while, then goes back to the mode it started from, removes what it added
 and checks that nothing is left. Its limits (how long, how much the database may grow, the free-space floor, and
 whether history is crawled) are the trial settings below.</p>
@@ -72,7 +72,7 @@ whether history is crawled) are the trial settings below.</p>
 <div class="row"><button class="secondary" type="submit">Dismiss the result…</button></div>
 </form>
 {% endif %}
-</div>
+</div>{% call m::end_refreshed("indexing-trial") %}{% endcall %}
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}

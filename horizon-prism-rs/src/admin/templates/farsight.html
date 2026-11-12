@@ -3,6 +3,7 @@
 <h1>{{ title }}</h1>
 <p class="muted">Farsight tells Prism which block lists apply between accounts, so a block made through a list is
 respected everywhere Prism shows posts.</p>
+{% call m::refreshed(nav, "blocks-status", false) %}{% endcall %}
 {% if !configured %}
 <div class="banner">Farsight is not set up on this Prism: no Farsight address was given when Prism was installed, so
 blocks made through lists are not applied.</div>
@@ -35,6 +36,7 @@ blocks made through lists are not applied.</div>
 </div>
 </div>
 {% endif %}
+{% call m::end_refreshed("blocks-status") %}{% endcall %}
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}

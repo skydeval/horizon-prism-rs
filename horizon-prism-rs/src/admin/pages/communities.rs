@@ -28,7 +28,7 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Confirm, Nav, back_to, confirmed, css, enqueue, hidden_field, message, render};
+use super::{Confirm, Nav, Return, back_to, confirmed, css, enqueue_back, hidden_field, message, render};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
 use crate::admin::menu::{PageId, Tab};
@@ -281,7 +281,7 @@ fn refuse(state: &AdminState, op: &Operator, text: &str) -> Response {
 }
 
 /// Save the whole list (and nothing else) as one `settings set`.
-async fn save_list(state: &AdminState, op: &Operator, list: &[RefractCommunity]) -> Response {
+async fn save_list(state: &AdminState, op: &Operator, list: &[RefractCommunity], ret: Return) -> Response {
     let value = match serde_json::to_value(list) {
         Ok(v) => v,
         Err(e) => return refuse(state, op, &e.to_string()),
@@ -290,7 +290,7 @@ async fn save_list(state: &AdminState, op: &Operator, list: &[RefractCommunity])
         Ok(v) => v,
         Err(e) => return super::internal_error(state, &e),
     };
-    enqueue(state, op, &AdminCommand::SettingsSet { changes: vec![Change { key: LIST.to_string(), value: Some(value), base_version }] }).await
+    enqueue_back(state, op, &AdminCommand::SettingsSet { changes: vec![Change { key: LIST.to_string(), value: Some(value), base_version }] }, ret).await
 }
 
 /// What a change would make pending, for its confirmation.
@@ -309,13 +309,20 @@ pub struct SwitchForm {
     #[serde(default)]
     pub enabled: String,
     pub confirm: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// Where Cancel goes from this page's confirmations.
 fn back(state: &AdminState, headers: &HeaderMap, form_back: Option<&str>) -> String {
     back_to(state, headers, form_back, "/admin/communities")
+}
+
+/// Where a Communities action returns.
+fn ret(state: &AdminState, headers: &HeaderMap, form_back: Option<&str>, at: Option<&str>) -> Return {
+    Return::new(state, headers, form_back, at, "/admin/communities")
 }
 
 /// `POST /admin/communities/switch`: `refract.enabled`. Turning it off
@@ -341,7 +348,7 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
                 typed: None,
                 button: "Turn off",
             }
-            .page(&op, &back(&state, &headers, form.back.as_deref()));
+            .page(&op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref());
             if let Some(response) = confirmed(page, form.confirm.as_deref(), None) {
                 return response;
             }
@@ -351,7 +358,7 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         Ok(v) => v,
         Err(e) => return super::internal_error(&state, &e),
     };
-    enqueue(&state, &op, &AdminCommand::SettingsSet { changes: vec![Change { key: ENABLED.to_string(), value: Some(Value::Bool(on)), base_version }] }).await
+    enqueue_back(&state, &op, &AdminCommand::SettingsSet { changes: vec![Change { key: ENABLED.to_string(), value: Some(Value::Bool(on)), base_version }] }, ret(&state, &headers, form.back.as_deref(), form.at.as_deref())).await
 }
 
 /// A community's form: add (no `original`) or edit.
@@ -378,8 +385,10 @@ pub struct CommunityForm {
     pub gone_labels: String,
     pub enabled: Option<String>,
     pub confirm: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 fn words_list(text: &str) -> Vec<String> {
@@ -433,6 +442,7 @@ async fn ask(
     state: &AdminState,
     op: &Operator,
     back: &str,
+    at: Option<&str>,
     name: &str,
     title: &'static str,
     action: &'static str,
@@ -455,7 +465,7 @@ async fn ask(
         typed: None,
         button: title,
     }
-    .page(op, back);
+    .page(op, back, at);
     confirmed(page, confirm, None)
 }
 
@@ -498,13 +508,13 @@ pub async fn save(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             return refuse(&state, &op, "That community is no longer listed; reload the page.");
         };
         if may_make_pending(&list[at], &new)
-            && let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), original, "Save", "/admin/communities/save", form_fields(&form), form.confirm.as_deref()).await
+            && let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref(), original, "Save", "/admin/communities/save", form_fields(&form), form.confirm.as_deref()).await
         {
             return response;
         }
         list[at] = new;
     }
-    save_list(&state, &op, &list).await
+    save_list(&state, &op, &list, ret(&state, &headers, form.back.as_deref(), form.at.as_deref())).await
 }
 
 /// A one-community action's form.
@@ -515,8 +525,10 @@ pub struct NameForm {
     #[serde(default)]
     pub name: String,
     pub confirm: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// `POST /admin/communities/toggle`: enable or disable one community.
@@ -530,12 +542,12 @@ pub async fn toggle(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         return refuse(&state, &op, "That community is no longer listed; reload the page.");
     };
     if list[at].enabled
-        && let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), &form.name, "Disable", "/admin/communities/toggle", vec![hidden_field("name", &form.name)], form.confirm.as_deref()).await
+        && let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref(), &form.name, "Disable", "/admin/communities/toggle", vec![hidden_field("name", &form.name)], form.confirm.as_deref()).await
     {
         return response;
     }
     list[at].enabled = !list[at].enabled;
-    save_list(&state, &op, &list).await
+    save_list(&state, &op, &list, ret(&state, &headers, form.back.as_deref(), form.at.as_deref())).await
 }
 
 /// `POST /admin/communities/remove`: take one community off the list.
@@ -548,11 +560,11 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
     let Some(at) = list.iter().position(|c| c.name == form.name) else {
         return refuse(&state, &op, "That community is no longer listed; reload the page.");
     };
-    if let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), &form.name, "Remove", "/admin/communities/remove", vec![hidden_field("name", &form.name)], form.confirm.as_deref()).await {
+    if let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref(), &form.name, "Remove", "/admin/communities/remove", vec![hidden_field("name", &form.name)], form.confirm.as_deref()).await {
         return response;
     }
     list.remove(at);
-    save_list(&state, &op, &list).await
+    save_list(&state, &op, &list, ret(&state, &headers, form.back.as_deref(), form.at.as_deref())).await
 }
 
 /// A pending end's form.
@@ -564,6 +576,9 @@ pub struct KeepForm {
     pub scope: String,
     #[serde(default)]
     pub keep: String,
+    /// The page the form was on, and its section.
+    pub back: Option<String>,
+    pub at: Option<String>,
 }
 
 /// `POST /admin/communities/keep`: keep or release a pending end.
@@ -572,7 +587,8 @@ pub async fn keep(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(op) => op,
         Err(response) => return response,
     };
-    enqueue(&state, &op, &AdminCommand::RefractKeep { scope: form.scope.trim().to_string(), keep: form.keep == "true" }).await
+    let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), Tab::Pending.href());
+    enqueue_back(&state, &op, &AdminCommand::RefractKeep { scope: form.scope.trim().to_string(), keep: form.keep == "true" }, ret).await
 }
 
 #[cfg(test)]

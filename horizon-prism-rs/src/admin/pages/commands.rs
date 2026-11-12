@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 
 use askama::Template;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::Value;
@@ -15,6 +15,7 @@ use crate::admin::auth::{Need, require};
 use crate::admin::settings::view;
 
 /// An `operator add` refused for its host can be sent again allowing it.
+#[derive(Debug, Clone)]
 pub struct HostOffer {
     pub input: String,
     pub note: String,
@@ -46,12 +47,27 @@ fn settings_follow(state: &AdminState, row: &CommandRow) -> Option<Link> {
     Some(Link { href: view::href(key, &state.settings), label: format!("Back to {}", place.name()) })
 }
 
-/// `GET /admin/commands/{id}`.
+/// A command page's query: the page it was reached from.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct CommandQuery {
+    pub back: Option<String>,
+}
+
+/// "Back to …" the page `back` names, when it is one of this admin's.
+fn back_link(back: Option<&str>) -> Option<Link> {
+    let back = back.filter(|b| crate::admin::menu::safe_back(b))?;
+    let name = crate::admin::menu::name_of(back)?;
+    Some(Link { href: back.to_string(), label: format!("Back to {name}") })
+}
+
+/// `GET /admin/commands/{id}`; `?back=` names the page it was reached
+/// from, which it links back to.
 pub async fn page(
     State(state): State<AdminState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<i64>,
+    Query(q): Query<CommandQuery>,
 ) -> Response {
     let op = match require(&state, &headers, peer, Need::Page, None).await {
         Ok(op) => op,
@@ -87,17 +103,18 @@ pub async fn page(
         input: row.args.get("input").and_then(Value::as_str).unwrap_or_default().to_string(),
         note: row.args.get("note").and_then(Value::as_str).unwrap_or_default().to_string(),
     });
-    // A Refract check or end: the account's page, once it has run. A
-    // settings change: the page of its first setting. The indexing switch:
-    // Indexing.
-    let follow = row
-        .args
+    // The page it was reached from. Else a Refract check or end: the
+    // account's page, once it has run. A settings change: the page of its
+    // first setting. The indexing switch: Indexing.
+    let follow = back_link(q.back.as_deref()).or_else(|| {
+        row.args
         .get("did")
         .and_then(Value::as_str)
         .filter(|_| matches!(row.command.as_str(), "refract check" | "refract end") && !row.pending())
         .map(|did| Link { href: crate::admin::menu::account_href(did), label: "See the account".to_string() })
         .or_else(|| settings_follow(&state, &row))
-        .or_else(|| (row.command == "indexing public-scope").then(|| Link { href: "/admin/indexing".to_string(), label: "Back to Indexing".to_string() }));
+        .or_else(|| (row.command == "indexing public-scope").then(|| Link { href: "/admin/indexing".to_string(), label: "Back to Indexing".to_string() }))
+    });
     render(
         StatusCode::OK,
         &CommandPage {

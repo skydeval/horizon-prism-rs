@@ -89,7 +89,10 @@ async fn member_actions() {
 /// One more sync, for its command page's address.
 async fn done_location(b: &Browser, h: &Harness, csrf: &str) -> String {
     let done = post(b, &format!("{}/admin/members/resync", h.base), &[("csrf", csrf), ("did", BOB)]).await;
-    done.headers.get(LOCATION).and_then(|v| v.to_str().ok()).expect("location").to_string()
+    let location = done.headers.get(LOCATION).and_then(|v| v.to_str().ok()).expect("location").to_string();
+    assert!(location.starts_with("/admin/members?done="), "{location}");
+    let id: i64 = sqlx::query_scalar("SELECT max(id) FROM admin_commands").fetch_one(h.pool()).await.expect("id");
+    format!("/admin/commands/{id}")
 }
 
 #[tokio::test]

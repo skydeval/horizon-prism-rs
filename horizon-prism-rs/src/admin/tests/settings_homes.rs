@@ -121,7 +121,7 @@ async fn members_holds_its_settings() {
     let url = |path: &str| format!("{}{path}", h.base);
     let members = get(&alice, &url("/admin/members")).await;
     let body = &members.body;
-    assert!(body.contains("<form id=\"settings\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
+    assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
     assert!(body.contains("<h2>Member limit</h2>") && body.contains("Auto-join stops once Prism has this many members."), "{body}");
     assert!(body.contains("<span class=\"l\">Member limit</span>"), "{body}");
     assert!(!body.contains("Most members") && !body.contains("Limit for auto-join"), "{body}");
@@ -176,7 +176,7 @@ async fn saving_from_members() {
     // A change: one command, with the form's version.
     let saved = post(&alice, &save, &[("csrf", &csrf), back, ("community.max_members", "4321"), ("version:community.max_members", "0"), ("community.auto_enroll", "off")]).await;
     assert_eq!(saved.status, 303, "{}", saved.body);
-    assert!(location(&saved).starts_with("/admin/commands/"), "{}", location(&saved));
+    assert!(location(&saved).starts_with("/admin/members?done="), "{}", location(&saved));
     assert_eq!(
         queued(p).await.last(),
         Some(&("settings set".to_string(), json!({"changes": [{"key": "community.max_members", "value": 4321, "base_version": 0}]})))
@@ -246,7 +246,7 @@ async fn moderation_pages_hold_their_settings() {
         let page = get(&alice, &url(path)).await;
         assert_eq!(page.status, 200, "{path}: {}", page.body);
         let body = &page.body;
-        assert!(body.contains("<form id=\"settings\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{path}: {body}");
+        assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{path}: {body}");
         assert!(body.contains("<details class=\"advanced\" id=\"advanced\"><summary>Advanced</summary>"), "{path}: {body}");
         for key in everyday {
             assert!(!folded(body, key), "{path}: {key} is folded");
@@ -341,7 +341,7 @@ async fn data_pages_hold_their_settings() {
     let storage = get(&alice, &url("/admin/storage")).await;
     assert_eq!(storage.status, 200, "{}", storage.body);
     let body = &storage.body;
-    assert!(body.contains("<form id=\"settings\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
+    assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
     assert!(body.contains("<details class=\"advanced\" id=\"advanced\"><summary>Advanced</summary>"), "{body}");
     for key in ["storage.budget_bytes", "retention.notification_days", "retention.max_age_days", "retention.run_at_utc", "scope.reply_quote_days", "scope.like_repost_days"] {
         assert!(!folded(body, key), "{key} is folded");
@@ -405,7 +405,7 @@ async fn data_pages_hold_their_settings() {
     let right = post(&alice, &switch, &[("csrf", &csrf), ("value", "kryphocron_only"), ("confirm", "yes"), ("typed", "OFF")]).await;
     assert_eq!(right.status, 303, "{}", right.body);
     assert_eq!(queued(p).await.last().cloned(), Some(("indexing public-scope".to_string(), json!({"value": "kryphocron_only"}))));
-    let command = get(&alice, &url(location(&right))).await;
+    let command = get(&alice, &url(&newest_command_page(p).await)).await;
     assert!(command.body.contains("Set indexing to Kryphocron only"), "{}", command.body);
     assert!(command.body.contains("<a class=\"button\" href=\"/admin/indexing\">Back to Indexing</a>"), "{}", command.body);
     let old = post(&alice, &url("/admin/settings/public-scope"), &[("csrf", &csrf), ("value", "community")]).await;
@@ -483,7 +483,7 @@ async fn kryphocron_page_holds_its_settings() {
     assert_eq!(page.status, 200, "{}", page.body);
     let body = &page.body;
     assert!(body.contains("<h1>Private posts</h1>") && body.contains("<title>Private posts · kryphocron · Horizon-Prism admin</title>"), "{body}");
-    assert!(body.contains("<form id=\"settings\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
+    assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
     assert!(body.contains("<details class=\"advanced\" id=\"advanced\"><summary>Advanced</summary>"), "{body}");
     for key in ["private_read.max_chain", "sync.head_max_age_secs", "private_read.head_fallback", "private_notify.backfill_max_age_hours", "private_search.max_age_days"] {
         assert!(!folded(body, key), "{key} is folded");
@@ -548,7 +548,7 @@ async fn apps_pages_hold_their_settings() {
         assert_eq!(page.status, 200, "{path}: {}", page.body);
         let body = &page.body;
         assert!(body.contains(&format!("<h1>{}</h1>", id.page().name)), "{path}: {body}");
-        assert!(body.contains("<form id=\"settings\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{path}: {body}");
+        assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{path}: {body}");
         assert!(!body.contains("<details class=\"advanced\""), "{path}: nothing is folded");
         // Only Public page holds more than its settings.
         assert_eq!(body.contains("<h2>Settings</h2>"), id == PageId::PublicPage, "{path}");
@@ -619,7 +619,7 @@ async fn network_pages_hold_their_settings() {
     assert_eq!(limits.status, 200, "{}", limits.body);
     let body = &limits.body;
     assert!(body.contains("<h1>Request limits</h1>") && !body.contains("<h2>Settings</h2>"), "{body}");
-    assert!(body.contains("<form id=\"settings\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
+    assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
     assert!(body.contains("<div class=\"scroll\">\n<table class=\"limits-table\">") && !body.contains("<details class=\"advanced\""), "{body}");
     let tables = crate::admin::test_support::html::tables(body);
     assert_eq!(tables.len(), 1);
@@ -774,7 +774,7 @@ async fn the_command_page_leads_back() {
         let saved = post(&alice, &url("/admin/settings/save"), &[("csrf", &csrf), (key, value), (&version, "0")]).await;
         assert_eq!(saved.status, 303, "{key}: {}", saved.body);
         assert_eq!(queued(p).await.last().map(|q| q.1["changes"][0]["base_version"].clone()), Some(json!(0)), "{key}: the form's version, stale or not");
-        let page = get(&alice, &url(location(&saved))).await;
+        let page = get(&alice, &url(&newest_command_page(p).await)).await;
         assert!(page.body.contains(&format!("<a class=\"button\" href=\"{follow}\">{name}</a>")), "{key}: {}", page.body);
     }
     h.db.drop_db().await;

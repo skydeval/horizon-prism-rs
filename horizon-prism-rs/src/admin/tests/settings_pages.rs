@@ -63,7 +63,7 @@ async fn settings_pages_and_their_forms() {
     let csrf = csrf_of(&page);
     let saved = post(&alice, &url("/admin/settings/access"), &[("csrf", &csrf), ("threadlens.access", "members"), ("version:threadlens.access", "0"), ("community.max_members", "1000")]).await;
     assert_eq!(saved.status, 303, "{}", saved.body);
-    assert!(saved.headers.get(LOCATION).and_then(|v| v.to_str().ok()).is_some_and(|l| l.starts_with("/admin/commands/")));
+    assert!(saved.headers.get(LOCATION).and_then(|v| v.to_str().ok()).is_some_and(|l| l.starts_with("/admin/thread-lens?done=")));
     assert_eq!(
         queued(p).await.last(),
         Some(&("settings set".to_string(), json!({"changes": [{"key": "threadlens.access", "value": "members", "base_version": 0}]}), Some(ALICE.to_string())))

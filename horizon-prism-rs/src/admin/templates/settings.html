@@ -25,6 +25,7 @@ the others apply after a restart. Every change is recorded in the audit log.</p>
 </div>
 {% endif %}
 
+{% call m::refreshed(nav, "settings-lists", false) %}{% endcall %}
 {% if !aside.is_empty() %}
 <h2 id="aside">Saved settings that could not be used</h2>
 <div class="banner bad">When Prism last started, these saved values did not work with the rest of the settings, so Prism
@@ -65,6 +66,7 @@ used the values from app.toml instead. Change or clear them on their page.</div>
 </table>
 </div>
 {% endif %}
+{% call m::end_refreshed("settings-lists") %}{% endcall %}
 
 <div class="card" id="restart">
 <h2>Restart Prism</h2>

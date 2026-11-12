@@ -12,7 +12,7 @@ an ending one's data here is being deleted. The communities themselves are on <a
 {% endif %}
 
 <div class="grid">
-<div class="card">
+{% call m::section(nav, "account-add") %}{% endcall %}<div class="card">
 <h2>Add an account</h2>
 {% if enabled %}
 <form class="stack" method="post" action="/admin/communities/accounts/add">
@@ -25,7 +25,7 @@ an ending one's data here is being deleted. The communities themselves are on <a
 {% else %}
 <p class="muted">Accounts can be added once Refract is on.</p>
 {% endif %}
-</div>
+</div>{% call m::end_section("account-add") %}{% endcall %}
 </div>
 
 <h2>Accounts</h2>
@@ -44,6 +44,7 @@ an ending one's data here is being deleted. The communities themselves are on <a
 </select>
 <button type="submit">Show</button>
 </form>
+{% call m::refreshed(nav, "accounts-list", false) %}{% endcall %}
 <p class="muted">{{ total }} account{% if total != 1 %}s{% endif %}.</p>
 <div class="scroll">
 <table class="dense">
@@ -71,6 +72,7 @@ an ending one's data here is being deleted. The communities themselves are on <a
 {% if let Some(p) = prev %}<a class="button secondary" href="{{ p }}">Previous</a>{% endif %}
 {% if let Some(n) = next %}<a class="button secondary" href="{{ n }}">Next</a>{% endif %}
 </div>
+{% call m::end_refreshed("accounts-list") %}{% endcall %}
 
 <p class="muted">The same from the command line: <code>admin refract list</code>, <code>admin refract check &lt;did&gt;</code>
 and <code>admin refract end &lt;did&gt;</code>.</p>

@@ -6,6 +6,7 @@
 server; that server must be on the list below.</p>
 
 <h2>Operators</h2>
+{% call m::refreshed(nav, "operator-list", true) %}{% endcall %}
 <div class="scroll">
 <table>
 <thead><tr><th class="name">Account</th><th class="text">Note</th><th class="name">Server (last seen)</th><th class="when">Added</th><th class="actions"></th></tr></thead>
@@ -22,7 +23,8 @@ server; that server must be on the list below.</p>
 </tbody>
 </table>
 </div>
-<div class="card">
+{% call m::end_refreshed("operator-list") %}{% endcall %}
+{% call m::section(nav, "operator-add") %}{% endcall %}<div class="card">
 <h3>Add an operator</h3>
 <form class="stack" method="post" action="/admin/operators/add">
 {% call m::meta(nav, "operator-add") %}{% endcall %}
@@ -32,13 +34,14 @@ server; that server must be on the list below.</p>
 <input type="text" id="op-note" name="note">
 <div class="row"><button type="submit">Add operator</button></div>
 </form>
-</div>
+</div>{% call m::end_section("operator-add") %}{% endcall %}
 
 <h2>Servers operators may sign in from</h2>
 <div class="banner">Only list servers where you control who can have an account. If someone took over an operator's
 account identity, they would have to move it to one of these servers to sign in here. A large shared server
 (such as <code>*.host.bsky.network</code>) is allowed, but anyone who can make an account there with a stolen identity
 could use it.</div>
+{% call m::refreshed(nav, "host-list", true) %}{% endcall %}
 {% if hosts.is_empty() %}
 <div class="banner bad">No server is listed, so an operator on any server can sign in. Only the operator list decides
 who.</div>
@@ -58,7 +61,8 @@ who.</div>
 </tbody>
 </table>
 </div>
-<div class="card">
+{% call m::end_refreshed("host-list") %}{% endcall %}
+{% call m::section(nav, "host-add") %}{% endcall %}<div class="card">
 <h3>Allow a server</h3>
 <form class="stack" method="post" action="/admin/operators/hosts/add">
 {% call m::meta(nav, "host-add") %}{% endcall %}
@@ -66,5 +70,5 @@ who.</div>
 <input type="text" id="pattern" name="pattern" spellcheck="false" placeholder="pds.example.com" required>
 <div class="row"><button type="submit">Allow</button></div>
 </form>
-</div>
+</div>{% call m::end_section("host-add") %}{% endcall %}
 {% endblock %}

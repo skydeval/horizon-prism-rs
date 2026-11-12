@@ -8,6 +8,7 @@
 "No data" until Prism has watched that long.</div>{% endif %}
 
 <h2>Checks</h2>
+{% call m::refreshed(nav, "health-checks", true) %}{% endcall %}
 <div class="scroll">
 <table>
 <thead><tr><th class="name">Check</th><th class="state">State</th><th class="text">What it says</th></tr></thead>
@@ -24,9 +25,10 @@
 </table>
 </div>
 <p class="muted">"No data" means Prism has nothing to judge by yet, never that all is well.</p>
+{% call m::end_refreshed("health-checks") %}{% endcall %}
 
 <h2>Key figures</h2>
-<div class="grid">
+{% call m::refreshed(nav, "health-figures", false) %}{% endcall %}<div class="grid">
 {% for g in groups %}
 <div class="card">
 <h3>{{ g.title }}</h3>
@@ -35,5 +37,5 @@
 {% if !g.note.is_empty() %}<p class="muted">{{ g.note }}</p>{% endif %}
 </div>
 {% endfor %}
-</div>
+</div>{% call m::end_refreshed("health-figures") %}{% endcall %}
 {% endblock %}

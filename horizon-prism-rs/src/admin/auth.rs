@@ -27,7 +27,7 @@ use tokio::sync::Semaphore;
 
 use super::operators::{endpoint_host, host_allowed, is_operator, normalize_endpoint, patterns};
 use super::theme::Theme;
-use super::{AdminState, pages};
+use super::{AdminState, menu, pages};
 use crate::xrpc::rate_limit::{client_ip, ip_key, retry_after_of};
 
 /// The session cookie.
@@ -200,6 +200,8 @@ pub struct Operator {
     /// Where the request is: its path and query, without the return's own
     /// `done`, `at` and `draft`. Every form carries it as `back`.
     pub here: String,
+    /// The outcome of the action that returned here (`done` and `at`).
+    pub notice: Option<pages::Notice>,
 }
 
 /// The two banners of every page (admin-ui design §6, §8.4, §8.5).
@@ -495,6 +497,35 @@ pub async fn check_session(state: &AdminState, id_hash: &[u8; 32], refresh: Refr
     Ok(session)
 }
 
+/// The section a script's request is aimed at: `X-Prism-Target`, when it
+/// is a section's id.
+#[must_use]
+pub fn target_of(headers: &HeaderMap) -> Option<String> {
+    menu::checked_at(headers.get(TARGET_HEADER).and_then(|v| v.to_str().ok()))
+}
+
+/// The request header naming the section a script's request is aimed at.
+pub const TARGET_HEADER: &str = "x-prism-target";
+/// The answer header naming the section an answer was cut to.
+pub const SECTION_HEADER: &str = "x-prism-section";
+
+/// A refusal before the handler runs, so nothing was done: for the script,
+/// only a notice for the top of its section (`fragment`); else a page
+/// saying `text`, with a way back to where the form was.
+fn refused(state: &AdminState, headers: &HeaderMap, status: StatusCode, title: &str, text: &str, fragment: &str) -> Response {
+    if let Some(target) = target_of(headers) {
+        // `fragment` is one of this file's own fixed sentences.
+        let body = format!("<p class=\"notice bad\" role=\"alert\">{fragment}</p>");
+        let mut response = (status, axum::response::Html(body)).into_response();
+        if let Ok(v) = HeaderValue::try_from(target) {
+            response.headers_mut().insert(axum::http::HeaderName::from_static(SECTION_HEADER), v);
+        }
+        return response;
+    }
+    let back = pages::back_to(state, headers, None, "/admin");
+    pages::message(state, None, status, title, text, Some((&back, "Back")))
+}
+
 /// The signed-in operator for this request (§5.4), or the response to give
 /// instead: a redirect to setup or sign-in, a cut-off, a refusal, or `429`.
 /// A [`Need::Change`] also needs the form's CSRF token and an `Origin` of
@@ -522,13 +553,13 @@ pub async fn require(
     if need == Need::Change {
         let token_ok = form_csrf.is_some_and(|t| ct_eq(t.as_bytes(), csrf.as_bytes()));
         if !token_ok || !origin_ok(headers, &state.public_hostname) {
-            return Err(pages::message(
+            return Err(refused(
                 state,
-                None,
+                headers,
                 StatusCode::FORBIDDEN,
                 "Not done",
                 "This form is out of date or did not come from this page. Go back, reload the page and try again.",
-                Some(("/admin", "Home")),
+                "This form is out of date. Reload the page and try again.",
             ));
         }
     }
@@ -544,28 +575,16 @@ pub async fn require(
         Need::Change => state.limits.mutations.check_key(&id_hash),
     };
     if let Err(not_until) = limited {
-        let page = pages::message(
-            state,
-            None,
-            StatusCode::TOO_MANY_REQUESTS,
-            "Slow down",
-            "Too many requests in a short time. Wait a moment and try again.",
-            None,
-        );
+        let text = "Too many requests in a short time. Wait a moment and try again.";
+        let page = refused(state, headers, StatusCode::TOO_MANY_REQUESTS, "Slow down", text, text);
         return Err(with_retry_after(page, retry_after_of(&not_until)));
     }
     match verify(state, &id_hash, &session, need == Need::Change, Some(ip)).await {
         Ok(()) => {}
         Err(Refusal::Db(e)) => return Err(internal(e)),
         Err(Refusal::CouldNotConfirm) => {
-            return Err(pages::message(
-                state,
-                None,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Try again",
-                "Prism could not confirm your account just now; try again.",
-                None,
-            ));
+            let text = "Prism could not confirm your account just now; try again.";
+            return Err(refused(state, headers, StatusCode::SERVICE_UNAVAILABLE, "Try again", text, text));
         }
         Err(refusal) => return Err(cut_page(state, refusal.reason())),
     }
@@ -589,7 +608,15 @@ pub async fn require(
     let (handle, theme) = row.map_or((None, Theme::default()), |(h, mode, scheme, font)| (h, Theme::from_stored(&mode, &scheme, &font)));
     // Watching needs no banners.
     let banners = if need == Need::Poll { Banners::default() } else { banners(state).await.map_err(internal)? };
-    Ok(Operator { did, handle, csrf, banners, theme, here: here_of(headers) })
+    let here = here_of(headers);
+    let raw = headers.get(super::HERE_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let notice = match menu::query_value(raw, "done") {
+        Some(done) if need != Need::Poll => {
+            pages::notice_of(state, &did, &done, menu::checked_at(menu::query_value(raw, "at").as_deref()), &here).await.map_err(internal)?
+        }
+        _ => None,
+    };
+    Ok(Operator { did, handle, csrf, banners, theme, here, notice })
 }
 
 #[cfg(test)]

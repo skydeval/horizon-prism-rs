@@ -5,7 +5,7 @@
 <p class="muted">Labels are this Prism's own moderation: what you put on an account or a post here applies to everyone
 who uses this Prism.</p>
 <div class="grid">
-<div class="card">
+{% call m::section(nav, "label-add") %}{% endcall %}<div class="card">
 <h2>Add a label</h2>
 <form class="stack" method="post" action="/admin/labels/add">
 {% call m::meta(nav, "label-add") %}{% endcall %}
@@ -19,7 +19,7 @@ who uses this Prism.</p>
 </select>
 <div class="row"><button type="submit">Add label</button></div>
 </form>
-</div>
+</div>{% call m::end_section("label-add") %}{% endcall %}
 <div class="card labels-help">
 <h2>What each label does</h2>
 {% for c in choices %}<div class="fact"><span class="l">{{ c.name }}</span><span class="v">{{ c.meaning }}</span></div>
@@ -40,6 +40,7 @@ who uses this Prism.</p>
 {% if !q.is_empty() || !val.is_empty() %}<a class="button secondary" href="/admin/labels">Show all</a>{% endif %}
 </form>
 {% if let Some(p) = problem %}<div class="banner bad">{{ p }}</div>{% endif %}
+{% call m::refreshed(nav, "labels-list", true) %}{% endcall %}
 <div class="scroll">
 <table>
 <thead><tr><th class="name">On</th><th class="name">Label</th><th class="when">Added</th><th class="actions"></th></tr></thead>
@@ -62,4 +63,5 @@ who uses this Prism.</p>
 {% if let Some(p) = prev %}<a class="button secondary" href="{{ p }}">Previous</a>{% endif %}
 {% if let Some(n) = next %}<a class="button secondary" href="{{ n }}">Next</a>{% endif %}
 </div>
+{% call m::end_refreshed("labels-list") %}{% endcall %}
 {% endblock %}

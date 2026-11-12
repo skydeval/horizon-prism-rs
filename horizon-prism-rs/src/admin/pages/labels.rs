@@ -19,7 +19,7 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{Confirm, Nav, back_to, confirmed, css, enqueue, hidden_field, message, render, typed_word, when};
+use super::{Confirm, Nav, Return, back_to, confirmed, css, enqueue_back, hidden_field, message, render, typed_word, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::menu::PageId;
@@ -305,8 +305,15 @@ pub struct LabelForm {
     pub val: String,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
+}
+
+/// Where a label action returns.
+fn ret(state: &AdminState, headers: &HeaderMap, form: &LabelForm) -> Return {
+    Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), "/admin/labels")
 }
 
 fn refuse(state: &AdminState, op: &crate::admin::auth::Operator, text: &str) -> Response {
@@ -357,12 +364,12 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
             typed: Some(word),
             button: "Take down",
         }
-        .page(&op, &back_to(&state, &headers, form.back.as_deref(), "/admin/labels"));
+        .page(&op, &back_to(&state, &headers, form.back.as_deref(), "/admin/labels"), form.at.as_deref());
         if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
             return response;
         }
     }
-    enqueue(&state, &op, &AdminCommand::LabelAdd { subject: subject.key().to_string(), val: val.to_string() }).await
+    enqueue_back(&state, &op, &AdminCommand::LabelAdd { subject: subject.key().to_string(), val: val.to_string() }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/labels/remove` (typed: the account's handle).
@@ -387,11 +394,11 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         typed: Some(word),
         button: "Remove label",
     }
-    .page(&op, &back_to(&state, &headers, form.back.as_deref(), "/admin/labels"));
+    .page(&op, &back_to(&state, &headers, form.back.as_deref(), "/admin/labels"), form.at.as_deref());
     if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
         return response;
     }
-    enqueue(&state, &op, &AdminCommand::LabelRemove { subject: subject.key().to_string(), val: val.to_string() }).await
+    enqueue_back(&state, &op, &AdminCommand::LabelRemove { subject: subject.key().to_string(), val: val.to_string() }, ret(&state, &headers, &form)).await
 }
 
 #[cfg(test)]

@@ -91,7 +91,7 @@ pub async fn serve(pool: &PgPool, hub: Hub, identity: Option<Arc<dyn OperatorIde
     };
     let scope = ScopeState::new(ScopeSets::default(), ScopePolicy::MembersAndOneHop, 10_000);
     let identity = identity.unwrap_or_else(|| Arc::new(FixedIdentity));
-    let state = AdminState::new(pool.clone(), scope, identity, Arc::new(NoFetch), settings, hub.clone());
+    let state = AdminState::new(pool.clone(), scope, identity, Arc::new(NoFetch), settings, hub.clone()).with_command_wait(Duration::ZERO);
     let app = router(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");

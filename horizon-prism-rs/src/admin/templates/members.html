@@ -3,7 +3,7 @@
 {% block content %}
 <h1>{{ title }}</h1>
 <div class="grid">
-<div class="card">
+{% call m::refreshed(nav, "member-stats", false) %}{% endcall %}<div class="card">
 <div class="stat"><span class="l">Members</span><span class="n">{{ total }}</span></div>
 <div class="stat"><span class="l">Ready</span><span class="n">{{ ready }}</span></div>
 <div class="stat"><span class="l">Member limit</span><span class="n">{{ max_members }}</span></div>
@@ -13,8 +13,8 @@
 <p class="muted">Auto-join is off: only the people you add are members.</p>
 {% endif %}
 <p class="muted">Members you add yourself are always accepted and count toward the limit. <a href="#settings">Auto-join and the limit</a> are set below.</p>
-</div>
-<div class="card">
+</div>{% call m::end_refreshed("member-stats") %}{% endcall %}
+{% call m::section(nav, "member-add") %}{% endcall %}<div class="card">
 <h2>Add a member</h2>
 <form class="stack" method="post" action="/admin/members/add">
 {% call m::meta(nav, "member-add") %}{% endcall %}
@@ -22,7 +22,7 @@
 <input type="text" id="add-input" name="input" spellcheck="false" placeholder="someone.example.com" required>
 <div class="row"><button type="submit">Add member</button></div>
 </form>
-</div>
+</div>{% call m::end_section("member-add") %}{% endcall %}
 </div>
 
 <h2>Members</h2>
@@ -32,6 +32,7 @@ account says "not receiving updates", the account's server is not reaching Prism
 {% if farsight %}<strong>Ask Farsight to read again</strong> is for when blocks made through their lists seem out of date.
 {% endif %}{% if memory %}<strong>Forget remembered blocks</strong> deletes the blocks Prism kept from Farsight for them.
 {% endif %}<strong>Clean up lists</strong> deletes their lists and list mutes here; lists still on their server come back at the next sync.</p>
+{% call m::refreshed(nav, "member-list", true) %}{% endcall %}
 <div class="scroll">
 <table>
 <thead><tr><th class="name">Account</th><th class="state">How</th><th class="when">Added</th><th class="when">Ready</th><th class="when">First ready</th><th class="state">Private posts</th><th class="actions"></th></tr></thead>
@@ -69,11 +70,12 @@ account says "not receiving updates", the account's server is not reaching Prism
 {% if let Some(p) = prev %}<a class="button secondary" href="/admin/members?page={{ p }}">Previous</a>{% endif %}
 {% if let Some(n) = next %}<a class="button secondary" href="/admin/members?page={{ n }}">Next</a>{% endif %}
 </div>
+{% call m::end_refreshed("member-list") %}{% endcall %}
 
 <h2>Denied accounts</h2>
 <p class="muted">A denied account never joins by itself, and cannot be added until the denial is lifted. Lifting it does
 not add them.</p>
-<div class="card">
+{% call m::section(nav, "member-deny") %}{% endcall %}<div class="card">
 <h3>Deny an account</h3>
 <form class="stack" method="post" action="/admin/members/deny">
 {% call m::meta(nav, "member-deny") %}{% endcall %}
@@ -83,7 +85,8 @@ not add them.</p>
 <input type="text" id="deny-reason" name="reason">
 <div class="row"><button class="secondary" type="submit">Deny…</button></div>
 </form>
-</div>
+</div>{% call m::end_section("member-deny") %}{% endcall %}
+{% call m::refreshed(nav, "member-denials", true) %}{% endcall %}
 <div class="scroll">
 <table>
 <thead><tr><th class="name">Account</th><th class="text">Note</th><th class="name">By</th><th class="when">When</th><th class="actions"></th></tr></thead>
@@ -102,6 +105,7 @@ not add them.</p>
 </tbody>
 </table>
 </div>
+{% call m::end_refreshed("member-denials") %}{% endcall %}
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}

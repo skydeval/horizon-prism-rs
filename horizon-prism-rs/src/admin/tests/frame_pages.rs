@@ -896,7 +896,7 @@ async fn every_old_address_redirects() {
     // The command page's link for that DID carries it too.
     let checked = post(&alice, &url("/admin/communities/accounts/check"), &[("csrf", &csrf_of(&list)), ("did", "did:web:h%3A8080")]).await;
     assert_eq!(checked.status, 303, "{}", checked.body);
-    let command = location(&checked).expect("command").to_string();
+    let command = newest_command_page(h.pool()).await;
     sqlx::query("UPDATE admin_commands SET state = 'done', result = '{}' WHERE state = 'queued'").execute(h.pool()).await.expect("done");
     let ran = get(&alice, &url(&command)).await;
     assert!(ran.body.contains("href=\"/admin/communities/accounts/did:web:h%253A8080\""), "{}", ran.body);

@@ -9,7 +9,7 @@
 <p class="muted">Everything Prism knows about one account. A post's link shows the account that wrote it, and the post's
 own labels.</p>
 {% if let Some(p) = problem %}<div class="banner bad">{{ p }}</div>{% endif %}
-{% if let Some(f) = found %}
+{% call m::refreshed(nav, "lookup-account", false) %}{% endcall %}{% if let Some(f) = found %}
 <h2>{{ f.name }}</h2>
 {% if let Some(r) = f.record %}
 <div class="card">
@@ -71,6 +71,8 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 {% endif %}
 </div>
 
+{% endif %}{% call m::end_refreshed("lookup-account") %}{% endcall %}
+{% call m::refreshed(nav, "lookup-labels", true) %}{% endcall %}{% if let Some(f) = found %}
 <h2>Labels</h2>
 <div class="scroll">
 <table>
@@ -89,6 +91,8 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 </tbody>
 </table>
 </div>
+{% endif %}{% call m::end_refreshed("lookup-labels") %}{% endcall %}
+{% call m::section(nav, "lookup-label-add") %}{% endcall %}{% if let Some(f) = found %}
 <div class="card">
 <h3>Add a label{% if f.record.is_some() %} to this post{% else %} to this account{% endif %}</h3>
 <form class="stack" method="post" action="/admin/labels/add">
@@ -103,6 +107,8 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 </form>
 </div>
 
+{% endif %}{% call m::end_section("lookup-label-add") %}{% endcall %}
+{% call m::refreshed(nav, "lookup-jobs", false) %}{% endcall %}{% if let Some(f) = found %}
 <h2>Sync jobs</h2>
 <div class="scroll">
 <table>
@@ -117,6 +123,8 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 </table>
 </div>
 
+{% endif %}{% call m::end_refreshed("lookup-jobs") %}{% endcall %}
+{% call m::refreshed(nav, "lookup-actions", true) %}{% endcall %}{% if let Some(f) = found %}
 <h2>Actions</h2>
 <div class="card">
 <div class="row">
@@ -136,5 +144,5 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 {% endif %}
 </div>
 </div>
-{% endif %}
+{% endif %}{% call m::end_refreshed("lookup-actions") %}{% endcall %}
 {% endblock %}

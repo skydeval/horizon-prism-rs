@@ -207,6 +207,12 @@ async fn harness_supervised(name: &str) -> Option<Harness> {
 
 /// [`harness_full`] over the settings `ctx`.
 async fn harness_settings(name: &str, timing: live::Timing, snippets: bool, inputs: health::HealthInputs, ctx: settings::SettingsContext) -> Option<Harness> {
+    harness_waiting(name, timing, snippets, inputs, ctx, Duration::ZERO).await
+}
+
+/// [`harness_settings`], an action waiting up to `wait` for its command
+/// (none: the tests have no executor).
+async fn harness_waiting(name: &str, timing: live::Timing, snippets: bool, inputs: health::HealthInputs, ctx: settings::SettingsContext, wait: Duration) -> Option<Harness> {
     let db = fresh_db(name).await?;
     let identity = Arc::new(StubIdentity::default());
     let oauth = Arc::new(StubAs::default());
@@ -236,7 +242,8 @@ async fn harness_settings(name: &str, timing: live::Timing, snippets: bool, inpu
         hub.clone(),
     )
     .with_health(inputs)
-    .with_usage(usage.clone());
+    .with_usage(usage.clone())
+    .with_command_wait(wait);
     let (auth, drainer) = verifier(StubFetcher::default(), 10, 4);
     let app = AppState {
         hydrator: crate::hydration::testing::hydrator(&db.pool, ScopeSets::default()),
@@ -365,6 +372,13 @@ fn field(body: &str, name: &str) -> Option<String> {
 
 async fn latest_state(pool: &PgPool) -> String {
     sqlx::query_scalar("SELECT state FROM admin_oauth_states ORDER BY created_at DESC LIMIT 1").fetch_one(pool).await.expect("state")
+}
+
+/// The newest command's own page: an action returns to its form's page,
+/// so a test that reads the command page goes there itself.
+async fn newest_command_page(pool: &PgPool) -> String {
+    let id: i64 = sqlx::query_scalar("SELECT max(id) FROM admin_commands").fetch_one(pool).await.expect("id");
+    format!("/admin/commands/{id}")
 }
 
 async fn count(pool: &PgPool, sql: &str) -> i64 {
@@ -866,10 +880,13 @@ async fn t_a7_csrf_and_confirmation() {
     let (command, by): (String, Option<String>) =
         sqlx::query_as("SELECT command, requested_by FROM admin_commands").fetch_one(p).await.expect("row");
     assert_eq!((command.as_str(), by.as_deref()), ("member remove", Some(ALICE)));
+    // It returns to Members, saying it is still running, with a link to
+    // the command's page.
     let location = done.headers.get(LOCATION).and_then(|v| v.to_str().ok()).expect("location").to_string();
+    assert!(location.starts_with("/admin/members?done="), "{location}");
     let page = alice.get(&format!("{}{location}", h.base)).await;
     assert_eq!(page.status, 200);
-    assert!(page.body.contains("Waiting to run") && page.body.contains("http-equiv=\"refresh\""), "{}", page.body);
+    assert!(page.body.contains("Still running in the background.") && page.body.contains("See its progress"), "{}", page.body);
     // The audit log lists it, by who.
     let activity = alice.get(&format!("{}/admin/audit?what=member+remove", h.base)).await;
     assert_eq!(activity.status, 200);

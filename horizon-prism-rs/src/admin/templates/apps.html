@@ -2,8 +2,8 @@
 {% block content %}
 <h1>{{ title }}</h1>
 <p class="muted">{{ intro }}</p>
-{% if let Some(href) = view %}<p><a class="button secondary" href="{{ href }}">View it</a></p>
-{% endif %}
+{% if heading %}{% call m::refreshed(nav, "public-status", false) %}{% endcall %}{% if let Some(href) = view %}<p><a class="button secondary" href="{{ href }}">View it</a></p>
+{% endif %}{% call m::end_refreshed("public-status") %}{% endcall %}{% endif %}
 {% if heading %}<h2>Settings</h2>
 {% endif %}
 {% include "settings_block.html" %}

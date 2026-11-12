@@ -4,6 +4,7 @@
 {% block content %}
 <h1>{{ title }}</h1>
 <p><code>{{ did }}</code> · <a href="/admin/communities/accounts">All accounts</a> · <a href="{{ lookup }}">Look up</a></p>
+{% call m::refreshed(nav, "account-state", false) %}{% endcall %}
 {% if !enabled %}
 <div class="banner">Refract is off: nothing is checked and no account is kept. Turn it on on <a href="/admin/communities">the Communities tab</a>.</div>
 {% endif %}
@@ -26,12 +27,13 @@
 {% for r in rules %}<div class="fact"><span class="l">{{ r.rule }}</span><span class="v{% if r.result == "pass" %} ok{% else if r.result == "fail" %} bad{% endif %}">{{ r.result }}{% if !r.detail.is_empty() %}: {{ r.detail }}{% endif %}</span></div>
 {% endfor %}
 {% endif %}
-{% if !verdict.is_empty() %}<details><summary>Details</summary><pre>{{ verdict }}</pre></details>{% endif %}
+{% if !verdict.is_empty() %}<details id="verdict-details"><summary>Details</summary><pre>{{ verdict }}</pre></details>{% endif %}
 </div>
 </div>
+{% call m::end_refreshed("account-state") %}{% endcall %}
 
 <h2>Actions</h2>
-<div class="card">
+{% call m::section(nav, "account-actions") %}{% endcall %}<div class="card">
 {% if can_check && enabled %}
 <form class="inline" method="post" action="/admin/communities/accounts/check">{% call m::meta(nav, "account-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ did }}"><button class="secondary" type="submit">Check again</button></form>
 {% endif %}
@@ -47,9 +49,10 @@
 {% else %}
 <p class="muted">Only a restored account, or one in grace, can be removed.</p>
 {% endif %}
-</div>
+</div>{% call m::end_section("account-actions") %}{% endcall %}
 
 <h2>Labels from its community</h2>
+{% call m::refreshed(nav, "account-labels", false) %}{% endcall %}
 <div class="scroll">
 <table class="dense">
 <thead><tr><th class="name">Labeler</th><th class="name">On</th><th class="name">Label</th><th class="when">Made</th><th class="when">Expires</th><th class="state">Ends it</th><th class="state">Verified</th></tr></thead>
@@ -62,8 +65,10 @@
 </tbody>
 </table>
 </div>
+{% call m::end_refreshed("account-labels") %}{% endcall %}
 
 <h2>What happened</h2>
+{% call m::refreshed(nav, "account-events", false) %}{% endcall %}
 <div class="scroll">
 <table class="dense">
 <thead><tr><th class="when">When</th><th class="state">From</th><th class="state">To</th><th class="text">Why</th></tr></thead>
@@ -76,5 +81,6 @@
 </tbody>
 </table>
 </div>
+{% call m::end_refreshed("account-events") %}{% endcall %}
 <p class="muted tech">technical name: admin refract show {{ did }}</p>
 {% endblock %}

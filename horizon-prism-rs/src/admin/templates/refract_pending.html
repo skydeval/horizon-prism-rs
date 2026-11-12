@@ -7,6 +7,7 @@
 <p class="muted">When Refract is turned off, or a community is disabled, removed or given other servers, its restored
 accounts are hidden at once and ended at the time shown. Keep holds them hidden without ending them; Release starts
 their time again.</p>
+{% call m::refreshed(nav, "pending-list", true) %}{% endcall %}
 <div class="scroll">
 <table class="dense">
 <thead><tr><th class="name">Why</th><th class="num">Accounts</th><th class="when">Since</th><th class="when">Ends</th><th class="actions"></th></tr></thead>
@@ -25,5 +26,6 @@ their time again.</p>
 </tbody>
 </table>
 </div>
+{% call m::end_refreshed("pending-list") %}{% endcall %}
 <p class="muted">The same from the command line: <code>admin refract keep|unkeep &lt;scope&gt;</code>.</p>
 {% endblock %}

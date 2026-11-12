@@ -40,6 +40,7 @@
 {% endif %}
 <main id="main"{% block main_class %}{% endblock %}>
 {% if let Some(nav) = nav %}
+<!--r:banners--><div id="banners">
 {% if nav.banners.started_without > 0 %}
 <div class="banner bad">Prism started without {{ nav.banners.started_without }} setting{% if nav.banners.started_without != 1 %}s{% endif %}: they were wrong or missing, so their defaults apply or their feature is off. <a href="/admin/health">See which, and why</a>.</div>
 {% endif %}
@@ -50,12 +51,15 @@
 <div class="banner">Changes waiting for a restart: {{ nav.banners.waiting }} saved change{% if nav.banners.waiting != 1 %}s{% endif %} will apply when Prism restarts. <a href="/admin/settings#waiting">See which</a>.
 {% if nav.banners.supervised %}<form class="inline" method="post" action="/admin/restart" data-full><input type="hidden" name="csrf" value="{{ nav.csrf }}"><input type="hidden" name="back" value="{{ nav.here }}"> <button class="secondary" type="submit">Restart Prism…</button></form>{% else %} Ask whoever runs the server to restart Prism.{% endif %}</div>
 {% endif %}
+</div><!--/r:banners-->
 {% if let Some(parent) = nav.parent() %}<nav class="crumbs" aria-label="Breadcrumb"><ol>
 {% for c in nav.trail %}<li><a href="{{ c.href }}">{{ c.name }}</a></li>{% endfor %}
 <li aria-current="page">{{ nav.crumb_title(title) }}</li></ol></nav>
 <p class="back"><a href="{{ parent.href }}">← {{ parent.name }}</a></p>
 {% endif %}
 <p class="eyebrow">{{ nav.eyebrow() }}</p>
+{% if let Some(n) = nav.notice_top() %}<p class="notice{% if n.alert %} bad{% endif %}" role="{% if n.alert %}alert{% else %}status{% endif %}">{{ n.text }}{% if let Some(l) = n.link %} <a href="{{ l.href }}">{{ l.label }}</a>{% endif %}</p>
+{% endif %}
 {% endif %}
 {% block content %}{% endblock %}
 </main>
