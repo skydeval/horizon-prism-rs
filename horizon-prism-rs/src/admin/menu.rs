@@ -85,7 +85,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::Members, "/admin/members", "Members", None, Some(SectionKey::People)),
     page(PageId::Operators, "/admin/operators", "Operators", None, Some(SectionKey::People)),
     page(PageId::LookUp, "/admin/lookup", "Look up", None, Some(SectionKey::People)),
-    page(PageId::Labels, "/admin/labels", "Labels", None, Some(SectionKey::Moderation)),
+    page(PageId::Labels, "/admin/labels", "Labels", Some("Cairn/Ozone"), Some(SectionKey::Moderation)),
     page(PageId::Blocks, "/admin/blocks", "Blocks", Some("Farsight"), Some(SectionKey::Moderation)),
     page(PageId::Communities, "/admin/communities", "Communities", Some("Refract"), Some(SectionKey::Moderation)),
     page(PageId::ThreadLens, "/admin/thread-lens", "Thread Lens", None, Some(SectionKey::Moderation)),
