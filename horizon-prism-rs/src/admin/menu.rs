@@ -92,7 +92,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::Blocks, "/admin/blocks", "Blocks", Some("Farsight"), Some(SectionKey::Moderation)),
     page(PageId::Communities, "/admin/communities", "Communities", Some("Refract"), Some(SectionKey::Moderation)),
     page(PageId::ThreadLens, "/admin/thread-lens", "Thread Lens", None, Some(SectionKey::Moderation)),
-    page(PageId::Aster, "/admin/modules/aster", "Reveal", None, Some(SectionKey::Modules)),
+    page(PageId::Aster, "/admin/modules/aster", "Reveal", Some("Cairn"), Some(SectionKey::Modules)),
     page(PageId::Indexing, "/admin/indexing", "Indexing", None, Some(SectionKey::Data)),
     page(PageId::Storage, "/admin/storage", "Storage", None, Some(SectionKey::Data)),
     page(PageId::Jobs, "/admin/jobs", "Jobs", None, Some(SectionKey::Data)),
@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(PageId::Private.title(), "Private posts · kryphocron");
         assert!(Tab::Accounts.built() && Tab::Pending.built() && PageId::ThreadLens.built());
         assert_eq!(Tab::Pending.title(), "Pending ends · Communities · Refract");
-        assert_eq!((PageId::Aster.title(), PageId::Aster.eyebrow()), ("Reveal".to_string(), "Modules".to_string()));
+        assert_eq!((PageId::Aster.title(), PageId::Aster.eyebrow()), ("Reveal · Cairn".to_string(), "Modules · Cairn".to_string()));
         assert!(PageId::Aster.built());
     }
 
