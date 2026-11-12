@@ -15,7 +15,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::health::Figure;
-use super::{ConfirmPage, Hidden, Nav, Return, ago, back_to, css, enqueue_back, message, render, typed_matches, when};
+use super::{ConfirmPage, Hidden, Nav, Return, ago, back_to, css, enqueue_back, render, typed_matches, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::health::count;
@@ -304,7 +304,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(response) => return response,
     };
     let sections = view::sections_at(Place::Page(PageId::Indexing), &state.settings.networks());
-    let settings = match view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
+    let settings = match view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -347,7 +347,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, PageId::Indexing)),
             title: PageId::Indexing.page().name.to_string(),
-            public: PublicView { phase: phase_words(mode).to_string(), chosen },
+            public: PublicView {
+                phase: phase_words(mode).to_string(),
+                chosen: op.draft.as_ref().filter(|d| d.at.as_deref() == Some("indexing-switch")).and_then(|d| d.value("value")).map_or(chosen, str::to_string),
+            },
             refill,
             full,
             trial,
@@ -380,7 +383,8 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         Err(response) => return response,
     };
     let Some(value) = ScopeValue::parse(&form.value) else {
-        return message(&state, Some(Nav::at(&op, HERE)), StatusCode::BAD_REQUEST, "Not saved", "Choose Kryphocron only, Community or Full network.", Some((HERE, "Indexing")));
+        let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), HERE);
+        return super::draft_back(&state, &op, &ret, super::fields(&[("value", &form.value)]), super::problem_with("value", "Choose Kryphocron only, Community or Full network."));
     };
     let full_running = state.scope.public_breadth() == crate::indexing::Breadth::Full;
     let ask: Option<(&str, String, String, String)> = match value {

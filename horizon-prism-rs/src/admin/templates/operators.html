@@ -29,9 +29,9 @@ server; that server must be on the list below.</p>
 <form class="stack" method="post" action="/admin/operators/add">
 {% call m::meta(nav, "operator-add") %}{% endcall %}
 <label for="op-input">Handle or DID</label>
-<input type="text" id="op-input" name="input" spellcheck="false" required>
+<input type="text" id="op-input" name="input" value="{% call m::typed(nav, "operator-add", "input", "") %}{% endcall %}"{% call m::invalid(nav, "operator-add", "input") %}{% endcall %} spellcheck="false" required>
 <label for="op-note">Note (for yourselves, e.g. a name)</label>
-<input type="text" id="op-note" name="note">
+<input type="text" id="op-note" name="note" value="{% call m::typed(nav, "operator-add", "note", "") %}{% endcall %}">
 <div class="row"><button type="submit">Add operator</button></div>
 </form>
 </div>{% call m::end_section("operator-add") %}{% endcall %}
@@ -67,7 +67,7 @@ who.</div>
 <form class="stack" method="post" action="/admin/operators/hosts/add">
 {% call m::meta(nav, "host-add") %}{% endcall %}
 <label for="pattern">Server name, or <code>*.</code> and a name for every server under it</label>
-<input type="text" id="pattern" name="pattern" spellcheck="false" placeholder="pds.example.com" required>
+<input type="text" id="pattern" name="pattern" value="{% call m::typed(nav, "host-add", "pattern", "") %}{% endcall %}"{% call m::invalid(nav, "host-add", "pattern") %}{% endcall %} spellcheck="false" placeholder="pds.example.com" required>
 <div class="row"><button type="submit">Allow</button></div>
 </form>
 </div>{% call m::end_section("host-add") %}{% endcall %}

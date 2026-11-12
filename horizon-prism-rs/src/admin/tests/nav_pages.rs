@@ -554,3 +554,85 @@ async fn no_dead_ends() {
     }
     h.db.drop_db().await;
 }
+
+/// Send a form that is refused; the page it comes back to.
+async fn refused_back(h: &Harness, b: &Browser, action: &str, form: &[(&str, &str)]) -> (String, Page) {
+    let page = post(b, &format!("{}{action}", h.base), form).await;
+    assert_eq!(page.status, 303, "{action}: {}", page.body);
+    let (to, _) = split_location(&page);
+    assert!(to.contains("draft="), "{action}: {to}");
+    let back = get(b, &format!("{}{to}", h.base)).await;
+    assert_eq!(back.status, 200, "{action}: {}", back.body);
+    (to, back)
+}
+
+/// A refused form comes back on its page as it was typed, its problems in
+/// its section and the field at fault marked; nobody else's session sees
+/// it.
+#[tokio::test]
+async fn refused_forms_come_back_as_typed() {
+    let Some(h) = returns_harness("admin_nav_drafts").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let csrf = csrf_of(&get(&alice, &format!("{}/admin/members", h.base)).await);
+    let before = count(p, "SELECT count(*) FROM admin_commands").await;
+    let alert = "<div class=\"banner bad\" role=\"alert\">";
+    let mark = " aria-invalid=\"true\"";
+    // Members: an account that is not one.
+    let (to, back) = refused_back(&h, &alice, "/admin/members/add", &[("csrf", &csrf), ("back", "/admin/members"), ("at", "member-add"), ("input", "not a handle!")]).await;
+    let section = block(&back.body, "member-add").expect("section");
+    assert!(section.contains(alert) && section.contains("Enter a handle or a DID."), "{section}");
+    assert!(section.contains(&format!("name=\"input\" value=\"not a handle!\"{mark}")), "{section}");
+    assert_eq!(back.body.matches(alert).count(), 1);
+    // The denial form keeps both its fields.
+    let (_, back) = refused_back(&h, &alice, "/admin/members/deny", &[("csrf", &csrf), ("back", "/admin/members"), ("at", "member-deny"), ("did", "did:nope"), ("reason", "spam")]).await;
+    let section = block(&back.body, "member-deny").expect("section");
+    assert!(section.contains(&format!("name=\"did\" value=\"did:nope\"{mark}")) && section.contains("name=\"reason\" value=\"spam\""), "{section}");
+    // Labels: a link it cannot read, the label kept.
+    let (_, back) = refused_back(&h, &alice, "/admin/labels/add", &[("csrf", &csrf), ("back", "/admin/labels"), ("at", "label-add"), ("subject", "https://example.com/somewhere"), ("val", "nudity")]).await;
+    let section = block(&back.body, "label-add").expect("section");
+    assert!(section.contains("cannot read that link") && section.contains(&format!("value=\"https://example.com/somewhere\"{mark}")), "{section}");
+    assert!(section.contains("<option value=\"nudity\" selected>"), "{section}");
+    // Operators: a server name that is not one.
+    let (_, back) = refused_back(&h, &alice, "/admin/operators/hosts/add", &[("csrf", &csrf), ("back", "/admin/operators"), ("at", "host-add"), ("pattern", "not a host")]).await;
+    assert!(block(&back.body, "host-add").expect("section").contains(&format!("name=\"pattern\" value=\"not a host\"{mark}")), "{}", back.body);
+    // The accounts tab.
+    let (_, back) = refused_back(&h, &alice, "/admin/communities/accounts/add", &[("csrf", &csrf), ("back", "/admin/communities/accounts"), ("at", "account-add"), ("input", "nope nope")]).await;
+    assert!(block(&back.body, "account-add").expect("section").contains(&format!("name=\"input\" value=\"nope nope\"{mark}")), "{}", back.body);
+    // A community's edit: only its own card comes back as typed.
+    let (_, back) = refused_back(
+        &h,
+        &alice,
+        "/admin/communities/save",
+        &[("csrf", &csrf), ("back", "/admin/communities"), ("at", "refract-list"), ("original", "community-a"), ("name", "community-a"), ("tier", "x"), ("pds_patterns", "typed.example")],
+    )
+    .await;
+    let section = block(&back.body, "refract-list").expect("section");
+    assert!(section.contains("Tier is 1 or 2.") && section.contains("value=\"typed.example\""), "{section}");
+    assert!(section.contains(&format!("<select name=\"tier\"{mark}>")), "{section}");
+    assert_eq!(section.matches("value=\"typed.example\"").count(), 1, "{section}");
+    // Settings: the value as typed, marked, and nothing saved.
+    let (_, back) = refused_back(&h, &alice, "/admin/settings/save", &[("csrf", &csrf), ("back", "/admin/members"), ("at", "settings"), ("community.max_members", "many"), ("version:community.max_members", "0")]).await;
+    let section = block(&back.body, "settings").expect("section");
+    assert!(section.contains("Nothing was saved.") && section.contains(&format!("name=\"community.max_members\" value=\"many\"{mark}")), "{section}");
+    // Nothing changed: said where the form is.
+    let limit = field(&get(&alice, &format!("{}/admin/members", h.base)).await.body, "community.max_members").expect("limit");
+    let (_, back) = refused_back(&h, &alice, "/admin/settings/save", &[("csrf", &csrf), ("back", "/admin/members"), ("at", "settings"), ("community.max_members", &limit)]).await;
+    assert!(block(&back.body, "settings").expect("section").contains("<p class=\"notice\" role=\"status\">Nothing to save.</p>"), "{}", back.body);
+    // Indexing: a mode that is not one.
+    let (_, back) = refused_back(&h, &alice, "/admin/indexing/switch", &[("csrf", &csrf), ("back", "/admin/indexing"), ("at", "indexing-switch"), ("value", "everything")]).await;
+    assert!(block(&back.body, "indexing-switch").expect("section").contains(&format!("<select id=\"public-scope\" name=\"value\"{mark}>")), "{}", back.body);
+    assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before, "nothing was queued");
+    // Another session cannot read the draft; neither can this one with
+    // another token.
+    sqlx::query("INSERT INTO admin_operators (did, added_by) VALUES ($1, 'cli')").bind(BOB).execute(p).await.expect("bob");
+    h.identity.set(BOB, PDS);
+    let (bob, _) = sign_in(&h, BOB).await;
+    let theirs = get(&bob, &format!("{}{to}", h.base)).await;
+    assert!(!theirs.body.contains("not a handle!") && !theirs.body.contains(alert), "{}", theirs.body);
+    let forged = get(&alice, &format!("{}/admin/members?draft=00&at=member-add", h.base)).await;
+    assert!(!forged.body.contains(alert), "{}", forged.body);
+    h.db.drop_db().await;
+}

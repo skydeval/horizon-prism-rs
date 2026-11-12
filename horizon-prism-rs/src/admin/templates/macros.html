@@ -6,3 +6,7 @@
 {% macro end_section(id) %}</div><!--/s:{{ id }}-->{% endmacro %}
 {% macro refreshed(nav, id, target) %}<!--r:{{ id }}--><div id="{{ id }}"{% if target %} data-section{% endif %}>{% include "notice.html" %}{% endmacro %}
 {% macro end_refreshed(id) %}</div><!--/r:{{ id }}-->{% endmacro %}
+{% macro typed(nav, at, name, stored) %}{% if let Some(nav) = nav %}{{ nav.typed(at, name, stored) }}{% else %}{{ stored }}{% endif %}{% endmacro %}
+{% macro typed_for(nav, at, key, key_value, name, stored) %}{% if let Some(nav) = nav %}{{ nav.typed_for(at, key, key_value, name, stored) }}{% else %}{{ stored }}{% endif %}{% endmacro %}
+{% macro invalid(nav, at, name) %}{% if let Some(nav) = nav %}{% if nav.invalid(at, name) %} aria-invalid="true"{% endif %}{% endif %}{% endmacro %}
+{% macro invalid_for(nav, at, key, key_value, name) %}{% if let Some(nav) = nav %}{% if nav.invalid_for(at, key, key_value, name) %} aria-invalid="true"{% endif %}{% endif %}{% endmacro %}

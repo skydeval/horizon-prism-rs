@@ -123,9 +123,9 @@ async fn labels_page() {
     // Unreadable input and unknown values change nothing.
     let before = count(p, "SELECT count(*) FROM admin_commands").await;
     let bad = post(&alice, &add, &[("csrf", &csrf), ("subject", "https://example.com/somewhere"), ("val", "porn")]).await;
-    assert!(bad.status == 400 && bad.body.contains("cannot read that link"), "{}", bad.body);
+    assert!(refused_page(&alice, &h.base, &bad).await.body.contains("cannot read that link"));
     let bad = post(&alice, &add, &[("csrf", &csrf), ("subject", BOB), ("val", "spam")]).await;
-    assert_eq!(bad.status, 400);
+    assert!(refused_page(&alice, &h.base, &bad).await.body.contains("Choose one of the labels on the page."));
     // Taking down is typed.
     let confirm = post(&alice, &add, &[("csrf", &csrf), ("subject", BOB_HANDLE), ("val", "!takedown")]).await;
     assert!(confirm.status == 200 && confirm.body.contains(&format!("type <code>{BOB_HANDLE}</code>")), "{}", confirm.body);
@@ -159,7 +159,7 @@ async fn labels_page() {
     assert_eq!((command.as_str(), args), ("label remove", json!({"subject": CAROL, "val": "nudity"})));
     // A handle is never taken as a stored subject.
     let refused = post(&alice, &remove, &[("csrf", &csrf), ("subject", BOB_HANDLE), ("val", "porn")]).await;
-    assert_eq!(refused.status, 400);
+    assert!(refused_page(&alice, &h.base, &refused).await.body.contains("That label cannot be removed from here."));
     // The audit log names labels in words.
     let audit = get(&alice, &format!("{}/admin/audit", h.base)).await;
     assert!(audit.body.contains("Remove label &quot;Nudity (not sexual)&quot; from") || audit.body.contains("Remove label &#34;Nudity (not sexual)&#34; from"), "{}", audit.body);
@@ -299,7 +299,7 @@ async fn refract_accounts_page() {
     let csrf = csrf_of(&page);
     let before = count(p, "SELECT count(*) FROM admin_commands").await;
     let refused = post(&alice, &url("add"), &[("csrf", &csrf), ("input", DAN)]).await;
-    assert!(refused.status == 400 && refused.body.contains("Refract is off"), "{}", refused.body);
+    assert!(refused_page(&alice, &h.base, &refused).await.body.contains("Refract is off"));
     assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before, "nothing queued while off");
     let restored = get(&alice, &format!("{list}?state=restored")).await;
     assert!(restored.body.contains(BOB) && !restored.body.contains(CAROL), "{}", restored.body);
@@ -318,7 +318,7 @@ async fn refract_accounts_page() {
     assert_eq!(newest(p).await.1, json!({"did": CAROL}));
     let before = count(p, "SELECT count(*) FROM admin_commands").await;
     let bad = post(&alice, &url("add"), &[("csrf", &csrf), ("input", "not a handle")]).await;
-    assert_eq!(bad.status, 400, "{}", bad.body);
+    assert!(refused_page(&alice, &h.base, &bad).await.body.contains("Enter a handle or a DID."));
     assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before);
 
     // The account's page: what `admin refract show` gives.
@@ -365,7 +365,7 @@ async fn refract_accounts_page() {
     let missing = post(&alice, &old("end"), &[("csrf", &csrf), ("did", BOB), ("confirm", "yes")]).await;
     assert_eq!(missing.status, 400, "{}", missing.body);
     let not_restored = post(&alice, &url("end"), &[("csrf", &csrf), ("did", CAROL), ("confirm", "yes"), ("typed", "cccccccc")]).await;
-    assert_eq!(not_restored.status, 400, "{}", not_restored.body);
+    assert!(refused_page(&alice, &h.base, &not_restored).await.body.contains("Only a restored account"));
     assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before, "nothing queued unconfirmed");
     let done = post(&alice, &url("end"), &[("csrf", &csrf), ("did", BOB), ("reason", "spam"), ("confirm", "yes"), ("typed", "@Bob.Example.com")]).await;
     assert_eq!(done.status, 303, "{}", done.body);
@@ -460,6 +460,6 @@ async fn look_up() {
     // Without Farsight, its actions are refused in words.
     let csrf = csrf_of(&page);
     let refused = post(&alice, &format!("{}/admin/members/farsight-prime", h.base), &[("csrf", &csrf), ("did", BOB)]).await;
-    assert!(refused.status == 400 && refused.body.contains("Farsight is not set up"), "{}", refused.body);
+    assert!(refused_page(&alice, &h.base, &refused).await.body.contains("Farsight is not set up"));
     h.db.drop_db().await;
 }

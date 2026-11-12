@@ -185,23 +185,21 @@ async fn saving_from_members() {
     // Nothing changed: Back to Members, from the form's field or the page
     // the browser came from; with neither, All settings.
     let same = post(&alice, &save, &[("csrf", &csrf), back, ("community.max_members", "1000")]).await;
-    assert_eq!(same.status, 200, "{}", same.body);
-    assert!(same.body.contains("Nothing changed"), "{}", same.body);
-    assert_eq!(link_before(&same.body, "Back to Members"), "/admin/members");
+    assert_eq!(returned_to(&same), "/admin/members");
+    assert!(refused_page(&alice, &h.base, &same).await.body.contains("Nothing to save."));
     let referred = post_from(&alice, &save, &[("csrf", &csrf), ("community.max_members", "1000")], &format!("https://{HOST}/admin/members?page=1")).await;
-    assert_eq!(link_before(&referred.body, "Back to Members"), "/admin/members?page=1");
+    assert_eq!(returned_to(&referred), "/admin/members?page=1");
     let bare = post(&alice, &save, &[("csrf", &csrf), ("community.max_members", "1000")]).await;
-    assert_eq!(link_before(&bare.body, "Back to All settings"), "/admin/settings");
-    // A value the form refuses: nothing queued, Back to Members, even
+    assert_eq!(returned_to(&bare), "/admin/settings");
+    // A value the form refuses: nothing queued, back to Members, even
     // without a `back`.
     let bad = post(&alice, &save, &[("csrf", &csrf), ("community.max_members", "lots")]).await;
-    assert_eq!(bad.status, 400, "{}", bad.body);
-    assert!(bad.body.contains("Not saved") && bad.body.contains("Member limit: enter a whole number"), "{}", bad.body);
-    assert_eq!(link_before(&bad.body, "Back to Members"), "/admin/members");
+    assert_eq!(returned_to(&bad), "/admin/members");
+    let shown = refused_page(&alice, &h.base, &bad).await;
+    assert!(shown.body.contains("Nothing was saved.") && shown.body.contains("Member limit: enter a whole number"), "{}", shown.body);
     // A setting with a form of its own is refused whole.
     let own = post(&alice, &save, &[("csrf", &csrf), back, ("refract.enabled", "on"), ("community.max_members", "5")]).await;
-    assert_eq!(own.status, 400, "{}", own.body);
-    assert!(own.body.contains("That setting is changed on its own page."), "{}", own.body);
+    assert!(refused_page(&alice, &h.base, &own).await.body.contains("That setting is changed on its own page."));
     assert_eq!(queued(p).await.len(), before, "nothing queued");
     // A folded setting alone.
     let folded = post(&alice, &save, &[("csrf", &csrf), back, ("community.never_ready_expiry_days", "12"), ("version:community.never_ready_expiry_days", "0")]).await;
@@ -399,8 +397,7 @@ async fn data_pages_hold_their_settings() {
     assert_eq!(wrong.status, 400, "{}", wrong.body);
     assert_eq!(link_before(&wrong.body, "Cancel"), "/admin/indexing");
     let bad = post(&alice, &switch, &[("csrf", &csrf), ("value", "everything")]).await;
-    assert_eq!(bad.status, 400, "{}", bad.body);
-    assert_eq!(link_before(&bad.body, "Indexing"), "/admin/indexing");
+    assert_eq!(returned_to(&bad), "/admin/indexing");
     assert_eq!(queued(p).await.len(), before, "nothing queued unconfirmed");
     let right = post(&alice, &switch, &[("csrf", &csrf), ("value", "kryphocron_only"), ("confirm", "yes"), ("typed", "OFF")]).await;
     assert_eq!(right.status, 303, "{}", right.body);
@@ -416,8 +413,7 @@ async fn data_pages_hold_their_settings() {
     // redirects.
     let save = url("/admin/settings/save");
     let same = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/storage"), ("retention.notification_days", "90")]).await;
-    assert!(same.body.contains("Nothing changed"), "{}", same.body);
-    assert_eq!(link_before(&same.body, "Back to Storage"), "/admin/storage");
+    assert_eq!(returned_to(&same), "/admin/storage");
     let saved = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/storage"), ("scope.sweep_max_purges", "7"), ("version:scope.sweep_max_purges", "0")]).await;
     assert_eq!(saved.status, 303, "{}", saved.body);
     assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": "scope.sweep_max_purges", "value": 7, "base_version": 0}]})));
@@ -510,8 +506,7 @@ async fn kryphocron_page_holds_its_settings() {
     let save = url("/admin/settings/save");
     let depth = field(body, "private_read.max_chain").expect("depth");
     let same = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/private"), ("private_read.max_chain", &depth)]).await;
-    assert!(same.body.contains("Nothing changed"), "{}", same.body);
-    assert_eq!(link_before(&same.body, "Back to Private posts"), "/admin/private");
+    assert_eq!(returned_to(&same), "/admin/private");
     let saved = post(&alice, &save, &[("csrf", &csrf), ("back", "/admin/private"), ("private_read.max_chain", "12"), ("version:private_read.max_chain", "0")]).await;
     assert_eq!(saved.status, 303, "{}", saved.body);
     assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": "private_read.max_chain", "value": 12, "base_version": 0}]})));
@@ -573,8 +568,7 @@ async fn apps_pages_hold_their_settings() {
     ] {
         let version = format!("version:{key}");
         let unchanged = post(&alice, &save, &[("csrf", &csrf), ("back", back), (key, same)]).await;
-        assert!(unchanged.body.contains("Nothing changed"), "{key}: {}", unchanged.body);
-        assert_eq!(link_before(&unchanged.body, name), back);
+        assert_eq!(returned_to(&unchanged), back, "{key} {name}");
         let saved = post(&alice, &save, &[("csrf", &csrf), ("back", back), (key, new), (&version, "0")]).await;
         assert_eq!(saved.status, 303, "{key}: {}", saved.body);
         assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": key, "value": value, "base_version": 0}]})), "{key}");

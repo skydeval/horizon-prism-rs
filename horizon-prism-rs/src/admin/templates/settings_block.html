@@ -14,7 +14,7 @@
 {% for s in settings.cards() %}
 <tr id="s-{{ s.slug }}">
 <td class="name" title="{{ s.help }}">{{ s.title }}</td>
-{% for f in s.fields %}<td class="num"><input type="hidden" name="version:{{ f.key }}" value="{{ f.version }}"><input type="text" id="{{ f.key }}" name="{{ f.key }}" value="{{ f.value }}" aria-label="{{ s.title }}: {{ f.label }}" spellcheck="false">{% if f.reset.is_some() && f.file_notice.is_none() %}<button class="secondary reset" type="submit" form="reset-{{ f.key }}">Reset</button>{% endif %}</td>{% endfor %}
+{% for f in s.fields %}<td class="num"><input type="hidden" name="version:{{ f.key }}" value="{{ f.version }}"><input type="text" id="{{ f.key }}" name="{{ f.key }}" value="{{ f.value }}"{% if f.invalid %} aria-invalid="true"{% endif %} aria-label="{{ s.title }}: {{ f.label }}" spellcheck="false">{% if f.reset.is_some() && f.file_notice.is_none() %}<button class="secondary reset" type="submit" form="reset-{{ f.key }}">Reset</button>{% endif %}</td>{% endfor %}
 <td class="text"><div class="cell-text">{{ s.state() }}{% for p in s.pills() %} <span class="pill amber">{{ p }}</span>{% endfor %}</div></td>
 </tr>
 {% endfor %}

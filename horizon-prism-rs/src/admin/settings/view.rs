@@ -13,6 +13,7 @@ use super::registry::{self, Kind, Section};
 use super::store::{self, Row};
 use super::{SettingsContext, overlay};
 use crate::admin::AdminState;
+use crate::admin::auth::{Draft, Operator};
 use crate::admin::menu::PageId;
 use crate::admin::pages::when;
 
@@ -48,6 +49,8 @@ pub struct FieldView {
     pub running: Option<String>,
     /// The reset button's words, when a value is saved.
     pub reset: Option<String>,
+    /// A refused save named it.
+    pub invalid: bool,
 }
 
 /// Settings explained together: one card.
@@ -204,6 +207,7 @@ pub fn field_view(section: &Section, f: &registry::Field, rows: &BTreeMap<String
         }),
         running: waiting.then(|| words(&running)),
         reset: row.map(|_| if file_explicit { format!("Use app.toml's value ({})", words(&file_value)) } else { format!("Use the default ({})", words(&default)) }),
+        invalid: false,
     }
 }
 
@@ -317,28 +321,50 @@ impl SettingsBlock {
     }
 }
 
+/// A refused save's draft over a field: the value as typed, the choice it
+/// names, and its mark.
+fn apply_draft(f: &mut FieldView, draft: &Draft) {
+    if let Some(typed) = draft.value(&f.key) {
+        f.value = typed.to_string();
+        for o in &mut f.options {
+            o.selected = o.value == typed;
+        }
+        if f.input == "select" && !f.options.iter().any(|o| o.selected) {
+            f.options.push(Opt { label: typed.to_string(), value: typed.to_string(), selected: true });
+        }
+    }
+    f.invalid = draft.names(&f.key);
+}
+
 /// The settings block of `sections`. The Advanced fold is open when the
-/// page was asked for it open, or when a folded setting has something to
-/// say: a value set aside, a changed `app.toml`, or a value waiting for a
-/// restart.
+/// page was asked for it open, when a folded setting has something to
+/// say (a value set aside, a changed `app.toml`, or a value waiting for a
+/// restart), or when the operator's refused save named one. That save's
+/// values are shown as typed.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub async fn settings_block(state: &AdminState, csrf: &str, sections: &[Section], open_query: bool) -> Result<SettingsBlock, sqlx::Error> {
+pub async fn settings_block(state: &AdminState, op: &Operator, sections: &[Section], open_query: bool) -> Result<SettingsBlock, sqlx::Error> {
     let rows = saved_rows(state).await?;
     let ctx = &state.settings;
     let (advanced, everyday): (Vec<&Section>, Vec<&Section>) = sections.iter().partition(|s| s.advanced);
-    let advanced: Vec<SectionView> = advanced.into_iter().map(|s| section_view(s, &rows, ctx)).collect();
-    let open = open_query || advanced.iter().flat_map(|s| &s.fields).any(|f| f.set_aside.is_some() || f.file_notice.is_some() || f.running.is_some());
-    Ok(SettingsBlock {
-        csrf: csrf.to_string(),
-        everyday: everyday.into_iter().map(|s| section_view(s, &rows, ctx)).collect(),
-        advanced,
-        open,
-        layout: Layout::Cards,
-    })
+    let mut advanced: Vec<SectionView> = advanced.into_iter().map(|s| section_view(s, &rows, ctx)).collect();
+    let mut everyday: Vec<SectionView> = everyday.into_iter().map(|s| section_view(s, &rows, ctx)).collect();
+    let mut open = open_query || advanced.iter().flat_map(|s| &s.fields).any(|f| f.set_aside.is_some() || f.file_notice.is_some() || f.running.is_some());
+    if let Some(draft) = op.draft.as_ref().filter(|d| d.at.as_deref() == Some(DRAFT_AT)) {
+        // Every field of the block is sent; a folded one opens the fold when
+        // it is at fault or was changed.
+        open |= advanced.iter().flat_map(|s| &s.fields).any(|f| draft.names(&f.key) || draft.value(&f.key).is_some_and(|v| v != f.value));
+        for f in everyday.iter_mut().chain(advanced.iter_mut()).flat_map(|s| s.fields.iter_mut()) {
+            apply_draft(f, draft);
+        }
+    }
+    Ok(SettingsBlock { csrf: op.csrf.clone(), everyday, advanced, open, layout: Layout::Cards })
 }
+
+/// The section a settings block's forms are in.
+pub const DRAFT_AT: &str = "settings";
 
 #[cfg(test)]
 mod tests {
@@ -378,6 +404,7 @@ mod tests {
             file_notice: None,
             running: running.map(str::to_string),
             reset: None,
+            invalid: false,
         };
         let row = |fields| SectionView { slug: "s".into(), title: "t".into(), help: "h".into(), applies: "Applies after a restart", warning: None, fields };
         let plain = row(vec![field(None, None), field(None, None)]);

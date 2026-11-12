@@ -19,7 +19,7 @@
 <form class="stack" method="post" action="/admin/members/add">
 {% call m::meta(nav, "member-add") %}{% endcall %}
 <label for="add-input">Handle or DID</label>
-<input type="text" id="add-input" name="input" spellcheck="false" placeholder="someone.example.com" required>
+<input type="text" id="add-input" name="input" value="{% call m::typed(nav, "member-add", "input", "") %}{% endcall %}"{% call m::invalid(nav, "member-add", "input") %}{% endcall %} spellcheck="false" placeholder="someone.example.com" required>
 <div class="row"><button type="submit">Add member</button></div>
 </form>
 </div>{% call m::end_section("member-add") %}{% endcall %}
@@ -80,9 +80,9 @@ not add them.</p>
 <form class="stack" method="post" action="/admin/members/deny">
 {% call m::meta(nav, "member-deny") %}{% endcall %}
 <label for="deny-did">DID</label>
-<input type="text" id="deny-did" name="did" spellcheck="false" placeholder="did:plc:…" required>
+<input type="text" id="deny-did" name="did" value="{% call m::typed(nav, "member-deny", "did", "") %}{% endcall %}"{% call m::invalid(nav, "member-deny", "did") %}{% endcall %} spellcheck="false" placeholder="did:plc:…" required>
 <label for="deny-reason">Your note (never shown to them)</label>
-<input type="text" id="deny-reason" name="reason">
+<input type="text" id="deny-reason" name="reason" value="{% call m::typed(nav, "member-deny", "reason", "") %}{% endcall %}">
 <div class="row"><button class="secondary" type="submit">Deny…</button></div>
 </form>
 </div>{% call m::end_section("member-deny") %}{% endcall %}

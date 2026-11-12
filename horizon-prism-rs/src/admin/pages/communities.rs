@@ -28,7 +28,7 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Confirm, Nav, Return, back_to, confirmed, css, enqueue_back, hidden_field, message, render};
+use super::{Confirm, Nav, Return, back_to, confirmed, css, enqueue_back, hidden_field, render};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
 use crate::admin::menu::{PageId, Tab};
@@ -59,6 +59,38 @@ pub struct CommunityView {
     pub labeler_short: String,
     /// Accounts by state, in [`STATES`]' order, each linked to its list.
     pub counts: Vec<Count>,
+    /// Its edit card's fields: as stored, or as typed in a refused save.
+    pub form: CardForm,
+}
+
+/// A community's form as it shows: every field as text.
+#[derive(Debug, Clone, Default)]
+pub struct CardForm {
+    pub name: String,
+    pub tier: String,
+    pub patterns: String,
+    pub appview: String,
+    pub labeler: String,
+    pub source: String,
+    pub gone: String,
+    pub enabled: bool,
+}
+
+impl CardForm {
+    /// The form as a refused save sent it.
+    fn typed(d: &crate::admin::auth::Draft) -> Self {
+        let v = |k: &str| d.value(k).unwrap_or_default().to_string();
+        Self {
+            name: v("name"),
+            tier: v("tier"),
+            patterns: v("pds_patterns"),
+            appview: v("appview_network"),
+            labeler: v("labeler_did"),
+            source: v("label_source"),
+            gone: v("gone_labels"),
+            enabled: d.value("enabled").is_some(),
+        }
+    }
 }
 
 /// One community's accounts in one state.
@@ -119,6 +151,8 @@ struct CommunitiesPage {
     pending: i64,
     unlisted: Vec<Unlisted>,
     file_changes: Vec<FileChange>,
+    /// The add form: empty, or as typed in a refused add.
+    adding: CardForm,
     /// Visitors' own likes, and Refract's request limit.
     settings: SettingsBlock,
 }
@@ -192,6 +226,16 @@ fn view(c: &RefractCommunity, counts: &HashMap<(String, String), i64>) -> Commun
         enabled: c.enabled,
         pattern_list: c.pds_patterns.clone(),
         gone_list: c.gone_labels.clone(),
+        form: CardForm {
+            name: c.name.clone(),
+            tier: c.tier.to_string(),
+            patterns: c.pds_patterns.join(", "),
+            appview: c.appview_network.clone().unwrap_or_default(),
+            labeler: c.labeler_did.clone().unwrap_or_default(),
+            source: c.label_source.map(LabelSource::as_str).unwrap_or_default().to_string(),
+            gone: c.gone_labels.join(", "),
+            enabled: c.enabled,
+        },
         counts: STATES
             .iter()
             .map(|s| Count {
@@ -219,7 +263,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(e) => return super::internal_error(&state, &e),
     };
     let sections = settings_view::sections_at(Place::Page(PageId::Communities), &state.settings.networks());
-    let settings = match settings_view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
+    let settings = match settings_view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -233,6 +277,8 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         }
     }
     unlisted.sort_by(|a, b| a.name.cmp(&b.name));
+    // A refused add or edit comes back as typed, in its own card.
+    let draft = op.draft.as_ref().filter(|d| d.at.as_deref() == Some("refract-list"));
     let file_changes = match file_changes(&state).await {
         Ok(f) => f,
         Err(e) => return super::internal_error(&state, &e),
@@ -244,10 +290,22 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             nav: Some(Nav::tab_with(&op, Tab::Communities, pending)),
             title: "Communities".to_string(),
             enabled,
-            communities: list.iter().map(|c| view(c, &counts)).collect(),
+            communities: list
+                .iter()
+                .map(|c| {
+                    let mut v = view(c, &counts);
+                    if let Some(d) = draft.filter(|d| d.value("original") == Some(c.name.as_str())) {
+                        v.form = CardForm::typed(d);
+                    }
+                    v
+                })
+                .collect(),
             pending,
             unlisted,
             file_changes,
+            adding: draft
+                .filter(|d| d.value("original").unwrap_or_default().is_empty())
+                .map_or_else(|| CardForm { tier: "1".to_string(), enabled: true, ..CardForm::default() }, CardForm::typed),
             settings,
         },
     )
@@ -276,15 +334,16 @@ pub async fn pending_page(State(state): State<AdminState>, ConnectInfo(peer): Co
     )
 }
 
-fn refuse(state: &AdminState, op: &Operator, text: &str) -> Response {
-    message(state, Some(Nav::at(op, "/admin/communities")), StatusCode::BAD_REQUEST, "Not saved", text, Some(("/admin/communities", "Communities")))
+/// A refused change: again on its page, as typed, the problem said.
+fn refuse(state: &AdminState, op: &Operator, ret: &Return, typed: Vec<(String, String)>, problems: Vec<(Option<String>, String)>) -> Response {
+    super::draft_back(state, op, ret, typed, problems)
 }
 
 /// Save the whole list (and nothing else) as one `settings set`.
 async fn save_list(state: &AdminState, op: &Operator, list: &[RefractCommunity], ret: Return) -> Response {
     let value = match serde_json::to_value(list) {
         Ok(v) => v,
-        Err(e) => return refuse(state, op, &e.to_string()),
+        Err(e) => return refuse(state, op, &ret, Vec::new(), super::problem(&e.to_string())),
     };
     let base_version = match version(state, LIST).await {
         Ok(v) => v,
@@ -404,16 +463,16 @@ fn blank(s: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// A plain-words problem.
-pub fn entry(form: &CommunityForm) -> Result<RefractCommunity, String> {
+/// The field at fault and a plain-words problem.
+pub fn entry(form: &CommunityForm) -> Result<RefractCommunity, (&'static str, String)> {
     let name = form.name.trim().to_string();
     if name.is_empty() {
-        return Err("Give the community a name.".to_string());
+        return Err(("name", "Give the community a name.".to_string()));
     }
-    let tier: u8 = form.tier.trim().parse().map_err(|_| "Tier is 1 or 2.".to_string())?;
+    let tier: u8 = form.tier.trim().parse().map_err(|_| ("tier", "Tier is 1 or 2.".to_string()))?;
     let label_source = match form.label_source.trim() {
         "" => None,
-        s => Some(serde_json::from_value::<LabelSource>(Value::String(s.to_string())).map_err(|_| "Label source is labeler or appview.".to_string())?),
+        s => Some(serde_json::from_value::<LabelSource>(Value::String(s.to_string())).map_err(|_| ("label_source", "Label source is labeler or appview.".to_string()))?),
     };
     let gone = words_list(&form.gone_labels);
     Ok(RefractCommunity {
@@ -492,20 +551,22 @@ pub async fn save(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(op) => op,
         Err(response) => return response,
     };
+    let again = ret(&state, &headers, form.back.as_deref(), form.at.as_deref());
+    let typed = || form_fields(&form).into_iter().map(|h| (h.name, h.value)).collect::<Vec<_>>();
     let new = match entry(&form) {
         Ok(e) => e,
-        Err(problem) => return refuse(&state, &op, &problem),
+        Err((field, text)) => return refuse(&state, &op, &again, typed(), super::problem_with(field, &text)),
     };
     let (_, mut list) = running(&state);
     let original = form.original.trim();
     if list.iter().any(|c| c.name == new.name && c.name != original) {
-        return refuse(&state, &op, &format!("A community named {} is already listed.", new.name));
+        return refuse(&state, &op, &again, typed(), super::problem_with("name", &format!("A community named {} is already listed.", new.name)));
     }
     if original.is_empty() {
         list.push(new);
     } else {
         let Some(at) = list.iter().position(|c| c.name == original) else {
-            return refuse(&state, &op, "That community is no longer listed; reload the page.");
+            return refuse(&state, &op, &again, typed(), super::problem("That community is no longer listed; reload the page."));
         };
         if may_make_pending(&list[at], &new)
             && let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref(), original, "Save", "/admin/communities/save", form_fields(&form), form.confirm.as_deref()).await
@@ -539,7 +600,7 @@ pub async fn toggle(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
     };
     let (_, mut list) = running(&state);
     let Some(at) = list.iter().position(|c| c.name == form.name) else {
-        return refuse(&state, &op, "That community is no longer listed; reload the page.");
+        return refuse(&state, &op, &ret(&state, &headers, form.back.as_deref(), form.at.as_deref()), Vec::new(), super::problem("That community is no longer listed; reload the page."));
     };
     if list[at].enabled
         && let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref(), &form.name, "Disable", "/admin/communities/toggle", vec![hidden_field("name", &form.name)], form.confirm.as_deref()).await
@@ -558,7 +619,7 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
     };
     let (_, mut list) = running(&state);
     let Some(at) = list.iter().position(|c| c.name == form.name) else {
-        return refuse(&state, &op, "That community is no longer listed; reload the page.");
+        return refuse(&state, &op, &ret(&state, &headers, form.back.as_deref(), form.at.as_deref()), Vec::new(), super::problem("That community is no longer listed; reload the page."));
     };
     if let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref(), &form.name, "Remove", "/admin/communities/remove", vec![hidden_field("name", &form.name)], form.confirm.as_deref()).await {
         return response;

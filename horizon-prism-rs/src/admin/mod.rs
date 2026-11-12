@@ -166,6 +166,8 @@ pub struct Inner {
     /// How long an action waits for its command before it returns to its
     /// page; past it, the page says the command is still running.
     pub command_wait: Duration,
+    /// Refused forms, kept for their pages to show again.
+    pub drafts: auth::Drafts,
 }
 
 /// The admin router's state. Cheap to clone.
@@ -212,6 +214,7 @@ impl AdminState {
             disks: settings.disks,
             usage: usage::Usage::default(),
             command_wait: COMMAND_WAIT,
+            drafts: auth::Drafts::default(),
         }))
     }
 

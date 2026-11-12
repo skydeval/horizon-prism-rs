@@ -58,6 +58,9 @@
 <p class="back"><a href="{{ parent.href }}">← {{ parent.name }}</a></p>
 {% endif %}
 <p class="eyebrow">{{ nav.eyebrow() }}</p>
+{% if let Some(d) = nav.draft_top() %}{% if !d.problems.is_empty() %}<div class="banner bad" role="alert">{% for p in d.problems %}{{ p.1 }}{% if !loop.last %} {% endif %}{% endfor %}</div>
+{% endif %}{% if let Some(i) = d.info %}<p class="notice" role="status">{{ i }}</p>
+{% endif %}{% endif %}
 {% if let Some(n) = nav.notice_top() %}<p class="notice{% if n.alert %} bad{% endif %}" role="{% if n.alert %}alert{% else %}status{% endif %}">{{ n.text }}{% if let Some(l) = n.link %} <a href="{{ l.href }}">{{ l.label }}</a>{% endif %}</p>
 {% endif %}
 {% endif %}

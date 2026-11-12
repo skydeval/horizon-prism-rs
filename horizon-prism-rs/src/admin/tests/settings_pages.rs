@@ -71,11 +71,11 @@ async fn settings_pages_and_their_forms() {
     let before = queued(p).await.len();
     // A value the form refuses: nothing queued, the problem in words.
     let bad = post(&alice, &url("/admin/settings/private"), &[("csrf", &csrf), ("private_read.max_chain", "500")]).await;
-    assert_eq!(bad.status, 400);
-    assert!(bad.body.contains("whole number from 1 to 100"), "{}", bad.body);
+    let shown = refused_page(&alice, &h.base, &bad).await;
+    assert!(shown.body.contains("whole number from 1 to 100"), "{}", shown.body);
     // Nothing changed.
     let same = post(&alice, &url("/admin/settings/access"), &[("csrf", &csrf), ("threadlens.access", "signed_in")]).await;
-    assert!(same.body.contains("Nothing changed"), "{}", same.body);
+    assert!(refused_page(&alice, &h.base, &same).await.body.contains("Nothing to save."));
     assert_eq!(queued(p).await.len(), before);
 
     // Typed: turning the fallback on needs ON.
@@ -147,7 +147,7 @@ async fn settings_pages_and_their_forms() {
     let storage = alice.get(&url("/admin/storage")).await;
     assert!(storage.body.contains("name=\"storage.budget_bytes\"") && storage.body.contains("not set"), "{}", storage.body);
     let unchanged = post(&alice, &url("/admin/settings/save"), &[("csrf", &csrf), ("storage.budget_bytes", "")]).await;
-    assert!(unchanged.body.contains("Nothing changed"), "{}", unchanged.body);
+    assert!(refused_page(&alice, &h.base, &unchanged).await.body.contains("Nothing to save."));
     // Through the old group address, which still saves once it redirects.
     assert_eq!(alice.get(&url("/admin/settings/storage")).await.status, 308);
     let sized = post(&alice, &url("/admin/settings/storage"), &[("csrf", &csrf), ("storage.budget_bytes", "900"), ("version:storage.budget_bytes", "0")]).await;

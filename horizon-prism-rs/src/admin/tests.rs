@@ -381,6 +381,23 @@ async fn newest_command_page(pool: &PgPool) -> String {
     format!("/admin/commands/{id}")
 }
 
+/// Where an action returned: its `Location` without the return's own pairs
+/// and fragment.
+fn returned_to(page: &Page) -> String {
+    let loc = page.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    menu::without_params(loc.split('#').next().unwrap_or_default(), crate::admin::auth::RETURN_PARAMS)
+}
+
+/// A refused form comes back to its page with a draft: that page, as the
+/// browser follows it.
+async fn refused_page(b: &Browser, base: &str, page: &Page) -> Page {
+    assert_eq!(page.status, 303, "{}", page.body);
+    let loc = page.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert!(loc.contains("draft="), "{loc}");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    b.get(&format!("{base}{}", loc.split('#').next().unwrap_or_default())).await
+}
+
 async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.expect(sql)
 }

@@ -36,7 +36,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::auth::{Banners, Operator};
+use super::auth::{self, Banners, Draft, Operator};
 use super::menu::{self, Crumb, Current, MENU, PageId, SECTIONS, TABS, Tab};
 use super::{AdminState, CSS_HREF, blocks};
 use crate::admin_executor::AdminCommand;
@@ -80,6 +80,8 @@ pub struct Nav {
     pub here: String,
     /// The outcome of the action that returned here.
     pub notice: Option<Notice>,
+    /// A refused form's draft: its fields refilled, its problems shown.
+    pub draft: Option<Draft>,
 }
 
 /// A heading of the sidebar with its items.
@@ -123,6 +125,7 @@ impl Nav {
             trail: Vec::new(),
             here: op.here.clone(),
             notice: op.notice.clone(),
+            draft: op.draft.clone(),
         }
     }
 
@@ -184,6 +187,57 @@ impl Nav {
     #[must_use]
     pub fn notice_top(&self) -> Option<&Notice> {
         self.notice.as_ref().filter(|n| n.at.as_deref().is_none_or(|a| !blocks::has(&self.here, a)))
+    }
+
+    /// The draft of section `id`.
+    #[must_use]
+    pub fn draft_at(&self, id: &str) -> Option<&Draft> {
+        self.draft.as_ref().filter(|d| d.at.as_deref() == Some(id) && blocks::has(&self.here, id))
+    }
+
+    /// A draft with no section on this page: shown at the top of `main`.
+    #[must_use]
+    pub fn draft_top(&self) -> Option<&Draft> {
+        self.draft.as_ref().filter(|d| d.at.as_deref().is_none_or(|a| !blocks::has(&self.here, a)))
+    }
+
+    /// A field of the form in section `at`: as typed in its draft, else
+    /// `stored`.
+    #[must_use]
+    pub fn typed(&self, at: &str, name: &str, stored: &str) -> String {
+        match self.draft_at(at) {
+            Some(d) => d.value(name).unwrap_or_default().to_string(),
+            None => stored.to_string(),
+        }
+    }
+
+    /// [`Self::typed`] for one of several forms in a section, told apart by
+    /// a field: the draft applies when its `key` field is `key_value` (a
+    /// missing one counts as empty).
+    #[must_use]
+    pub fn typed_for(&self, at: &str, key: &str, key_value: &str, name: &str, stored: &str) -> String {
+        match self.draft_for(at, key, key_value) {
+            Some(d) => d.value(name).unwrap_or_default().to_string(),
+            None => stored.to_string(),
+        }
+    }
+
+    /// Whether a problem of the draft of section `at` names the field.
+    #[must_use]
+    pub fn invalid(&self, at: &str, name: &str) -> bool {
+        self.draft_at(at).is_some_and(|d| d.names(name))
+    }
+
+    /// [`Self::invalid`] for one of several forms in a section.
+    #[must_use]
+    pub fn invalid_for(&self, at: &str, key: &str, key_value: &str, name: &str) -> bool {
+        self.draft_for(at, key, key_value).is_some_and(|d| d.names(name))
+    }
+
+    /// The draft of section `at` whose `key` field is `key_value`.
+    #[must_use]
+    pub fn draft_for(&self, at: &str, key: &str, key_value: &str) -> Option<&Draft> {
+        self.draft_at(at).filter(|d| d.value(key).unwrap_or_default() == key_value)
     }
 
     /// The last crumb: where the back link goes.
@@ -417,6 +471,40 @@ pub fn see_other(to: &str, pairs: &[(&str, &str)], at: Option<&str>) -> Response
         Ok(v) => (StatusCode::SEE_OTHER, [(LOCATION, v)]).into_response(),
         Err(_) => Redirect::to("/admin").into_response(),
     }
+}
+
+/// A refused form: kept as a draft for the operator's session, and
+/// answered with the page it was on, which shows it again with its
+/// problems.
+#[must_use]
+pub fn draft_back(state: &AdminState, op: &Operator, ret: &Return, fields: Vec<(String, String)>, problems: Vec<(Option<String>, String)>) -> Response {
+    let token = auth::keep_draft(state, op, Draft { fields, problems, at: ret.at.clone(), info: None });
+    see_other(&ret.to, &[("draft", &token)], ret.at.as_deref())
+}
+
+/// A form that changed nothing: back to its page, which says so.
+#[must_use]
+pub fn nothing_back(state: &AdminState, op: &Operator, ret: &Return, text: &str) -> Response {
+    let token = auth::keep_draft(state, op, Draft { fields: Vec::new(), problems: Vec::new(), at: ret.at.clone(), info: Some(text.to_string()) });
+    see_other(&ret.to, &[("draft", &token)], ret.at.as_deref())
+}
+
+/// A problem with no field named.
+#[must_use]
+pub fn problem(text: &str) -> Vec<(Option<String>, String)> {
+    vec![(None, text.to_string())]
+}
+
+/// A problem with the field `name`.
+#[must_use]
+pub fn problem_with(name: &str, text: &str) -> Vec<(Option<String>, String)> {
+    vec![(Some(name.to_string()), text.to_string())]
+}
+
+/// A form's fields, owned.
+#[must_use]
+pub fn fields(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
 }
 
 /// Queue a command for the signed-in operator; its id.

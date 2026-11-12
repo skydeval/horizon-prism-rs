@@ -15,7 +15,7 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{ConfirmPage, Hidden, Nav, Return, back_to, css, enqueue_back, message, render, typed_matches, typed_word, when};
+use super::{ConfirmPage, Hidden, Nav, Return, back_to, css, draft_back, enqueue_back, fields, problem, problem_with, render, typed_matches, typed_word, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
 use crate::admin::menu::PageId;
@@ -154,8 +154,12 @@ fn ret(state: &AdminState, headers: &HeaderMap, form: &OperatorForm) -> Return {
     Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), "/admin/operators")
 }
 
-fn refused(op: &Operator, state: &AdminState, status: StatusCode, text: &str) -> Response {
-    message(state, Some(Nav::at(op, "/admin/operators")), status, "Not done", text, Some(("/admin/operators", "Operators")))
+/// A refused form: again on its page, as typed, the problem said and its
+/// field marked.
+fn refused(state: &AdminState, headers: &HeaderMap, op: &Operator, form: &OperatorForm, field: Option<&str>, text: &str) -> Response {
+    let typed: Vec<(&str, &str)> = [("input", form.input.as_str()), ("note", form.note.as_str()), ("pattern", form.pattern.as_str())].into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    let problems = field.map_or_else(|| problem(text), |f| problem_with(f, text));
+    draft_back(state, op, &ret(state, headers, form), fields(&typed), problems)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,7 +201,7 @@ pub async fn add(
     let input = form.input.trim().trim_start_matches('@').to_string();
     let valid = proto_blue::syntax::Did::is_valid(&input) || proto_blue::syntax::Handle::is_valid(&input.to_ascii_lowercase());
     if !valid {
-        return refused(&op, &state, StatusCode::BAD_REQUEST, "Enter a handle or a DID.");
+        return refused(&state, &headers, &op, &form, Some("input"), "Enter a handle or a DID.");
     }
     let note = Some(form.note.trim().to_string()).filter(|n| !n.is_empty());
     let add_host = form.add_host.as_deref() == Some("yes");
@@ -240,7 +244,7 @@ pub async fn remove(
         Err(e) => return super::internal_error(&state, &e),
     };
     if count <= 1 {
-        return refused(&op, &state, StatusCode::CONFLICT, "This is the last operator. Add another operator first.");
+        return refused(&state, &headers, &op, &form, None, "This is the last operator. Add another operator first.");
     }
     let word = match typed_word(&state, &did).await {
         Ok(w) => w,
@@ -275,7 +279,7 @@ pub async fn host_add(
     };
     match parse_pattern(&form.pattern) {
         Ok(pattern) => enqueue_back(&state, &op, &AdminCommand::OperatorHostAdd { pattern }, ret(&state, &headers, &form)).await,
-        Err(problem) => refused(&op, &state, StatusCode::BAD_REQUEST, &format!("That is {problem}.")),
+        Err(why) => refused(&state, &headers, &op, &form, Some("pattern"), &format!("That is {why}.")),
     }
 }
 

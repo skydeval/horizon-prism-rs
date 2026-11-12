@@ -978,7 +978,7 @@ async fn only_built_pages_and_no_stale_links() {
     let list = &pages.iter().find(|(p, _)| p == "/admin/communities/accounts").expect("list").1;
     let csrf = csrf_of(list);
     let refused = post(&alice, &url("/admin/communities/accounts/add"), &[("csrf", &csrf), ("input", "not a handle")]).await;
-    assert_eq!(refused.status, 400, "{}", refused.body);
+    let refused = refused_page(&alice, &h.base, &refused).await;
     pages.push(("a refusal".to_string(), refused));
     let ended = post(&alice, &url("/admin/communities/accounts/end"), &[("csrf", &csrf), ("did", BOB)]).await;
     assert_eq!(ended.status, 200, "{}", ended.body);
@@ -987,7 +987,8 @@ async fn only_built_pages_and_no_stale_links() {
     assert_eq!(not_saved.status, 400, "{}", not_saved.body);
     pages.push(("not saved".to_string(), not_saved));
     let resync = post(&alice, &url("/admin/members/resync"), &[("csrf", &csrf), ("did", BOB)]).await;
-    let command = location(&resync).expect("command").to_string();
+    assert_eq!(resync.status, 303);
+    let command = newest_command_page(h.pool()).await;
     pages.push((command.clone(), get(&alice, &url(&command)).await));
     // A typed settings change's confirmation.
     let typed = post(&alice, &url("/admin/settings/save"), &[("csrf", &csrf), ("farsight.fallback.enabled", "on")]).await;
@@ -999,8 +1000,8 @@ async fn only_built_pages_and_no_stale_links() {
     assert!(switch.body.contains("action=\"/admin/indexing/switch\""), "{}", switch.body);
     pages.push(("the indexing confirmation".to_string(), switch));
     let bad = post(&alice, &url("/admin/indexing/switch"), &[("csrf", &csrf), ("value", "everything")]).await;
-    assert_eq!(bad.status, 400, "{}", bad.body);
-    assert!(bad.body.contains("href=\"/admin/indexing\">Indexing</a>"), "{}", bad.body);
+    let bad = refused_page(&alice, &h.base, &bad).await;
+    assert!(bad.body.contains("Choose Kryphocron only, Community or Full network."), "{}", bad.body);
     pages.push(("the indexing refusal".to_string(), bad));
     for (path, page) in &pages {
         let body = &page.body;

@@ -18,7 +18,7 @@ use axum::response::Response;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 
-use super::{Confirm, Nav, Return, confirmed, css, enqueue_back, message, render, when, when_opt};
+use super::{Confirm, Nav, Return, confirmed, css, enqueue_back, render, when, when_opt};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::health::count;
@@ -318,14 +318,7 @@ pub async fn retry(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
     let did = form.did.trim().to_string();
     match Depth::parse(form.depth.trim()) {
         Some(depth) if proto_blue::syntax::Did::is_valid(&did) => enqueue_back(&state, &op, &AdminCommand::Backfill { did, depth: Some(depth) }, ret(&state, &headers, &form)).await,
-        _ => message(
-            &state,
-            Some(Nav::at(&op, "/admin/jobs")),
-            StatusCode::BAD_REQUEST,
-            "Not done",
-            "That job cannot be tried again from here.",
-            Some(("/admin/jobs", "Jobs")),
-        ),
+        _ => super::draft_back(&state, &op, &ret(&state, &headers, &form), Vec::new(), super::problem("That job cannot be tried again from here.")),
     }
 }
 

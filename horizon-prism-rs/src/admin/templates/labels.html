@@ -10,11 +10,11 @@ who uses this Prism.</p>
 <form class="stack" method="post" action="/admin/labels/add">
 {% call m::meta(nav, "label-add") %}{% endcall %}
 <label for="add-subject">Account or post</label>
-<input type="text" id="add-subject" name="subject" spellcheck="false" value="{{ subject }}" placeholder="someone.example.com, did:…, or a post's link" required>
+<input type="text" id="add-subject" name="subject" spellcheck="false" value="{% call m::typed(nav, "label-add", "subject", subject) %}{% endcall %}"{% call m::invalid(nav, "label-add", "subject") %}{% endcall %} placeholder="someone.example.com, did:…, or a post's link" required>
 <p class="hint">A handle, a DID, a post's link, or an at:// address.</p>
 <label for="add-val">Label</label>
-<select id="add-val" name="val">
-{% for c in choices %}<option value="{{ c.val }}">{{ c.name }}</option>
+<select id="add-val" name="val"{% call m::invalid(nav, "label-add", "val") %}{% endcall %}>
+{% for c in choices %}<option value="{{ c.val }}"{% if c.selected %} selected{% endif %}>{{ c.name }}</option>
 {% endfor %}
 </select>
 <div class="row"><button type="submit">Add label</button></div>

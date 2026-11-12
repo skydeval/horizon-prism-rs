@@ -16,7 +16,7 @@ use chrono::DateTime;
 use redis::Value;
 use serde::Deserialize;
 
-use super::{Confirm, Nav, Return, confirmed, css, enqueue_back, hidden_field, message, render, when};
+use super::{Confirm, Nav, Return, confirmed, css, enqueue_back, hidden_field, render, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin_executor::AdminCommand;
@@ -146,8 +146,8 @@ fn ret(state: &AdminState, headers: &HeaderMap, back: Option<&str>, at: Option<&
     Return::new(state, headers, back, at, "/admin/problems")
 }
 
-fn bad_id(state: &AdminState, op: &crate::admin::auth::Operator) -> Response {
-    message(state, Some(Nav::at(op, "/admin/problems")), StatusCode::BAD_REQUEST, "Not done", "That is not a record on this page.", Some(("/admin/problems", "Problems")))
+fn bad_id(state: &AdminState, headers: &HeaderMap, op: &crate::admin::auth::Operator, form: &LetterForm) -> Response {
+    super::draft_back(state, op, &ret(state, headers, form.back.as_deref(), form.at.as_deref()), Vec::new(), super::problem("That is not a record on this page."))
 }
 
 /// `POST /admin/problems/replay`: `deadletter replay`.
@@ -158,7 +158,7 @@ pub async fn replay(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
     };
     let id = form.id.trim().to_string();
     if !is_stream_id(&id) {
-        return bad_id(&state, &op);
+        return bad_id(&state, &headers, &op, &form);
     }
     enqueue_back(&state, &op, &AdminCommand::DeadletterReplay { id }, ret(&state, &headers, form.back.as_deref(), form.at.as_deref())).await
 }
@@ -171,7 +171,7 @@ pub async fn dismiss(State(state): State<AdminState>, ConnectInfo(peer): Connect
     };
     let id = form.id.trim().to_string();
     if !is_stream_id(&id) {
-        return bad_id(&state, &op);
+        return bad_id(&state, &headers, &op, &form);
     }
     let page = Confirm {
         title: "Dismiss a record",

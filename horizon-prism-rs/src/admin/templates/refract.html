@@ -18,7 +18,7 @@ an ending one's data here is being deleted. The communities themselves are on <a
 <form class="stack" method="post" action="/admin/communities/accounts/add">
 {% call m::meta(nav, "account-add") %}{% endcall %}
 <label for="add-input">Handle or DID</label>
-<input type="text" id="add-input" name="input" spellcheck="false" placeholder="someone.example.social" required>
+<input type="text" id="add-input" name="input" value="{% call m::typed(nav, "account-add", "input", "") %}{% endcall %}"{% call m::invalid(nav, "account-add", "input") %}{% endcall %} spellcheck="false" placeholder="someone.example.social" required>
 <p class="hint">It becomes a candidate and is checked now. It is kept only if a listed community hosts it and every check passes.</p>
 <div class="row"><button type="submit">Add and check</button></div>
 </form>

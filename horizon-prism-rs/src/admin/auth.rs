@@ -202,6 +202,85 @@ pub struct Operator {
     pub here: String,
     /// The outcome of the action that returned here (`done` and `at`).
     pub notice: Option<pages::Notice>,
+    /// A refused form's draft (`draft`): what was typed, and why it was
+    /// refused.
+    pub draft: Option<Draft>,
+    /// The session's hash, which drafts are kept under.
+    session: [u8; 32],
+}
+
+/// A refused form, kept for its page to show again: its fields, what was
+/// wrong (the field's name where known, and the words), and its section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub fields: Vec<(String, String)>,
+    pub problems: Vec<(Option<String>, String)>,
+    pub at: Option<String>,
+    /// A notice instead of problems: "Nothing to save."
+    pub info: Option<String>,
+}
+
+impl Draft {
+    /// A field's value as it was typed.
+    #[must_use]
+    pub fn value(&self, name: &str) -> Option<&str> {
+        self.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    /// Whether a problem names the field.
+    #[must_use]
+    pub fn names(&self, name: &str) -> bool {
+        self.problems.iter().any(|(f, _)| f.as_deref() == Some(name))
+    }
+}
+
+/// How long a draft is kept, and how many a session keeps.
+pub const DRAFT_LIFETIME: Duration = Duration::from_secs(600);
+pub const DRAFTS_PER_SESSION: usize = 20;
+
+/// The drafts of every session, in memory: a restart forgets them.
+#[derive(Default)]
+pub struct Drafts(std::sync::Mutex<std::collections::HashMap<[u8; 32], Vec<Kept>>>);
+
+/// A kept draft: its token, when it was made, and the draft.
+type Kept = (String, std::time::Instant, Draft);
+
+impl Drafts {
+    /// Keep `draft` for the session `session`; its token. The oldest of a
+    /// session's goes past [`DRAFTS_PER_SESSION`]; expired ones go.
+    fn put(&self, session: [u8; 32], mut draft: Draft) -> String {
+        draft.fields.retain(|(k, _)| !matches!(k.as_str(), "csrf" | "confirm" | "typed"));
+        // Never more than one request's body.
+        let mut size = 0;
+        draft.fields.retain(|(k, v)| {
+            size += k.len() + v.len();
+            size <= super::BODY_LIMIT
+        });
+        let token = hex::encode(rand::random::<[u8; 16]>());
+        let mut all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.retain(|_, list| {
+            list.retain(|(_, made, _)| made.elapsed() < DRAFT_LIFETIME);
+            !list.is_empty()
+        });
+        let list = all.entry(session).or_default();
+        list.push((token.clone(), std::time::Instant::now(), draft));
+        if list.len() > DRAFTS_PER_SESSION {
+            list.remove(0);
+        }
+        token
+    }
+
+    /// The session's draft `token`, while it is kept.
+    fn get(&self, session: &[u8; 32], token: &str) -> Option<Draft> {
+        let all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.get(session)?.iter().find(|(t, made, _)| t == token && made.elapsed() < DRAFT_LIFETIME).map(|(_, _, d)| d.clone())
+    }
+}
+
+/// Keep a refused form for the operator's own session; its token.
+#[must_use]
+pub fn keep_draft(state: &AdminState, op: &Operator, draft: Draft) -> String {
+    state.drafts.put(op.session, draft)
 }
 
 /// The two banners of every page (admin-ui design §6, §8.4, §8.5).
@@ -616,7 +695,8 @@ pub async fn require(
         }
         _ => None,
     };
-    Ok(Operator { did, handle, csrf, banners, theme, here, notice })
+    let draft = menu::query_value(raw, "draft").and_then(|t| state.drafts.get(&id_hash, &t));
+    Ok(Operator { did, handle, csrf, banners, theme, here, notice, draft, session: id_hash })
 }
 
 #[cfg(test)]

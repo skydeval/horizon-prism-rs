@@ -18,7 +18,7 @@ added.</p>
 <form class="stack" method="post" action="/admin/indexing/switch">
 {% call m::meta(nav, "indexing-switch") %}{% endcall %}
 <label for="public-scope">Public data</label>
-<select id="public-scope" name="value">
+<select id="public-scope" name="value"{% call m::invalid(nav, "indexing-switch", "value") %}{% endcall %}>
 <option value="community"{% if public.chosen == "community" %} selected{% endif %}>Community</option>
 <option value="kryphocron_only"{% if public.chosen == "kryphocron_only" %} selected{% endif %}>Kryphocron only</option>
 <option value="full"{% if public.chosen == "full" %} selected{% endif %}>Full network</option>
