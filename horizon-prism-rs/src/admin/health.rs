@@ -352,6 +352,8 @@ pub struct HealthInputs {
     pub public: Option<crate::indexing::PublicIndexing>,
     /// The counts folder serve runs.
     pub counts: Option<Arc<crate::counts::FoldStatus>>,
+    /// The moderation services' kept profiles and label definitions.
+    pub profiles: Option<crate::moderation::profiles::Profiles>,
 }
 
 impl HealthInputs {
@@ -476,6 +478,82 @@ pub struct Inputs {
     /// Kryphocron post values due for fetching over 24 hours and not given
     /// up.
     pub values_overdue: Option<i64>,
+    /// The moderation services' kept profiles and label definitions.
+    pub profiles: Option<crate::moderation::profiles::Profiles>,
+    /// The label service and its last check.
+    pub label_requests: Option<LabelRequestFacts>,
+}
+
+/// What the Label requests check reads.
+#[derive(Debug, Clone, Default)]
+pub struct LabelRequestFacts {
+    /// `moderation.label_service`, when set.
+    pub service: Option<String>,
+    pub check: Option<crate::moderation::label_service::CheckState>,
+    /// When the check has not ended `ok` since.
+    pub failing_since: Option<DateTime<Utc>>,
+    /// Whether the last three sends were each refused with `401`.
+    pub last_three_unauthorized: bool,
+}
+
+/// The "Label requests" check: a note while Prism applies its own labels,
+/// before the first check, and while the service does not serve its
+/// permissions list; fine when the last check is `ok`; a warning when
+/// Prism's role lacks something, Prism is not on the team, its token is
+/// refused, the check has failed for over an hour, or the last three
+/// sends were refused as unauthorized. Never a problem.
+#[must_use]
+pub fn label_requests_check(f: Option<&LabelRequestFacts>, now: DateTime<Utc>) -> Check {
+    use crate::moderation::label_service::CheckOutcome;
+
+    const NAME: &str = "Label requests";
+    let Some(f) = f else {
+        return Check::no_data(NAME, "the label service is not connected to these pages.");
+    };
+    let Some(service) = &f.service else {
+        return Check::new(NAME, Level::Info, "Prism applies its own labels.");
+    };
+    if f.last_three_unauthorized {
+        return Check::new(NAME, Level::Amber, format!("The last three label requests to {service} were refused: Prism's role there does not allow them.")).link("/admin/labels", "Labels");
+    }
+    let check = match &f.check {
+        None => Check::new(NAME, Level::Info, format!("Labels go to {service}; not checked yet.")),
+        Some(c) => match &c.outcome {
+            CheckOutcome::Ok(_) => Check::new(NAME, Level::Ok, format!("Labels go to {service}, which takes Prism's requests.")),
+            CheckOutcome::NotServed => Check::new(NAME, Level::Info, format!("{service} does not serve its permissions list yet; labels are still sent.")),
+            CheckOutcome::Missing(names) => Check::new(NAME, Level::Amber, format!("Prism's role on {service} lacks {}.", names.join(", "))),
+            CheckOutcome::NotMember => Check::new(NAME, Level::Amber, format!("Prism is not on {service}'s team.")),
+            CheckOutcome::Refused => Check::new(NAME, Level::Amber, format!("{service} did not accept Prism's token.")),
+            CheckOutcome::Failed(why) if f.failing_since.is_some_and(|t| now - t > TimeDelta::hours(1)) => {
+                Check::new(NAME, Level::Amber, format!("Checking {service} has failed for over an hour ({why})."))
+            }
+            CheckOutcome::Failed(why) => Check::new(NAME, Level::Info, format!("Checking {service} failed ({why})."))
+        },
+    };
+    check.link("/admin/labels", "Labels")
+}
+
+/// The Label requests check's facts, read now.
+pub async fn label_request_facts(state: &AdminState) -> Option<LabelRequestFacts> {
+    let Some(service) = state.settings.running.moderation.label_service().map(str::to_string) else {
+        return Some(LabelRequestFacts::default());
+    };
+    let check = crate::moderation::label_service::read_check_state(&state.pool, &service).await.ok()?;
+    let statuses: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT (result->>'status')::bigint FROM admin_commands WHERE command IN ('label add', 'label remove') AND result->>'service' = $1 \
+         AND state IN ('done', 'failed') ORDER BY finished_at DESC, id DESC LIMIT 3",
+    )
+    .bind(&service)
+    .fetch_all(&state.pool)
+    .await
+    .ok()?;
+    let failing_since = check.as_ref().and_then(|c| c.since);
+    Some(LabelRequestFacts {
+        service: Some(service),
+        check,
+        failing_since,
+        last_three_unauthorized: statuses.len() == 3 && statuses.iter().all(|s| *s == Some(401)),
+    })
 }
 
 /// What the two moderation label checks read.
@@ -575,6 +653,56 @@ pub fn moderation_check(m: Option<&ModerationInputs>, role: Role, now: DateTime<
     } else {
         Check::new(name, Level::Red, problems.join(" ")).link("/admin/labels", "Labels")
     }
+}
+
+/// The "Moderation services' label definitions" check: fine while every
+/// configured service's last read ended well; a warning when one has been
+/// refused, failed, did not check or had no endpoint for over an hour, or
+/// has not been read an hour after the start; a note when the only fault is
+/// a service that publishes no definitions, or one not failing an hour yet.
+#[must_use]
+pub fn definitions_check(p: Option<&crate::moderation::profiles::Profiles>, now: DateTime<Utc>) -> Check {
+    use crate::moderation::profiles::outcome;
+
+    const NAME: &str = "Moderation services' label definitions";
+    let Some(p) = p else {
+        return Check::no_data(NAME, "the moderation services' profiles are not connected to these pages.");
+    };
+    let sources = p.in_order();
+    if sources.is_empty() {
+        return Check::new(NAME, Level::Ok, "No moderation service is configured.");
+    }
+    let hour = TimeDelta::hours(1);
+    let (mut amber, mut info) = (Vec::new(), Vec::new());
+    for (did, _, kept) in sources {
+        let Some(k) = kept.filter(|k| k.checked_at.is_some()) else {
+            if p.started().is_some_and(|t| now - t > hour) {
+                amber.push(format!("{did} has not been read since the start."));
+            } else {
+                info.push(format!("{did} has not been read yet."));
+            }
+            continue;
+        };
+        if k.read_ok() {
+            continue;
+        }
+        if k.outcome == outcome::NOT_SERVED || k.outcome == outcome::NOT_FOUND {
+            info.push(format!("{did} does not publish its label definitions; its labels still apply."));
+        } else if k.failing_since.is_some_and(|t| now - t > hour) {
+            amber.push(format!("Reading {did}'s label definitions has failed ({}) since {}.", k.outcome, super::pages::when(k.failing_since.unwrap_or(now))));
+        } else {
+            info.push(format!("Reading {did}'s label definitions failed ({}).", k.outcome));
+        }
+    }
+    let check = if !amber.is_empty() {
+        amber.extend(info);
+        Check::new(NAME, Level::Amber, amber.join(" "))
+    } else if !info.is_empty() {
+        Check::new(NAME, Level::Info, info.join(" "))
+    } else {
+        Check::new(NAME, Level::Ok, "Every moderation service's label definitions are read.")
+    };
+    check.link("/admin/labels", "Labels")
 }
 
 /// The account ids the database can hand out: `dids.id` is an `integer`
@@ -920,6 +1048,8 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
 
     out.push(moderation_check(i.moderation.as_ref(), Role::Public, Utc::now()));
     out.push(moderation_check(i.moderation.as_ref(), Role::Kryphocron, Utc::now()));
+    out.push(definitions_check(i.profiles.as_ref(), Utc::now()));
+    out.push(label_requests_check(i.label_requests.as_ref(), Utc::now()));
 
     out.push(match latest.as_ref().and_then(|s| s.sum(crate::indexing::public_sweep::METRIC_STALLED)) {
         None => Check::no_data("Public data clean-up", "nothing is being deleted, or it has not been measured yet."),
@@ -1160,7 +1290,7 @@ pub async fn moderation_inputs(state: &AdminState) -> Option<ModerationInputs> {
 /// The checks now: the probes and the two counts run at once, the rest is
 /// read from memory and the ring. `banners` are the signed-in page's.
 pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
-    let (base, failed_jobs, unavailable_accounts, members_not_ready, account_ids, moderation, values_overdue) = tokio::join!(
+    let (base, failed_jobs, unavailable_accounts, members_not_ready, account_ids, moderation, values_overdue, label_requests) = tokio::join!(
         probes(state),
         timed_count(&state.pool, FAILED_JOBS_SQL),
         timed_count(&state.pool, UNAVAILABLE_ACCOUNTS_SQL),
@@ -1168,10 +1298,13 @@ pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
         timed_count(&state.pool, ACCOUNT_IDS_SQL),
         moderation_inputs(state),
         timed_count(&state.pool, crate::private_tier::stats::OVERDUE_VALUE_REPAIRS_SQL),
+        label_request_facts(state),
     );
     let inputs = Inputs {
         moderation,
         values_overdue,
+        profiles: state.health.profiles.clone(),
+        label_requests,
         failed_jobs,
         unavailable_accounts,
         members_not_ready,
@@ -1430,6 +1563,8 @@ mod tests {
             budget_bytes: Some(100_000_000_000),
             moderation: Some(ModerationInputs::default()),
             values_overdue: Some(2),
+            profiles: None,
+            label_requests: None,
         };
         let all = checks(&inputs, &ring);
         let get = |name: &str, text: &str| all.iter().find(|c| c.name == name && c.text.contains(text)).unwrap_or_else(|| panic!("{name}: {all:#?}")).level;

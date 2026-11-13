@@ -495,6 +495,7 @@ pub fn router(state: AdminState) -> Router {
         .route("/labels", route(get(pages::labels::page)))
         .route("/labels/add", route(post(pages::labels::add)))
         .route("/labels/remove", route(post(pages::labels::remove)))
+        .route("/labels/check", route(post(pages::labels::check)))
         .route("/lookup", route(get(pages::lookup::page)))
         .route("/commands/{id}", route(get(pages::commands::page)))
         .route("/audit", route(get(pages::audit::page)))

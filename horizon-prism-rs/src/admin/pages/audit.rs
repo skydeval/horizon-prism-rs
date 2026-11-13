@@ -64,7 +64,7 @@ pub struct Filters {
 }
 
 /// The command names the "what" filter offers.
-pub const COMMAND_NAMES: [&str; 32] = [
+pub const COMMAND_NAMES: [&str; 33] = [
     "member add",
     "member remove",
     "member deny",
@@ -75,6 +75,7 @@ pub const COMMAND_NAMES: [&str; 32] = [
     "operator host remove",
     "label add",
     "label remove",
+    "label service check",
     "scope rebuild",
     "backfill",
     "resync",

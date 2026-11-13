@@ -1030,6 +1030,12 @@ impl Default for PrivateAnyPdsConfig {
 /// takes the subject down (24 by default, at least 1);
 /// `restore_notfound_hours` how long while the PDS answers a plain
 /// not-found (1 by default, at least 1, at most `restore_wait_hours`).
+///
+/// `label_service`: the moderation service Prism sends its labels and
+/// takedowns to, by DID: one of `services`. Empty: Prism applies its own
+/// labels. Set, Prism applies none itself: Add a label, Remove and
+/// takedowns ask this service, which applies and signs them, and its label
+/// stream brings them back. A restart applies it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModerationConfig {
@@ -1037,15 +1043,22 @@ pub struct ModerationConfig {
     pub kryphocron_services: Vec<String>,
     pub restore_wait_hours: u32,
     pub restore_notfound_hours: u32,
+    pub label_service: String,
 }
 
 impl Default for ModerationConfig {
     fn default() -> Self {
-        Self { services: Vec::new(), kryphocron_services: Vec::new(), restore_wait_hours: 24, restore_notfound_hours: 1 }
+        Self { services: Vec::new(), kryphocron_services: Vec::new(), restore_wait_hours: 24, restore_notfound_hours: 1, label_service: String::new() }
     }
 }
 
 impl ModerationConfig {
+    /// `label_service`, when set.
+    #[must_use]
+    pub fn label_service(&self) -> Option<&str> {
+        Some(self.label_service.as_str()).filter(|s| !s.is_empty())
+    }
+
     /// Every configured service with its role, public first.
     #[must_use]
     pub fn sources(&self) -> Vec<(String, crate::moderation::subscriber::Role)> {

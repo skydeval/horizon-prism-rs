@@ -232,6 +232,27 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
     }))
 }
 
+/// The current CID of a record as this Prism holds it, with the reads
+/// `getRecordVersions` uses: a kryphocron post's, or a stored public
+/// record's; `None` for anything it does not hold.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn held_cid(pool: &PgPool, uri: &str) -> Result<Option<String>, sqlx::Error> {
+    let Some((did, collection, rkey)) = record_parts(uri) else {
+        return Ok(None);
+    };
+    if collection == NSID_POST_PRIVATE {
+        let row: Option<PrivateRow> = sqlx::query_as(PRIVATE_SQL).bind(uri).fetch_optional(pool).await?;
+        return Ok(row.map(|r| r.0));
+    }
+    let Some(kind) = public_kind(collection) else {
+        return Ok(None);
+    };
+    Ok(public_record(pool, kind, uri, did, rkey).await?.map(|r| r.0))
+}
+
 /// A public record this Prism stores: its CID, value and live time, read
 /// by its keys, never by URI text.
 async fn public_record(pool: &PgPool, kind: Public, uri: &str, did: &str, rkey: &str) -> Result<Option<(String, Value, DateTime<Utc>)>, sqlx::Error> {

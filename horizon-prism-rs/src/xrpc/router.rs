@@ -363,8 +363,10 @@ pub fn router(state: AppState) -> Router {
         .route(&xrpc(membership::GET_MEMBERSHIP), get(membership::get_membership))
         .route(&xrpc(moderation::GET_MEMBERSHIPS), get(moderation::get_memberships))
         .route(&xrpc(moderation::GET_RESTORE_STATES), get(moderation::get_restore_states))
+        .route(labels::LABELER_IMAGE, get(labels::labeler_image))
         .route("/.well-known/did.json", get(did_web::did_json))
         .route("/did.json", get(did_web::did_json))
+        .layer(middleware::from_fn_with_state(std::sync::Arc::clone(&state.membership.moderation_services), crate::moderation::accepted::layer))
         .with_state(state)
 }
 

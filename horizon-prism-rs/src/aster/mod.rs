@@ -158,7 +158,7 @@ pub async fn get_post(
     }
     let uri = given;
     let author = uri_author(uri);
-    let scope = AcceptLabelers::from_headers(&headers).map(|accept| LabelerScope::new(accept, s.ladder.hydrator().labeler_did()));
+    let scope = AcceptLabelers::from_headers(&headers).map(|accept| LabelerScope::new(accept, s.ladder.hydrator().labeler_did(), &s.app.membership.kryphocron_services));
     // 5. The moderation gate.
     let gates = s.app.hydrator.gate_many(&req, &[uri.to_string()]).await?;
     let (node, outcome, cid, embedded) = if gates.get(uri).copied().unwrap_or(Gate::Visible) == Gate::Visible {

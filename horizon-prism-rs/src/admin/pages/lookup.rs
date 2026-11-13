@@ -186,6 +186,7 @@ fn service_row(l: crate::moderation::sources::ServiceLabel) -> LabelRow {
         source: l.src,
         source_role: l.role.map(|r| r.as_str().to_string()).unwrap_or_default(),
         removable: false,
+        source_kind: "service",
         subject: l.subject,
         val: l.val,
     }
@@ -409,7 +410,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         jobs,
         farsight,
         memory,
-        choices: choices(""),
+        choices: choices(state.health.profiles.as_ref()),
         name,
         did,
     });

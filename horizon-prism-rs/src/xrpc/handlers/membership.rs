@@ -124,6 +124,9 @@ pub struct MembershipSettings {
     /// `xrpc::auth::moderation_callers`, which admits it on
     /// `getRestoreStates` alone.
     pub kryphocron_services: std::sync::Arc<[String]>,
+    /// The moderation services' kept profiles: a kryphocron service's
+    /// labeler view and images.
+    pub profiles: crate::moderation::profiles::Profiles,
 }
 
 impl MembershipSettings {
@@ -144,6 +147,7 @@ impl MembershipSettings {
             system_accounts: crate::system_accounts::Serving::fixed(false),
             moderation_services: std::sync::Arc::from(Vec::new()),
             kryphocron_services: std::sync::Arc::from(Vec::new()),
+            profiles: crate::moderation::profiles::Profiles::default(),
         }
     }
 
@@ -158,6 +162,13 @@ impl MembershipSettings {
     #[must_use]
     pub fn with_kryphocron_services(mut self, services: &[String]) -> Self {
         self.kryphocron_services = std::sync::Arc::from(services.to_vec());
+        self
+    }
+
+    /// The moderation services' kept profiles.
+    #[must_use]
+    pub fn with_profiles(mut self, profiles: crate::moderation::profiles::Profiles) -> Self {
+        self.profiles = profiles;
         self
     }
 
@@ -357,7 +368,14 @@ pub async fn get_membership(State(s): State<AppState>, ConnectInfo(peer): Connec
     if aster {
         answer["aster"] = json!(true);
     }
-    let view = membership(status, &features, answer, s.membership.valid_for(status), aster);
+    let view = membership(
+        status,
+        &features,
+        answer,
+        s.membership.valid_for(status),
+        (status == MembershipStatus::Member).then_some(&s.membership.kryphocron_services[..]),
+        aster,
+    );
     Ok((AppendHeaders(headers), Json(view)))
 }
 
@@ -531,12 +549,18 @@ mod tests {
     /// The whole answer: `status`, `features`, `permissions` as
     /// `[privateRead, privateIndexed, threadLens]`, `validForSecs`.
     fn answer(status: &str, features: &Value, [read, indexed, lens]: [bool; 3], valid_for: u64) -> Value {
-        json!({
+        let mut v = json!({
             "status": status,
             "features": features,
             "permissions": {"privateRead": read, "privateIndexed": indexed, "threadLens": lens},
             "validForSecs": valid_for,
-        })
+        });
+        // A ready member is told the kryphocron moderation services: none
+        // configured in these tests.
+        if status == "member" {
+            v["kryphocronLabelers"] = json!([]);
+        }
+        v
     }
 
     /// T-F5 (fast-reads design §4.1): `validForSecs` per status and setting
@@ -597,6 +621,52 @@ mod tests {
             // The private tier disabled: nothing private, whatever the status.
             assert_eq!(ask(disabled_base.clone(), 0, ALICE).await, (cache.clone(), perms(false, false, true), json!(3600)), "{access:?}");
             assert_eq!(ask(disabled_base.clone(), 1, BOB).await.1, perms(false, false, lens_for_others), "{access:?}");
+        }
+        db.drop_db().await;
+    }
+
+    /// A ready member is told the configured kryphocron moderation services
+    /// (`[]` with none); every other status gets no such key, and the body
+    /// an unconfigured Prism gives.
+    #[tokio::test]
+    async fn kryphocron_labelers_go_to_ready_members_only() {
+        let Some(db) = fresh_db("xrpc_get_membership_twins").await else {
+            return;
+        };
+        let p = &db.pool;
+        let fetcher = StubFetcher::default();
+        for (i, did) in [ALICE, BOB, CAROL].into_iter().enumerate() {
+            fetcher.set_key(did, signing_key(u8::try_from(i).expect("small") + 3));
+        }
+        let (auth, _drainer) = verifier(fetcher, 100, 16);
+        let twin = "did:web:twin.cairn.example".to_string();
+        let plain = AppState {
+            hydrator: hydrator(p, ScopeSets::default()),
+            auth: Arc::new(auth),
+            limits: RateLimits::new(),
+            enroller: None,
+            trusted_proxy: "172.30.0.10".parse().expect("ip"),
+            did_document: Arc::new(json!({})),
+            membership: MembershipSettings::new(&KryphocronPrivateTier, &PrivateReadConfig::default()),
+        };
+        let mut configured = plain.clone();
+        configured.membership = configured.membership.with_kryphocron_services(std::slice::from_ref(&twin));
+        let (plain, configured) = (serve(plain).await, serve(configured).await);
+        exec(p, "INSERT INTO members (did, source, ready_at) VALUES ('did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', 'admin', now())").await;
+        exec(p, "INSERT INTO members (did, source) VALUES ('did:plc:bbbbbbbbbbbbbbbbbbbbbbbb', 'admin')").await;
+        let aud = format!("did:web:{AUDIENCE_HOST}");
+        let client = reqwest::Client::new();
+        let body = |base: String, i: u8, did: &'static str| {
+            let token = mint(&signing_key(i + 3), did, &aud, Some(GET_MEMBERSHIP));
+            let client = client.clone();
+            async move { call(&client, &base, Some(&token)).await.2 }
+        };
+        assert_eq!(body(configured.clone(), 0, ALICE).await["kryphocronLabelers"], json!([twin]));
+        assert_eq!(body(plain.clone(), 0, ALICE).await["kryphocronLabelers"], json!([]));
+        for (i, did) in [(1, BOB), (2, CAROL)] {
+            let with = body(configured.clone(), i, did).await;
+            assert!(with.get("kryphocronLabelers").is_none(), "{did}");
+            assert_eq!(with, body(plain.clone(), i, did).await, "{did}");
         }
         db.drop_db().await;
     }

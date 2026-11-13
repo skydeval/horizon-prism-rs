@@ -1,0 +1,66 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.defs",
+  "defs": {
+    "permission": {
+      "type": "string",
+      "description": "A permission of cairn's fixed list. cases.view is in every role and cannot be removed.",
+      "knownValues": [
+        "instance.labelers", "instance.roles", "instance.members", "instance.audit",
+        "cases.view", "cases.triage", "reports.manage", "reports.admin", "labels.apply",
+        "labels.system", "takedowns", "takedowns.feedgen", "mutes", "reindex.resolve", "email",
+        "email.send", "scheduled", "settings", "settings.admin", "sets", "safelink", "stats",
+        "stats.moderators", "stats.refresh", "team.assign", "labeler.definitions",
+        "labeler.setup", "labeler.publish", "horizon.reveal"
+      ]
+    },
+    "permissionView": {
+      "type": "object",
+      "description": "One permission of the fixed list.",
+      "required": ["id", "scope", "description"],
+      "properties": {
+        "id": { "type": "ref", "ref": "#permission", "description": "The permission." },
+        "scope": { "type": "string", "knownValues": ["instance", "labeler"], "description": "instance: granted by the instance role only; labeler: per labeler." },
+        "description": { "type": "string", "description": "What it allows." }
+      }
+    },
+    "roleView": {
+      "type": "object",
+      "description": "A role.",
+      "required": ["id", "name", "rank", "permissions", "ozoneToken", "builtIn", "assignedCount"],
+      "properties": {
+        "id": { "type": "integer", "description": "The role's id." },
+        "name": { "type": "string", "description": "Its name, unique." },
+        "rank": { "type": "integer", "minimum": 0, "description": "Its position: 0 is the highest." },
+        "permissions": { "type": "array", "items": { "type": "ref", "ref": "#permission" }, "description": "Its permissions." },
+        "ozoneToken": { "type": "string", "knownValues": ["tools.ozone.team.defs#roleAdmin", "tools.ozone.team.defs#roleModerator", "tools.ozone.team.defs#roleTriage"], "description": "The Ozone role token it shows as on the Ozone API, and the caller's tier in the stored-token checks." },
+        "builtIn": { "type": "boolean", "description": "One of owner, admin, moderator, triage." },
+        "assignedCount": { "type": "integer", "minimum": 0, "description": "Members holding it, as instance role or on a labeler." }
+      }
+    },
+    "assignmentView": {
+      "type": "object",
+      "description": "A member's instance role (no labeler) or role on one labeler.",
+      "required": ["member", "disabled"],
+      "properties": {
+        "member": { "type": "string", "format": "did", "description": "The member." },
+        "labeler": { "type": "string", "format": "did", "description": "The labeler's public DID; absent for the instance role." },
+        "role": { "type": "integer", "description": "The role's id; absent for an assignment that only carries the labeler's disabled flag." },
+        "disabled": { "type": "boolean", "description": "The labeler's disabled flag; for the instance role, the roster-wide disable." },
+        "grantedBy": { "type": "string", "description": "Who set it: a member DID or operator." },
+        "grantedAt": { "type": "string", "format": "datetime", "description": "When." }
+      }
+    },
+    "labelerPermissions": {
+      "type": "object",
+      "description": "The caller's role and effective permissions on one labeler.",
+      "required": ["labeler", "permissions", "ozoneToken"],
+      "properties": {
+        "labeler": { "type": "string", "format": "did", "description": "The labeler's public DID." },
+        "role": { "type": "integer", "description": "The caller's role on it, if any." },
+        "permissions": { "type": "array", "items": { "type": "ref", "ref": "#permission" }, "description": "Effective there: the instance role's and the labeler role's labeler-scope ones." },
+        "ozoneToken": { "type": "string", "description": "The caller's Ozone token there." }
+      }
+    }
+  }
+}

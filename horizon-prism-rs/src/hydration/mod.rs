@@ -263,6 +263,8 @@ struct Inner {
     /// The trend snapshots (§7.4, §7.5).
     trends: trends::State,
     cfg: HydrationConfig,
+    /// `moderation.label_service`: its labels go on every public view.
+    label_service: Option<String>,
 }
 
 /// The hydrator. Cheap to clone.
@@ -583,8 +585,20 @@ impl Hydrator {
                 suggestions: suggestions::State::new(&cfg.suggestions),
                 trends: trends::State::default(),
                 cfg,
+                label_service: None,
             }),
         }
+    }
+
+    /// Put the label service's labels on every public view, and the other
+    /// public moderation services' when a request names them. Called on a
+    /// hydrator not yet cloned.
+    #[must_use]
+    pub fn with_label_service(mut self, did: Option<String>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.label_service = did;
+        }
+        self
     }
 
     #[must_use]
@@ -607,6 +621,13 @@ impl Hydrator {
     #[must_use]
     pub fn labeler_did(&self) -> &str {
         &self.inner.cfg.labeler_did
+    }
+
+    /// `labelers.get_services_max_dids`: the most DIDs one `getServices`
+    /// asks for.
+    #[must_use]
+    pub fn labelers_max_dids(&self) -> usize {
+        usize::try_from(self.inner.cfg.labelers_max_dids).unwrap_or(usize::MAX)
     }
 
     /// `community.reindex_retry_secs`.
@@ -1000,7 +1021,10 @@ impl Hydrator {
         Ok(out)
     }
 
-    /// Local labels (§7.8) by subject, as lexicon label objects.
+    /// Local labels (§7.8) by subject, as lexicon label objects, and beside
+    /// them the moderation services' labels: the label service's always,
+    /// another public service's when the public request names it in
+    /// `atproto-accept-labelers`.
     ///
     /// # Errors
     ///
@@ -1023,7 +1047,17 @@ impl Hydrator {
                 "cts": ts(cts),
             }));
         }
-        // Full indexing: the labels of the labelers the request accepts.
+        let mut srcs: Vec<String> = self.inner.label_service.iter().cloned().collect();
+        if let Some(named) = crate::moderation::accepted::shown_services() {
+            srcs.extend(named.iter().filter(|d| !srcs.contains(d)).cloned().collect::<Vec<_>>());
+        }
+        if !srcs.is_empty() {
+            for (subject, labels) in crate::moderation::shown::service_labels(self.pool(), subjects, &srcs, self.inner.label_service.as_deref()).await? {
+                out.entry(subject).or_default().extend(labels);
+            }
+        }
+        // Full indexing: the labels of the labelers the request accepts,
+        // skipping any a moderation service already gave.
         let external = {
             let sets = self.scope().read_guard().await;
             (sets.public.breadth == crate::indexing::Breadth::Full && sets.public.mode.is_on()).then(|| sets.full.labels.clone()).flatten()

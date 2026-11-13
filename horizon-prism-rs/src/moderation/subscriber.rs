@@ -630,6 +630,8 @@ pub struct Subscriber {
     /// Takedown subjects handed over at the start, for the tip of the
     /// replay the source was in when Prism stopped.
     collected: Vec<String>,
+    /// Told the source's DID after each successful connect.
+    connected: Vec<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl Subscriber {
@@ -637,7 +639,7 @@ impl Subscriber {
     /// token.
     #[must_use]
     pub fn new(pool: PgPool, src: &str, docs: Arc<dyn LabelerDocs>, connector: Arc<dyn WebSocketConnector>, reconcile: Arc<dyn Reconcile>, statuses: Statuses) -> Self {
-        Self { pool, src: src.to_string(), role: Role::Public, docs, connector, reconcile, statuses, timing: Timing::default(), collected: Vec::new() }
+        Self { pool, src: src.to_string(), role: Role::Public, docs, connector, reconcile, statuses, timing: Timing::default(), collected: Vec::new(), connected: Vec::new() }
     }
 
     /// A kryphocron source (`moderation.kryphocron_services`): every
@@ -676,6 +678,14 @@ impl Subscriber {
     #[must_use]
     pub fn with_collected(mut self, subjects: Vec<String>) -> Self {
         self.collected = subjects;
+        self
+    }
+
+    /// Send the source's DID to `tx` after each successful connect (one
+    /// more receiver each call).
+    #[must_use]
+    pub fn with_connected(mut self, tx: tokio::sync::mpsc::UnboundedSender<String>) -> Self {
+        self.connected.push(tx);
         self
     }
 
@@ -785,6 +795,9 @@ impl Subscriber {
                 s.disconnected_since = None;
                 s.last_error = None;
             });
+            for tx in &self.connected {
+                let _ = tx.send(self.src.clone());
+            }
             let end = self.session(transport.as_mut(), &mut task).await;
             let _ = transport.close().await;
             match end {

@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn only_accepted_labels_are_added_once() {
-        let scope = LabelerScope::new(AcceptLabelers::parse("did:plc:meme, did:web:prism.example").expect("two"), "did:web:prism.example");
+        let scope = LabelerScope::new(AcceptLabelers::parse("did:plc:meme, did:web:prism.example").expect("two"), "did:web:prism.example", &[]);
         let labels = json!([
             {"src": "did:plc:meme", "uri": "at://x", "val": "cat"},
             {"src": "did:plc:other", "uri": "at://x", "val": "dog"},

@@ -30,6 +30,10 @@
               "ref": "#permissions",
               "description": "This AppView's answer for the requester, so a client need not derive it from status and features. Present in every answer of this version."
             },
+            "kryphocronLabelers": {
+              "type": "array",
+              "items": { "type": "string", "format": "did" }
+            },
             "status": {
               "type": "string",
               "description": "'member': a ready member; the private read methods serve the requester. 'indexing': enrolled, and the account's initial indexing is still running; the response carries a Retry-After header, a polling hint rather than an estimate. 'notEligible': not enrolled now. It means \"not now\", not \"never\": a refusal is remembered for up to an hour (for example while the requester's PDS is unreachable, or while this AppView is full), and the requester may ask again on a later session. reindexing: a member being re-indexed after an interruption; permissions as for member, and private reads answer Reindexing until it ends (validForSecs and Retry-After are the retry interval).",

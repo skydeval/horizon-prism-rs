@@ -27,6 +27,8 @@ mod moderation_pages;
 // Breadcrumbs and the way back, where every action lands, notices, drafts,
 // sections and the sign-in's return.
 mod nav_pages;
+// The moderation services' label definitions on Labels.
+mod definitions_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

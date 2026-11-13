@@ -34,7 +34,8 @@ use crate::private_tier::PrivateTier;
 use crate::subscriptions::references::{Budget, drop_member};
 use crate::subscriptions::{jobs as list_sync, triggers};
 
-/// Label values accepted by `label add` (§7.8). Anything else is rejected.
+/// Prism's own label values: `label add` takes these, and any value a
+/// moderation service's kept definitions list.
 pub const LABEL_VALUES: [&str; 6] = ["!takedown", "!hide", "porn", "sexual", "nudity", "graphic-media"];
 
 /// One mutating command.
@@ -47,7 +48,12 @@ pub enum AdminCommand {
     /// `member allow <did>` (membership design §5.3).
     MemberAllow { did: String },
     LabelAdd { subject: String, val: String },
-    LabelRemove { subject: String, val: String },
+    /// `source` is the page's row: `own` (this Prism's label) or `service`
+    /// (the label service's); the CLI gives none and does both.
+    LabelRemove { subject: String, val: String, source: Option<String> },
+    /// `label service check`: whether the label service takes Prism's
+    /// requests.
+    LabelServiceCheck,
     ScopeRebuild { dry_run: bool },
     Backfill { did: String, depth: Option<Depth> },
     /// `resync --private-and-members`.
@@ -151,7 +157,11 @@ impl AdminCommand {
             Self::MemberDeny { did, reason } => ("member deny", json!({ "did": did, "reason": reason })),
             Self::MemberAllow { did } => ("member allow", json!({ "did": did })),
             Self::LabelAdd { subject, val } => ("label add", json!({ "subject": subject, "val": val })),
-            Self::LabelRemove { subject, val } => ("label remove", json!({ "subject": subject, "val": val })),
+            Self::LabelRemove { subject, val, source } => match source {
+                Some(source) => ("label remove", json!({ "subject": subject, "val": val, "source": source })),
+                None => ("label remove", json!({ "subject": subject, "val": val })),
+            },
+            Self::LabelServiceCheck => ("label service check", json!({})),
             Self::ScopeRebuild { dry_run } => ("scope rebuild", json!({ "dry_run": dry_run })),
             Self::Backfill { did, depth } => ("backfill", json!({ "did": did, "depth": depth.map(Depth::as_str) })),
             Self::Resync => ("resync", json!({ "private_and_members": true })),
@@ -225,8 +235,8 @@ impl AdminCommand {
                 return Err(InvalidCommand(format!("{command}: subject must be a DID or an at-uri")));
             }
             let val = s("val")?;
-            if !LABEL_VALUES.contains(&val.as_str()) {
-                return Err(InvalidCommand(format!("{command}: label value {val:?} is not one of {LABEL_VALUES:?}")));
+            if !crate::moderation::profiles::valid_label_value(&val) {
+                return Err(InvalidCommand(format!("{command}: {val:?} is not a label value (lowercase letters and hyphens, at most 128 bytes, with an optional leading !)")));
             }
             Ok((subject, val))
         };
@@ -252,8 +262,14 @@ impl AdminCommand {
             }
             "label remove" => {
                 let (subject, val) = label()?;
-                Self::LabelRemove { subject, val }
+                let source = match args.get("source") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) if s == "own" || s == "service" => Some(s.clone()),
+                    Some(_) => return Err(InvalidCommand(format!("{command}: source must be own or service"))),
+                };
+                Self::LabelRemove { subject, val, source }
             }
+            "label service check" => Self::LabelServiceCheck,
             "scope rebuild" => Self::ScopeRebuild {
                 dry_run: args.get("dry_run").and_then(Value::as_bool).unwrap_or(false),
             },
@@ -434,6 +450,7 @@ impl AdminCommand {
             | Self::SettingsSet { .. }
             | Self::Restart
             | Self::RefractKeep { .. }
+            | Self::LabelServiceCheck
             // A prime writes nothing here, so it waits on no purge.
             | Self::FarsightPrime { .. }
             // Its handler waits on a purge of the viewer itself.
@@ -491,6 +508,8 @@ pub enum Outcome {
     /// Leave the command `queued` (a purge of its DID is running).
     Defer,
     Failed(String),
+    /// Failed, with a result of more than its words (`error` among them).
+    FailedWith(Value),
 }
 
 /// Everything the handlers need from `serve`.
@@ -521,6 +540,14 @@ pub struct Handlers {
     pub settings: SettingsDeps,
     /// Refract, for `refract check` and `end` (refract design §9).
     pub refract: Option<crate::refract::Refract>,
+    /// The label service, when `moderation.label_service` names one.
+    pub labels: LabelDeps,
+}
+
+/// What the label commands need: the label service, when one is set.
+#[derive(Clone, Default)]
+pub struct LabelDeps {
+    pub service: Option<Arc<crate::moderation::label_service::LabelService>>,
 }
 
 /// What `settings set` and `restart` need: `app.toml`'s path, read fresh
@@ -572,8 +599,9 @@ impl Handlers {
             AdminCommand::MemberRemove { did } => self.member_remove(did).await,
             AdminCommand::MemberDeny { did, reason } => self.member_deny(did, reason.as_deref(), actor).await,
             AdminCommand::MemberAllow { did } => self.member_allow(did).await,
-            AdminCommand::LabelAdd { subject, val } => self.label_add(subject, val).await,
-            AdminCommand::LabelRemove { subject, val } => self.label_remove(subject, val).await,
+            AdminCommand::LabelAdd { subject, val } => self.label_add(id, subject, val, actor).await,
+            AdminCommand::LabelRemove { subject, val, source } => self.label_remove(id, subject, val, source.as_deref(), actor).await,
+            AdminCommand::LabelServiceCheck => self.label_service_check().await,
             AdminCommand::ScopeRebuild { dry_run } => self.scope_rebuild(*dry_run).await,
             AdminCommand::Backfill { did, depth } => self.backfill(did, *depth).await,
             AdminCommand::Resync => self.resync().await,
@@ -940,7 +968,43 @@ impl Handlers {
         });
     }
 
-    async fn label_add(&self, subject: &str, val: &str) -> Result<Outcome, String> {
+    /// Whether `val` may be added: one of Prism's own, or listed by a
+    /// moderation service's kept definitions, read now.
+    async fn label_offered(&self, val: &str) -> Result<bool, String> {
+        if LABEL_VALUES.contains(&val) {
+            return Ok(true);
+        }
+        let kept = crate::moderation::profiles::read_kept(&self.pool).await.map_err(|e| e.to_string())?;
+        Ok(kept.iter().any(|(_, k)| k.label_values().iter().any(|v| v == val)))
+    }
+
+    async fn label_add(&self, id: Option<i64>, subject: &str, val: &str, actor: &Actor) -> Result<Outcome, String> {
+        use crate::moderation::label_service::{Event, Sent};
+
+        if !self.label_offered(val).await? {
+            return Ok(Outcome::Failed(format!("label value {val:?} is not one of Prism's labels or of the moderation services' labels")));
+        }
+        let Some(service) = &self.labels.service else {
+            return self.label_add_here(subject, val).await;
+        };
+        if let Some(words) = service.refused_before(subject, val, true) {
+            return Ok(Outcome::Failed(words));
+        }
+        Ok(match service.send(&self.pool, id.unwrap_or(0), actor.label(), Event::add(val), subject, val).await {
+            Sent::Done(result) => Outcome::Done(result),
+            Sent::Failed(result) => Outcome::FailedWith(result),
+            Sent::OutOfScope(mut result) => {
+                let Outcome::Done(local) = self.label_add_here(subject, val).await? else {
+                    return Err("applying the label here failed".to_string());
+                };
+                result["added"] = local["added"].clone();
+                Outcome::Done(result)
+            }
+        })
+    }
+
+    /// Prism's own label: its row, and Refract told.
+    async fn label_add_here(&self, subject: &str, val: &str) -> Result<Outcome, String> {
         let n = sqlx::query("INSERT INTO labels (subject, val) VALUES ($1, $2) ON CONFLICT (subject, val) DO NOTHING")
             .bind(subject)
             .bind(val)
@@ -952,7 +1016,50 @@ impl Handlers {
         Ok(Outcome::Done(json!({ "subject": subject, "val": val, "added": n > 0 })))
     }
 
-    async fn label_remove(&self, subject: &str, val: &str) -> Result<Outcome, String> {
+    async fn label_remove(&self, id: Option<i64>, subject: &str, val: &str, source: Option<&str>, actor: &Actor) -> Result<Outcome, String> {
+        use crate::moderation::label_service::{Event, Sent};
+
+        let service = match (&self.labels.service, source) {
+            (None, _) | (Some(_), Some("own")) => return self.label_remove_here(subject, val).await,
+            (Some(s), _) => s,
+        };
+        if let Some(words) = service.refused_before(subject, val, false) {
+            return Ok(Outcome::Failed(words));
+        }
+        // The CLI has no row to choose by: Prism's own goes first, then the
+        // request, and the result says both.
+        let local = if source.is_none() {
+            let Outcome::Done(v) = self.label_remove_here(subject, val).await? else {
+                return Err("removing the label here failed".to_string());
+            };
+            Some(v["removed"].as_bool().unwrap_or(false))
+        } else {
+            None
+        };
+        let with_local = |mut v: Value| {
+            if let Some(removed) = local {
+                v["localRemoved"] = json!(removed);
+            }
+            v
+        };
+        Ok(match service.send(&self.pool, id.unwrap_or(0), actor.label(), Event::remove(val), subject, val).await {
+            Sent::Done(result) => Outcome::Done(with_local(result)),
+            Sent::Failed(result) | Sent::OutOfScope(result) => Outcome::FailedWith(with_local(result)),
+        })
+    }
+
+    /// `label service check`: the check, run now.
+    async fn label_service_check(&self) -> Result<Outcome, String> {
+        let Some(service) = &self.labels.service else {
+            return Ok(Outcome::Failed("No label service is set: Prism applies its own labels.".to_string()));
+        };
+        let state = service.check(&self.pool).await;
+        let words = state.words(&service.name(), service.key.did());
+        let value = serde_json::to_value(&state).map_err(|e| e.to_string())?;
+        Ok(Outcome::Done(json!({"check": value, "words": words})))
+    }
+
+    async fn label_remove_here(&self, subject: &str, val: &str) -> Result<Outcome, String> {
         let n = sqlx::query("DELETE FROM labels WHERE subject = $1 AND val = $2")
             .bind(subject)
             .bind(val)
@@ -1233,6 +1340,12 @@ mod tests {
             AdminCommand::LabelRemove {
                 subject: DID.into(),
                 val: "porn".into(),
+                source: None,
+            },
+            AdminCommand::LabelRemove {
+                subject: DID.into(),
+                val: "porn".into(),
+                source: Some("service".into()),
             },
             AdminCommand::ScopeRebuild { dry_run: true },
             AdminCommand::Backfill {
@@ -1273,7 +1386,11 @@ mod tests {
         assert_eq!(sync.did(), Some(DID));
         assert!(AdminCommand::parse("lists sync", &json!({"uri": format!("at://{DID}/app.bsky.feed.post/3k")})).is_err());
         assert!(AdminCommand::parse("lists sync", &json!({"uri": DID})).is_err());
-        assert!(AdminCommand::parse("label add", &json!({"subject": DID, "val": "spam"})).is_err());
+        // Any well-formed value parses; the run decides whether it may be
+        // added.
+        assert!(AdminCommand::parse("label add", &json!({"subject": DID, "val": "spam"})).is_ok());
+        assert!(AdminCommand::parse("label add", &json!({"subject": DID, "val": "BAD!"})).is_err());
+        assert!(AdminCommand::parse("label remove", &json!({"subject": DID, "val": "has space"})).is_err());
         assert!(AdminCommand::parse("label add", &json!({"subject": "https://x", "val": "porn"})).is_err());
         assert!(AdminCommand::parse("backfill", &json!({"did": DID, "depth": "deep"})).is_err());
         assert!(AdminCommand::parse("deadletter drop", &json!({"id": "x"})).is_err());

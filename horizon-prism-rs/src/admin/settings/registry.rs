@@ -304,11 +304,12 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         section(
             PageId::Labels,
             "Moderation services",
-            "Moderation services, by DID, one per line. A service in the first list may check memberships through Prism's moderation methods; Prism applies its labels to accounts and public records, and refuses a taken-down account's own requests. A service in the second list labels kryphocron records only; Prism reads its labels with its own service token; of Prism's moderation methods it may call only getRestoreStates. Prism hides what they take down, suspend or hide, removes what they take down, and fetches it again when the takedown ends, in every indexing mode. A DID belongs in one list. Moving a service between the lists ends the takedowns it made under the other, and its labels are read again from the start. Changes apply after a restart.",
+            "Moderation services, by DID, one per line. A service in the first list may check memberships through Prism's moderation methods; Prism applies its labels to accounts and public records, and refuses a taken-down account's own requests. A service in the second list labels kryphocron records only; Prism reads its labels with its own service token; of Prism's moderation methods it may call only getRestoreStates. Prism hides what they take down, suspend or hide, removes what they take down, and fetches it again when the takedown ends, in every indexing mode. A DID belongs in one list. Moving a service between the lists ends the takedowns it made under the other, and its labels are read again from the start. With a service chosen under Send labels to, Prism applies no labels itself: it asks that service, which must have Prism on its team. Changes apply after a restart.",
             false,
             vec![
                 Field { typed: Typed::Growing("moderation"), ..field("moderation.services", "Moderation services", Kind::Dids) },
                 Field { typed: Typed::Growing("moderation"), ..field("moderation.kryphocron_services", "Kryphocron moderation services", Kind::Dids) },
+                field("moderation.label_service", "Send labels to", Kind::Text),
             ],
         ),
         // Modules: Reveal.
@@ -947,7 +948,7 @@ mod tests {
             ],
         );
         add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst"]);
-        add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services"]);
+        add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services", "moderation.label_service"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
@@ -1032,7 +1033,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 121);
+        assert_eq!(want.len(), 122);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);

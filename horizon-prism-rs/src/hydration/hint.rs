@@ -66,20 +66,25 @@ impl MembershipStatus {
 /// The `getMembership` output: the caller's own state, the families this
 /// build serves, the caller's `permissions` and how long the client may act
 /// on the answer (`validForSecs`, fast-reads design §4.1). No private fact
-/// is in it. For a caller on `aster.moderators` (`aster`), the `aster`
-/// object with its labels.
+/// is in it. `kryphocron_labelers` is given for a ready member only: the
+/// configured kryphocron moderation services, which a client keeps out of
+/// what it sends; for everyone else the key is absent. For an Aster
+/// moderator (`aster`), the `aster` object with its labels.
 #[must_use]
-pub fn membership(status: MembershipStatus, features: &[&str], permissions: Value, valid_for_secs: u64, aster: bool) -> PublicEmit<Value> {
-    let mut v = json!({
+pub fn membership(status: MembershipStatus, features: &[&str], permissions: Value, valid_for_secs: u64, kryphocron_labelers: Option<&[String]>, aster: bool) -> PublicEmit<Value> {
+    let mut out = json!({
         "status": status.as_str(),
         "features": features,
         "permissions": permissions,
         "validForSecs": valid_for_secs,
     });
-    if aster {
-        v["aster"] = json!({"labels": {"action": "Reveal", "undo": "Obscure", "marker": "Revealed"}});
+    if let Some(dids) = kryphocron_labelers {
+        out["kryphocronLabelers"] = json!(dids);
     }
-    PublicEmit::new(v)
+    if aster {
+        out["aster"] = json!({"labels": {"action": "Reveal", "undo": "Obscure", "marker": "Revealed"}});
+    }
+    PublicEmit::new(out)
 }
 
 /// The `resolveDid` output.
