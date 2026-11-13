@@ -561,3 +561,29 @@ async fn moderation_services_have_cards_and_the_label_services_remove_asks_it() 
     assert_eq!(queued, ("label remove".to_string(), json!({"subject": BOB, "val": "porn", "source": "service"})));
     h.db.drop_db().await;
 }
+
+/// A labeler of `[lookup] labelers` that is a moderation service here is
+/// not asked live: Prism holds its whole stream.
+#[tokio::test]
+async fn a_moderation_service_is_not_asked_live() {
+    let (fake, _key) = live::serve().await;
+    let base = fake.lock().expect("fake").base.clone();
+    let mut file = test_support::no_auto_join();
+    file.moderation.services = vec![live::LIVE.to_string()];
+    let ctx = settings::SettingsContext::from_file(file);
+    let Some(h) = harness_built("admin_lookup_not_live", quick(), true, crate::admin::health::HealthInputs::default(), ctx, Duration::ZERO, move |admin, pool| {
+        admin.with_live_labels(live::reader(pool, &base))
+    })
+    .await
+    else {
+        return;
+    };
+    let alice = complete_setup(&h, ALICE).await;
+    h.identity.set(BOB, PDS);
+    h.live.update(|v| v.lookup_labelers = vec![live::LIVE.to_string()]);
+    let page = get(&alice, &format!("{}/admin/lookup?q={BOB}", h.base)).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(fake.lock().expect("fake").calls.is_empty(), "nothing asked");
+    assert!(!page.body.contains("Asked just now"), "{}", page.body);
+    h.db.drop_db().await;
+}

@@ -241,6 +241,13 @@ async fn read_rows(state: &AdminState, did: &str) -> Result<Rows, sqlx::Error> {
     Ok(Rows { actor, member, denial, scope, sync, jobs, remembered, refract, takedown })
 }
 
+/// The labelers of `[lookup] labelers` Look up asks live: a moderation
+/// service is not asked, since Prism holds its whole stream.
+fn asked_live(state: &AdminState) -> Vec<String> {
+    let m = &state.settings.running.moderation;
+    state.settings.live.load().lookup_labelers.iter().filter(|d| !m.services.contains(d) && !m.kryphocron_services.contains(d)).cloned().collect()
+}
+
 /// Whether the account is taken down here, and by whom, in words.
 fn takedown_words((own, services): &(bool, Vec<String>)) -> String {
     let mut by: Vec<String> = Vec::new();
@@ -448,7 +455,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(e) => return super::internal_error(&state, &e),
     };
     let labels = match &state.live_labels {
-        Some(live) => match lookup_labels::with_live(&state, live, &subjects, labels, &state.settings.live.load().lookup_labelers).await {
+        Some(live) => match lookup_labels::with_live(&state, live, &subjects, labels, &asked_live(&state)).await {
             Ok(l) => l,
             Err(e) => return super::internal_error(&state, &e),
         },

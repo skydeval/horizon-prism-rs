@@ -510,6 +510,15 @@ async fn reveal_and_labels_follow_the_label_services_list() {
     let list = super::nav_pages::block(&body, "labels-list").expect("list");
     assert!(list.contains(&uri) && list.contains(&format!("not {CAIRN}&#x27;s kryphocron labeler: remove it there")), "{list}");
     assert!(!list.contains(&format!("name=\"subject\" value=\"{uri}\"")), "not removable: {list}");
+    // Look up says the same of its card, and offers no Remove.
+    crate::moderation::sources::sync(p, &[(CAIRN.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)]).await.expect("bind");
+    h.identity.set(CAROL, PDS);
+    let look = get(&alice, &url(&format!("/admin/lookup?q={CAROL}"))).await;
+    let body = look.body.replace("&#39;", "&#x27;");
+    let card = &body[body.find(&format!("<h3>{KRYPHOCRON}</h3>")).expect("its card")..];
+    let card = &card[..card[4..].find("<h3>").map_or(card.len(), |e| e + 4)];
+    assert!(card.contains(&format!("Not {CAIRN}&#x27;s kryphocron labeler: remove its labels there.")), "{card}");
+    assert!(!card.contains("action=\"/admin/labels/remove\""), "{card}");
 
     // Its twin is the one set up here: removable, no line.
     let named = RevealHolders::new(Some(CAIRN), Some(kept("refused", KRYPHOCRON)));

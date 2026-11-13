@@ -570,15 +570,30 @@ pub async fn held(state: &AdminState, subjects: &Subjects, community_name: Optio
                 }
             }
             let replaying: Vec<String> = state.health.moderation.as_ref().map(|m| m.all().into_iter().filter(|s| s.replaying).map(|s| s.did).collect()).unwrap_or_default();
+            // The kryphocron labeler the label service names, once its
+            // Reveal list is read: only that one's labels are removable
+            // through it, as on the Labels page.
+            let twin: Option<Option<String>> = match (&service, state.health.aster_holders.as_ref().and_then(crate::aster::holders::RevealHolders::copy)) {
+                (Some(ls), Some(c)) if c.service == ls.did && c.read() => Some(c.twin),
+                _ => None,
+            };
             for (src, role, rows) in by {
                 let label_service = service.as_ref().is_some_and(|ls| ls.did == src);
-                let removable = role.is_some() && service.as_ref().is_some_and(|ls| ls.srcs.contains(&src));
+                let not_twin = role == Some(Role::Kryphocron) && twin.as_ref().is_some_and(|tw| tw.as_deref() != Some(src.as_str()));
+                let removable = role.is_some() && !not_twin && service.as_ref().is_some_and(|ls| ls.srcs.contains(&src));
                 let mut card = Card::of(service_name(state, &src).await?, &src, Source::Service { role, label_service, removable }, subjects, rows);
                 if removable {
                     card.form_source = "service";
                 }
+                let mut problems = Vec::new();
                 if replaying.contains(&src) {
-                    card.problem = Some("Prism is still reading this service's history; some of its labels may not be here yet.".to_string());
+                    problems.push("Prism is still reading this service's history; some of its labels may not be here yet.".to_string());
+                }
+                if let (true, Some(ls)) = (not_twin, &service) {
+                    problems.push(format!("Not {}'s kryphocron labeler: remove its labels there.", ls.name));
+                }
+                if !problems.is_empty() {
+                    card.problem = Some(problems.join(" "));
                 }
                 out.cards.push(card);
             }
