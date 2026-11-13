@@ -143,7 +143,7 @@ async fn labels_health_and_look_up_show_the_services() {
     let labels = &look.body[look.body.find("<h2>Labels</h2>").expect("labels")..];
     let service = &labels[labels.find(&format!("<p class=\"muted tech\">{SERVICE}</p>")).expect("the service's card")..];
     assert!(labels.find("<h3>This Prism</h3>").expect("this Prism") < labels.len() - service.len(), "this Prism first: {labels}");
-    for text in ["Moderation service (public list).", "Take down", "In force", "the account"] {
+    for text in ["Moderation service (public list): its labels are on Prism", "Take down", "In force", "the account"] {
         assert!(service.contains(text), "{text}: {service}");
     }
     assert!(look.body.contains("Taken down here</span><span class=\"v\">yes, by the moderation service"), "{}", look.body);
@@ -215,6 +215,6 @@ async fn a_kryphocron_service_stands_apart() {
     }
 
     let look = get(&alice, &url(&format!("/admin/lookup?q={CAROL}"))).await;
-    assert!(look.body.contains(&format!("<p class=\"muted tech\">{KRYPHOCRON}</p>\n<p class=\"muted\">Moderation service (kryphocron list).")), "{}", look.body);
+    assert!(look.body.contains(&format!("<p class=\"muted tech\">{KRYPHOCRON}</p>\n<p class=\"muted\">Moderation service (kryphocron list): ")), "{}", look.body);
     h.db.drop_db().await;
 }

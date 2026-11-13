@@ -104,3 +104,109 @@ async fn cards_one_per_labeler_with_states_and_remove() {
     assert!(carol.body.contains("No labels on this account or its posts.") && !carol.body.contains("<h3>This Prism</h3>"), "{}", carol.body);
     h.db.drop_db().await;
 }
+
+/// The moderation services' cards, after this Prism's: each service's
+/// kind in words, a replaying stream named, negations and record versions
+/// kept; the label service's and the kryphocron source's standing labels
+/// carry Remove with `source=service`, another service's none, and this
+/// Prism's carry `source=own`; a service row's Remove asks the service.
+#[tokio::test]
+async fn moderation_services_have_cards_and_the_label_services_remove_asks_it() {
+    use crate::admin::health::HealthInputs;
+    use crate::moderation::subscriber::{Role, Statuses};
+
+    const SERVICE: &str = "did:web:labels.example";
+    const OTHER: &str = "did:web:other-service.example";
+    const KRYPHOCRON: &str = "did:web:private-labeler.example";
+    let roles = [(SERVICE.to_string(), Role::Public), (OTHER.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)];
+    let statuses = Statuses::new(&roles);
+    statuses.set_for_tests(OTHER, |s| s.replaying = true);
+    let inputs = HealthInputs { moderation: Some(statuses), ..HealthInputs::default() };
+    let mut file = test_support::no_auto_join();
+    file.moderation.services = vec![SERVICE.to_string(), OTHER.to_string()];
+    file.moderation.kryphocron_services = vec![KRYPHOCRON.to_string()];
+    file.moderation.label_service = SERVICE.to_string();
+    let Some(h) = harness_config("admin_lookup_service_cards", quick(), true, inputs, file).await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    h.identity.set(BOB, PDS);
+    crate::moderation::sources::sync(p, &roles).await.expect("bind");
+    let post = format!("at://{BOB}/app.bsky.feed.post/3kpost");
+    let private = format!("at://{BOB}/tools.kryphocron.feed.postPrivate/3kp");
+    sqlx::query("INSERT INTO labels (subject, val) VALUES ($1, 'nudity')").bind(BOB).execute(p).await.expect("label");
+    for (src, uri, cid, val, neg, verified) in [
+        (SERVICE, BOB, "", "porn", false, true),
+        (SERVICE, BOB, "", "spam", true, true),
+        (SERVICE, post.as_str(), "bafyreiexampleversion0001", "!hide", false, true),
+        (SERVICE, post.as_str(), "bafyreiexampleversion0000", "!hide", true, true),
+        (OTHER, BOB, "", "!takedown", false, true),
+        (KRYPHOCRON, private.as_str(), "", "!hide", false, false),
+    ] {
+        let age = if cid.ends_with("0000") { "2 days" } else { "1 hour" };
+        sqlx::query("INSERT INTO external_labels (src, uri, cid, val, neg, cts, verified, seq) VALUES ($1, $2, $3, $4, $5, now() - $6::interval, $7, 1)")
+            .bind(src)
+            .bind(uri)
+            .bind(cid)
+            .bind(val)
+            .bind(neg)
+            .bind(age)
+            .bind(verified)
+            .execute(p)
+            .await
+            .expect("service label");
+    }
+
+    let page = get(&alice, &format!("{}/admin/lookup?q={BOB}", h.base)).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let labels = &page.body[page.body.find("<h2>Labels</h2>").expect("labels")..];
+    let at = |name: &str| labels.find(&format!("<h3>{name}</h3>")).unwrap_or_else(|| panic!("{name}: {labels}"));
+    assert!(at("This Prism") < at(SERVICE) && at(SERVICE) < at(OTHER) && at(OTHER) < at(KRYPHOCRON), "{labels}");
+
+    let prism = card(labels, "This Prism");
+    assert_eq!(prism.matches("name=\"source\" value=\"own\"").count(), 1, "{prism}");
+
+    let service = card(labels, SERVICE);
+    for text in [
+        "Moderation service (public list): Prism sends its labels here; its labels are on Prism&#39;s views.",
+        "Not applied: not a label Prism enforces",
+        "Negated",
+        "a post",
+        "version bafyreiexamp",
+        "In force",
+    ] {
+        assert!(service.contains(text) || service.contains(&text.replace("&#39;", "&#x27;")), "{text}: {service}");
+    }
+    assert_eq!(service.matches(">!hide</span>").count(), 1, "the newest row per value only: {service}");
+    assert_eq!(service.matches("action=\"/admin/labels/remove\"").count(), 2, "the standing labels, not the negated one: {service}");
+    assert_eq!(service.matches("name=\"source\" value=\"service\"").count(), 2, "{service}");
+
+    let other = card(labels, OTHER);
+    for text in ["its labels are on Prism", "for apps that ask for it", "Prism is still reading this service", "Take down", "In force"] {
+        assert!(other.contains(text), "{text}: {other}");
+    }
+    assert!(!other.contains("action=\"/admin/labels/remove\""), "another service's labels are its own: {other}");
+
+    let kryphocron = card(labels, KRYPHOCRON);
+    for text in ["Moderation service (kryphocron list)", "a record", "Signature did not verify"] {
+        assert!(kryphocron.contains(text), "{text}: {kryphocron}");
+    }
+    assert_eq!(kryphocron.matches("name=\"source\" value=\"service\"").count(), 1, "{kryphocron}");
+
+    // The service row's Remove asks the service, and queues the request.
+    let csrf = csrf_of(&page);
+    let remove = format!("{}/admin/labels/remove", h.base);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let confirm = alice.post(&remove, &[("csrf", &csrf), ("subject", BOB), ("val", "porn"), ("source", "service")]).await;
+    assert!(confirm.status == 200 && confirm.body.contains(&format!("Prism asks {SERVICE} to remove the label")), "{}", confirm.body);
+    assert_eq!(field(&confirm.body, "source").as_deref(), Some("service"));
+    let typed = &confirm.body[confirm.body.find("type <code>").expect("typed") + 11..];
+    let typed = &typed[..typed.find("</code>").expect("end")];
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let done = alice.post(&remove, &[("csrf", &csrf), ("subject", BOB), ("val", "porn"), ("source", "service"), ("confirm", "yes"), ("typed", typed)]).await;
+    assert_eq!(done.status, 303, "{}", done.body);
+    let queued: (String, Value) = sqlx::query_as("SELECT command, args FROM admin_commands ORDER BY id DESC LIMIT 1").fetch_one(p).await.expect("queued");
+    assert_eq!(queued, ("label remove".to_string(), json!({"subject": BOB, "val": "porn", "source": "service"})));
+    h.db.drop_db().await;
+}

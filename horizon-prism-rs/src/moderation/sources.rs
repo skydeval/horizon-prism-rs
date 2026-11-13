@@ -150,6 +150,68 @@ pub async fn labels_on(pool: &PgPool, did: &str, limit: i64) -> Result<Vec<Servi
         .collect())
 }
 
+/// A service's label as Look up's cards show it: negations kept, with the
+/// record version it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownLabel {
+    pub src: String,
+    /// The service's role; `None` when it is no longer configured.
+    pub role: Option<Role>,
+    pub subject: String,
+    /// The record version; empty for none.
+    pub cid: String,
+    pub val: String,
+    pub cts: DateTime<Utc>,
+    pub neg: bool,
+    pub exp: Option<DateTime<Utc>>,
+    pub verified: bool,
+    /// Whether the role binding takes the subject.
+    pub takes: bool,
+    /// Whether it is a value Prism enforces, standing.
+    pub in_force: bool,
+}
+
+type ShownRow = (String, String, String, String, DateTime<Utc>, bool, Option<DateTime<Utc>>, bool, Option<String>, bool, bool);
+
+/// The services' labels on `did` and its records, negated ones kept: the
+/// newest row by `cts` for each source, subject and value, newest first,
+/// at most `limit`. Runs on `conn`, so the caller can bound it.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn labels_shown(conn: &mut sqlx::PgConnection, did: &str, limit: i64) -> Result<Vec<ShownLabel>, sqlx::Error> {
+    let rows: Vec<ShownRow> = sqlx::query_as(&format!(
+        "SELECT src, uri, cid, val, cts, neg, exp, verified, role, takes, in_force FROM ( \
+           SELECT DISTINCT ON (e.src, e.uri, e.val) e.src, e.uri, e.cid, e.val, e.cts, e.neg, e.exp, e.verified, m.role, \
+                  COALESCE({BOUND_ROLE}, false) AS takes, {IN_FORCE} AS in_force \
+           FROM external_labels e LEFT JOIN moderation_sources m ON m.did = e.src \
+           WHERE e.uri = $1 OR left(e.uri, length($1) + 6) = 'at://' || $1 || '/' \
+           ORDER BY e.src, e.uri, e.val, e.cts DESC, e.cid \
+         ) s ORDER BY cts DESC, uri, val LIMIT $2"
+    ))
+    .bind(did)
+    .bind(limit)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(src, subject, cid, val, cts, neg, exp, verified, role, takes, in_force)| ShownLabel {
+            src,
+            role: role.as_deref().and_then(Role::parse),
+            subject,
+            cid,
+            val,
+            cts,
+            neg,
+            exp,
+            verified,
+            takes,
+            in_force,
+        })
+        .collect())
+}
+
 /// Whether an enforced `!takedown` names `did`, and from where: the
 /// operator's own, and each bound service's (a `!suspend` counts).
 ///
