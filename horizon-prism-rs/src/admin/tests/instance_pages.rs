@@ -106,9 +106,9 @@ async fn instance_page_and_lexicons() {
     // session of an account that is not an operator.
     let alice = complete_setup(&h, ALICE).await;
     let stranger = Browser::new();
-    for path in ["/admin/about", "/admin/lexicons/app/nearhorizon/actor/getMembership.json"] {
+    for (path, to) in [("/admin/about", "/admin/login?return_to=%2Fadmin%2Fabout"), ("/admin/lexicons/app/nearhorizon/actor/getMembership.json", "/admin/login")] {
         let page = get(&stranger, &url(path)).await;
-        assert_eq!((page.status, page.headers.get(LOCATION).and_then(|v| v.to_str().ok())), (303, Some("/admin/login")), "{path}");
+        assert_eq!((page.status, page.headers.get(LOCATION).and_then(|v| v.to_str().ok())), (303, Some(to)), "{path}");
     }
     let not_operator = test_support::session(h.pool(), BOB, PDS).await;
     tokio::time::sleep(Duration::from_millis(150)).await;

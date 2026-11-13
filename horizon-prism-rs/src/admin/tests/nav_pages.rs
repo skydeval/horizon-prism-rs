@@ -910,3 +910,51 @@ async fn confirmations_take_their_sections_place() {
     assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before + 1);
     h.db.drop_db().await;
 }
+
+/// The newest sign-in's kept return.
+async fn stored(p: &PgPool) -> Option<String> {
+    sqlx::query_scalar("SELECT return_to FROM admin_oauth_states ORDER BY created_at DESC LIMIT 1").fetch_one(p).await.expect("row")
+}
+
+/// Sign-in comes back to the page it was sent from: the page asked for
+/// rides along, is kept with the sign-in only when it is one of this
+/// admin's, and is checked again before the callback continues to it.
+#[tokio::test]
+async fn sign_in_comes_back() {
+    let Some(h) = harness("admin_nav_return_to").await else {
+        return;
+    };
+    let p = h.pool();
+    let _alice = complete_setup(&h, ALICE).await;
+    let b = Browser::new();
+    let asked = b.get(&format!("{}/admin/members?page=2", h.base)).await;
+    let to = asked.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert_eq!((asked.status, to.as_str()), (303, "/admin/login?return_to=%2Fadmin%2Fmembers%3Fpage%3D2"));
+    let form = b.get(&format!("{}{to}", h.base)).await;
+    assert_eq!(field(&form.body, "return_to").as_deref(), Some("/admin/members?page=2"), "{}", form.body);
+    let presession = field(&form.body, "presession").expect("presession");
+    let started = b.post(&format!("{}/admin/login", h.base), &[("input", ALICE), ("presession", &presession), ("return_to", "/admin/members?page=2")]).await;
+    assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(stored(p).await.as_deref(), Some("/admin/members?page=2"));
+    *h.oauth.sub.lock().expect("lock") = ALICE.to_string();
+    let done = callback(&h, &b, &latest_state(p).await, AS).await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert!(done.body.contains("<meta http-equiv=\"refresh\" content=\"0;url=/admin/members?page=2\">"), "{}", done.body);
+    // Somewhere else is never kept, nor shown on the form.
+    let b = Browser::new();
+    let form = b.get(&format!("{}/admin/login?return_to=https%3A%2F%2Fevil.example%2Fadmin", h.base)).await;
+    assert_eq!(field(&form.body, "return_to"), None);
+    let presession = field(&form.body, "presession").expect("presession");
+    let started = b.post(&format!("{}/admin/login", h.base), &[("input", ALICE), ("presession", &presession), ("return_to", "//evil.example")]).await;
+    assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(stored(p).await, None);
+    // A kept one that is no longer a page goes Home.
+    sqlx::query("UPDATE admin_oauth_states SET return_to = '/admin/settings/limits' WHERE state = $1").bind(latest_state(p).await).execute(p).await.expect("row");
+    let done = callback(&h, &b, &latest_state(p).await, AS).await;
+    assert!(done.body.contains("<meta http-equiv=\"refresh\" content=\"0;url=/admin\">"), "{}", done.body);
+    // A form sent while signed out comes back to the page it was on.
+    let anonymous = Browser::new();
+    let posted = anonymous.send(anonymous.http.post(format!("{}/admin/members/add", h.base)).header("referer", format!("https://{HOST}/admin/lookup?q=x")).form(&[("csrf", "x")])).await;
+    assert_eq!(posted.headers.get(LOCATION).and_then(|v| v.to_str().ok()), Some("/admin/login?return_to=%2Fadmin%2Flookup%3Fq%3Dx"));
+    h.db.drop_db().await;
+}

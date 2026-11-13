@@ -459,8 +459,15 @@ pub async fn end_session(state: &AdminState, headers: &HeaderMap) {
     }
 }
 
-fn to_login() -> Response {
-    Redirect::to("/admin/login").into_response()
+/// To sign-in, which comes back here afterwards: the page asked for (a
+/// GET), or the page the form was on (a POST's `Referer`), when it is one
+/// of this admin's.
+fn to_login(state: &AdminState, headers: &HeaderMap, need: Need) -> Response {
+    let back = if need == Need::Change { pages::back_to(state, headers, None, "") } else { here_of(headers) };
+    if back.is_empty() || !menu::safe_back(&back) {
+        return Redirect::to("/admin/login").into_response();
+    }
+    Redirect::to(&menu::with_params("/admin/login", &[("return_to", &back)])).into_response()
 }
 
 /// Cut a session off (§5.4): the row is deleted and the event logged.
@@ -626,7 +633,7 @@ pub async fn require(
         return Err(Redirect::to("/admin/setup").into_response());
     }
     let Some(bytes) = session_bytes(headers) else {
-        return Err(to_login());
+        return Err(to_login(state, headers, need));
     };
     let csrf = csrf_token(&bytes);
     if need == Need::Change {
@@ -646,7 +653,7 @@ pub async fn require(
     let session = match load_session(state, &id_hash).await {
         Ok(s) => s,
         Err(Refusal::Db(e)) => return Err(internal(e)),
-        Err(_) => return Err(to_login()),
+        Err(_) => return Err(to_login(state, headers, need)),
     };
     // The limits come before any outbound call.
     let limited = match need {

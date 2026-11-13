@@ -912,7 +912,7 @@ async fn t_a7_csrf_and_confirmation() {
     assert_eq!(alice.post(&format!("{}/admin/logout", h.base), &[("csrf", "x")]).await.status, 403);
     let out = alice.post(&format!("{}/admin/logout", h.base), &[("csrf", &alice_csrf)]).await;
     assert_eq!(out.status, 303);
-    assert_eq!(alice.get(&format!("{}/admin", h.base)).await.headers.get(LOCATION).and_then(|v| v.to_str().ok()), Some("/admin/login"));
+    assert_eq!(alice.get(&format!("{}/admin", h.base)).await.headers.get(LOCATION).and_then(|v| v.to_str().ok()), Some("/admin/login?return_to=%2Fadmin"));
     h.db.drop_db().await;
 }
 

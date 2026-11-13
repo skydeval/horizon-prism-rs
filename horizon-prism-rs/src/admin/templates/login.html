@@ -5,6 +5,7 @@
 <div class="card">
 <form class="stack" method="post" action="/admin/login">
 <input type="hidden" name="presession" value="{{ presession }}">
+{% if !return_to.is_empty() %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
 <label for="input">Your handle or DID</label>
 <input type="text" id="input" name="input" value="{{ input }}" autocomplete="username" spellcheck="false" placeholder="you.example.com" required autofocus>
 <div class="hint">You sign in on your account's own server. Only this Prism's operators can sign in here.</div>
