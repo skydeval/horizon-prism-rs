@@ -20,7 +20,7 @@ use crate::config::{FileConfig, RefractCommunity, SuggestedTopic, ThreadLensAcce
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 16] = [
+pub const LIVE_KEYS: [&str; 17] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -40,6 +40,7 @@ pub const LIVE_KEYS: [&str; 16] = [
     "public_page.name",
     // Look up.
     "lookup.labelers",
+    "lookup.bluesky_check",
 ];
 
 /// Whether `key` applies at once.
@@ -75,6 +76,9 @@ pub struct LiveValues {
     pub public_page_name: String,
     /// `lookup.labelers`: the labelers Look up asks live.
     pub lookup_labelers: Vec<String>,
+    /// `lookup.bluesky_check`: whether Look up offers the check of
+    /// Bluesky's view.
+    pub lookup_bluesky_check: bool,
 }
 
 impl LiveValues {
@@ -97,6 +101,7 @@ impl LiveValues {
             public_page_enabled: f.public_page.enabled,
             public_page_name: f.public_page.name.clone(),
             lookup_labelers: f.lookup.labelers.clone(),
+            lookup_bluesky_check: f.lookup.bluesky_check,
         }
     }
 }

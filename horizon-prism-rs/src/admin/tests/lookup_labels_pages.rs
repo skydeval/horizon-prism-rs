@@ -347,3 +347,111 @@ async fn labelers_asked_live() {
     assert_eq!(fake.lock().expect("fake").calls.len(), 1);
     h.db.drop_db().await;
 }
+
+/// Look up of `q` with the check's flag, at its card.
+fn flagged(q: &str, flag: &str) -> String {
+    format!("{}#lookup-bluesky", crate::admin::menu::with_params("/admin/lookup", &[("q", q), ("bluesky", flag)]))
+}
+
+/// Where an answer sends the browser.
+fn location_of(page: &Page) -> String {
+    page.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string()
+}
+
+/// Bluesky's view: Look up never asks Bluesky, kept result or not; the
+/// check's own request runs once and returns to Look up; a second within
+/// ten minutes, and "Check again" within a minute, reuse it; an action
+/// from Look up asks nothing; a post's Look up does not show the account's
+/// result; a third check while two run is refused and keeps nothing; off
+/// in the settings, nothing runs.
+#[tokio::test]
+async fn the_check_runs_only_from_its_own_request() {
+    use crate::admin::pages::lookup_bluesky::tests as fake;
+    let world: fake::Shared = Arc::default();
+    fake::shown(&mut world.lock().expect("world"));
+    let base = fake::serve(&world).await;
+    let check = Arc::new(fake::check(&base, fake::no_blocks()));
+    let held = Arc::clone(&check);
+    let Some(h) = harness_lookup("admin_lookup_bluesky", move |admin, _| admin.with_bluesky(held)).await else {
+        return;
+    };
+    let alice = complete_setup(&h, ALICE).await;
+    for did in [fake::ACCOUNT, fake::OTHER, fake::THIRD] {
+        h.identity.set(did, &base);
+    }
+    h.identity.claims.lock().expect("lock").insert(fake::ACCOUNT.to_string(), fake::HANDLE.to_string());
+    h.identity.handles.lock().expect("lock").insert(fake::HANDLE.to_string(), fake::ACCOUNT.to_string());
+    let calls = || world.lock().expect("world").calls.len();
+    let url = |path: &str| format!("{}{path}", h.base);
+    let account = fake::ACCOUNT;
+
+    // Nothing kept: Look up says so and asks nobody.
+    let plain = get(&alice, &url(&format!("/admin/lookup?q={account}"))).await;
+    assert!(plain.body.contains("Prism can compare what Bluesky&#x27;s public AppView shows") || plain.body.contains("Prism can compare what Bluesky&#39;s public AppView shows"), "{}", plain.body);
+    assert!(plain.body.contains(&format!("action=\"/admin/lookup/bluesky\"><input type=\"hidden\" name=\"q\" value=\"{account}\">")), "{}", plain.body);
+    let gone = get(&alice, &url(&format!("/admin/lookup?q={account}&bluesky=1"))).await;
+    assert!(gone.body.contains("results are kept 10 minutes"), "{}", gone.body);
+    assert_eq!(calls(), 0, "Look up never asks Bluesky");
+
+    // The check's own request: runs, returns to Look up's card.
+    let ran = get(&alice, &url(&format!("/admin/lookup/bluesky?q={account}"))).await;
+    assert_eq!(ran.status, 303, "{}", ran.body);
+    assert_eq!(location_of(&ran), flagged(account, "1"));
+    let n = calls();
+    assert!(n > 0);
+    let shown = get(&alice, &url(location_of(&ran).split('#').next().unwrap_or_default())).await;
+    for text in ["shows it as usual, as far as these checks see.", "through 127.0.0.1, signed out. Prism sent no account", "Check again", "name=\"again\" value=\"1\""] {
+        assert!(shown.body.contains(text), "{text}: {}", shown.body);
+    }
+    assert!(shown.body.contains(&format!("Checked {}", chrono::Utc::now().format("%Y-%m-%d"))), "when it was taken: {}", shown.body);
+
+    // Again within ten minutes, and "Check again" within a minute: reused.
+    for again in ["", "&again=1"] {
+        let reused = get(&alice, &url(&format!("/admin/lookup/bluesky?q={account}{again}"))).await;
+        assert_eq!(reused.status, 303);
+    }
+    assert_eq!(calls(), n, "reused");
+
+    // An action from Look up, its way back carrying the check's flag.
+    let csrf = csrf_of(&shown);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let acted = alice.post(&url("/admin/members/resync"), &[("csrf", &csrf), ("did", account), ("back", &format!("/admin/lookup?q={account}&bluesky=1")), ("at", "lookup-actions")]).await;
+    assert_eq!(acted.status, 303, "{}", acted.body);
+    let landed = get(&alice, &url(location_of(&acted).split('#').next().unwrap_or_default())).await;
+    assert!(landed.body.contains("shows it as usual"), "{}", landed.body);
+    assert_eq!(calls(), n, "an action's return asks nothing");
+
+    // A post of the account: not the account's result.
+    let post = format!("at://{account}/app.bsky.feed.post/3kpost");
+    let encoded: String = url::form_urlencoded::byte_serialize(post.as_bytes()).collect();
+    let on_post = get(&alice, &url(&format!("/admin/lookup?q={encoded}&bluesky=1"))).await;
+    assert!(on_post.body.contains("results are kept 10 minutes") && !on_post.body.contains("shows it as usual"), "{}", on_post.body);
+
+    // Two checks running: a third is refused, and nothing is kept for it.
+    world.lock().expect("world").delay = Some(Duration::from_millis(700));
+    let (first, second) = (url(&format!("/admin/lookup/bluesky?q={}", fake::OTHER)), url(&format!("/admin/lookup/bluesky?q={}", fake::THIRD)));
+    let (a, b, c) = tokio::join!(
+        get(&alice, &first),
+        get(&alice, &second),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            get(&alice, &url(&format!("/admin/lookup/bluesky?q={encoded}"))).await
+        }
+    );
+    assert!(location_of(&a).contains("bluesky=1") && location_of(&b).contains("bluesky=1"), "{} {}", location_of(&a), location_of(&b));
+    assert_eq!(location_of(&c), flagged(&post, "busy"));
+    assert!(check.kept(&post).await.is_none(), "a refused check keeps nothing");
+    let busy = get(&alice, &url(location_of(&c).split('#').next().unwrap_or_default())).await;
+    assert!(busy.body.contains("Another check was running when you asked; try again."), "{}", busy.body);
+    world.lock().expect("world").delay = None;
+
+    // Off: nothing runs, and the card says so.
+    h.live.update(|v| v.lookup_bluesky_check = false);
+    let n = calls();
+    let off = get(&alice, &url(&format!("/admin/lookup/bluesky?q={encoded}"))).await;
+    assert_eq!(location_of(&off), flagged(&post, "1"));
+    assert_eq!(calls(), n);
+    let page = get(&alice, &url(&format!("/admin/lookup?q={account}"))).await;
+    assert!(page.body.contains("Turned off in this Prism") && !page.body.contains("shows it as usual"), "{}", page.body);
+    h.db.drop_db().await;
+}

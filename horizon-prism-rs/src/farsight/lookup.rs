@@ -359,6 +359,12 @@ impl std::fmt::Debug for Farsight {
 }
 
 impl Farsight {
+    /// The client its calls go through.
+    #[must_use]
+    pub fn client(&self) -> &FarsightClient {
+        &self.inner.client
+    }
+
     /// The engine for a validated `[farsight]`, with its request bucket
     /// split into pools and shares like every shared bucket.
     #[must_use]

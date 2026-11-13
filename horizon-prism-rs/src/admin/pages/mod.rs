@@ -16,6 +16,7 @@ pub mod jobs;
 pub mod labels;
 pub mod login;
 pub mod lookup;
+pub mod lookup_bluesky;
 pub mod lookup_labels;
 pub mod members;
 pub mod network;

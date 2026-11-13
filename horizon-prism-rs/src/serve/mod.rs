@@ -1306,6 +1306,11 @@ pub async fn run() -> Result<Stopped, StartupError> {
             crate::admin::settings::EnvFacts::from_env(&cfg.env),
             lodestar.clone(),
         );
+        // Look up's check asks Farsight for blocks with Prism's own key.
+        let farsight_blocks = admin_health
+            .farsight
+            .as_ref()
+            .map(|f| Arc::new(f.client().clone()) as Arc<dyn crate::admin::pages::lookup_bluesky::Blocks>);
         let admin = crate::admin::AdminState::new(
             pool.clone(),
             scope.clone(),
@@ -1316,6 +1321,13 @@ pub async fn run() -> Result<Stopped, StartupError> {
         )
         .with_health(admin_health)
         .with_usage(usage.clone())
+        .with_bluesky(Arc::new(crate::admin::pages::lookup_bluesky::BlueskyCheck::new(
+            &cfg.file.lookup.bluesky_appview,
+            nets.public().client().clone(),
+            nets.internal().client().clone(),
+            farsight_blocks,
+            cfg.file.lookup.bluesky_rate_per_sec.0,
+        )))
         .with_live_labels(crate::admin::pages::lookup_labels::LiveLabels::new(
             nets.internal().client().clone(),
             crate::refract::labels::Labelers::new(resolver.with_intent(Intent::Internal)),

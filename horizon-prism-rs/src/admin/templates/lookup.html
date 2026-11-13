@@ -121,6 +121,23 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 </div>
 
 {% endif %}{% call m::end_section("lookup-label-add") %}{% endcall %}
+{% call m::refreshed(nav, "lookup-bluesky", false) %}{% endcall %}{% if let Some(f) = found %}
+<h2>Bluesky's view</h2>
+<div class="card">
+{% if f.bluesky.off %}<p class="muted">Turned off in this Prism's settings.</p>
+{% else %}
+{% if let Some(k) = f.bluesky.kept %}
+<div class="banner{% if !k.class.is_empty() %} {{ k.class }}{% endif %}"><strong>{{ k.headline }}</strong></div>
+{% if let Some(c) = k.caveat %}<p>{{ c }}</p>{% endif %}
+<ul>{% for e in k.evidence %}<li>{{ e }}</li>{% endfor %}</ul>
+<p class="muted">{{ k.footer }}</p>
+{% else %}
+<p>{{ f.bluesky.note }}</p>
+{% endif %}
+<form class="inline" method="get" action="/admin/lookup/bluesky"><input type="hidden" name="q" value="{{ f.label_subject }}">{% if f.bluesky.kept.is_some() %}<input type="hidden" name="again" value="1">{% endif %}<button{% if f.bluesky.kept.is_some() %} class="secondary"{% endif %} type="submit">{{ f.bluesky.button }}</button></form>
+{% endif %}
+</div>
+{% endif %}{% call m::end_refreshed("lookup-bluesky") %}{% endcall %}
 {% call m::refreshed(nav, "lookup-jobs", false) %}{% endcall %}{% if let Some(f) = found %}
 <h2>Sync jobs</h2>
 <div class="scroll">

@@ -480,6 +480,19 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         "Labelers Look up asks about an account or post, by DID. Their labels are shown on Look up only; Prism applies none of them. At most 10, one per line.",
         Kind::Dids { max: crate::config::LOOKUP_LABELERS_MAX },
     ));
+    out.push(one(PageId::LookUp, "lookup.bluesky_check", "Check Bluesky's view", "Offer Look up's check of how Bluesky's public AppView shows an account.", Kind::Switch));
+    out.push(
+        many(
+            PageId::LookUp,
+            "The AppView the check asks",
+            "The public AppView the check asks, signed out, and the calls per second it makes to it at most.",
+            vec![
+                field("lookup.bluesky_appview", "AppView", Kind::Text),
+                field("lookup.bluesky_rate_per_sec", "Calls a second at most", Kind::Decimal { max: 1000.0, unit: "calls a second" }),
+            ],
+        )
+        .advanced(),
+    );
     out.push(one(PageId::AccountLookups, "identity.lodestar_timeout_ms", "Longest wait for lodestar", "How long Prism waits for one lodestar answer before it asks the PLC directory instead (100 to 10,000).", whole(100, 10_000, "milliseconds")).advanced());
     out
 }
@@ -992,7 +1005,8 @@ mod tests {
         add(PageId::PublicPage, false, &["public_page.enabled", "public_page.name"]);
         add(PageId::AccountLookups, false, &["identity.lodestar_url"]);
         add(PageId::AccountLookups, true, &["identity.lodestar_request_rate_per_sec", "identity.lodestar_request_burst", "identity.lodestar_timeout_ms"]);
-        add(PageId::LookUp, false, &["lookup.labelers"]);
+        add(PageId::LookUp, false, &["lookup.labelers", "lookup.bluesky_check"]);
+        add(PageId::LookUp, true, &["lookup.bluesky_appview", "lookup.bluesky_rate_per_sec"]);
         add(PageId::Profiles, false, &["cache.profile_ttl_secs", "cache.profile_negative_ttl_secs", "cache.profile_refresh_max"]);
         for class in ["anon_read", "auth_read", "search_anon", "search_auth", "write", "private", "index_request", "resolve", "global", "service_proxy_member", "service_proxy_ip"] {
             add(PageId::Limits, false, &[format!("rate_limits.{class}.per_sec").as_str(), format!("rate_limits.{class}.burst").as_str()]);
@@ -1007,7 +1021,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 116);
+        assert_eq!(want.len(), 119);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);

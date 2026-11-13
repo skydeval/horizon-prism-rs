@@ -2699,6 +2699,12 @@ pub struct LookupConfig {
     /// Labelers asked live about an account or post, by DID; their labels
     /// are shown on Look up only.
     pub labelers: Vec<String>,
+    /// Offer the check of how Bluesky's public AppView shows an account.
+    pub bluesky_check: bool,
+    /// The public AppView the check asks, signed out.
+    pub bluesky_appview: String,
+    /// Calls per second the check makes to it at most.
+    pub bluesky_rate_per_sec: Float,
 }
 
 /// Labelers `[lookup] labelers` may name.
@@ -2706,7 +2712,12 @@ pub const LOOKUP_LABELERS_MAX: usize = 10;
 
 impl Default for LookupConfig {
     fn default() -> Self {
-        Self { labelers: vec![BLUESKY_MODERATION_LABELER.to_string()] }
+        Self {
+            labelers: vec![BLUESKY_MODERATION_LABELER.to_string()],
+            bluesky_check: true,
+            bluesky_appview: "https://public.api.bsky.app".to_string(),
+            bluesky_rate_per_sec: Float(2.0),
+        }
     }
 }
 

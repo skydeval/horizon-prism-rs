@@ -7,6 +7,10 @@
 //! private posts by media kind (through the private tier's own counts); and
 //! links to the actions for it.
 //!
+//! On demand, from its own request, Look up also checks how Bluesky's
+//! public AppView shows the account (`lookup_bluesky`); the page only shows
+//! a kept result, so no render ever calls Bluesky.
+//!
 //! Identity is read the way admin commands read it: the PLC directory (or
 //! the account's own address for `did:web`) and Prism's own handle check.
 //! Lodestar is never asked here, even when apps' lookups use it
@@ -16,21 +20,23 @@ use std::net::SocketAddr;
 
 use askama::Template;
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::http::header::LOCATION;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use super::farsight::Fact;
 use super::jobs::{STATES, depth_words};
-use super::labels::{Choice, choices, read_subject};
+use super::labels::{Choice, Subject, choices, read_subject};
+use super::lookup_bluesky::{Busy, Kept, Target};
 use super::lookup_labels::{self, Labels, Subjects};
 use super::members::farsight_flags;
 use super::{Nav, css, render, when, when_opt};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use super::refract::state_words;
-use crate::admin::menu::{PageId, account_href};
+use crate::admin::menu::{self, PageId, account_href};
 use crate::admin::health::count;
 use crate::admin::operators::endpoint_host;
 use crate::admin::settings::view::{self, Place, SettingsBlock};
@@ -106,6 +112,55 @@ pub struct Found {
     pub choices: Vec<Choice>,
     /// What Refract keeps of it, when it knows the account.
     pub refract: Option<RefractCard>,
+    /// The check of Bluesky's view.
+    pub bluesky: BlueskyCard,
+}
+
+/// The "Bluesky's view" card.
+pub struct BlueskyCard {
+    /// Turned off in the settings.
+    pub off: bool,
+    pub kept: Option<KeptView>,
+    /// What it says without a kept result.
+    pub note: &'static str,
+    pub button: &'static str,
+}
+
+/// A kept result as the card shows it.
+pub struct KeptView {
+    pub class: &'static str,
+    pub headline: String,
+    pub caveat: Option<String>,
+    pub evidence: Vec<String>,
+    pub footer: String,
+}
+
+impl KeptView {
+    fn of(k: &Kept) -> Self {
+        let class = match k.outcome.verdict.as_str() {
+            "appears_hidden" | "withheld" => "bad",
+            "shown" => "ok",
+            _ => "",
+        };
+        Self { class, headline: k.outcome.headline.clone(), caveat: k.outcome.caveat.clone(), evidence: k.outcome.evidence.clone(), footer: k.footer() }
+    }
+}
+
+/// The card for the subject `key`: its kept result, else what `flag` (the
+/// page's `bluesky` query) says. Nothing here calls Bluesky.
+async fn bluesky_card(state: &AdminState, key: &str, flag: Option<&str>) -> BlueskyCard {
+    let off = !state.settings.live.load().lookup_bluesky_check || state.bluesky.is_none();
+    let kept = match &state.bluesky {
+        Some(check) if !off => check.kept(key).await.map(|k| KeptView::of(&k)),
+        _ => None,
+    };
+    let note = match flag {
+        Some("busy") => "Another check was running when you asked; try again.",
+        Some(_) => "The last check's result is no longer kept (results are kept 10 minutes).",
+        None => "Prism can compare what Bluesky's public AppView shows of this account with what its own server holds.",
+    };
+    let button = if kept.is_some() { "Check again" } else { "Check Bluesky's view" };
+    BlueskyCard { off, kept, note, button }
 }
 
 /// An account Refract knows: its state, its community, since when, and its
@@ -133,6 +188,17 @@ pub struct LookupQuery {
     pub q: String,
     /// `advanced` opens the settings' Advanced fold.
     pub open: Option<String>,
+    /// `1` after a check of Bluesky's view, `busy` when it could not run.
+    pub bluesky: Option<String>,
+}
+
+/// `GET /admin/lookup/bluesky`'s query.
+#[derive(Debug, Default, Deserialize)]
+pub struct CheckQuery {
+    #[serde(default)]
+    pub q: String,
+    /// `1`: run again when the kept result is over a minute old.
+    pub again: Option<String>,
 }
 
 type ActorTuple = (Option<String>, Option<String>, String);
@@ -374,12 +440,14 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         None => labels,
     };
     let (farsight, memory) = farsight_flags(&state);
+    let bluesky = bluesky_card(&state, subject.key(), query.bluesky.as_deref()).await;
     let refract = rows.refract.map(|(community, refract_state, since)| RefractCard {
         facts: vec![fact("State", state_words(&refract_state)), fact("Community", community), fact("Since", when(since))],
         href: account_href(&did),
     });
     page.found = Some(Found {
         refract,
+        bluesky,
         label_subject: subject.key().to_string(),
         record: subject.uri.clone(),
         record_facts,
@@ -405,6 +473,59 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     render(StatusCode::OK, &page)
 }
 
+/// What the check needs of the account: its server and its handle when
+/// checked both ways, read afresh as Look up reads them.
+async fn target(state: &AdminState, subject: &Subject) -> Target {
+    let (handle, pds) = match state.identity.resolve_fresh(&subject.did).await {
+        Ok(info) => {
+            let handle = match info.claimed_handle {
+                Some(claimed) if state.identity.resolve_handle(&claimed).await.as_deref() == Some(subject.did.as_str()) => Some(claimed),
+                _ => None,
+            };
+            (handle, info.pds_endpoint)
+        }
+        Err(_) => (None, None),
+    };
+    Target { did: subject.did.clone(), handle, pds, record: subject.uri.clone() }
+}
+
+/// `303` back to Look up for `q`, with `bluesky={flag}` and its card's
+/// place when there is a flag.
+fn back_to_lookup(q: &str, flag: Option<&str>) -> Response {
+    let mut pairs = vec![("q", q)];
+    if let Some(f) = flag {
+        pairs.push(("bluesky", f));
+    }
+    let mut to = menu::with_params("/admin/lookup", &pairs);
+    if flag.is_some() {
+        to.push_str("#lookup-bluesky");
+    }
+    match HeaderValue::try_from(to) {
+        Ok(v) => (StatusCode::SEE_OTHER, [(LOCATION, v)]).into_response(),
+        Err(_) => Redirect::to("/admin/lookup").into_response(),
+    }
+}
+
+/// `GET /admin/lookup/bluesky`: run the check of Bluesky's view for `q`,
+/// or reuse its kept result, and return to Look up. It renders nothing.
+pub async fn bluesky(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(query): Query<CheckQuery>) -> Response {
+    if let Err(response) = require(&state, &headers, peer, Need::Page, None).await {
+        return response;
+    }
+    let q = query.q.trim().to_string();
+    let Some(check) = state.bluesky.clone().filter(|_| state.settings.live.load().lookup_bluesky_check) else {
+        return back_to_lookup(&q, Some("1"));
+    };
+    let Ok(subject) = read_subject(&state, &q).await else {
+        return back_to_lookup(&q, None);
+    };
+    let target = target(&state, &subject).await;
+    match check.run_or_reuse(subject.key(), &target, query.again.as_deref() == Some("1")).await {
+        Ok(_) => back_to_lookup(&q, Some("1")),
+        Err(Busy) => back_to_lookup(&q, Some("busy")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,5 +539,6 @@ mod tests {
         assert!(source_words("did:web:example.com", false).contains("own web address"));
         assert!(source_words("did:plc:x", true).contains("Lodestar"));
         assert!(!source_words("did:plc:x", false).contains("Lodestar"));
+        assert!(menu::locate("/admin/lookup/bluesky").is_none(), "the check renders nothing, so it is never a way back");
     }
 }
