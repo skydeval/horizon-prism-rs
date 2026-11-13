@@ -554,6 +554,10 @@ details.more .menu { display: flex; flex-direction: column; gap: 0.35rem; align-
 td.actions .button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 .labels-help .fact .l { text-transform: none; letter-spacing: 0; font-size: 0.9rem; color: var(--fg-strong); }
 .labels-help .fact .v { font-weight: 400; text-align: left; flex: 1 1 18rem; }
+.layout .labels-help details.labeler { border-top: 1px solid var(--line); padding: 0.6rem 0; }
+.layout .labels-help details.labeler > summary { font-size: 0.95rem; font-weight: 600; color: var(--fg-strong); }
+.layout .labels-help details.labeler > summary .muted { font-weight: 400; font-size: 0.85rem; margin-left: 0.35rem; }
+.layout .labels-help details.labeler[open] > summary { margin-bottom: 0.4rem; }
 
 /* Appearance: radio choices, each scheme with a swatch of its accent in the
    mode in use. */

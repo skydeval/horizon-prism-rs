@@ -107,6 +107,7 @@ pub fn offered(profiles: Option<&crate::moderation::profiles::Profiles>, only: O
             }
             seen.push(val.clone());
             let (name, description) = kept.definition(&val).and_then(crate::moderation::profiles::locale).unwrap_or_else(|| (val.clone(), String::new()));
+            let description = as_sentence(description);
             choices.push(Choice { meaning: what_prism_does(&val), val, name, description, selected: false });
         }
         if !choices.is_empty() {
@@ -114,6 +115,16 @@ pub fn offered(profiles: Option<&crate::moderation::profiles::Profiles>, only: O
         }
     }
     groups
+}
+
+/// A labeler's description, trimmed and ending in a full stop, so it does
+/// not run into Prism's own sentence after it.
+fn as_sentence(description: String) -> String {
+    let t = description.trim();
+    if t.is_empty() || t.ends_with(['.', '!', '?', '…']) {
+        return t.to_string();
+    }
+    format!("{t}.")
 }
 
 /// What an operator typed, as Prism reads it: an account, or a record of
@@ -1081,6 +1092,14 @@ pub async fn check(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptions_end_as_sentences() {
+        assert_eq!(as_sentence("Content targeting a group".into()), "Content targeting a group.");
+        assert_eq!(as_sentence(" Already one. ".into()), "Already one.");
+        assert_eq!(as_sentence("Really?".into()), "Really?");
+        assert_eq!(as_sentence("  ".into()), "");
+    }
 
     #[test]
     fn subjects_and_kinds() {
