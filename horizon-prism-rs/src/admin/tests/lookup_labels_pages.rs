@@ -172,3 +172,178 @@ async fn subscribed_labelers_have_a_card_with_their_states() {
     assert!(!card.contains("action=\"/admin/labels/remove\""), "{card}");
     h.db.drop_db().await;
 }
+
+/// A labeler asked live, and the directory naming its key and address.
+mod live {
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::extract::{Path, RawQuery, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use base64::Engine;
+    use proto_blue::crypto::{K256Keypair, Keypair, Signer};
+    use serde_json::{Value, json};
+
+    pub const LIVE: &str = "did:plc:examplelivelabelaaaaaaaa";
+    pub const QUIET: &str = "did:plc:examplenoaddressaaaaaaaa";
+
+    #[derive(Default)]
+    pub struct Fake {
+        pub base: String,
+        pub key: String,
+        /// `queryLabels`' answer: (status, labels).
+        pub answer: (u16, Vec<Value>),
+        /// Every `queryLabels` call's query and whether it carried
+        /// `Authorization`.
+        pub calls: Vec<(String, bool)>,
+    }
+
+    pub type Shared = Arc<Mutex<Fake>>;
+
+    async fn plc(State(f): State<Shared>, Path(did): Path<String>) -> axum::response::Response {
+        let f = f.lock().expect("fake");
+        let mut doc = json!({"id": did, "verificationMethod": [{"id": "#atproto_label", "type": "Multikey", "publicKeyMultibase": f.key}]});
+        if did == LIVE {
+            doc["service"] = json!([{"id": "#atproto_labeler", "type": "AtprotoLabeler", "serviceEndpoint": f.base}]);
+        }
+        axum::Json(doc).into_response()
+    }
+
+    async fn query(State(f): State<Shared>, headers: HeaderMap, RawQuery(q): RawQuery) -> axum::response::Response {
+        let mut f = f.lock().expect("fake");
+        f.calls.push((q.unwrap_or_default(), headers.contains_key("authorization")));
+        let (status, labels) = f.answer.clone();
+        (StatusCode::from_u16(status).expect("status"), axum::Json(json!({"labels": labels}))).into_response()
+    }
+
+    /// The fake on a local port, and the key it signs with.
+    pub async fn serve() -> (Shared, K256Keypair) {
+        let fake: Shared = Arc::default();
+        let key = K256Keypair::generate();
+        let base = crate::test_support::serve_fake(
+            Router::new().route("/xrpc/com.atproto.label.queryLabels", get(query)).route("/{did}", get(plc)).with_state(Arc::clone(&fake)),
+        )
+        .await;
+        {
+            let mut f = fake.lock().expect("fake");
+            f.base = base;
+            f.key = proto_blue::crypto::format_multikey("ES256K", &key.public_key_compressed());
+        }
+        (fake, key)
+    }
+
+    /// `label` signed with `key`.
+    pub fn signed(key: &K256Keypair, label: Value) -> Value {
+        let bytes = proto_blue::lex_cbor::encode(&proto_blue::lex_json::json_to_lex(&label)).expect("cbor");
+        let sig = key.sign(&bytes).expect("sign");
+        let mut out = label;
+        out["sig"] = json!({"$bytes": base64::engine::general_purpose::STANDARD_NO_PAD.encode(sig)});
+        out
+    }
+
+    struct NeverPersist;
+
+    impl crate::identity::PersistencePolicy for NeverPersist {
+        fn in_persistence_set(&self, _did: &str) -> bool {
+            false
+        }
+    }
+
+    /// The live reader over the fake directory.
+    pub fn reader(pool: &sqlx::PgPool, plc: &str) -> crate::admin::pages::lookup_labels::LiveLabels {
+        let settings = crate::identity::IdentitySettings { plc_url: plc.to_string(), fresh: std::time::Duration::from_secs(3600), stale_max: std::time::Duration::from_secs(86_400) };
+        let resolver = crate::identity::IdentityResolver::new(crate::net::Transports::loopback_for_tests(), pool.clone(), settings, Arc::new(NeverPersist), crate::net::Intent::Internal);
+        crate::admin::pages::lookup_labels::LiveLabels::new(crate::net::NetClient::loopback_for_tests(), crate::refract::labels::Labelers::new(resolver))
+    }
+}
+
+/// Labelers asked live: one `queryLabels` with exactly the subjects and the
+/// labeler as source, no `Authorization`; another labeler's labels and other
+/// subjects dropped; a bad signature and an unsigned label shown so; a second
+/// Look up within the minute asks nothing; a subscribed labeler asked live is
+/// one card; a labeler with no address, or one that fails, says so and the
+/// rest of the page stands.
+#[tokio::test]
+async fn labelers_asked_live() {
+    let (fake, key) = live::serve().await;
+    let base = fake.lock().expect("fake").base.clone();
+    let Some(h) = harness_lookup("admin_lookup_live", move |admin, pool| admin.with_live_labels(live::reader(pool, &base))).await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    h.identity.set(BOB, PDS);
+    h.live.update(|v| v.lookup_labelers = vec![live::LIVE.to_string(), live::QUIET.to_string()]);
+    let profile = format!("at://{BOB}/app.bsky.actor.profile/self");
+    let post = format!("at://{BOB}/app.bsky.feed.post/3kpost");
+    let other = format!("at://{BOB}/app.bsky.feed.post/3kother");
+    let now = "2026-11-13T00:00:00.000Z";
+    let good = live::signed(&key, json!({"ver": 1, "src": live::LIVE, "uri": BOB, "val": "spam", "cts": now}));
+    let mut forged = live::signed(&key, json!({"ver": 1, "src": live::LIVE, "uri": &profile, "val": "rude", "cts": now}));
+    forged["val"] = json!("forged");
+    fake.lock().expect("fake").answer = (
+        200,
+        vec![
+            good,
+            forged,
+            json!({"ver": 1, "src": live::LIVE, "uri": BOB, "val": "unsigned", "cts": now}),
+            json!({"ver": 1, "src": "did:plc:someoneelseaaaaaaaaaaaa", "uri": BOB, "val": "theirs", "cts": now}),
+            json!({"ver": 1, "src": live::LIVE, "uri": &other, "val": "elsewhere", "cts": now}),
+        ],
+    );
+    // The same labeler is also subscribed: its held label on another post
+    // stays, the one on the account is replaced by the live answer.
+    crate::test_support::posts::plain(p, BOB, "3kother", "held").await;
+    for (uri, val) in [(other.as_str(), "held-elsewhere"), (BOB, "held-on-account")] {
+        sqlx::query("INSERT INTO full_labels (src, uri, val, cts, verified) VALUES ($1, $2, $3, now(), true)").bind(live::LIVE).bind(uri).bind(val).execute(p).await.expect("full label");
+    }
+
+    let page = get(&alice, &format!("{}/admin/lookup?q={BOB}", h.base)).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let calls = std::mem::take(&mut fake.lock().expect("fake").calls);
+    assert_eq!(calls.len(), 1, "one call for the one labeler with an address: {calls:?}");
+    let asked: Vec<(String, String)> = url::form_urlencoded::parse(calls[0].0.as_bytes()).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    assert_eq!(
+        asked,
+        [
+            ("uriPatterns".to_string(), BOB.to_string()),
+            ("uriPatterns".to_string(), profile.clone()),
+            ("sources".to_string(), live::LIVE.to_string()),
+            ("limit".to_string(), "250".to_string()),
+        ]
+    );
+    assert!(!calls[0].1, "no Authorization");
+    let found = card(&page.body, live::LIVE);
+    assert_eq!(page.body.matches(&format!("<h3>{}</h3>", live::LIVE)).count(), 1, "one card: {}", page.body);
+    for text in ["Subscribed labeler (full indexing), asked just now", ">spam</span>", "In force", ">forged</span>", "Signature did not verify", ">unsigned</span>", "Not signed", "held-elsewhere"] {
+        assert!(found.contains(text), "{text}: {found}");
+    }
+    for text in ["theirs", ">elsewhere</span>", "held-on-account"] {
+        assert!(!found.contains(text), "{text}: {found}");
+    }
+    let quiet = card(&page.body, live::QUIET);
+    assert!(quiet.contains("names no labeler address, so Prism cannot ask it.") && quiet.contains("Asked just now"), "{quiet}");
+    assert!(page.body.find(&format!("<h3>{}</h3>", live::LIVE)) < page.body.find(&format!("<h3>{}</h3>", live::QUIET)), "in the list's order");
+
+    // Within the minute: nothing asked again.
+    let again = get(&alice, &format!("{}/admin/lookup?q={BOB}", h.base)).await;
+    assert!(card(&again.body, live::LIVE).contains(">spam</span>"), "{}", again.body);
+    assert!(fake.lock().expect("fake").calls.is_empty(), "answered from the cache");
+
+    // A post: the post first, then the account and its profile. A failing
+    // labeler says so; the rest of the page stands.
+    fake.lock().expect("fake").answer = (500, Vec::new());
+    let looked = get(&alice, &format!("{}/admin/lookup?q={}", h.base, url::form_urlencoded::byte_serialize(post.as_bytes()).collect::<String>())).await;
+    assert_eq!(looked.status, 200, "{}", looked.body);
+    let calls = std::mem::take(&mut fake.lock().expect("fake").calls);
+    let patterns: Vec<String> = url::form_urlencoded::parse(calls[0].0.as_bytes()).filter(|(k, _)| k == "uriPatterns").map(|(_, v)| v.to_string()).collect();
+    assert_eq!(patterns, [post.clone(), BOB.to_string(), profile.clone()]);
+    assert!(card(&looked.body, live::LIVE).contains("did not answer (status 500): its labels are not shown."), "{}", looked.body);
+    assert!(looked.body.contains("<h3>Who it is</h3>") && looked.body.contains("Add a label to this post"), "{}", looked.body);
+    // A failure is not kept: the next look asks again.
+    get(&alice, &format!("{}/admin/lookup?q={}", h.base, url::form_urlencoded::byte_serialize(post.as_bytes()).collect::<String>())).await;
+    assert_eq!(fake.lock().expect("fake").calls.len(), 1);
+    h.db.drop_db().await;
+}

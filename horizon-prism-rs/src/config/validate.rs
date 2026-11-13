@@ -121,9 +121,23 @@ pub fn problems(cfg: &FileConfig, public_hostname: &str) -> Vec<String> {
     plural(cfg, &mut out);
     thread_outline(cfg, &mut out);
     crate::public_page::config_problems(&cfg.public_page, &mut out);
+    lookup(cfg, &mut out);
     #[cfg(feature = "standin-hosts")]
     crate::net::standin::problems(&cfg.standin, &mut out);
     out
+}
+
+/// `[lookup]`: at most ten labelers, each a DID.
+fn lookup(cfg: &FileConfig, out: &mut Vec<String>) {
+    let l = &cfg.lookup;
+    if l.labelers.len() > super::LOOKUP_LABELERS_MAX {
+        out.push(format!("lookup.labelers may name at most {} labelers", super::LOOKUP_LABELERS_MAX));
+    }
+    for d in &l.labelers {
+        if !proto_blue::syntax::Did::is_valid(d) {
+            out.push(format!("lookup.labelers: {d} is not a DID"));
+        }
+    }
 }
 
 /// `[refract]` (refract design §3.1, §3.3): the communities list, run on

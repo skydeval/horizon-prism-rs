@@ -1315,7 +1315,11 @@ pub async fn run() -> Result<Stopped, StartupError> {
             hub.clone(),
         )
         .with_health(admin_health)
-        .with_usage(usage.clone());
+        .with_usage(usage.clone())
+        .with_live_labels(crate::admin::pages::lookup_labels::LiveLabels::new(
+            nets.internal().client().clone(),
+            crate::refract::labels::Labelers::new(resolver.with_intent(Intent::Internal)),
+        ));
         tasks.push(admin.spawn_housekeeping());
         tasks.push(admin.spawn_snapshots());
         tasks.push(hub.spawn_sampler());

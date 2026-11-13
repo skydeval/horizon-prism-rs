@@ -190,6 +190,9 @@ pub struct Inner {
     pub command_wait: Duration,
     /// Refused forms, kept for their pages to show again.
     pub drafts: auth::Drafts,
+    /// The labelers Look up asks live; none until
+    /// [`AdminState::with_live_labels`].
+    pub live_labels: Option<pages::lookup_labels::LiveLabels>,
 }
 
 /// The admin router's state. Cheap to clone.
@@ -237,6 +240,7 @@ impl AdminState {
             usage: usage::Usage::default(),
             command_wait: COMMAND_WAIT,
             drafts: auth::Drafts::default(),
+            live_labels: None,
         }))
     }
 
@@ -247,6 +251,17 @@ impl AdminState {
         match Arc::get_mut(&mut self.0) {
             Some(inner) => inner.command_wait = wait,
             None => tracing::error!(event = "admin_command_wait_not_set", "the admin state was shared before its command wait was set"),
+        }
+        self
+    }
+
+    /// The same state, Look up asking labelers live through `live`. Call
+    /// it before the state is cloned.
+    #[must_use]
+    pub fn with_live_labels(mut self, live: pages::lookup_labels::LiveLabels) -> Self {
+        match Arc::get_mut(&mut self.0) {
+            Some(inner) => inner.live_labels = Some(live),
+            None => tracing::error!(event = "admin_live_labels_not_set", "the admin state was shared before its live labelers were set"),
         }
         self
     }

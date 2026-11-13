@@ -37,6 +37,8 @@ pub enum Kind {
     TimeOfDay,
     /// Servers, one per line.
     Hosts,
+    /// DIDs, one per line, at most this many.
+    Dids { max: usize },
     /// `name: text`, one per line.
     Lines { left: &'static str },
     /// `did domain domain …`, one per line.
@@ -52,7 +54,7 @@ impl Kind {
     /// Whether the form shows a box of several lines.
     #[must_use]
     pub fn multiline(&self) -> bool {
-        matches!(self, Self::Hosts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
+        matches!(self, Self::Hosts | Self::Dids { .. } | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
     }
 }
 
@@ -471,6 +473,13 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         "The name at the top of the public page and in its browser tab. Empty uses this instance's address.",
         Kind::Text,
     ));
+    out.push(one(
+        PageId::LookUp,
+        "lookup.labelers",
+        "Labelers asked on Look up",
+        "Labelers Look up asks about an account or post, by DID. Their labels are shown on Look up only; Prism applies none of them. At most 10, one per line.",
+        Kind::Dids { max: crate::config::LOOKUP_LABELERS_MAX },
+    ));
     out.push(one(PageId::AccountLookups, "identity.lodestar_timeout_ms", "Longest wait for lodestar", "How long Prism waits for one lodestar answer before it asks the PLC directory instead (100 to 10,000).", whole(100, 10_000, "milliseconds")).advanced());
     out
 }
@@ -617,7 +626,7 @@ pub fn form_text(kind: &Kind, v: &Value) -> String {
         Kind::Whole { .. } => v.as_i64().map(|n| n.to_string()).or_else(|| v.as_u64().map(|n| n.to_string())).unwrap_or_default(),
         Kind::Gigabytes => v.as_u64().map(gigabytes).unwrap_or_default(),
         Kind::Decimal { .. } => decimal_text(v),
-        Kind::Hosts => v.as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
+        Kind::Hosts | Kind::Dids { .. } => v.as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
         Kind::Lines { .. } => v
             .as_object()
             .map(|o| o.iter().map(|(k, t)| format!("{k}: {}", s(t))).collect::<Vec<_>>().join("\n"))
@@ -677,7 +686,7 @@ pub fn words(kind: &Kind, v: &Value, ctx: &Context) -> String {
         }
         Kind::TimeOfDay => format!("{text} UTC"),
         _ if text.is_empty() => "none".to_string(),
-        Kind::Hosts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
+        Kind::Hosts | Kind::Dids { .. } | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
         _ => text,
     }
 }
@@ -750,6 +759,21 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
                 let host = line.to_ascii_lowercase();
                 pds_pattern(&host).map_err(|_| format!("{line} is not a server's name (or *. and a name)"))?;
                 out.push(Value::String(host));
+            }
+            Ok(Value::Array(out))
+        }
+        Kind::Dids { max } => {
+            let mut out: Vec<Value> = Vec::new();
+            for did in lines().flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
+                if !proto_blue::syntax::Did::is_valid(did) {
+                    return Err(format!("{did} is not a DID"));
+                }
+                if !out.iter().any(|v| v.as_str() == Some(did)) {
+                    out.push(Value::String(did.to_string()));
+                }
+            }
+            if out.len() > *max {
+                return Err(format!("name at most {max}"));
             }
             Ok(Value::Array(out))
         }
@@ -968,6 +992,7 @@ mod tests {
         add(PageId::PublicPage, false, &["public_page.enabled", "public_page.name"]);
         add(PageId::AccountLookups, false, &["identity.lodestar_url"]);
         add(PageId::AccountLookups, true, &["identity.lodestar_request_rate_per_sec", "identity.lodestar_request_burst", "identity.lodestar_timeout_ms"]);
+        add(PageId::LookUp, false, &["lookup.labelers"]);
         add(PageId::Profiles, false, &["cache.profile_ttl_secs", "cache.profile_negative_ttl_secs", "cache.profile_refresh_max"]);
         for class in ["anon_read", "auth_read", "search_anon", "search_auth", "write", "private", "index_request", "resolve", "global", "service_proxy_member", "service_proxy_ip"] {
             add(PageId::Limits, false, &[format!("rate_limits.{class}.per_sec").as_str(), format!("rate_limits.{class}.burst").as_str()]);
@@ -982,7 +1007,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 115);
+        assert_eq!(want.len(), 116);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);

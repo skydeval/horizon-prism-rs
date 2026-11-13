@@ -33,6 +33,7 @@ use super::refract::state_words;
 use crate::admin::menu::{PageId, account_href};
 use crate::admin::health::count;
 use crate::admin::operators::endpoint_host;
+use crate::admin::settings::view::{self, Place, SettingsBlock};
 use crate::aggregations::policy::{REASON_FOLLOWED, REASON_INTERACTED, REASON_MEMBER, REASON_SUBSCRIBED};
 
 fn fact(label: &str, value: impl Into<String>) -> Fact {
@@ -123,12 +124,15 @@ struct LookupPage {
     q: String,
     problem: Option<String>,
     found: Option<Found>,
+    settings: SettingsBlock,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub struct LookupQuery {
     #[serde(default)]
     pub q: String,
+    /// `advanced` opens the settings' Advanced fold.
+    pub open: Option<String>,
 }
 
 type ActorTuple = (Option<String>, Option<String>, String);
@@ -228,6 +232,11 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(response) => return response,
     };
     let q = query.q.trim().to_string();
+    let sections = view::sections_at(Place::Page(PageId::LookUp), &state.settings.networks());
+    let settings = match view::settings_block(&state, &op, &sections, query.open.as_deref() == Some("advanced")).await {
+        Ok(b) => b,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     let mut page = LookupPage {
         css: css(),
         nav: Some(Nav::page(&op, PageId::LookUp)),
@@ -235,6 +244,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         q: q.clone(),
         problem: None,
         found: None,
+        settings,
     };
     if q.is_empty() {
         return render(StatusCode::OK, &page);
@@ -355,6 +365,13 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     let labels = match lookup_labels::held(&state, &subjects, rows.refract.as_ref().map(|(c, _, _)| c.as_str())).await {
         Ok(l) => l,
         Err(e) => return super::internal_error(&state, &e),
+    };
+    let labels = match &state.live_labels {
+        Some(live) => match lookup_labels::with_live(&state, live, &subjects, labels, &state.settings.live.load().lookup_labelers).await {
+            Ok(l) => l,
+            Err(e) => return super::internal_error(&state, &e),
+        },
+        None => labels,
     };
     let (farsight, memory) = farsight_flags(&state);
     let refract = rows.refract.map(|(community, refract_state, since)| RefractCard {

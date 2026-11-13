@@ -6,15 +6,21 @@
 //!
 //! Each source Prism holds is read from its own table under a 2-second
 //! statement timeout; one that does not answer in time is named on the
-//! page, and the rest is shown.
+//! page, and the rest is shown. The labelers of `[lookup] labelers` are
+//! asked live, each with its own `queryLabels`, for the exact subjects
+//! only; a subscribed labeler among them is one card, its live labels for
+//! the subjects asked and its held ones for the rest.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
 use super::labels::{kind, label_name};
 use super::when;
 use crate::admin::AdminState;
+use crate::net::{BodyCap, NetClient, RequestOptions};
+use crate::refract::labels::{Label, Labelers, verify};
 use crate::refract::state::ABSENT;
 
 /// The profile record's collection.
@@ -179,8 +185,12 @@ pub struct CardRow {
 pub enum Source {
     /// This Prism.
     Prism,
+    /// A labeler of `[lookup] labelers`, at this place in the list.
+    Live(usize),
     /// A labeler full indexing subscribes to.
     Subscribed,
+    /// A subscribed labeler also in `[lookup] labelers`.
+    SubscribedLive(usize),
     /// A community's labeler, read by Refract.
     Community(String),
 }
@@ -191,18 +201,23 @@ impl Source {
     pub fn words(&self) -> String {
         match self {
             Self::Prism => "This Prism: applied here and shown on Prism's views; !takedown and !hide are enforced.".to_string(),
+            Self::Live(_) => "Asked just now: these labels are shown here only; Prism applies none of them.".to_string(),
             Self::Subscribed => "Subscribed labeler (full indexing): its labels are on Prism's views for apps that ask for it.".to_string(),
+            Self::SubscribedLive(_) => {
+                "Subscribed labeler (full indexing), asked just now: its labels are on Prism's views for apps that ask for it; those on this account, its profile and the post looked up are as it answered just now.".to_string()
+            }
             Self::Community(c) => format!("Community labeler ({c}), read by Refract."),
         }
     }
 
     /// Where its card goes: this Prism, moderation services, labelers
     /// asked live, subscribed labelers, community labelers.
-    fn rank(&self) -> u8 {
+    fn rank(&self) -> (u8, usize) {
         match self {
-            Self::Prism => 0,
-            Self::Subscribed => 3,
-            Self::Community(_) => 4,
+            Self::Prism => (0, 0),
+            Self::Live(i) | Self::SubscribedLive(i) => (2, *i),
+            Self::Subscribed => (3, 0),
+            Self::Community(_) => (4, 0),
         }
     }
 }
@@ -221,6 +236,8 @@ pub struct Card {
     pub problem: Option<String>,
     /// Whether its rows carry Remove (a column of its own).
     pub removable: bool,
+    /// The labels it was made from.
+    pub held: Vec<Held>,
 }
 
 impl Card {
@@ -229,7 +246,9 @@ impl Card {
     #[must_use]
     pub fn of(name: String, did: &str, source: Source, subjects: &Subjects, held: Vec<Held>) -> Self {
         let removable = source == Source::Prism;
-        let rows = newest(held)
+        let held = newest(held);
+        let rows = held
+            .clone()
             .into_iter()
             .map(|h| CardRow {
                 on: subjects.on(&h.uri),
@@ -243,7 +262,7 @@ impl Card {
                 val: h.val,
             })
             .collect();
-        Self { name, did: did.to_string(), kind: source.words(), source, rows, empty: "No labels on this account or its profile.".to_string(), problem: None, removable }
+        Self { name, did: did.to_string(), kind: source.words(), source, rows, empty: "No labels on this account or its profile.".to_string(), problem: None, removable, held }
     }
 }
 
@@ -477,6 +496,163 @@ pub async fn held(state: &AdminState, subjects: &Subjects, community_name: Optio
     }
     out.cards = ordered(out.cards);
     Ok(out)
+}
+
+
+/// `lookup_label_reads_total{src, outcome}`: `answered`, `cached`,
+/// `failed`, `no_endpoint`.
+pub const METRIC_READS: &str = "lookup_label_reads_total";
+
+/// Labels one live read asks for, in one page.
+const LIVE_LIMIT: u32 = 250;
+/// One live read's timeout.
+const LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a live answer is reused.
+const LIVE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+/// Live answers kept at most.
+const LIVE_ENTRIES: u64 = 1000;
+
+/// What a labeler asked live answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// Its labels on the subjects asked, each with its state.
+    Labels(Vec<Held>),
+    /// Its DID document names no labeler address.
+    NoEndpoint,
+    /// It did not answer, with the reason.
+    Failed(String),
+}
+
+/// The labelers Look up asks live: each one's own `queryLabels`, for the
+/// exact subjects only, signatures checked, answers kept 60 seconds.
+#[derive(Clone)]
+pub struct LiveLabels {
+    net: NetClient,
+    labelers: Labelers,
+    cache: moka::future::Cache<(String, Vec<String>), Arc<Vec<Held>>>,
+}
+
+impl LiveLabels {
+    /// Reads through `net` (no `Authorization`), the labelers' documents
+    /// through `labelers`.
+    #[must_use]
+    pub fn new(net: NetClient, labelers: Labelers) -> Self {
+        let cache = moka::future::Cache::builder().max_capacity(LIVE_ENTRIES).time_to_live(LIVE_TTL).build();
+        Self { net, labelers, cache }
+    }
+
+    /// `labeler`'s labels on `subjects`, from the cache when it was asked
+    /// in the last 60 seconds. A failure is not kept.
+    pub async fn ask(&self, labeler: &str, subjects: &[String]) -> Answer {
+        let key = (labeler.to_string(), subjects.to_vec());
+        if let Some(hit) = self.cache.get(&key).await {
+            metrics::counter!(METRIC_READS, "src" => labeler.to_string(), "outcome" => "cached").increment(1);
+            return Answer::Labels(hit.as_ref().clone());
+        }
+        let answer = self.read(labeler, subjects).await;
+        let outcome = match &answer {
+            Answer::Labels(held) => {
+                self.cache.insert(key, Arc::new(held.clone())).await;
+                "answered"
+            }
+            Answer::NoEndpoint => "no_endpoint",
+            Answer::Failed(error) => {
+                tracing::warn!(event = "lookup_label_read_failed", labeler, %error, "a labeler Look up asks did not answer");
+                "failed"
+            }
+        };
+        metrics::counter!(METRIC_READS, "src" => labeler.to_string(), "outcome" => outcome).increment(1);
+        answer
+    }
+
+    async fn read(&self, labeler: &str, subjects: &[String]) -> Answer {
+        let Some(doc) = self.labelers.doc(labeler, false).await else {
+            return Answer::Failed("its DID document could not be read".to_string());
+        };
+        let Some(endpoint) = doc.endpoint.clone() else {
+            return Answer::NoEndpoint;
+        };
+        let Ok(mut url) = url::Url::parse(&format!("{}/xrpc/com.atproto.label.queryLabels", endpoint.trim_end_matches('/'))) else {
+            return Answer::Failed("its labeler address is not a URL".to_string());
+        };
+        {
+            let mut q = url.query_pairs_mut();
+            for s in subjects {
+                q.append_pair("uriPatterns", s);
+            }
+            q.append_pair("sources", labeler);
+            q.append_pair("limit", &LIVE_LIMIT.to_string());
+        }
+        let response = match self.net.get(url.as_str(), &RequestOptions::new(BodyCap::APPVIEW).timeout(LIVE_TIMEOUT)).await {
+            Ok(r) => r,
+            Err(e) => return Answer::Failed(e.to_string()),
+        };
+        if !response.status.is_success() {
+            return Answer::Failed(format!("status {}", response.status.as_u16()));
+        }
+        let Ok(body) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
+            return Answer::Failed("its answer is not JSON".to_string());
+        };
+        let received: Vec<Label> = body
+            .get("labels")
+            .and_then(serde_json::Value::as_array)
+            .map(|ls| ls.iter().filter_map(Label::parse).filter(|l| l.src == labeler && subjects.contains(&l.uri)).collect())
+            .unwrap_or_default();
+        let mut key = doc.key;
+        let mut refreshed = false;
+        let now = Utc::now();
+        let mut out = Vec::new();
+        for l in received {
+            let state = State::of(l.neg, l.cts, l.exp, true, now);
+            let state = if !state.in_force() {
+                state
+            } else if !l.signed() {
+                State::NotSigned
+            } else {
+                let mut ok = key.as_deref().is_some_and(|k| verify(&l, k));
+                if !ok && !refreshed {
+                    refreshed = true;
+                    key = self.labelers.doc(labeler, true).await.and_then(|d| d.key);
+                    ok = key.as_deref().is_some_and(|k| verify(&l, k));
+                }
+                if ok { State::InForce } else { State::Unverified }
+            };
+            let cid = l.raw.get("cid").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+            out.push(Held { uri: l.uri, val: l.val, cid, cts: l.cts, state });
+        }
+        Answer::Labels(out)
+    }
+}
+
+/// The cards with every labeler of `labelers` asked live through `live`:
+/// one card each, always; a subscribed labeler's card becomes one card
+/// with its live labels for the subjects asked and its held ones for the
+/// rest.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn with_live(state: &AdminState, live: &LiveLabels, subjects: &Subjects, labels: Labels, labelers: &[String]) -> Result<Labels, sqlx::Error> {
+    let asked = subjects.live();
+    let answers = futures::future::join_all(labelers.iter().map(|did| live.ask(did, &asked))).await;
+    let Labels { mut cards, problems } = labels;
+    for (i, (did, answer)) in labelers.iter().zip(answers).enumerate() {
+        let name = name_of(state, did).await?;
+        let subscribed = cards.iter().position(|c| c.source == Source::Subscribed && &c.did == did);
+        let source = if subscribed.is_some() { Source::SubscribedLive(i) } else { Source::Live(i) };
+        let held: Vec<Held> = subscribed.map(|at| cards.remove(at).held.into_iter().filter(|h| !asked.contains(&h.uri)).collect()).unwrap_or_default();
+        let (rows, problem) = match answer {
+            Answer::Labels(rows) => (rows, None),
+            Answer::NoEndpoint => (Vec::new(), Some(format!("{name}'s DID document names no labeler address, so Prism cannot ask it."))),
+            Answer::Failed(error) => (Vec::new(), Some(format!("{name} did not answer ({error}): its labels are not shown."))),
+        };
+        let mut all = held;
+        all.extend(rows);
+        let mut card = Card::of(name, did, source, subjects, all);
+        card.problem = problem;
+        cards.push(card);
+    }
+    Ok(Labels { cards: ordered(cards), problems })
 }
 
 #[cfg(test)]
