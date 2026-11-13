@@ -71,24 +71,37 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 </div>
 
 <h2>Labels</h2>
+{% for p in f.labels.problems %}<div class="banner bad">{{ p }}</div>
+{% endfor %}
+{% for c in f.labels.cards %}
+<div class="card">
+<h3>{{ c.name }}</h3>
+<p class="muted tech">{{ c.did }}</p>
+<p class="muted">{{ c.kind }}</p>
+{% if let Some(p) = c.problem %}<p>{{ p }}</p>{% endif %}
+{% if c.rows.is_empty() %}<p class="muted">{{ c.empty }}</p>{% else %}
 <div class="scroll">
 <table>
-<thead><tr><th class="name">On</th><th class="name">Label</th><th class="name">Source</th><th class="when">Added</th><th class="actions"></th></tr></thead>
+<thead><tr><th class="name">On</th><th class="name">Label</th><th class="when">Applied</th><th class="state">State</th>{% if c.removable %}<th class="actions"></th>{% endif %}</tr></thead>
 <tbody>
-{% for l in f.labels %}
+{% for l in c.rows %}
 <tr>
-<td class="name">{{ l.kind }}<br><code>{{ l.subject }}</code></td>
-<td class="name">{{ l.name }}<br><span class="muted tech">{{ l.val }}</span>{% if !l.note.is_empty() %}<br><span class="muted">{{ l.note }}</span>{% endif %}</td>
-<td class="name">{% if l.removable %}{{ l.source }}{% else %}<code>{{ l.source }}</code>{% if !l.source_role.is_empty() %}<br><span class="muted">{{ l.source_role }}</span>{% endif %}{% endif %}</td>
-<td class="when">{{ l.when }}</td>
-<td class="actions">{% if l.removable %}<form class="inline" method="post" action="/admin/labels/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form>{% endif %}</td>
+<td class="name">{{ l.on }}{% if let Some(u) = l.uri %}<br><code>{{ u }}</code>{% endif %}{% if !l.version.is_empty() %}<br><span class="muted tech">version {{ l.version }}</span>{% endif %}</td>
+<td class="name">{{ l.name }}<br><span class="muted tech">{{ l.val }}</span></td>
+<td class="when">{{ l.applied }}</td>
+<td class="state">{{ l.state }}</td>
+{% if c.removable %}<td class="actions">{% if l.removable %}<form class="inline" method="post" action="/admin/labels/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form>{% endif %}</td>{% endif %}
 </tr>
-{% else %}
-<tr><td colspan="5" class="muted">No labels on this account or its posts.</td></tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
+{% endif %}
+</div>
+{% else %}
+<p class="muted">No labels on this account or its posts.</p>
+{% endfor %}
+
 <div class="card">
 <h3>Add a label{% if f.record.is_some() %} to this post{% else %} to this account{% endif %}</h3>
 <form class="stack" method="post" action="/admin/labels/add">

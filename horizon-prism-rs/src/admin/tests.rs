@@ -26,6 +26,8 @@ mod settings_homes;
 mod moderation_pages;
 // The moderation services' label definitions on Labels.
 mod definitions_pages;
+// Look up's label cards.
+mod lookup_labels_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

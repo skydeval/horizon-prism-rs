@@ -135,18 +135,18 @@ async fn labels_health_and_look_up_show_the_services() {
     assert!(!health.body.contains(failing) && !health.body.contains("for over an hour"), "{}", health.body);
     sqlx::query("DELETE FROM takedowns").execute(p).await.expect("clear");
 
-    // Look up: each label with its source, the service's not removable
-    // here, and whether the account is taken down.
+    // Look up: a card for the service after this Prism's, its labels with
+    // their states and not removable here, and whether the account is
+    // taken down.
     let look = get(&alice, &url(&format!("/admin/lookup?q={CAROL}"))).await;
     assert_eq!(look.status, 200, "{}", look.body);
-    for text in [
-        "<th class=\"name\">Source</th>",
-        &format!("<td class=\"name\"><code>{SERVICE}</code><br><span class=\"muted\">public</span></td>"),
-        "<td class=\"name\">This Prism</td>",
-        "Taken down here</span><span class=\"v\">yes, by the moderation service",
-    ] {
-        assert!(look.body.contains(text), "{text}: {}", look.body);
+    let labels = &look.body[look.body.find("<h2>Labels</h2>").expect("labels")..];
+    let service = &labels[labels.find(&format!("<p class=\"muted tech\">{SERVICE}</p>")).expect("the service's card")..];
+    assert!(labels.find("<h3>This Prism</h3>").expect("this Prism") < labels.len() - service.len(), "this Prism first: {labels}");
+    for text in ["Moderation service (public list).", "Take down", "In force", "the account"] {
+        assert!(service.contains(text), "{text}: {service}");
     }
+    assert!(look.body.contains("Taken down here</span><span class=\"v\">yes, by the moderation service"), "{}", look.body);
     assert_eq!(look.body.matches("Remove…").count(), 1, "only the operator's own label: {}", look.body);
     h.db.drop_db().await;
 }
@@ -215,6 +215,6 @@ async fn a_kryphocron_service_stands_apart() {
     }
 
     let look = get(&alice, &url(&format!("/admin/lookup?q={CAROL}"))).await;
-    assert!(look.body.contains(&format!("<code>{KRYPHOCRON}</code><br><span class=\"muted\">kryphocron</span>")), "{}", look.body);
+    assert!(look.body.contains(&format!("<p class=\"muted tech\">{KRYPHOCRON}</p>\n<p class=\"muted\">Moderation service (kryphocron list).")), "{}", look.body);
     h.db.drop_db().await;
 }

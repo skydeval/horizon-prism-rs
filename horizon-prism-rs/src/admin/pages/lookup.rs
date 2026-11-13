@@ -23,7 +23,8 @@ use serde::Deserialize;
 
 use super::farsight::Fact;
 use super::jobs::{STATES, depth_words};
-use super::labels::{Choice, LabelRow, Subject, choices, label_name, labels_of, read_subject};
+use super::labels::{Choice, choices, read_subject};
+use super::lookup_labels::{self, Labels, Subjects};
 use super::members::farsight_flags;
 use super::{Nav, css, render, when, when_opt};
 use crate::admin::AdminState;
@@ -33,7 +34,6 @@ use crate::admin::menu::{PageId, account_href};
 use crate::admin::health::count;
 use crate::admin::operators::endpoint_host;
 use crate::aggregations::policy::{REASON_FOLLOWED, REASON_INTERACTED, REASON_MEMBER, REASON_SUBSCRIBED};
-use crate::db::locks::uri_author;
 
 fn fact(label: &str, value: impl Into<String>) -> Fact {
     Fact { label: label.to_string(), value: value.into() }
@@ -95,7 +95,8 @@ pub struct Found {
     pub blocks: Vec<Fact>,
     pub blocks_note: String,
     pub private: Vec<Fact>,
-    pub labels: Vec<LabelRow>,
+    /// One card per labeler with labels on it.
+    pub labels: Labels,
     pub jobs: Vec<JobRow>,
     pub farsight: bool,
     pub memory: bool,
@@ -148,7 +149,6 @@ struct Rows {
     sync: Option<SyncTuple>,
     jobs: Vec<JobTuple>,
     remembered: i64,
-    labels: Vec<LabelRow>,
     refract: Option<RefractTuple>,
     /// An enforced takedown of the account: the operator's own, and the
     /// services'.
@@ -167,30 +167,9 @@ async fn read_rows(state: &AdminState, did: &str) -> Result<Rows, sqlx::Error> {
         .fetch_all(pool)
         .await?;
     let remembered = sqlx::query_scalar("SELECT count(*) FROM learned_inbound_blocks WHERE viewer_did = $1").bind(did).fetch_one(pool).await?;
-    let mut labels = labels_of(state, Some(&Subject { did: did.to_string(), uri: None }), None, 50, 0).await?;
-    labels.extend(crate::moderation::sources::labels_on(pool, did, 50).await?.into_iter().map(service_row));
     let takedown = crate::moderation::sources::takedowns_of(pool, did).await?;
     let refract = sqlx::query_as("SELECT community, state, coalesce(since, candidate_since, created_at) FROM refract_dids WHERE did = $1").bind(did).fetch_optional(pool).await?;
-    Ok(Rows { actor, member, denial, scope, sync, jobs, remembered, labels, refract, takedown })
-}
-
-/// A moderation service's label as the Labels table lists it: its source
-/// is the service, and it cannot be removed here.
-fn service_row(l: crate::moderation::sources::ServiceLabel) -> LabelRow {
-    let name = if l.val == "!suspend" { "Suspend".to_string() } else { label_name(&l.val).to_string() };
-    LabelRow {
-        kind: super::labels::kind(&l.subject).to_string(),
-        who: uri_author(&l.subject).unwrap_or(&l.subject).to_string(),
-        name,
-        when: when(l.cts),
-        note: l.applies.err().map(|why| format!("Not applied: {why}.")).unwrap_or_default(),
-        source: l.src,
-        source_role: l.role.map(|r| r.as_str().to_string()).unwrap_or_default(),
-        removable: false,
-        source_kind: "service",
-        subject: l.subject,
-        val: l.val,
-    }
+    Ok(Rows { actor, member, denial, scope, sync, jobs, remembered, refract, takedown })
 }
 
 /// Whether the account is taken down here, and by whom, in words.
@@ -364,16 +343,14 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
 
     // The record, when one was given.
     let mut record_facts = Vec::new();
-    if let Some(uri) = &subject.uri {
-        if super::labels::kind(uri) == "post" {
-            let stored: Result<bool, sqlx::Error> = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM posts p, ref_of($1) k WHERE k.coll = 1 AND p.author = k.author AND p.rkey = k.rkey)").bind(uri).fetch_one(&state.pool).await;
-            match stored {
-                Ok(s) => record_facts.push(fact("Prism holds this post", if s { "yes" } else { "no" })),
-                Err(e) => return super::internal_error(&state, &e),
-            }
+    if let Some(uri) = &subject.uri
+        && super::labels::kind(uri) == "post"
+    {
+        let stored: Result<bool, sqlx::Error> = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM posts p, ref_of($1) k WHERE k.coll = 1 AND p.author = k.author AND p.rkey = k.rkey)").bind(uri).fetch_one(&state.pool).await;
+        match stored {
+            Ok(s) => record_facts.push(fact("Prism holds this post", if s { "yes" } else { "no" })),
+            Err(e) => return super::internal_error(&state, &e),
         }
-        let on: Vec<String> = rows.labels.iter().filter(|l| &l.subject == uri).map(|l| l.name.clone()).collect();
-        record_facts.push(fact("Its labels", if on.is_empty() { "none".to_string() } else { on.join(", ") }));
     }
 
     let jobs = rows
@@ -387,6 +364,11 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             when: when(at),
         })
         .collect();
+    let subjects = Subjects::new(&did, subject.uri.as_deref());
+    let labels = match lookup_labels::held(&state, &subjects, rows.refract.as_ref().map(|(c, _, _)| c.as_str())).await {
+        Ok(l) => l,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     let (farsight, memory) = farsight_flags(&state);
     let refract = rows.refract.map(|(community, refract_state, since)| RefractCard {
         facts: vec![fact("State", state_words(&refract_state)), fact("Community", community), fact("Since", when(since))],
@@ -408,7 +390,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         blocks,
         blocks_note,
         private,
-        labels: rows.labels,
+        labels,
         jobs,
         farsight,
         memory,
