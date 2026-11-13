@@ -93,7 +93,7 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 <td class="name">{{ l.name }}<br><span class="muted tech">{{ l.val }}</span></td>
 <td class="when">{{ l.applied }}</td>
 <td class="state">{{ l.state }}</td>
-{% if c.removable %}<td class="actions">{% if l.removable %}<form class="inline" method="post" action="/admin/labels/remove">{% call m::meta(nav, "lookup-labels") %}{% endcall %}<input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}"><button class="secondary" type="submit">Remove…</button></form>{% endif %}</td>{% endif %}
+{% if c.removable %}<td class="actions">{% if l.removable %}<form class="inline" method="post" action="/admin/labels/remove">{% call m::meta(nav, "lookup-labels") %}{% endcall %}<input type="hidden" name="subject" value="{{ l.subject }}"><input type="hidden" name="val" value="{{ l.val }}">{% if !c.form_source.is_empty() %}<input type="hidden" name="source" value="{{ c.form_source }}">{% endif %}<button class="secondary" type="submit">Remove…</button></form>{% endif %}</td>{% endif %}
 </tr>
 {% endfor %}
 </tbody>

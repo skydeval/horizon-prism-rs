@@ -2,7 +2,9 @@
 //! or post looked up, each label with what it is on, when it was applied
 //! and how it stands now (in force, negated, expired, a signature that did
 //! not verify, or removed here). Only this Prism's own labels can be
-//! removed from here; every other labeler's labels are that labeler's.
+//! removed from here, and, with a label service set, the label service's
+//! and the kryphocron sources' (Prism asks the service to remove them);
+//! every other labeler's labels are that labeler's.
 //!
 //! Each source Prism holds is read from its own table under a 2-second
 //! statement timeout; one that does not answer in time is named on the
@@ -21,6 +23,7 @@ use super::when;
 use crate::admin::AdminState;
 use crate::net::{BodyCap, NetClient, RequestOptions};
 use crate::refract::labels::{Label, Labelers, verify};
+use crate::moderation::subscriber::Role;
 use crate::refract::state::ABSENT;
 
 /// The profile record's collection.
@@ -191,6 +194,16 @@ pub enum Source {
     Subscribed,
     /// A subscribed labeler also in `[lookup] labelers`.
     SubscribedLive(usize),
+    /// A moderation service.
+    Service {
+        /// Its list; `None` when it is no longer configured.
+        role: Option<Role>,
+        /// It is the label service, which Prism sends its labels to.
+        label_service: bool,
+        /// Prism can ask for its labels' removal: the label service and the
+        /// kryphocron sources, while a label service is set.
+        removable: bool,
+    },
     /// A community's labeler, read by Refract.
     Community(String),
 }
@@ -206,6 +219,14 @@ impl Source {
             Self::SubscribedLive(_) => {
                 "Subscribed labeler (full indexing), asked just now: its labels are on Prism's views for apps that ask for it; those on this account, its profile and the post looked up are as it answered just now.".to_string()
             }
+            Self::Service { role: None, .. } => "Moderation service, no longer configured: its labels are not applied.".to_string(),
+            Self::Service { role: Some(Role::Public), label_service: true, .. } => {
+                "Moderation service (public list): Prism sends its labels here; its labels are on Prism's views.".to_string()
+            }
+            Self::Service { role: Some(Role::Public), .. } => "Moderation service (public list): its labels are on Prism's views for apps that ask for it.".to_string(),
+            Self::Service { role: Some(Role::Kryphocron), .. } => {
+                "Moderation service (kryphocron list): its labels are on the kryphocron posts' own views, for readers allowed to read them.".to_string()
+            }
             Self::Community(c) => format!("Community labeler ({c}), read by Refract."),
         }
     }
@@ -215,6 +236,7 @@ impl Source {
     fn rank(&self) -> (u8, usize) {
         match self {
             Self::Prism => (0, 0),
+            Self::Service { .. } => (1, 0),
             Self::Live(i) | Self::SubscribedLive(i) => (2, *i),
             Self::Subscribed => (3, 0),
             Self::Community(_) => (4, 0),
@@ -238,6 +260,9 @@ pub struct Card {
     pub removable: bool,
     /// The labels it was made from.
     pub held: Vec<Held>,
+    /// The Remove form's `source`, `own` or `service`, while a label
+    /// service is set; empty otherwise.
+    pub form_source: &'static str,
 }
 
 impl Card {
@@ -245,7 +270,13 @@ impl Card {
     /// `(uri, val)`, the newest by `cts`, newest first.
     #[must_use]
     pub fn of(name: String, did: &str, source: Source, subjects: &Subjects, held: Vec<Held>) -> Self {
-        let removable = source == Source::Prism;
+        // This Prism's labels in force; a service's not negated, as the
+        // Labels page lists them.
+        let (removable, in_force_only) = match source {
+            Source::Prism => (true, true),
+            Source::Service { removable, .. } => (removable, false),
+            _ => (false, false),
+        };
         let held = newest(held);
         let rows = held
             .clone()
@@ -253,8 +284,8 @@ impl Card {
             .map(|h| CardRow {
                 on: subjects.on(&h.uri),
                 uri: subjects.named(&h.uri).then(|| h.uri.clone()),
-                removable: removable && h.state.in_force(),
-                name: label_name(&h.val).to_string(),
+                removable: removable && if in_force_only { h.state.in_force() } else { !matches!(h.state, State::Negated(_)) },
+                name: if h.val == "!suspend" { "Suspend".to_string() } else { label_name(&h.val).to_string() },
                 applied: h.cts.map_or_else(|| "—".to_string(), when),
                 state: h.state.words(),
                 version: h.cid.chars().take(12).collect(),
@@ -262,7 +293,7 @@ impl Card {
                 val: h.val,
             })
             .collect();
-        Self { name, did: did.to_string(), kind: source.words(), source, rows, empty: "No labels on this account or its profile.".to_string(), problem: None, removable, held }
+        Self { name, did: did.to_string(), kind: source.words(), source, rows, empty: "No labels on this account or its profile.".to_string(), problem: None, removable, held, form_source: "" }
     }
 }
 
@@ -440,6 +471,52 @@ async fn community(state: &AdminState, did: &str) -> Result<Option<Vec<(String, 
     ))
 }
 
+/// The moderation services' labels on `did` and its records, negations
+/// kept, the newest per service, subject and value, the 50 newest; each
+/// with its service and that service's list (`None` when no longer
+/// configured).
+async fn services(state: &AdminState, did: &str) -> Result<Option<Vec<(String, Option<Role>, Held)>>, sqlx::Error> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(&format!("SET LOCAL statement_timeout = '{READ_TIMEOUT}'")).execute(&mut *tx).await?;
+    let rows = crate::moderation::sources::labels_shown(&mut tx, did, 50).await;
+    let Some(rows) = in_time(rows, "services")? else {
+        return Ok(None);
+    };
+    tx.commit().await?;
+    let now = Utc::now();
+    Ok(Some(rows.into_iter().map(|l| (l.src.clone(), l.role, service_held(l, now))).collect()))
+}
+
+/// A service's label with its state: negated, else why it does not apply
+/// (as the Labels page and the gate read it), else in force.
+fn service_held(l: crate::moderation::sources::ShownLabel, now: DateTime<Utc>) -> Held {
+    let state = if l.neg {
+        State::Negated(l.cts)
+    } else if l.role.is_none() {
+        State::NotApplied("the service is no longer configured".to_string())
+    } else if !l.verified {
+        State::Unverified
+    } else if let Some(e) = l.exp.filter(|e| *e <= now) {
+        State::Expired(e)
+    } else if !l.takes {
+        State::NotApplied("not a subject this service's list takes".to_string())
+    } else if !l.in_force {
+        State::NotApplied("not a label Prism enforces".to_string())
+    } else {
+        State::InForce
+    };
+    Held { uri: l.subject, val: l.val, cid: l.cid, cts: Some(l.cts), state }
+}
+
+/// How a moderation service is named: its kept profile's name, else as
+/// any labeler is.
+async fn service_name(state: &AdminState, did: &str) -> Result<String, sqlx::Error> {
+    if let Some(name) = state.health.profiles.as_ref().and_then(|p| p.get(did)).and_then(|k| k.display_name().map(str::to_string)) {
+        return Ok(name);
+    }
+    name_of(state, did).await
+}
+
 /// How a labeler is named: its stored display name, else its stored
 /// handle, else the handle its document claims, else its DID.
 ///
@@ -476,6 +553,37 @@ pub async fn held(state: &AdminState, subjects: &Subjects, community_name: Optio
         }
         Some(_) => {}
         None => out.problems.push("Prism's own labels could not be read in time.".to_string()),
+    }
+    let service = super::labels::label_service(state);
+    if service.is_some()
+        && let Some(prism) = out.cards.iter_mut().find(|c| c.source == Source::Prism)
+    {
+        prism.form_source = "own";
+    }
+    match services(state, &subjects.did).await? {
+        Some(rows) => {
+            let mut by: Vec<(String, Option<Role>, Vec<Held>)> = Vec::new();
+            for (src, role, h) in rows {
+                match by.iter_mut().find(|(s, _, _)| *s == src) {
+                    Some((_, _, v)) => v.push(h),
+                    None => by.push((src, role, vec![h])),
+                }
+            }
+            let replaying: Vec<String> = state.health.moderation.as_ref().map(|m| m.all().into_iter().filter(|s| s.replaying).map(|s| s.did).collect()).unwrap_or_default();
+            for (src, role, rows) in by {
+                let label_service = service.as_ref().is_some_and(|ls| ls.did == src);
+                let removable = role.is_some() && service.as_ref().is_some_and(|ls| ls.srcs.contains(&src));
+                let mut card = Card::of(service_name(state, &src).await?, &src, Source::Service { role, label_service, removable }, subjects, rows);
+                if removable {
+                    card.form_source = "service";
+                }
+                if replaying.contains(&src) {
+                    card.problem = Some("Prism is still reading this service's history; some of its labels may not be here yet.".to_string());
+                }
+                out.cards.push(card);
+            }
+        }
+        None => out.problems.push("Prism's moderation services' labels could not be read in time.".to_string()),
     }
     match subscribed(state, &subjects.held()).await? {
         Some(rows) => {
@@ -714,5 +822,51 @@ mod tests {
         assert!(!community.removable && !community.rows[0].removable);
         let cards = ordered(vec![community, card]);
         assert_eq!(cards[0].source, Source::Prism);
+    }
+
+    #[test]
+    fn a_services_label_reads_negation_then_why_it_does_not_apply() {
+        use crate::moderation::sources::ShownLabel;
+
+        let now = at("2026-11-13T12:00:00Z").expect("now");
+        let cts = at("2026-11-12T12:00:00Z").expect("cts");
+        let label = ShownLabel {
+            src: "did:web:labels.example".into(),
+            role: Some(Role::Public),
+            subject: DID.into(),
+            cid: "bafyreiexampleversion".into(),
+            val: "!takedown".into(),
+            cts,
+            neg: false,
+            exp: None,
+            verified: true,
+            takes: true,
+            in_force: true,
+        };
+        let state = |l: &ShownLabel| service_held(l.clone(), now).state;
+        assert_eq!(state(&label), State::InForce);
+        assert_eq!(service_held(label.clone(), now).cid, "bafyreiexampleversion");
+        assert_eq!(state(&ShownLabel { neg: true, verified: false, ..label.clone() }), State::Negated(cts));
+        assert_eq!(state(&ShownLabel { role: None, ..label.clone() }), State::NotApplied("the service is no longer configured".into()));
+        assert_eq!(state(&ShownLabel { verified: false, ..label.clone() }), State::Unverified);
+        assert_eq!(state(&ShownLabel { exp: Some(cts), ..label.clone() }), State::Expired(cts));
+        assert_eq!(state(&ShownLabel { takes: false, ..label.clone() }), State::NotApplied("not a subject this service's list takes".into()));
+        assert_eq!(state(&ShownLabel { in_force: false, ..label.clone() }), State::NotApplied("not a label Prism enforces".into()));
+    }
+
+    #[test]
+    fn a_services_standing_labels_are_removable_only_where_prism_sends() {
+        let h = |val: &str, state: State| Held { uri: DID.into(), val: val.into(), cid: String::new(), cts: at("2026-11-01T00:00:00Z"), state };
+        let rows = || vec![h("porn", State::NotApplied("not a label Prism enforces".into())), h("spam", State::Negated(at("2026-11-01T00:00:00Z").expect("t")))];
+        let subjects = Subjects::new(DID, None);
+        let sends = Card::of("S".into(), "did:web:labels.example", Source::Service { role: Some(Role::Public), label_service: true, removable: true }, &subjects, rows());
+        assert!(sends.removable && sends.kind.contains("Prism sends its labels here"));
+        assert_eq!(sends.rows.iter().map(|r| (r.val.as_str(), r.removable)).collect::<Vec<_>>(), [("porn", true), ("spam", false)]);
+        let other = Card::of("O".into(), "did:web:other.example", Source::Service { role: Some(Role::Public), label_service: false, removable: false }, &subjects, rows());
+        assert!(!other.removable && other.rows.iter().all(|r| !r.removable) && other.kind.contains("for apps that ask for it"));
+        let gone = Source::Service { role: None, label_service: false, removable: false };
+        assert!(gone.words().contains("no longer configured"));
+        let cards = ordered(vec![other, Card::of("P".into(), "did:web:prism.example.com", Source::Prism, &subjects, Vec::new())]);
+        assert_eq!(cards[0].source, Source::Prism, "this Prism before the services");
     }
 }
