@@ -980,11 +980,14 @@ async fn t_a16_headers_everywhere() {
         // Under the ten-pages-a-second limit.
         tokio::time::sleep(Duration::from_millis(120)).await;
         let page = alice.send(alice.http.get(format!("{}{path}", h.base)).header("origin", "https://elsewhere.example")).await;
-        let csp = if path == "/admin" { CSP_LIVE } else { CSP };
+        // A page that loads the admin script: every signed-in page.
+        let csp = if page.body.contains(ADMIN_JS_HREF.as_str()) { CSP_LIVE } else { CSP };
+        let html = page.headers.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
+        assert_eq!(page.status == 200 && html && !["/admin/login", "/admin/tiles"].contains(&path), page.body.contains(ADMIN_JS_HREF.as_str()), "{path}");
         assert_headers_with(&page.headers, path, csp);
         let cache = page.headers.get("cache-control").and_then(|v| v.to_str().ok()).unwrap_or_default();
         if path == js || path == css {
-            assert_eq!(cache, "public, max-age=31536000, immutable", "{path}");
+            assert_eq!(cache, "public, max-age=31536000, immutable, no-transform", "{path}");
         } else {
             assert_eq!(cache, NO_STORE, "{path}");
         }

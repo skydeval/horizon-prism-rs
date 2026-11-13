@@ -1012,7 +1012,10 @@ async fn only_built_pages_and_no_stale_links() {
         }
         assert!(!body.contains("style="), "{path}: an inline style");
         assert!(!body.contains("tabindex"), "{path}: a tab index");
-        assert_eq!(body.contains("<script"), path == "/admin", "{path}: scripts");
+        // Home's live feed alone has its own script; every signed-in page
+        // has the admin script, and nothing else.
+        assert_eq!(body.contains(JS_HREF.as_str()), path == "/admin", "{path}: the live feed's script");
+        assert_eq!(body.matches("<script").count(), usize::from(body.contains("<nav class=\"sidebar\"")) + usize::from(path == "/admin"), "{path}: scripts");
         for old in [
             "Refract accounts",
             "<h1>Instance</h1>",

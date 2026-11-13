@@ -65,7 +65,7 @@ async fn appearance_is_per_operator_and_on_html() {
     assert_eq!((old.status, old.headers.get(LOCATION).and_then(|v| v.to_str().ok())), (308, Some("/admin/appearance?saved=1")));
     let page = get(&alice, &url("/admin/appearance")).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert_admin_headers(&page, "appearance");
+    assert_headers_with(&page.headers, "appearance", CSP_LIVE);
     assert_eq!(current_item(&page.body), Some(("Appearance".to_string(), "page".to_string())), "{}", page.body);
     assert!(sidebar(&page.body).contains("<details class=\"who\" open>"), "{}", page.body);
     assert!(page.body.contains("<p class=\"eyebrow\">Your account</p>") && page.body.contains("<title>Appearance · Horizon-Prism admin</title>"), "{}", page.body);
@@ -157,7 +157,7 @@ async fn appearance_is_per_operator_and_on_html() {
         assert_eq!(r.status().as_u16(), 200, "{name}");
         let header = |h: &str| r.headers().get(h).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
         assert_eq!(header("content-type"), *content_type, "{name}");
-        assert_eq!(header("cache-control"), "public, max-age=31536000, immutable", "{name}");
+        assert_eq!(header("cache-control"), "public, max-age=31536000, immutable, no-transform", "{name}");
         assert_eq!(header("content-security-policy"), CSP, "{name}");
         assert_eq!(header("x-content-type-options"), "nosniff", "{name}");
         assert!(*content_type == WOFF2 || *content_type == TEXT, "{name}");

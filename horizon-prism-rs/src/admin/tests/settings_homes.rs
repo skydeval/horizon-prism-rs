@@ -902,9 +902,10 @@ async fn all_settings_searches_every_setting() {
     let card = &card[..card.find("</div>").expect("card end")];
     assert!(card.contains("<h2>Restart Prism</h2>") && card.contains("Prism cannot restart itself on this server; ask whoever runs it."), "{card}");
     assert!(!body.contains("action=\"/admin/restart\""), "{body}");
-    // The read-only pages, linked; no script; no group card is left.
+    // The read-only pages, linked; no script but the admin one; no group
+    // card is left.
     assert!(body.contains("href=\"/admin/settings/installed\"") && body.contains("href=\"/admin/settings/running\""), "{body}");
-    assert!(!body.contains("<script"), "{body}");
+    assert_eq!(body.matches("<script").count(), 1, "{body}");
     for slug in OLD_GROUP_SLUGS {
         assert!(!body.contains(&format!("/admin/settings/{slug}\"")), "{slug}: {body}");
     }

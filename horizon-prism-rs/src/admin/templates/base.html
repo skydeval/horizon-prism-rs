@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-{% block head %}{% endblock %}
+{% if let Some(nav) = nav %}<script src="{{ nav.js() }}" defer integrity="{{ nav.sri() }}"></script>
+{% endif %}{% block head %}{% endblock %}
 <title>{% if let Some(nav) = nav %}{{ nav.title_or(title) }}{% else %}{{ title }}{% endif %} · Horizon-Prism admin</title>
 <link rel="stylesheet" href="{{ css }}">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">

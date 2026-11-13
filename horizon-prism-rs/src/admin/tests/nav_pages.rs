@@ -636,3 +636,230 @@ async fn refused_forms_come_back_as_typed() {
     assert!(!forged.body.contains(alert), "{}", forged.body);
     h.db.drop_db().await;
 }
+
+/// Every marked block of a page in order: its id, whether it is a section
+/// (`s`) or refreshed (`r`), whether its element is a target
+/// (`data-section`), and its markup. Panics when two blocks nest.
+pub(super) fn marked(body: &str) -> Vec<(String, char, bool, String)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    loop {
+        let next = ["<!--s:", "<!--r:"].iter().filter_map(|m| body[at..].find(m).map(|i| at + i)).min();
+        let Some(open) = next else {
+            break;
+        };
+        let kind = char::from(body.as_bytes()[open + 4]);
+        let id_end = open + body[open..].find("-->").expect("marker end");
+        let id = body[open + 6..id_end].to_string();
+        let close = format!("<!--/{kind}:{id}-->");
+        let end = id_end + body[id_end..].find(&close).unwrap_or_else(|| panic!("{id} is not closed"));
+        let inner = &body[id_end + 3..end];
+        assert!(!inner.contains("<!--s:") && !inner.contains("<!--r:"), "{id} holds another block");
+        let element = &inner[..inner.find('>').expect("element")];
+        assert!(element.starts_with(&format!("<div id=\"{id}\"")), "{id}: {element}");
+        out.push((id, kind, element.contains(" data-section"), inner.to_string()));
+        at = end + close.len();
+    }
+    out
+}
+
+/// Every page's marked blocks are the ones its table names, in every state
+/// the test makes; none nests; a refreshed block holds no field anyone
+/// types into; every form inside a target is aimed at it.
+#[tokio::test]
+async fn every_page_marks_its_blocks() {
+    use crate::admin::blocks::{self, Kind};
+    let Some(h) = returns_harness("admin_nav_blocks").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    sqlx::query("INSERT INTO members (did, source) VALUES ($1, 'admin')").bind(BOB).execute(p).await.expect("member");
+    sqlx::query("INSERT INTO member_denials (did, denied_by) VALUES ($1, 'cli')").bind(CAROL).execute(p).await.expect("denial");
+    sqlx::query("INSERT INTO labels (subject, val) VALUES ($1, 'porn')").bind(BOB).execute(p).await.expect("label");
+    sqlx::query("INSERT INTO refract_dids (did, community, pds_host, state, source) VALUES ($1, 'community-a', 'community-a.example', 'restored', 'admin')")
+        .bind(BOB)
+        .execute(p)
+        .await
+        .expect("refract");
+    sqlx::query("INSERT INTO refract_pending (scope) VALUES ('feature')").execute(p).await.expect("pending");
+    sqlx::query("INSERT INTO operator_settings (key, value, updated_by) VALUES ('community.max_members', '900', 'cli')").execute(p).await.expect("setting");
+    let mut paths: Vec<String> = MENU.iter().flat_map(|(_, ids)| ids.iter().map(|i| i.page().href.to_string())).collect();
+    paths.extend([
+        "/admin/appearance".to_string(),
+        "/admin/communities/accounts".to_string(),
+        "/admin/communities/pending".to_string(),
+        menu::account_href(BOB),
+        menu::lookup_href(BOB),
+        "/admin/lookup?q=nobody.example.com".to_string(),
+        "/admin/settings/installed".to_string(),
+        "/admin/settings/running".to_string(),
+    ]);
+    let check = |path: &str, body: &str| {
+        let found = marked(body);
+        let mut want: Vec<(&str, Kind)> = vec![("banners", Kind::Refreshed)];
+        want.extend(blocks::of(path).iter().copied());
+        let ids: Vec<&str> = found.iter().map(|(id, _, _, _)| id.as_str()).collect();
+        let wanted: Vec<&str> = want.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, wanted, "{path}");
+        for ((id, kind, target, inner), (_, k)) in found.iter().zip(&want) {
+            assert_eq!(*kind == 'r', k.refreshed(), "{path}: {id}");
+            assert_eq!(*target, k.target(), "{path}: {id}");
+            if *kind == 'r' {
+                for typed in ["<textarea", "<select", "type=\"text\"", "type=\"checkbox\"", "type=\"radio\""] {
+                    assert!(!inner.contains(typed), "{path}: {id} holds {typed}");
+                }
+            }
+            if id == "banners" {
+                continue;
+            }
+            for (action, back, form) in post_forms(inner) {
+                if action == "/admin/operators/add" && field(&form, "add_host").is_some() {
+                    continue;
+                }
+                assert_eq!(field(&form, "at").as_deref(), Some(id.as_str()), "{path}: {action} in {id}");
+                assert_eq!(back.as_deref(), Some(path), "{path}: {action}");
+            }
+        }
+        // A form outside every block posts a whole page.
+        let mut rest = body.to_string();
+        for (id, kind, _, inner) in &found {
+            rest = rest.replace(&format!("<!--{kind}:{id}-->{inner}<!--/{kind}:{id}-->"), "");
+        }
+        for (action, _, form) in post_forms(&rest) {
+            assert!(action == "/admin/logout" || action == "/admin/appearance" || form.contains(" data-full"), "{path}: {action} outside a section");
+        }
+    };
+    for state in ["first", "public page on"] {
+        for path in &paths {
+            let page = get(&alice, &format!("{}{path}", h.base)).await;
+            assert_eq!(page.status, 200, "{state} {path}: {}", page.body);
+            check(path, &page.body);
+        }
+        h.live.update(|v| v.public_page_enabled = true);
+    }
+    // Without Farsight, Blocks still marks its status.
+    let Some(bare) = harness("admin_nav_blocks_bare").await else {
+        return;
+    };
+    let alice = complete_setup(&bare, ALICE).await;
+    for path in ["/admin/blocks", "/admin/lookup", "/admin/members"] {
+        let page = get(&alice, &format!("{}{path}", bare.base)).await;
+        check(path, &page.body);
+    }
+    bare.db.drop_db().await;
+    h.db.drop_db().await;
+}
+
+/// A request aimed at a section is answered with that section and the
+/// page's refreshed blocks, from the page the handler made: its status
+/// and headers kept, its length the cut's.
+#[tokio::test]
+async fn aimed_requests_get_their_section() {
+    let Some(h) = harness("admin_nav_cut").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    sqlx::query("INSERT INTO members (did, source) VALUES ($1, 'admin')").bind(BOB).execute(p).await.expect("member");
+    let csrf = csrf_of(&get(&alice, &format!("{}/admin/members", h.base)).await);
+    let aimed = |method: reqwest::Method, path: String, target: &'static str, form: Vec<(&'static str, String)>| {
+        let req = alice.http.request(method, format!("{}{path}", h.base)).header("x-prism-target", target).form(&form);
+        alice.send(req)
+    };
+    // An action: its redirect passes; the page it lands on, cut.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let added = aimed(reqwest::Method::POST, "/admin/members/add".into(), "member-add", vec![("csrf", csrf.clone()), ("back", "/admin/members".into()), ("at", "member-add".into()), ("input", CAROL.into())]).await;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let to = added.headers.get(LOCATION).and_then(|v| v.to_str().ok()).expect("location").split('#').next().unwrap_or_default().to_string();
+    let page = aimed(reqwest::Method::GET, to, "member-add", Vec::new()).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.headers.get("x-prism-section").and_then(|v| v.to_str().ok()), Some("member-add"));
+    assert_eq!(page.headers.get("content-length").and_then(|v| v.to_str().ok()), Some(page.body.len().to_string().as_str()));
+    assert_eq!(page.headers.get("content-security-policy").and_then(|v| v.to_str().ok()), Some(CSP_LIVE));
+    assert_eq!(page.headers.get("cache-control").and_then(|v| v.to_str().ok()), Some(NO_STORE));
+    let ids: Vec<String> = marked(&page.body).into_iter().map(|(id, _, _, _)| id).collect();
+    assert_eq!(ids, ["member-add", "banners", "member-stats", "member-list", "member-denials"]);
+    assert!(page.body.starts_with("<!--s:member-add--><div id=\"member-add\" data-section><p class=\"notice\" role=\"status\">"), "{}", page.body);
+    assert!(!page.body.contains("<nav class=\"sidebar\"") && !page.body.contains("<html"), "{}", page.body);
+    // A target the page does not have, or that is not an id: the page.
+    for target in ["nowhere", "No Id"] {
+        let whole = aimed(reqwest::Method::GET, "/admin/members".into(), target, Vec::new()).await;
+        assert!(whole.status == 200 && whole.body.starts_with("<!doctype html>") && whole.headers.get("x-prism-section").is_none(), "{target}");
+        assert_eq!(whole.headers.get("content-security-policy").and_then(|v| v.to_str().ok()), Some(CSP_LIVE), "{target}");
+    }
+    // Error pages and other files pass unchanged.
+    let missing = aimed(reqwest::Method::GET, "/admin/nowhere".into(), "member-list", Vec::new()).await;
+    assert!(missing.status == 404 && missing.body.starts_with("<!doctype html>"), "{}", missing.body);
+    let css = aimed(reqwest::Method::GET, CSS_HREF.clone(), "member-list", Vec::new()).await;
+    assert_eq!(css.body, CSS);
+    h.db.drop_db().await;
+}
+
+/// A section's answer that ended on another page is that page's: a save
+/// refused back to the page of its setting is a navigation for the
+/// script, which compares the answer's final address with its own.
+#[tokio::test]
+async fn another_pages_section_is_a_navigation() {
+    let Some(h) = harness("admin_nav_elsewhere").await else {
+        return;
+    };
+    let alice = complete_setup(&h, ALICE).await;
+    let csrf = csrf_of(&get(&alice, &format!("{}/admin/members", h.base)).await);
+    let follow = reqwest::Client::builder().build().expect("client");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let answer = follow
+        .post(format!("{}/admin/settings/save", h.base))
+        .header("cookie", alice.cookie_header())
+        .header("x-prism-target", "settings")
+        .form(&[("csrf", csrf.as_str()), ("at", "settings"), ("refract.enabled", "true")])
+        .send()
+        .await
+        .expect("send");
+    let path = answer.url().path().to_string();
+    assert_ne!(path, "/admin/members");
+    assert_eq!(path, "/admin/communities");
+    h.db.drop_db().await;
+}
+
+/// Signed-in pages carry the script and the policy that lets it run;
+/// pages before sign-in carry neither.
+#[tokio::test]
+async fn signed_in_pages_carry_the_script() {
+    let Some(h) = harness("admin_nav_csp").await else {
+        return;
+    };
+    let alice = complete_setup(&h, ALICE).await;
+    let script = format!("<script src=\"{}\" defer integrity=\"{}\"></script>", *ADMIN_JS_HREF, *ADMIN_JS_SRI);
+    for path in ["/admin", "/admin/members", "/admin/settings", "/admin/appearance", "/admin/communities/accounts", "/admin/settings/running"] {
+        let page = get(&alice, &format!("{}{path}", h.base)).await;
+        assert_headers_with(&page.headers, path, CSP_LIVE);
+        assert!(page.body.contains(&script), "{path}");
+    }
+    let anonymous = Browser::new();
+    for path in ["/admin/login", "/admin/nowhere"] {
+        let page = anonymous.get(&format!("{}{path}", h.base)).await;
+        assert_admin_headers(&page, path);
+        assert!(!page.body.contains("<script"), "{path}");
+    }
+    // The script itself: hashed, kept a year, never rewritten, and the
+    // integrity value is its own.
+    let js = anonymous.get(&format!("{}{}", h.base, *ADMIN_JS_HREF)).await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.body, ADMIN_JS);
+    assert_eq!(js.headers.get("cache-control").and_then(|v| v.to_str().ok()), Some(IMMUTABLE));
+    assert_eq!(js.headers.get("content-type").and_then(|v| v.to_str().ok()), Some("text/javascript; charset=utf-8"));
+    {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let sri = format!("sha384-{}", base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(js.body.as_bytes())));
+        assert_eq!(sri, *ADMIN_JS_SRI);
+    }
+    // It never touches the history, parses no one's text as anything but
+    // its own answer, and sets no style.
+    for gone in ["pushState", "replaceState", ".style", "eval(", "innerHTML = "] {
+        let allowed = gone == "innerHTML = " && ADMIN_JS.matches("innerHTML = ").count() == 1 && ADMIN_JS.contains("tpl.innerHTML = html");
+        assert!(!ADMIN_JS.contains(gone) || allowed, "{gone}");
+    }
+    h.db.drop_db().await;
+}

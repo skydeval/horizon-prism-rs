@@ -38,7 +38,7 @@ use serde_json::Value;
 
 use super::auth::{self, Banners, Draft, Operator};
 use super::menu::{self, Crumb, Current, MENU, PageId, SECTIONS, TABS, Tab};
-use super::{AdminState, CSS_HREF, blocks};
+use super::{ADMIN_JS_HREF, ADMIN_JS_SRI, AdminState, CSS_HREF, LivePage, blocks};
 use crate::admin_executor::AdminCommand;
 use crate::cli::dispatch::submit_as;
 
@@ -240,6 +240,18 @@ impl Nav {
         self.draft_at(at).filter(|d| d.value(key).unwrap_or_default() == key_value)
     }
 
+    /// The admin script's path.
+    #[must_use]
+    pub fn js(&self) -> &'static str {
+        ADMIN_JS_HREF.as_str()
+    }
+
+    /// Its integrity value.
+    #[must_use]
+    pub fn sri(&self) -> &'static str {
+        ADMIN_JS_SRI.as_str()
+    }
+
     /// The last crumb: where the back link goes.
     #[must_use]
     pub fn parent(&self) -> Option<&Crumb> {
@@ -362,10 +374,18 @@ pub fn css() -> &'static str {
     CSS_HREF.as_str()
 }
 
-/// Render a template with a status.
+/// Render a template with a status. A page that loads the admin script
+/// asks for the policy that lets it run ([`LivePage`]).
 pub fn render(status: StatusCode, page: &impl Template) -> Response {
     match page.render() {
-        Ok(html) => (status, Html(html)).into_response(),
+        Ok(html) => {
+            let live = html.contains(ADMIN_JS_HREF.as_str());
+            let mut response = (status, Html(html)).into_response();
+            if live {
+                response.extensions_mut().insert(LivePage);
+            }
+            response
+        }
         Err(error) => {
             tracing::error!(event = "admin_render_failed", %error, "an admin page failed to render");
             (StatusCode::INTERNAL_SERVER_ERROR, "page error").into_response()
