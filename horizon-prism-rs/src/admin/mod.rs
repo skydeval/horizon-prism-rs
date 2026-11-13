@@ -190,6 +190,12 @@ pub struct Inner {
     pub command_wait: Duration,
     /// Refused forms, kept for their pages to show again.
     pub drafts: auth::Drafts,
+    /// The labelers Look up asks live; none until
+    /// [`AdminState::with_live_labels`].
+    pub live_labels: Option<pages::lookup_labels::LiveLabels>,
+    /// Look up's check of Bluesky's view; none until
+    /// [`AdminState::with_bluesky`].
+    pub bluesky: Option<Arc<pages::lookup_bluesky::BlueskyCheck>>,
 }
 
 /// The admin router's state. Cheap to clone.
@@ -237,6 +243,8 @@ impl AdminState {
             usage: usage::Usage::default(),
             command_wait: COMMAND_WAIT,
             drafts: auth::Drafts::default(),
+            live_labels: None,
+            bluesky: None,
         }))
     }
 
@@ -247,6 +255,28 @@ impl AdminState {
         match Arc::get_mut(&mut self.0) {
             Some(inner) => inner.command_wait = wait,
             None => tracing::error!(event = "admin_command_wait_not_set", "the admin state was shared before its command wait was set"),
+        }
+        self
+    }
+
+    /// The same state, Look up asking labelers live through `live`. Call
+    /// it before the state is cloned.
+    #[must_use]
+    pub fn with_live_labels(mut self, live: pages::lookup_labels::LiveLabels) -> Self {
+        match Arc::get_mut(&mut self.0) {
+            Some(inner) => inner.live_labels = Some(live),
+            None => tracing::error!(event = "admin_live_labels_not_set", "the admin state was shared before its live labelers were set"),
+        }
+        self
+    }
+
+    /// The same state, Look up offering `check` of Bluesky's view. Call it
+    /// before the state is cloned.
+    #[must_use]
+    pub fn with_bluesky(mut self, check: Arc<pages::lookup_bluesky::BlueskyCheck>) -> Self {
+        match Arc::get_mut(&mut self.0) {
+            Some(inner) => inner.bluesky = Some(check),
+            None => tracing::error!(event = "admin_bluesky_not_set", "the admin state was shared before its Bluesky check was set"),
         }
         self
     }
@@ -497,6 +527,7 @@ pub fn router(state: AdminState) -> Router {
         .route("/labels/remove", route(post(pages::labels::remove)))
         .route("/labels/check", route(post(pages::labels::check)))
         .route("/lookup", route(get(pages::lookup::page)))
+        .route("/lookup/bluesky", route(get(pages::lookup::bluesky)))
         .route("/commands/{id}", route(get(pages::commands::page)))
         .route("/audit", route(get(pages::audit::page)))
         .route("/operators", route(get(pages::operators::page)))

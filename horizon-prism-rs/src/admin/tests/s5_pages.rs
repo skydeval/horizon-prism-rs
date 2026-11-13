@@ -444,7 +444,7 @@ async fn look_up() {
 
     // A post's link: the post's own facts, and its author.
     let post_page = get(&alice, &format!("{}/admin/lookup?q=https%3A%2F%2Fbsky.app%2Fprofile%2Fbob.example.com%2Fpost%2F3kp", h.base)).await;
-    for text in ["The post or record", "Prism holds this post</span><span class=\"v\">no", "Its labels</span><span class=\"v\">Porn", "Add a label to this post"] {
+    for text in ["The post or record", "Prism holds this post</span><span class=\"v\">no", "<td class=\"name\">this post", "Add a label to this post"] {
         assert!(post_page.body.contains(text), "{text}: {}", post_page.body);
     }
     assert_eq!(field(&post_page.body, "subject").as_deref(), Some(format!("at://{BOB}/app.bsky.feed.post/3kp").as_str()));

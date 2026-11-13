@@ -29,6 +29,8 @@ mod moderation_pages;
 mod nav_pages;
 // The moderation services' label definitions on Labels.
 mod definitions_pages;
+// Look up's label cards.
+mod lookup_labels_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -217,6 +219,27 @@ async fn harness_settings(name: &str, timing: live::Timing, snippets: bool, inpu
 /// [`harness_settings`], an action waiting up to `wait` for its command
 /// (none: the tests have no executor).
 async fn harness_waiting(name: &str, timing: live::Timing, snippets: bool, inputs: health::HealthInputs, ctx: settings::SettingsContext, wait: Duration) -> Option<Harness> {
+    harness_built(name, timing, snippets, inputs, ctx, wait, |admin, _| admin).await
+}
+
+/// [`harness`], the admin state given what Look up asks outside Prism
+/// (`build` adds it) before it is served.
+async fn harness_lookup(name: &str, build: impl FnOnce(AdminState, &PgPool) -> AdminState) -> Option<Harness> {
+    let ctx = settings::SettingsContext::from_file(test_support::no_auto_join());
+    harness_built(name, quick(), true, health::HealthInputs::default(), ctx, Duration::ZERO, build).await
+}
+
+/// [`harness_waiting`], the admin state passed through `build`.
+#[allow(clippy::too_many_arguments)]
+async fn harness_built(
+    name: &str,
+    timing: live::Timing,
+    snippets: bool,
+    inputs: health::HealthInputs,
+    ctx: settings::SettingsContext,
+    wait: Duration,
+    build: impl FnOnce(AdminState, &PgPool) -> AdminState,
+) -> Option<Harness> {
     let db = fresh_db(name).await?;
     let identity = Arc::new(StubIdentity::default());
     let oauth = Arc::new(StubAs::default());
@@ -248,6 +271,7 @@ async fn harness_waiting(name: &str, timing: live::Timing, snippets: bool, input
     .with_health(inputs)
     .with_usage(usage.clone())
     .with_command_wait(wait);
+    let admin = build(admin, &db.pool);
     let (auth, drainer) = verifier(StubFetcher::default(), 10, 4);
     let app = AppState {
         hydrator: crate::hydration::testing::hydrator(&db.pool, ScopeSets::default()),

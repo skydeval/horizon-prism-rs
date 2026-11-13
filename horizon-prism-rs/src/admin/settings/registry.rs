@@ -37,8 +37,8 @@ pub enum Kind {
     TimeOfDay,
     /// Servers, one per line.
     Hosts,
-    /// Accounts' DIDs, one per line.
-    Dids,
+    /// DIDs, one per line, at most this many.
+    Dids { max: usize },
     /// Accounts, one per line, each a handle or a DID. The save resolves
     /// handles (both ways) before parsing, so only DIDs are stored.
     Accounts,
@@ -57,7 +57,7 @@ impl Kind {
     /// Whether the form shows a box of several lines.
     #[must_use]
     pub fn multiline(&self) -> bool {
-        matches!(self, Self::Hosts | Self::Dids | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
+        matches!(self, Self::Hosts | Self::Dids { .. } | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
     }
 }
 
@@ -307,8 +307,8 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             "Moderation services, by DID, one per line. A service in the first list may check memberships through Prism's moderation methods; Prism applies its labels to accounts and public records, and refuses a taken-down account's own requests. A service in the second list labels kryphocron records only; Prism reads its labels with its own service token; of Prism's moderation methods it may call only getRestoreStates. Prism hides what they take down, suspend or hide, removes what they take down, and fetches it again when the takedown ends, in every indexing mode. A DID belongs in one list. Moving a service between the lists ends the takedowns it made under the other, and its labels are read again from the start. With a service chosen under Send labels to, Prism applies no labels itself: it asks that service, which must have Prism on its team. Changes apply after a restart.",
             false,
             vec![
-                Field { typed: Typed::Growing("moderation"), ..field("moderation.services", "Moderation services", Kind::Dids) },
-                Field { typed: Typed::Growing("moderation"), ..field("moderation.kryphocron_services", "Kryphocron moderation services", Kind::Dids) },
+                Field { typed: Typed::Growing("moderation"), ..field("moderation.services", "Moderation services", Kind::Dids { max: usize::MAX }) },
+                Field { typed: Typed::Growing("moderation"), ..field("moderation.kryphocron_services", "Kryphocron moderation services", Kind::Dids { max: usize::MAX }) },
                 field("moderation.label_service", "Send labels to", Kind::Text),
             ],
         ),
@@ -502,6 +502,26 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         "The name at the top of the public page and in its browser tab. Empty uses this instance's address.",
         Kind::Text,
     ));
+    out.push(one(
+        PageId::LookUp,
+        "lookup.labelers",
+        "Labelers asked on Look up",
+        "Labelers Look up asks about an account or post, by DID. Their labels are shown on Look up only; Prism applies none of them. At most 10, one per line.",
+        Kind::Dids { max: crate::config::LOOKUP_LABELERS_MAX },
+    ));
+    out.push(one(PageId::LookUp, "lookup.bluesky_check", "Check Bluesky's view", "Offer Look up's check of how Bluesky's public AppView shows an account.", Kind::Switch));
+    out.push(
+        many(
+            PageId::LookUp,
+            "The AppView the check asks",
+            "The public AppView the check asks, signed out, and the calls per second it makes to it at most.",
+            vec![
+                field("lookup.bluesky_appview", "AppView", Kind::Text),
+                field("lookup.bluesky_rate_per_sec", "Calls a second at most", Kind::Decimal { max: 1000.0, unit: "calls a second" }),
+            ],
+        )
+        .advanced(),
+    );
     out.push(one(PageId::AccountLookups, "identity.lodestar_timeout_ms", "Longest wait for lodestar", "How long Prism waits for one lodestar answer before it asks the PLC directory instead (100 to 10,000).", whole(100, 10_000, "milliseconds")).advanced());
     out
 }
@@ -648,7 +668,7 @@ pub fn form_text(kind: &Kind, v: &Value) -> String {
         Kind::Whole { .. } => v.as_i64().map(|n| n.to_string()).or_else(|| v.as_u64().map(|n| n.to_string())).unwrap_or_default(),
         Kind::Gigabytes => v.as_u64().map(gigabytes).unwrap_or_default(),
         Kind::Decimal { .. } => decimal_text(v),
-        Kind::Hosts | Kind::Dids | Kind::Accounts => v.as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
+        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts => v.as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
         Kind::Lines { .. } => v
             .as_object()
             .map(|o| o.iter().map(|(k, t)| format!("{k}: {}", s(t))).collect::<Vec<_>>().join("\n"))
@@ -708,7 +728,7 @@ pub fn words(kind: &Kind, v: &Value, ctx: &Context) -> String {
         }
         Kind::TimeOfDay => format!("{text} UTC"),
         _ if text.is_empty() => "none".to_string(),
-        Kind::Hosts | Kind::Dids | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
+        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
         _ => text,
     }
 }
@@ -784,16 +804,19 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
             }
             Ok(Value::Array(out))
         }
-        Kind::Dids | Kind::Accounts => {
+        Kind::Dids { .. } | Kind::Accounts => {
+            let max = if let Kind::Dids { max } = kind { *max } else { usize::MAX };
             let mut out: Vec<Value> = Vec::new();
-            for line in lines().flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
-                if !proto_blue::syntax::Did::is_valid(line) {
-                    return Err(format!("{line} is not a DID"));
+            for did in lines().flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
+                if !proto_blue::syntax::Did::is_valid(did) {
+                    return Err(format!("{did} is not a DID"));
                 }
-                let did = Value::String(line.to_string());
-                if !out.contains(&did) {
-                    out.push(did);
+                if !out.iter().any(|v| v.as_str() == Some(did)) {
+                    out.push(Value::String(did.to_string()));
                 }
+            }
+            if out.len() > max {
+                return Err(format!("name at most {max}"));
             }
             Ok(Value::Array(out))
         }
@@ -1019,6 +1042,8 @@ mod tests {
         add(PageId::PublicPage, false, &["public_page.enabled", "public_page.name"]);
         add(PageId::AccountLookups, false, &["identity.lodestar_url"]);
         add(PageId::AccountLookups, true, &["identity.lodestar_request_rate_per_sec", "identity.lodestar_request_burst", "identity.lodestar_timeout_ms"]);
+        add(PageId::LookUp, false, &["lookup.labelers", "lookup.bluesky_check"]);
+        add(PageId::LookUp, true, &["lookup.bluesky_appview", "lookup.bluesky_rate_per_sec"]);
         add(PageId::Profiles, false, &["cache.profile_ttl_secs", "cache.profile_negative_ttl_secs", "cache.profile_refresh_max"]);
         for class in ["anon_read", "auth_read", "search_anon", "search_auth", "write", "private", "index_request", "resolve", "global", "service_proxy_member", "service_proxy_ip"] {
             add(PageId::Limits, false, &[format!("rate_limits.{class}.per_sec").as_str(), format!("rate_limits.{class}.burst").as_str()]);
@@ -1033,7 +1058,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 122);
+        assert_eq!(want.len(), 126);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -1127,7 +1152,7 @@ mod tests {
         let ctx = Context { networks: networks(), proxied: Vec::new() };
         let (section, f) = lookup("moderation.services", &ctx.networks).expect("key");
         assert_eq!((section.home, section.advanced, section.live), (PageId::Labels, false, false));
-        assert_eq!(f.kind, Kind::Dids);
+        assert_eq!(f.kind, Kind::Dids { max: usize::MAX });
         assert!(f.kind.multiline());
         let a = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
         let b = "did:web:moderation.community-a.example";
@@ -1144,7 +1169,7 @@ mod tests {
         // The kryphocron list beside it, the same way.
         let (k_section, k) = lookup("moderation.kryphocron_services", &ctx.networks).expect("key");
         assert_eq!(k_section.title, section.title);
-        assert_eq!(k.kind, Kind::Dids);
+        assert_eq!(k.kind, Kind::Dids { max: usize::MAX });
         assert_eq!(typed_word(&k, &json!([]), &json!([a])), Some("moderation"));
         assert_eq!(typed_word(&k, &json!([a]), &json!([])), None);
     }

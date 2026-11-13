@@ -123,9 +123,30 @@ pub fn problems(cfg: &FileConfig, public_hostname: &str) -> Vec<String> {
     moderation(cfg, public_hostname, &mut out);
     aster(cfg, &mut out);
     crate::public_page::config_problems(&cfg.public_page, &mut out);
+    lookup(cfg, &mut out);
     #[cfg(feature = "standin-hosts")]
     crate::net::standin::problems(&cfg.standin, &mut out);
     out
+}
+
+/// `[lookup]`: at most ten labelers, each a DID; the check's AppView an
+/// `https:` URL, its rate above 0.
+fn lookup(cfg: &FileConfig, out: &mut Vec<String>) {
+    let l = &cfg.lookup;
+    if l.labelers.len() > super::LOOKUP_LABELERS_MAX {
+        out.push(format!("lookup.labelers may name at most {} labelers", super::LOOKUP_LABELERS_MAX));
+    }
+    for d in &l.labelers {
+        if !proto_blue::syntax::Did::is_valid(d) {
+            out.push(format!("lookup.labelers: {d} is not a DID"));
+        }
+    }
+    if !url::Url::parse(&l.bluesky_appview).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some()) {
+        out.push("lookup.bluesky_appview must be an https: URL".to_string());
+    }
+    if !(l.bluesky_rate_per_sec.0.is_finite() && l.bluesky_rate_per_sec.0 > 0.0) {
+        out.push("lookup.bluesky_rate_per_sec must be above 0".to_string());
+    }
 }
 
 /// `[refract]` (refract design §3.1, §3.3): the communities list, run on

@@ -42,7 +42,8 @@ const SETTINGS: (&str, Kind) = ("settings", Section);
 
 const MEMBERS: &[(&str, Kind)] = &[("member-stats", Refreshed), ("member-add", Section), ("member-list", Both), ("member-deny", Section), ("member-denials", Both), SETTINGS];
 const OPERATORS: &[(&str, Kind)] = &[("operator-list", Both), ("operator-add", Section), ("host-list", Both), ("host-add", Section)];
-const LOOKUP: &[(&str, Kind)] = &[("lookup-account", Refreshed), ("lookup-labels", Both), ("lookup-label-add", Section), ("lookup-jobs", Refreshed), ("lookup-actions", Both)];
+const LOOKUP: &[(&str, Kind)] =
+    &[("lookup-account", Refreshed), ("lookup-labels", Both), ("lookup-label-add", Section), ("lookup-bluesky", Refreshed), ("lookup-jobs", Refreshed), ("lookup-actions", Both), SETTINGS];
 const LABELS: &[(&str, Kind)] = &[("label-add", Section), ("labels-services", Both), ("labels-waiting", Refreshed), ("labels-list", Both), SETTINGS];
 const ASTER: &[(&str, Kind)] = &[("aster-moderators", Refreshed), SETTINGS, ("aster-recent", Refreshed)];
 const BLOCKS: &[(&str, Kind)] = &[("blocks-status", Refreshed), SETTINGS];

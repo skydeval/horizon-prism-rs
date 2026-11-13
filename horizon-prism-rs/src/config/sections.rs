@@ -2759,6 +2759,35 @@ impl Default for PluralConfig {
 
 /// `[thread_outline]` (thread outline design §4): the reply structure of
 /// every public post the firehose delivers, with no text, for Thread Lens.
+/// `[lookup]`: what the admin's Look up asks besides what Prism holds.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LookupConfig {
+    /// Labelers asked live about an account or post, by DID; their labels
+    /// are shown on Look up only.
+    pub labelers: Vec<String>,
+    /// Offer the check of how Bluesky's public AppView shows an account.
+    pub bluesky_check: bool,
+    /// The public AppView the check asks, signed out.
+    pub bluesky_appview: String,
+    /// Calls per second the check makes to it at most.
+    pub bluesky_rate_per_sec: Float,
+}
+
+/// Labelers `[lookup] labelers` may name.
+pub const LOOKUP_LABELERS_MAX: usize = 10;
+
+impl Default for LookupConfig {
+    fn default() -> Self {
+        Self {
+            labelers: vec![BLUESKY_MODERATION_LABELER.to_string()],
+            bluesky_check: true,
+            bluesky_appview: "https://public.api.bsky.app".to_string(),
+            bluesky_rate_per_sec: Float(2.0),
+        }
+    }
+}
+
 /// Off by default: it ingests network-wide, which is the operator's call.
 /// File-only; a restart applies it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -2945,6 +2974,7 @@ pub struct FileConfig {
     pub plural: PluralConfig,
     pub thread_outline: ThreadOutlineConfig,
     pub aster: AsterConfig,
+    pub lookup: LookupConfig,
     /// The B-5 bench's head source; only under `bench-heads`.
     #[cfg(feature = "bench-heads")]
     pub bench: BenchConfig,
