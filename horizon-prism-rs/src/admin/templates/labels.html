@@ -23,8 +23,11 @@ who uses this Prism.</p>
 </div>
 <div class="card labels-help">
 <h2>What each label does</h2>
-{% for g in groups_offered %}{% for c in g.choices %}<div class="fact"><span class="l">{{ c.name }}</span><span class="v">{% if !c.description.is_empty() %}{{ c.description }} {% endif %}{{ c.meaning }}</span></div>
-{% endfor %}{% endfor %}
+{% for g in groups_offered %}{% if g.label.is_empty() %}{% for c in g.choices %}<div class="fact"><span class="l">{{ c.name }}</span><span class="v">{% if !c.description.is_empty() %}{{ c.description }} {% endif %}{{ c.meaning }}</span></div>
+{% endfor %}{% else %}<details class="labeler"{% if loop.first %} open{% endif %}><summary>{{ g.label }} <span class="muted">{{ g.choices.len() }} label{% if g.choices.len() != 1 %}s{% endif %}</span></summary>
+{% for c in g.choices %}<div class="fact"><span class="l">{{ c.name }}</span><span class="v">{% if !c.description.is_empty() %}{{ c.description }} {% endif %}{{ c.meaning }}</span></div>
+{% endfor %}</details>
+{% endif %}{% endfor %}
 <p class="muted">Taking something down, and removing any label, ask you to type the account's handle to confirm.</p>
 </div>
 </div>
