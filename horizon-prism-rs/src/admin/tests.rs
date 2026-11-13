@@ -24,6 +24,8 @@ mod frame_pages;
 mod settings_homes;
 // The moderation services on Labels, Health and Look up.
 mod moderation_pages;
+// The moderation services' label definitions on Labels.
+mod definitions_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

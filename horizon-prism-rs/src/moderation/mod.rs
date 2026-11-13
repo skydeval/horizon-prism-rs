@@ -23,7 +23,12 @@
 //! design-v4 §11 G-9), so a row kept because of a private tie is treated
 //! as absent there.
 
+pub mod accepted;
+pub mod cairn;
 pub mod connector;
+pub mod label_service;
+pub mod profiles;
+pub mod records;
 pub mod restore;
 pub(crate) mod shown;
 pub mod sources;

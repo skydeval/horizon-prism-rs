@@ -32,8 +32,9 @@ fn thread_params(uri: &str, depth: u32, parent_height: u32) -> Vec<(&'static str
     vec![("uri", uri.to_string()), ("depth", depth.to_string()), ("parentHeight", parent_height.to_string())]
 }
 
-fn accept_labelers(value: &HeaderValue) -> (HeaderName, HeaderValue) {
-    (HeaderName::from_static(super::accept_labelers::ACCEPT_LABELERS), value.clone())
+/// The `atproto-accept-labelers` header, when there is a value to send.
+fn accept_labelers(value: Option<&HeaderValue>) -> Vec<(HeaderName, HeaderValue)> {
+    value.map(|v| (HeaderName::from_static(super::accept_labelers::ACCEPT_LABELERS), v.clone())).into_iter().collect()
 }
 
 /// How a network is called.
@@ -175,8 +176,8 @@ impl AppViewClient {
     /// # Errors
     ///
     /// Transport failures.
-    pub async fn get_posts_labelled(&self, uris: &[String], labelers: &HeaderValue) -> Result<(NetResponse, axum::http::HeaderMap), NetError> {
-        self.query_with_headers("app.bsky.feed.getPosts", &posts_params(uris), &[accept_labelers(labelers)]).await
+    pub async fn get_posts_labelled(&self, uris: &[String], labelers: Option<&HeaderValue>) -> Result<(NetResponse, axum::http::HeaderMap), NetError> {
+        self.query_with_headers("app.bsky.feed.getPosts", &posts_params(uris), &accept_labelers(labelers)).await
     }
 
     /// [`Self::get_post_thread`] carrying `atproto-accept-labelers`, with
@@ -190,9 +191,9 @@ impl AppViewClient {
         uri: &str,
         depth: u32,
         parent_height: u32,
-        labelers: &HeaderValue,
+        labelers: Option<&HeaderValue>,
     ) -> Result<(NetResponse, axum::http::HeaderMap), NetError> {
-        self.query_with_headers("app.bsky.feed.getPostThread", &thread_params(uri, depth, parent_height), &[accept_labelers(labelers)]).await
+        self.query_with_headers("app.bsky.feed.getPostThread", &thread_params(uri, depth, parent_height), &accept_labelers(labelers)).await
     }
 
     /// `app.bsky.feed.getAuthorFeed`.

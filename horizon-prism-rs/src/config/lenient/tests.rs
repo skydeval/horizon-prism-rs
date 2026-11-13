@@ -92,6 +92,23 @@ fn a_bad_moderation_service_is_set_aside_alone() {
     assert!(loaded.cfg.file.moderation.services.is_empty());
 }
 
+/// The label service must be one of the public moderation services; one
+/// that is not is set aside, and Prism applies its own labels.
+#[test]
+fn the_label_service_is_one_of_the_services() {
+    let a = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    let b = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+    let kept = loads(&format!("[moderation]\nservices = [\"{a}\"]\nlabel_service = \"{a}\"\n"));
+    assert!(keys(&kept).is_empty());
+    assert_eq!(kept.cfg.file.moderation.label_service(), Some(a));
+    for value in [b, "not a did"] {
+        let loaded = loads(&format!("[moderation]\nservices = [\"{a}\"]\nlabel_service = \"{value}\"\n"));
+        assert_eq!(keys(&loaded), ["moderation.label_service"], "{value}");
+        assert!(loaded.set_aside[0].problem.contains("is not one of moderation.services"));
+        assert_eq!(loaded.cfg.file.moderation.label_service(), None);
+    }
+}
+
 /// Both lists: a non-DID, Prism's own DID and a repeat are each set aside
 /// alone, in either list, every other entry kept in order; a DID in both
 /// lists keeps its public entry and loses its kryphocron one.

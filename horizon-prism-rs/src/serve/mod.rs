@@ -352,6 +352,20 @@ pub async fn run() -> Result<Stopped, StartupError> {
     crate::moderation::sources::sync(&pool, &moderation_sources)
         .await
         .map_err(|e| StartupError::new(1, format!("binding the moderation services: {e}")))?;
+    // The services' kept profiles and label definitions: those of services
+    // no longer configured, or kept under another role, are deleted first.
+    let moderation_profiles = crate::moderation::profiles::start(&pool, &moderation_sources)
+        .await
+        .map_err(|e| StartupError::new(1, format!("loading the moderation services' profiles: {e}")))?;
+    // Each label stream's connect asks for its service's profile.
+    let (profile_tx, profile_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // The label service's first connect starts its check.
+    let (check_tx, check_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let label_service_did = cfg.file.moderation.label_service().map(str::to_string);
+    crate::moderation::label_service::forget_other_checks(&pool, label_service_did.as_deref().unwrap_or_default())
+        .await
+        .map_err(|e| StartupError::new(1, format!("clearing old label service checks: {e}")))?;
+    let mut moderation_docs: Option<Arc<dyn crate::moderation::subscriber::LabelerDocs>> = None;
     // A service that moved between the lists is read again from the start
     // under its new role; lost here, the move would be lost for good.
     crate::moderation::subscriber::adopt_roles(&pool, &moderation_sources)
@@ -576,9 +590,14 @@ pub async fn run() -> Result<Stopped, StartupError> {
                     moderation_statuses.clone(),
                 ),
             };
-            tasks.push(subscriber.with_collected(takedowns_at_start.skipped.remove(did).unwrap_or_default()).spawn());
+            let subscriber = subscriber.with_collected(takedowns_at_start.skipped.remove(did).unwrap_or_default()).with_connected(profile_tx.clone());
+            let subscriber = if label_service_did.as_deref() == Some(did.as_str()) { subscriber.with_connected(check_tx.clone()) } else { subscriber };
+            tasks.push(subscriber.spawn());
         }
+        moderation_docs = Some(docs);
     }
+    drop(profile_tx);
+    drop(check_tx);
 
     // Purges interrupted by a crash resume first (§6.11.7).
     {
@@ -818,6 +837,40 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .with_dead_letters(redis.clone(), &fh.dead_letter_stream)
         .spawn(),
     );
+    // A record read from its author's PDS, for the moderation services'
+    // service records and the label requests' record versions.
+    let pds_records: Arc<dyn crate::moderation::records::RecordReader> =
+        Arc::new(crate::moderation::records::PdsRecords::new(resolver.clone(), Arc::clone(&source)));
+    // The moderation services' profiles and label definitions.
+    if let Some(docs) = &moderation_docs {
+        let poller = crate::moderation::profiles::Poller::new(
+            pool.clone(),
+            moderation_profiles.clone(),
+            Arc::clone(docs),
+            Arc::new(nets.internal().client().clone()) as Arc<dyn crate::moderation::cairn::Calls>,
+            glue.service_key.clone(),
+            Arc::clone(&pds_records),
+        );
+        tasks.push(tokio::spawn(poller.run(profile_rx)));
+    }
+    // The label service, when one is set: the executor sends to it, and
+    // its check runs at the start and hourly.
+    let label_service = match (&label_service_did, &moderation_docs) {
+        (Some(did), Some(docs)) => {
+            let service = Arc::new(crate::moderation::label_service::LabelService {
+                did: did.clone(),
+                key: glue.service_key.clone(),
+                docs: Arc::clone(docs),
+                calls: Arc::new(nets.internal().client().clone()),
+                records: Arc::clone(&pds_records),
+                kryphocron: cfg.file.moderation.kryphocron_services.clone(),
+                profiles: Some(moderation_profiles.clone()),
+            });
+            tasks.push(tokio::spawn(crate::moderation::label_service::run_checks(Arc::clone(&service), pool.clone(), check_rx)));
+            Some(service)
+        }
+        _ => None,
+    };
     tasks.push(CountRefresher::new(pool.clone(), redis.clone(), constellation.clone(), &cfg.file.counts).spawn());
     let rebuild = Rebuild::new(pool.clone(), scope.clone(), Arc::clone(&private), cfg.file.scope.rebuild_grace_days)
         .with_sync_min_interval_secs(lists.sync_min_interval_secs)
@@ -932,6 +985,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 restart: restart.clone(),
             },
             refract: Some(refract.clone()),
+            labels: crate::admin_executor::LabelDeps { service: label_service.clone() },
         })
         .spawn(),
     );
@@ -1021,6 +1075,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             profile_queue: profile_queue.clone(),
         },
     );
+    let hydrator = hydrator.with_label_service(cfg.file.moderation.label_service().map(str::to_string));
     // The background profile refresh (design-v4 §8.1): one task, fed only
     // by the tiers of public requests.
     tasks.push(crate::hydration::ProfileDrain::new(profile_queue, read_cache.clone(), did_router.clone(), cascade.clone()).spawn());
@@ -1071,7 +1126,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .with_plural_read(cfg.file.plural.enabled)
             .with_system_accounts_serving(system_accounts.serving_flag())
             .with_moderation_services(&cfg.file.moderation.services)
-            .with_kryphocron_services(&cfg.file.moderation.kryphocron_services),
+            .with_kryphocron_services(&cfg.file.moderation.kryphocron_services)
+            .with_profiles(moderation_profiles.clone()),
     };
     let private_state = PrivateState::new(
         app.clone(),
@@ -1202,6 +1258,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         schema: Some(schema_status.clone()),
         farsight: health_farsight,
         moderation: Some(moderation_statuses),
+        profiles: Some(moderation_profiles.clone()),
     };
     // Pronouns and plural systems (plural-pronouns design §2.4, §2.8): the
     // listings run through the internal transport, with the background loop

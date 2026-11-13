@@ -278,6 +278,14 @@ fn moderation(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
             }
         }
     }
+    if !m.label_service.is_empty() {
+        // Checked against the entries that pass their own checks, so a
+        // label service set aside with its entry is set aside here too.
+        let usable = m.services.iter().enumerate().any(|(i, d)| *d == m.label_service && proto_blue::syntax::Did::is_valid(d) && *d != own && !m.services[..i].contains(d));
+        if !proto_blue::syntax::Did::is_valid(&m.label_service) || !usable {
+            out.push(format!("moderation.label_service = {:?} is not one of moderation.services", m.label_service));
+        }
+    }
     if m.restore_wait_hours == 0 {
         out.push("moderation.restore_wait_hours must be at least 1".to_string());
     }

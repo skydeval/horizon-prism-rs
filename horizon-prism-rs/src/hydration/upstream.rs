@@ -1479,7 +1479,7 @@ mod tests {
         let uris = vec![uri.clone()];
         let label = |posts: &[Value]| posts[0]["labels"][0]["val"].as_str().expect("val").to_string();
         let calls = || seen.lock().expect("lock").len();
-        let scope = |raw: &str| Some(LabelerScope::new(AcceptLabelers::parse(raw).expect("valid"), "did:web:appview.example.com"));
+        let scope = |raw: &str| Some(LabelerScope::new(AcceptLabelers::parse(raw).expect("valid"), "did:web:appview.example.com", &[]));
 
         // Without labelers: fetched once, then from the shared cache.
         assert_eq!(label(&up.posts(&req, &uris).await), "none");

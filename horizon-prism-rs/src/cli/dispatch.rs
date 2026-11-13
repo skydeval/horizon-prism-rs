@@ -269,6 +269,11 @@ pub enum MemberAction {
 pub enum LabelAction {
     Add { subject: String, val: String },
     Remove { subject: String, val: String },
+    /// The label service (`moderation.label_service`).
+    Service {
+        #[command(subcommand)]
+        action: LabelServiceAction,
+    },
     List {
         /// Only labels on this URI or DID.
         #[arg(long)]
@@ -277,6 +282,12 @@ pub enum LabelAction {
         #[arg(long)]
         val: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LabelServiceAction {
+    /// Check that the label service takes Prism's label requests.
+    Check,
 }
 
 #[derive(Debug, Subcommand)]
@@ -388,7 +399,9 @@ impl AdminCmd {
             Self::Label { action: LabelAction::Remove { subject, val } } => AdminCommand::LabelRemove {
                 subject: subject.clone(),
                 val: val.clone(),
+                source: None,
             },
+            Self::Label { action: LabelAction::Service { action: LabelServiceAction::Check } } => AdminCommand::LabelServiceCheck,
             Self::Scope { action: ScopeAction::Rebuild { dry_run } } => AdminCommand::ScopeRebuild { dry_run: *dry_run },
             Self::Backfill { did, depth } => AdminCommand::Backfill {
                 did: did.clone(),
@@ -677,10 +690,10 @@ mod tests {
         let bad = AdminCmd::Label {
             action: LabelAction::Add {
                 subject: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa".into(),
-                val: "spam".into(),
+                val: "BAD!".into(),
             },
         };
-        assert!(bad.to_command().expect_err("rejected").contains("!takedown"));
+        assert!(bad.to_command().expect_err("rejected").contains("is not a label value"));
         let ok = AdminCmd::Backfill {
             did: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa".into(),
             depth: Some("authz".into()),

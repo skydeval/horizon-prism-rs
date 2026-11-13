@@ -118,6 +118,23 @@ impl AcceptLabelers {
         // DIDs are ASCII by their syntax.
         HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static(""))
     }
+
+    /// [`Self::header_value`] without the entries of `withheld`; `None` when
+    /// none is left.
+    #[must_use]
+    pub fn header_value_without(&self, withheld: &[String]) -> Option<HeaderValue> {
+        let kept: Vec<String> = self.entries.iter().filter(|e| !withheld.contains(&e.did)).map(Labeler::render).collect();
+        if kept.is_empty() {
+            return None;
+        }
+        HeaderValue::from_str(&kept.join(", ")).ok()
+    }
+
+    /// Whether any entry is one of `dids`.
+    #[must_use]
+    pub fn names_any(&self, dids: &[String]) -> bool {
+        self.entries.iter().any(|e| dids.contains(&e.did))
+    }
 }
 
 /// The DIDs an `atproto-content-labelers` value names.
@@ -143,7 +160,9 @@ pub const METRIC_LABELERS_UNAPPLIED: &str = "threadlens_labelers_unapplied_total
 #[derive(Debug)]
 pub struct LabelerScope {
     accept: AcceptLabelers,
-    value: HeaderValue,
+    /// The header sent upstream: the accepted labelers less the withheld
+    /// ones; `None` when none is left.
+    value: Option<HeaderValue>,
     /// Prism's own labeler DID, given when the scope is created.
     own: String,
     /// The accepted labelers every scoped upstream answer named as applied:
@@ -161,10 +180,12 @@ pub struct LabelerScope {
 impl LabelerScope {
     /// The scope of one request. `own` is Prism's own labeler DID: its
     /// labels are on every view Prism serves, so it is applied from the
-    /// start when the request accepts it.
+    /// start when the request accepts it. `withheld` are never sent
+    /// upstream (the configured kryphocron moderation services); everything
+    /// else of the scope reads the request's whole list.
     #[must_use]
-    pub fn new(accept: AcceptLabelers, own: &str) -> Arc<Self> {
-        let value = accept.header_value();
+    pub fn new(accept: AcceptLabelers, own: &str, withheld: &[String]) -> Arc<Self> {
+        let value = accept.header_value_without(withheld);
         let own_applied: HashSet<String> = accept.contains(own).then(|| own.to_string()).into_iter().collect();
         Arc::new(Self {
             accept,
@@ -182,10 +203,10 @@ impl LabelerScope {
         &self.accept
     }
 
-    /// The header value sent upstream.
+    /// The header value sent upstream; `None` sends no header.
     #[must_use]
-    pub fn value(&self) -> &HeaderValue {
-        &self.value
+    pub fn value(&self) -> Option<&HeaderValue> {
+        self.value.as_ref()
     }
 
     /// Record a scoped upstream answer's `atproto-content-labelers`: only
@@ -318,6 +339,21 @@ mod tests {
 
     const OWN: &str = "did:web:prism.example.com";
 
+    /// A withheld DID is never sent upstream, and only the sent value
+    /// changes: the scope still counts it as accepted.
+    #[test]
+    fn withheld_labelers_are_not_forwarded() {
+        let k = "did:web:twin.cairn.example".to_string();
+        let both = LabelerScope::new(AcceptLabelers::parse(&format!("{k}, {A}")).expect("two"), OWN, std::slice::from_ref(&k));
+        assert_eq!(both.value().expect("one left"), A);
+        assert!(both.accept().contains(&k));
+        assert!(!both.all_applied(), "k is still accepted and not applied");
+        let alone = LabelerScope::new(AcceptLabelers::parse(&k).expect("one"), OWN, std::slice::from_ref(&k));
+        assert!(alone.value().is_none());
+        let none = LabelerScope::new(AcceptLabelers::parse(A).expect("one"), OWN, std::slice::from_ref(&k));
+        assert_eq!(none.value().expect("a"), A);
+    }
+
     fn answer(named: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
         if !named.is_empty() {
@@ -328,7 +364,7 @@ mod tests {
 
     #[test]
     fn content_labelers_names_only_accepted_applied_labelers() {
-        let scope = LabelerScope::new(AcceptLabelers::parse(&format!("{A};redact, {B}")).expect("two"), OWN);
+        let scope = LabelerScope::new(AcceptLabelers::parse(&format!("{A};redact, {B}")).expect("two"), OWN, &[]);
         assert_eq!(scope.content_labelers(), None);
         assert!(scope.record_applied(&answer(&format!("{A};redact, did:plc:notasked"))), "B left out");
         assert_eq!(scope.content_labelers().expect("one"), format!("{A};redact").as_str());
@@ -345,7 +381,7 @@ mod tests {
     /// one answer is counted as having left one out.
     #[test]
     fn applied_is_the_intersection_of_the_answers() {
-        let scope = LabelerScope::new(AcceptLabelers::parse(&format!("{A};redact, {B}")).expect("two"), OWN);
+        let scope = LabelerScope::new(AcceptLabelers::parse(&format!("{A};redact, {B}")).expect("two"), OWN, &[]);
         assert!(!scope.record_applied(&answer(&format!("{A};redact, {B}"))));
         assert!(scope.all_applied());
         assert_eq!(scope.content_labelers().expect("both"), format!("{A};redact, {B}").as_str());
@@ -367,7 +403,7 @@ mod tests {
     /// applied whatever the later answers name.
     #[test]
     fn prisms_own_labeler_is_applied_from_the_start() {
-        let scope = LabelerScope::new(AcceptLabelers::parse(&format!("{A}, {OWN}")).expect("two"), OWN);
+        let scope = LabelerScope::new(AcceptLabelers::parse(&format!("{A}, {OWN}")).expect("two"), OWN, &[]);
         assert_eq!(scope.content_labelers().expect("own"), OWN);
         // The upstream names A and not Prism's own: everything is applied,
         // and the answer left nothing out.
@@ -380,7 +416,7 @@ mod tests {
         assert_eq!(scope.content_labelers().expect("own"), OWN);
         assert!(!scope.all_applied());
         // With Prism's own not accepted, it is never named.
-        let other = LabelerScope::new(AcceptLabelers::parse(A).expect("one"), OWN);
+        let other = LabelerScope::new(AcceptLabelers::parse(A).expect("one"), OWN, &[]);
         assert_eq!(other.content_labelers(), None);
         other.mark_applied(OWN);
         assert_eq!(other.content_labelers(), None);

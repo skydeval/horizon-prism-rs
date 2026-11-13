@@ -357,6 +357,17 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or("?")
 }
 
+/// For a label command the label service took or refused as out of its
+/// scope: who applied it, in words.
+fn sent_to(result: Option<&Value>) -> String {
+    let Some(r) = result else { return String::new() };
+    match (r.get("appliedBy").and_then(Value::as_str), r.get("service").and_then(Value::as_str)) {
+        (Some("service"), Some(s)) => format!(" (sent to {s})"),
+        (Some("prism"), Some(s)) => format!(" (applied by Prism: outside {s}'s scope)"),
+        _ => String::new(),
+    }
+}
+
 /// A command in plain words.
 #[must_use]
 pub fn describe(command: &str, args: &Value) -> String {
@@ -379,6 +390,7 @@ pub fn describe(command: &str, args: &Value) -> String {
         "deadletter sweep" => "Clear out the records Prism would now set aside".to_string(),
         "farsight status" => "Ask Farsight for its status".to_string(),
         "farsight prime" => format!("Ask Farsight to read {} again", arg(args, "did")),
+        "label service check" => "Check that the label service takes Prism's label requests".to_string(),
         "label add" | "label remove" => {
             let verb = if command == "label add" { "Add label" } else { "Remove label" };
             let into = if command == "label add" { "to" } else { "from" };
@@ -505,6 +517,9 @@ pub fn outcome(command: &str, state: &str, result: Option<&Value>) -> String {
             let n = |k: &str| r.get(k).and_then(Value::as_u64).unwrap_or(0);
             format!("Re-sync started: {} private-access checks and {} member re-syncs queued.", n("authz_jobs"), n("resync_jobs"))
         }
+        ("label add" | "label remove" | "label service check", _) if r.get("words").and_then(Value::as_str).is_some() => {
+            r.get("words").and_then(Value::as_str).unwrap_or_default().to_string()
+        }
         ("label add", _) if r.get("added") == Some(&Value::Bool(false)) => "It already had this label; nothing changed.".to_string(),
         ("label add", _) => "Added. Apps see it at once.".to_string(),
         ("label remove", _) if r.get("removed") == Some(&Value::Bool(false)) => "It did not have this label; nothing changed.".to_string(),
@@ -581,7 +596,7 @@ impl CommandRow {
             id,
             when: when(created),
             who,
-            what: describe(&command, &args),
+            what: describe(&command, &args) + &sent_to(result.as_ref()),
             outcome: outcome(&command, &state, result.as_ref()),
             state,
             raw,

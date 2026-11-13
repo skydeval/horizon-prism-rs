@@ -123,6 +123,10 @@ impl AdminExecutor {
                     self.settle(row.id, "failed", &json!({ "error": error })).await?;
                     executed += 1;
                 }
+                Outcome::FailedWith(result) => {
+                    self.settle(row.id, "failed", &result).await?;
+                    executed += 1;
+                }
                 Outcome::Defer => {
                     sqlx::query("UPDATE admin_commands SET state = 'queued' WHERE id = $1")
                         .bind(row.id)
@@ -192,7 +196,7 @@ impl AdminExecutor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -233,7 +237,7 @@ mod tests {
         }
     }
 
-    async fn setup(name: &str, sets: ScopeSets) -> Option<(TestDb, AdminExecutor, ScopeState)> {
+    pub(crate) async fn setup(name: &str, sets: ScopeSets) -> Option<(TestDb, AdminExecutor, ScopeState)> {
         setup_with(name, sets, Arc::new(DisabledPrivateTier), Arc::new(NoNetwork), &test_stream()).await
     }
 
@@ -291,8 +295,20 @@ mod tests {
             operators,
             settings,
             refract: None,
+            labels: crate::admin_executor::LabelDeps::default(),
         };
         Some((db, AdminExecutor::new(handlers), scope))
+    }
+
+    impl AdminExecutor {
+        /// Its handlers, to change for a test.
+        pub(crate) fn handlers_mut(&mut self) -> &mut Handlers {
+            &mut self.handlers
+        }
+
+        pub(crate) fn handlers(&self) -> &Handlers {
+            &self.handlers
+        }
     }
 
     /// Wait until no purge of the DID is left, as the background end
@@ -984,6 +1000,36 @@ mod tests {
         .await
         .expect("scope + job");
         assert_eq!((reasons, job.as_str()), (crate::aggregations::REASON_MEMBER, "member"));
+        db.drop_db().await;
+    }
+
+    /// `label add` with a value only a moderation service lists runs while
+    /// a kept answer lists it, and is refused at its run once none does;
+    /// Prism's own values and any removal always run.
+    #[tokio::test]
+    async fn label_values_are_checked_when_the_command_runs() {
+        let Some((db, exec, _)) = setup("admin_label_values", ScopeSets::default()).await else {
+            return;
+        };
+        let cli = Actor::from_requested_by(None);
+        let add = |val: &str| AdminCommand::LabelAdd { subject: OTHER.to_string(), val: val.to_string() };
+        let kept = json!({"role": "kryphocron", "answer": {"policies": {"labelValues": ["a"], "labelValueDefinitions": []}}, "outcome": "ok"});
+        sqlx::query("INSERT INTO worker_state (key, value, updated_at) VALUES ('moderation_profile:did:web:twin.cairn.example', $1, now())")
+            .bind(&kept)
+            .execute(&db.pool)
+            .await
+            .expect("kept");
+        assert!(matches!(exec.handlers.execute(&add("a"), &cli).await, Outcome::Done(_)));
+        sqlx::query("DELETE FROM worker_state WHERE key LIKE 'moderation_profile:%'").execute(&db.pool).await.expect("delete");
+        match exec.handlers.execute(&add("a"), &cli).await {
+            Outcome::Failed(why) => assert!(why.contains("is not one of Prism's labels or of the moderation services' labels"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(exec.handlers.execute(&add("porn"), &cli).await, Outcome::Done(_)));
+        let remove = AdminCommand::LabelRemove { subject: OTHER.to_string(), val: "a".to_string(), source: None };
+        assert!(matches!(exec.handlers.execute(&remove, &cli).await, Outcome::Done(_)));
+        let stored: Vec<String> = sqlx::query_scalar("SELECT val FROM labels WHERE subject = $1 ORDER BY val").bind(OTHER).fetch_all(&db.pool).await.expect("labels");
+        assert_eq!(stored, ["porn"]);
         db.drop_db().await;
     }
 }

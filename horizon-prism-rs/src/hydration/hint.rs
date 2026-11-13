@@ -66,15 +66,21 @@ impl MembershipStatus {
 /// The `getMembership` output: the caller's own state, the families this
 /// build serves, the caller's `permissions` and how long the client may act
 /// on the answer (`validForSecs`, fast-reads design §4.1). No private fact
-/// is in it.
+/// is in it. `kryphocron_labelers` is given for a ready member only: the
+/// configured kryphocron moderation services, which a client keeps out of
+/// what it sends; for everyone else the key is absent.
 #[must_use]
-pub fn membership(status: MembershipStatus, features: &[&str], permissions: Value, valid_for_secs: u64) -> PublicEmit<Value> {
-    PublicEmit::new(json!({
+pub fn membership(status: MembershipStatus, features: &[&str], permissions: Value, valid_for_secs: u64, kryphocron_labelers: Option<&[String]>) -> PublicEmit<Value> {
+    let mut out = json!({
         "status": status.as_str(),
         "features": features,
         "permissions": permissions,
         "validForSecs": valid_for_secs,
-    }))
+    });
+    if let Some(dids) = kryphocron_labelers {
+        out["kryphocronLabelers"] = json!(dids);
+    }
+    PublicEmit::new(out)
 }
 
 /// The `resolveDid` output.

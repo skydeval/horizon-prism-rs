@@ -351,6 +351,8 @@ fn non_test_code() -> Vec<(String, String)> {
 fn shown_label_readers(files: &[(String, String)]) -> Vec<String> {
     const HANDLERS: &str = "private_tier/handlers.rs";
     const PASS: &str = "async fn stored_labels(";
+    const HYDRATION: &str = "hydration/mod.rs";
+    const LOAD: &str = "pub async fn load_labels(";
     let mut found = Vec::new();
     for (rel, code) in files {
         if rel.starts_with("moderation/") {
@@ -358,6 +360,17 @@ fn shown_label_readers(files: &[(String, String)]) -> Vec<String> {
         }
         let names_module = code.contains("shown::") || code.contains("moderation::shown");
         let calls: Vec<usize> = code.match_indices("kryphocron_labels").map(|(i, _)| i).collect();
+        // The public views' one reader: `load_labels` reads the public
+        // services' labels, and nothing else of the module.
+        if rel == HYDRATION {
+            let body = code.find(LOAD).map(|start| (start, code[start..].find("\n    }\n").map_or(code.len(), |end| start + end)));
+            let names: Vec<usize> = code.match_indices("shown::").map(|(i, _)| i).collect();
+            let stray = names.iter().any(|i| !code[*i..].starts_with("shown::service_labels(") || !body.is_some_and(|(start, end)| (start..end).contains(i)));
+            if stray || !calls.is_empty() {
+                found.push(format!("{rel}: outside load_labels"));
+            }
+            continue;
+        }
         if rel != HANDLERS {
             if names_module || !calls.is_empty() {
                 found.push(rel.clone());
@@ -394,4 +407,8 @@ fn only_the_decoration_pass_reads_the_shown_labels() {
     assert_eq!(shown_label_readers(&outside), ["private_tier/handlers.rs: outside stored_labels"]);
     let inside = [("private_tier/handlers.rs".to_string(), "async fn stored_labels(s: &S) {\n    kryphocron_labels(s).await;\n}\n".to_string())];
     assert!(shown_label_readers(&inside).is_empty());
+    let load = |code: &str| [("hydration/mod.rs".to_string(), code.to_string())];
+    assert!(shown_label_readers(&load("    pub async fn load_labels(&self) {\n        crate::moderation::shown::service_labels(p).await;\n    }\n")).is_empty());
+    assert_eq!(shown_label_readers(&load("    pub async fn other(&self) {\n        crate::moderation::shown::service_labels(p).await;\n    }\n")), ["hydration/mod.rs: outside load_labels"]);
+    assert_eq!(shown_label_readers(&load("    pub async fn load_labels(&self) {\n        crate::moderation::shown::kryphocron_labels(p).await;\n    }\n")), ["hydration/mod.rs: outside load_labels"]);
 }

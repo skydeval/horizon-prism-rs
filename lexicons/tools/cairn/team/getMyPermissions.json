@@ -1,0 +1,26 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.getMyPermissions",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The caller's effective permissions on this moderation labeler (its instance role's and its role on the labeler, owners included). Served on each moderation labeler's public origin; any caller's service JWT with aud the labeler's public DID. A non-member, or a member disabled there, is member false with no permissions.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler", "did", "member", "permissions"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did", "description": "The labeler's public DID." },
+            "did": { "type": "string", "format": "did", "description": "The caller." },
+            "member": { "type": "boolean", "description": "Whether the caller has an effective assignment on the labeler." },
+            "permissions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#permission" }, "description": "Its effective permissions there, sorted." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthenticationRequired", "description": "No valid service JWT for this labeler and method." }
+      ]
+    }
+  }
+}

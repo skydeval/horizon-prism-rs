@@ -6,7 +6,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Row, ShownPost, applies, kryphocron_labels, shown, statement};
+use super::{Row, ShownPost, applies, kryphocron_labels, service_statement, shown, statement};
 use crate::moderation::sources;
 use crate::moderation::subscriber::Role;
 use crate::test_support::{fresh_db, hooks};
@@ -235,4 +235,109 @@ fn collect<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
 
 async fn exec(pool: &PgPool, sql: &str) {
     sqlx::query(sql).execute(pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+const C: &str = "did:web:cairn.example";
+const X: &str = "did:web:other-labeler.example";
+
+#[allow(clippy::too_many_arguments)]
+async fn label(p: &PgPool, src: &str, uri: &str, cid: &str, val: &str, neg: bool, verified: bool, exp: &str, seq: i64) {
+    sqlx::query(&format!("INSERT INTO external_labels (src, uri, cid, val, neg, cts, exp, verified, seq) VALUES ($1, $2, $3, $4, $5, now() - make_interval(secs => $6), {exp}, $7, $6)"))
+        .bind(src)
+        .bind(uri)
+        .bind(cid)
+        .bind(val)
+        .bind(neg)
+        .bind(seq)
+        .bind(verified)
+        .execute(p)
+        .await
+        .expect("label");
+}
+
+/// Public views carry the label service's applying labels always, beside
+/// Prism's own, and another public service's only when the request names
+/// it; a twin's, a negated, an unverified, an expired or an unbound row
+/// never; one label per source, subject and value, unsigned. A request
+/// naming a service leaves nothing behind for the next.
+#[tokio::test]
+async fn public_views_carry_the_services_labels() {
+    let Some(db) = fresh_db("shown_service_labels").await else { return };
+    let p = &db.pool;
+    sources::sync(p, &[(C.to_string(), Role::Public), (X.to_string(), Role::Public), (K.to_string(), Role::Kryphocron)]).await.expect("bind");
+    let post = crate::hydration::testing::post(p, P, "3kpost", "hello", None, None).await;
+    label(p, C, &post, "bafyone", "porn", false, true, "NULL", 3).await;
+    label(p, C, &post, "bafytwo", "porn", false, true, "NULL", 1).await;
+    label(p, C, &post, "", "!hide", false, true, "NULL", 2).await;
+    label(p, C, &post, "", "gore", true, true, "NULL", 4).await;
+    label(p, C, &post, "", "nsfl", false, false, "NULL", 5).await;
+    label(p, C, &post, "", "spam", false, true, "now() - interval '1 hour'", 6).await;
+    label(p, X, &post, "", "rude", false, true, "NULL", 7).await;
+    label(p, K, &post, "", "secret", false, true, "NULL", 8).await;
+    label(p, U, &post, "", "unbound", false, true, "NULL", 9).await;
+    exec(p, &format!("INSERT INTO labels (subject, val) VALUES ('{post}', 'nudity')")).await;
+    let subjects = vec![post.clone()];
+    let h = crate::hydration::testing::hydrator(p, crate::aggregations::ScopeSets::default()).with_label_service(Some(C.to_string()));
+    let vals = |labels: &std::collections::HashMap<String, Vec<Value>>| {
+        let mut v: Vec<(String, String)> = labels.get(&post).into_iter().flatten().map(|l| (l["src"].as_str().unwrap_or_default().to_string(), l["val"].as_str().unwrap_or_default().to_string())).collect();
+        v.sort();
+        v
+    };
+    let own = crate::hydration::testing::LABELER.to_string();
+    let plain = h.load_labels(&subjects).await.expect("labels");
+    assert_eq!(vals(&plain), [(own.clone(), "nudity".to_string()), (C.to_string(), "!hide".to_string()), (C.to_string(), "porn".to_string())]);
+    let porn = plain[&post].iter().find(|l| l["val"] == "porn").expect("porn");
+    assert_eq!(porn["cid"], "bafytwo", "the newest row");
+    assert!(porn.get("sig").is_none() && porn.get("ver").is_none());
+    let named = crate::moderation::accepted::with_shown(vec![X.to_string()], h.load_labels(&subjects)).await.expect("labels");
+    assert!(vals(&named).contains(&(X.to_string(), "rude".to_string())));
+    let after = h.load_labels(&subjects).await.expect("labels");
+    assert_eq!(vals(&after), vals(&plain), "the next request carries no X label");
+    // No label service: only a named one.
+    let none = crate::hydration::testing::hydrator(p, crate::aggregations::ScopeSets::default());
+    assert_eq!(vals(&none.load_labels(&subjects).await.expect("labels")), [(own.clone(), "nudity".to_string())]);
+    let only_x = crate::moderation::accepted::with_shown(vec![X.to_string()], none.load_labels(&subjects)).await.expect("labels");
+    assert_eq!(vals(&only_x), [(own, "nudity".to_string()), (X.to_string(), "rude".to_string())]);
+    // A public view: getPosts carries them.
+    let view = h.get_posts(&crate::hydration::Viewer::anonymous(), &crate::xrpc::pools::Requester::test(), &subjects).await.expect("db").expect("view");
+    let labels = view.inner()["posts"][0]["labels"].as_array().cloned().unwrap_or_default();
+    assert!(labels.iter().any(|l| l["src"] == C && l["val"] == "porn"), "{labels:?}");
+    db.drop_db().await;
+}
+
+/// The services' statement over 100 subjects of a filled, analysed table
+/// probes the partial index and never scans `external_labels` whole.
+#[tokio::test]
+async fn the_services_statement_probes_the_uri_index() {
+    let Some(db) = fresh_db("shown_service_labels_plan").await else { return };
+    let p = &db.pool;
+    sources::sync(p, &[(C.to_string(), Role::Public), (P.to_string(), Role::Public)]).await.expect("bind");
+    exec(
+        p,
+        &format!(
+            "INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) \
+             SELECT CASE WHEN g % 2 = 0 THEN '{C}' ELSE '{P}' END, \
+                    'at://did:plc:filler' || (g / 4) || '/app.bsky.feed.post/3k' || g, \
+                    CASE g % 3 WHEN 0 THEN 'porn' WHEN 1 THEN '!warn' ELSE 'gore' END, false, now(), true, g \
+             FROM generate_series(1, 40000) g"
+        ),
+    )
+    .await;
+    exec(p, "ANALYZE external_labels").await;
+    exec(p, "ANALYZE moderation_sources").await;
+    let uris: Vec<String> = (0..100).map(|i| format!("at://did:plc:filler{i}/app.bsky.feed.post/3k{}", i * 4)).collect();
+    let srcs = vec![C.to_string()];
+    let plan: Value = sqlx::query_scalar(&format!("EXPLAIN (FORMAT JSON) {}", service_statement())).bind(&uris).bind(&srcs).fetch_one(p).await.expect("explain");
+    let mut nodes = Vec::new();
+    collect(&plan[0]["Plan"], &mut nodes);
+    let on_table: Vec<&Value> = nodes.iter().filter(|n| n["Relation Name"] == "external_labels").copied().collect();
+    assert!(!on_table.is_empty(), "{plan}");
+    assert!(on_table.iter().all(|n| n["Node Type"] != "Seq Scan"), "no scan of the whole table: {plan}");
+    assert!(nodes.iter().any(|n| n["Index Name"] == "external_labels_uri"), "the partial index: {plan}");
+    let started = std::time::Instant::now();
+    let got = super::service_labels(p, &uris, &srcs, Some(C)).await.expect("labels");
+    let took = started.elapsed();
+    assert!(!got.is_empty());
+    assert!(took < std::time::Duration::from_millis(50), "{took:?}");
+    db.drop_db().await;
 }

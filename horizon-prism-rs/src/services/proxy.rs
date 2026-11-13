@@ -153,6 +153,21 @@ fn copy(from: &HeaderMap, to: &mut HeaderMap, name: &HeaderName) {
     }
 }
 
+/// `atproto-accept-labelers` as forwarded: copied as sent, unless it names
+/// one of `withheld` (the configured kryphocron moderation services); then
+/// rebuilt without them, and left off when none remains.
+fn forward_accept_labelers(from: &HeaderMap, to: &mut HeaderMap, withheld: &[String]) {
+    let named = crate::appview_clients::accept_labelers::AcceptLabelers::from_headers(from);
+    match named {
+        Some(accept) if accept.names_any(withheld) => {
+            if let Some(value) = accept.header_value_without(withheld) {
+                to.insert(ACCEPT_LABELERS.clone(), value);
+            }
+        }
+        _ => copy(from, to, &ACCEPT_LABELERS),
+    }
+}
+
 /// Whether a response's `Content-Type` is `application/json`, with any
 /// parameters.
 fn is_json(headers: &HeaderMap) -> bool {
@@ -290,7 +305,7 @@ impl Route {
             copy(&parts.headers, &mut headers, &CONTENT_ENCODING);
         }
         copy(&parts.headers, &mut headers, &ACCEPT_LANGUAGE);
-        copy(&parts.headers, &mut headers, &ACCEPT_LABELERS);
+        forward_accept_labelers(&parts.headers, &mut headers, &self.app.membership.kryphocron_services);
         let started = Instant::now();
         let answer = service
             .client
@@ -417,6 +432,25 @@ mod tests {
 
     async fn bytes(response: Response) -> Vec<u8> {
         axum::body::to_bytes(response.into_body(), 1 << 20).await.expect("body").to_vec()
+    }
+
+    /// A configured kryphocron moderation service is never forwarded in
+    /// `atproto-accept-labelers`; a header that names none is copied as
+    /// sent.
+    #[test]
+    fn kryphocron_services_are_not_forwarded() {
+        let k = "did:web:twin.cairn.example".to_string();
+        let x = "did:plc:xxxxxxxxxxxxxxxxxxxxxxxx";
+        let forwarded = |raw: &str| {
+            let mut from = HeaderMap::new();
+            from.insert(ACCEPT_LABELERS.clone(), HeaderValue::from_str(raw).expect("ascii"));
+            let mut to = HeaderMap::new();
+            forward_accept_labelers(&from, &mut to, std::slice::from_ref(&k));
+            to.get_all(&ACCEPT_LABELERS).iter().map(|v| v.to_str().expect("text").to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(forwarded(&format!("{k}, {x}")), [x]);
+        assert!(forwarded(&k).is_empty());
+        assert_eq!(forwarded(&format!(" {x};redact ,junk")), [format!(" {x};redact ,junk")], "the raw header, unchanged");
     }
 
     #[tokio::test]

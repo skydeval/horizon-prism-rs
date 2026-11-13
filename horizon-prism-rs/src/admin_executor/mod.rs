@@ -6,6 +6,8 @@
 
 pub mod commands;
 pub mod executor;
+#[cfg(test)]
+mod label_requests_tests;
 
-pub use commands::{Actor, AdminCommand, Change, Handlers, InvalidCommand, LABEL_VALUES, OperatorDeps, Outcome, SettingsDeps};
+pub use commands::{Actor, AdminCommand, Change, Handlers, InvalidCommand, LABEL_VALUES, LabelDeps, OperatorDeps, Outcome, SettingsDeps};
 pub use executor::{AdminExecutor, CHANNEL};

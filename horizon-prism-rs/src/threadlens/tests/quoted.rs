@@ -318,7 +318,7 @@ async fn resolve_marks_by_the_ladder_step() {
     let uris = [local.clone(), remote.clone(), plain.clone()];
     let accept = format!("{L1};redact, {LABELER}");
     let run = || async {
-        let scope = LabelerScope::new(AcceptLabelers::parse(&accept).expect("valid"), LABELER);
+        let scope = LabelerScope::new(AcceptLabelers::parse(&accept).expect("valid"), LABELER, &[]);
         let got = with_labelers(Some(Arc::clone(&scope)), thread::resolve(&l, &cfg, &key, &viewer, &req, &uris)).await.expect("resolve");
         (scope, got)
     };
@@ -387,7 +387,7 @@ async fn stubs_and_the_emit_branch_decide_upstream() {
     let l = ladder(h.clone(), &base, Arc::new(StubLookup::default()));
     let (req, viewer, key, cfg) = (Requester::test(), member(VIEWER_A), CursorKey::generated(), ThreadLensConfig::default());
     let accept = format!("{L1};redact, {LABELER}");
-    let scope = LabelerScope::new(AcceptLabelers::parse(&accept).expect("valid"), LABELER);
+    let scope = LabelerScope::new(AcceptLabelers::parse(&accept).expect("valid"), LABELER, &[]);
     let request = thread::Request { viewer: &viewer, req: &req, anchor: &anchor, depth: 6, parent_height: 80 };
     let got = with_labelers(Some(Arc::clone(&scope)), thread::get_thread(&l, &cfg, &key, request, None)).await.expect("thread");
     // Both stubs became posts; the one from the stored row is not marked,
@@ -413,7 +413,7 @@ async fn stubs_and_the_emit_branch_decide_upstream() {
     assert_eq!(second.2, ViewSource::Local);
     assert_eq!(fake.thread_calls.load(Ordering::SeqCst), calls);
     // And getThread now builds the anchor from its row: nothing upstream.
-    let scope = LabelerScope::new(AcceptLabelers::parse(&accept).expect("valid"), LABELER);
+    let scope = LabelerScope::new(AcceptLabelers::parse(&accept).expect("valid"), LABELER, &[]);
     let got = with_labelers(Some(scope), thread::get_thread(&l, &cfg, &key, request, None)).await.expect("thread");
     assert!(!marked(&got.nodes).contains(&anchor), "{:?}", got.nodes);
     db.drop_db().await;
