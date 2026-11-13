@@ -353,3 +353,102 @@ async fn reveals_show_on_their_page_and_the_audit_log() {
     }
     h.db.drop_db().await;
 }
+
+/// The page's marked blocks, in order, are the ones its table names.
+fn marks_its_blocks(path: &str, body: &str) {
+    let found: Vec<(String, char, bool)> = super::nav_pages::marked(body).into_iter().map(|(id, kind, target, _)| (id, kind, target)).collect();
+    let mut want = vec![("banners".to_string(), 'r', false)];
+    want.extend(crate::admin::blocks::of(path).iter().map(|(id, k)| ((*id).to_string(), if k.refreshed() { 'r' } else { 's' }, k.target())));
+    assert_eq!(found, want, "{path}");
+}
+
+/// Labels with moderation services and Reveal with moderators and reveals
+/// mark their blocks: the services' cards and takedowns refreshed with
+/// every answer; Reveal's moderators and its folded recent reveals
+/// refreshed, the fold keeping its id. Reveal is a menu page: no trail. A
+/// refused moderators box comes back as typed, marked, with the handle's
+/// problem in its section; a new moderator's typed confirmation takes the
+/// settings section's place.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn moderation_pages_mark_their_blocks() {
+    let statuses = Statuses::new(&[(SERVICE.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)]);
+    let inputs = HealthInputs { moderation: Some(statuses.clone()), ..HealthInputs::default() };
+    let Some(h) = harness_full("admin_moderation_blocks", quick(), true, inputs).await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let url = |path: &str| format!("{}{path}", h.base);
+    crate::moderation::sources::sync(p, &[(SERVICE.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)]).await.expect("bind");
+    sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(format!("at://{CAROL}/app.bsky.feed.post/3kin")).execute(p).await.expect("takedown");
+
+    let labels = get(&alice, &url("/admin/labels")).await;
+    assert_eq!(labels.status, 200, "{}", labels.body);
+    marks_its_blocks("/admin/labels", &labels.body);
+    let services = super::nav_pages::block(&labels.body, "labels-services").expect("services");
+    for text in ["<h2>Moderation services</h2>", "<h3>Takedowns</h3>", "<h3>Public moderation services</h3>", "<h3>Kryphocron moderation services</h3>", &format!("<code>{SERVICE}</code>")] {
+        assert!(services.contains(text), "{text}: {services}");
+    }
+    let settings = super::nav_pages::block(&labels.body, "settings").expect("settings");
+    assert!(settings.contains("name=\"moderation.services\"") && settings.contains("name=\"at\" value=\"settings\""), "{settings}");
+
+    let moderator = "did:plc:examplemoderatoraaaaaaaa";
+    crate::hydration::testing::actor(p, moderator, "mod.example.com", "Mod").await;
+    h.identity.handles.lock().expect("lock").insert("mod.example.com".to_string(), moderator.to_string());
+    h.live.update(|v| v.aster_moderators = vec![moderator.to_string()]);
+    sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, 'shown')")
+        .bind(moderator)
+        .bind(format!("at://{BOB}/app.bsky.feed.post/3kone"))
+        .bind(BOB)
+        .execute(p)
+        .await
+        .expect("reveal");
+    let aster = "/admin/modules/aster";
+    let page = get(&alice, &url(aster)).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    marks_its_blocks(aster, &page.body);
+    assert!(!page.body.contains("<nav class=\"crumbs\"") && !page.body.contains("<p class=\"back\">"), "{}", page.body);
+    let listed = super::nav_pages::block(&page.body, "aster-moderators").expect("moderators");
+    assert!(listed.contains("mod.example.com") && listed.contains(moderator), "{listed}");
+    let recent = super::nav_pages::block(&page.body, "aster-recent").expect("recent");
+    assert!(recent.contains("<details class=\"advanced\" id=\"recent\">") && recent.contains("/3kone</code>"), "{recent}");
+    let csrf = csrf_of(&page);
+
+    // An unknown handle: back to Reveal as typed, the box marked, the
+    // problem at the top of the settings section, nothing queued.
+    let queued = || async { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_commands").fetch_one(p).await.expect("count") };
+    let before = queued().await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let typed = "mod.example.com\n@nobody.example.com";
+    let bad = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("back", aster), ("at", "settings"), ("aster.moderators", typed)]).await;
+    assert_eq!(returned_to(&bad), aster);
+    let bad = refused_page(&alice, &h.base, &bad).await;
+    let settings = super::nav_pages::block(&bad.body, "settings").expect("settings");
+    assert!(settings.contains("role=\"alert\"") && settings.contains("nobody.example.com:"), "{settings}");
+    assert!(settings.contains("name=\"aster.moderators\" rows=\"4\" aria-invalid=\"true\" spellcheck=\"false\">mod.example.com\n@nobody.example.com</textarea>"), "{settings}");
+    assert_eq!(queued().await, before);
+
+    // A new moderator asks for its word, in the settings section's place.
+    let other = "did:plc:exampleotheraaaaaaaaaaaa";
+    let both = format!("{moderator}\n{other}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let req = alice.http.post(url("/admin/settings/save")).header("x-prism-target", "settings").form(&[("csrf", csrf.as_str()), ("back", aster), ("at", "settings"), ("aster.moderators", both.as_str())]);
+    let ask = alice.send(req).await;
+    assert_eq!(ask.status, 200, "{}", ask.body);
+    assert_eq!(ask.headers.get("x-prism-section").and_then(|v| v.to_str().ok()), Some("settings"));
+    assert!(ask.body.starts_with("<!--s:settings--><div id=\"settings\" data-section data-step>"), "{}", ask.body);
+    assert!(ask.body.contains("<code>REVEAL</code>") && ask.body.contains(&format!("href=\"{aster}#settings\" data-get>Cancel</a>")), "{}", ask.body);
+    assert_eq!(queued().await, before);
+    // Confirmed: back to Reveal's settings with its notice.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let done = alice
+        .post(&url("/admin/settings/save"), &[("csrf", &csrf), ("back", aster), ("at", "settings"), ("aster.moderators", &both), ("confirm", "yes"), ("typed", "REVEAL")])
+        .await;
+    assert_eq!(done.status, 303, "{}", done.body);
+    assert_eq!(returned_to(&done), aster);
+    let to = done.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    assert!(to.contains("done=") && to.ends_with("#settings"), "{to}");
+    assert_eq!(queued().await, before + 1);
+    h.db.drop_db().await;
+}

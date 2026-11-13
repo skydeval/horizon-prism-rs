@@ -28,7 +28,7 @@ who uses this Prism.</p>
 </div>
 </div>
 
-{% if !groups.is_empty() || takedowns.is_some() %}
+{% call m::refreshed(nav, "labels-services", false) %}{% endcall %}{% if !groups.is_empty() || takedowns.is_some() %}
 <h2>Moderation services</h2>
 <p class="muted">Prism reads each service's labels and enforces its takedowns, suspensions and hides as it does its own.
 What a service takes down, Prism removes, and fetches again when the takedown ends. They are not listed below.</p>
@@ -66,7 +66,7 @@ What a service takes down, Prism removes, and fetches again when the takedown en
 {% endfor %}
 </div>
 {% endfor %}
-{% endif %}
+{% endif %}{% call m::end_refreshed("labels-services") %}{% endcall %}
 
 <h2>Labels in use</h2>
 <form class="filters" method="get" action="/admin/labels">

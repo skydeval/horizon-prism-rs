@@ -34,7 +34,7 @@ see it: the install notes say how (a read-only mount; Prism only reads the disk'
 <p class="muted">Compression starts once 10,000 posts are stored, once 10,000 profiles are, and once 10,000 other records
 (lists, starter packs, gates, polls, labelers, settings) are. Each compressed row leaves a dead row behind, which Postgres
 reuses; <code>VACUUM FULL</code> on its table (posts, actors, lists, …) or pg_repack returns the space.</p>
-</div>{% call m::end_refreshed("storage-status") %}{% endcall %}
+</div>
 
 <div class="card">
 <h2>Kryphocron post values</h2>
@@ -43,7 +43,7 @@ reuses; <code>VACUUM FULL</code> on its table (posts, actors, lists, …) or pg_
 <p class="muted">Each stored kryphocron post keeps its record exactly as its CID names it, once it re-encodes to that CID.
 One that arrived in a form that cannot be checked is fetched again from its author's PDS; a value given up is never served.
 The 24-hour figure counts since Prism started.</p>
-</div>
+</div>{% call m::end_refreshed("storage-status") %}{% endcall %}
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}

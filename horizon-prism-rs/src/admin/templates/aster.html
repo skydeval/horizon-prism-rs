@@ -6,7 +6,7 @@ one post at a time, as someone signed out would see it. Prism checks the list on
 Thread Lens is unchanged for everyone else.</p>
 
 <h2>Moderators</h2>
-<div class="scroll">
+{% call m::refreshed(nav, "aster-moderators", false) %}{% endcall %}<div class="scroll">
 <table>
 <thead><tr><th class="name">Handle</th><th class="text">DID</th></tr></thead>
 <tbody>
@@ -17,13 +17,13 @@ Thread Lens is unchanged for everyone else.</p>
 {% endfor %}
 </tbody>
 </table>
-</div>
+</div>{% call m::end_refreshed("aster-moderators") %}{% endcall %}
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}
 
-<details class="advanced" id="recent"><summary>Recent reveals</summary>
+{% call m::refreshed(nav, "aster-recent", false) %}{% endcall %}<details class="advanced" id="recent"><summary>Recent reveals</summary>
 {% include "reveals.html" %}
 <p class="muted">The last {{ shown }}. <a href="/admin/audit#reveal">The full log is on the Audit page.</a></p>
-</details>
+</details>{% call m::end_refreshed("aster-recent") %}{% endcall %}
 {% endblock %}

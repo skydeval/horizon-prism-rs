@@ -725,6 +725,8 @@ mod tests {
         }
         assert!(trail("/admin/communities").is_empty());
         assert!(trail("/admin/members?page=2").is_empty());
+        // Reveal's path looks nested, but it is a menu page.
+        assert!(trail("/admin/modules/aster").is_empty());
         assert_eq!(names("/admin/communities/accounts?state=restored"), [pair("/admin/communities", "Communities")]);
         assert_eq!(names("/admin/communities/pending"), [pair("/admin/communities", "Communities")]);
         assert_eq!(
