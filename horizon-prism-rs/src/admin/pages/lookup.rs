@@ -347,7 +347,11 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             when: when(at),
         })
         .collect();
-    let subjects = Subjects::new(&did, subject.uri.as_deref());
+    let mut subjects = Subjects::new(&did, subject.uri.as_deref());
+    subjects.posts = match lookup_labels::newest_posts(&state, &did).await {
+        Ok(p) => p.unwrap_or_default(),
+        Err(e) => return super::internal_error(&state, &e),
+    };
     let labels = match lookup_labels::held(&state, &subjects, rows.refract.as_ref().map(|(c, _, _)| c.as_str())).await {
         Ok(l) => l,
         Err(e) => return super::internal_error(&state, &e),

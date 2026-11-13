@@ -104,3 +104,71 @@ async fn cards_one_per_labeler_with_states_and_remove() {
     assert!(carol.body.contains("No labels on this account or its posts.") && !carol.body.contains("<h3>This Prism</h3>"), "{}", carol.body);
     h.db.drop_db().await;
 }
+
+/// A `full_labels` row: uri, cid, val, neg, cts, exp, verified.
+type FullRow<'a> = (&'a str, &'a str, &'a str, bool, &'a str, Option<&'a str>, bool);
+
+const SUBSCRIBED: &str = "did:plc:examplesubscribed00000a";
+
+/// A subscribed labeler's labels: its card between this Prism's and the
+/// community labelers', each label's newest row with its state (negated,
+/// expired, unverified), the record version it names, and the account's
+/// posts read too.
+#[tokio::test]
+async fn subscribed_labelers_have_a_card_with_their_states() {
+    let Some(h) = harness("admin_lookup_subscribed").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    h.identity.set(BOB, PDS);
+    let post = crate::test_support::posts::plain(p, BOB, "3kheld", "held").await;
+    let unheld = format!("at://{BOB}/app.bsky.feed.post/3knotheld");
+    sqlx::query("INSERT INTO labels (subject, val) VALUES ($1, 'porn')").bind(BOB).execute(p).await.expect("label");
+    sqlx::query("INSERT INTO refract_dids (did, community, pds_host, state, source, since) VALUES ($1, 'community-a', 'pds.community-a.example', 'restored', 'admin', now())")
+        .bind(BOB)
+        .execute(p)
+        .await
+        .expect("refract");
+    sqlx::query("INSERT INTO refract_labels (labeler_did, subject, val, did, cts, gone, verified) VALUES ($1, $2, 'rude', $2, now(), false, true)")
+        .bind(LABELER)
+        .bind(BOB)
+        .execute(p)
+        .await
+        .expect("refract label");
+    let rows: [FullRow; 6] = [
+        (BOB, "bafyolderversion", "spam", false, "2026-11-01T00:00:00Z", None, true),
+        (BOB, "", "spam", true, "2026-11-02T00:00:00Z", None, true),
+        (BOB, "", "rude", false, "2026-11-01T00:00:00Z", Some("2026-11-05T00:00:00Z"), true),
+        (BOB, "", "forged", false, "2026-11-03T00:00:00Z", None, false),
+        (post.as_str(), "bafyreiversionaaaaaaaaaaaa", "gore", false, "2026-11-04T00:00:00Z", None, true),
+        (unheld.as_str(), "", "never-read", false, "2026-11-04T00:00:00Z", None, true),
+    ];
+    for (uri, cid, val, neg, cts, exp, verified) in rows {
+        sqlx::query("INSERT INTO full_labels (src, uri, cid, val, neg, cts, exp, verified) VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz, $8)")
+            .bind(SUBSCRIBED)
+            .bind(uri)
+            .bind(cid)
+            .bind(val)
+            .bind(neg)
+            .bind(cts)
+            .bind(exp)
+            .bind(verified)
+            .execute(p)
+            .await
+            .expect("full label");
+    }
+    let page = get(&alice, &format!("{}/admin/lookup?q={BOB}", h.base)).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let labels = &page.body[page.body.find("<h2>Labels</h2>").expect("labels")..];
+    let (prism, subscribed, community) = (labels.find("<h3>This Prism</h3>"), labels.find(&format!("<h3>{SUBSCRIBED}</h3>")), labels.find(&format!("<h3>{LABELER}</h3>")));
+    assert!(prism.is_some() && prism < subscribed && subscribed < community, "{labels}");
+    let card = card(labels, SUBSCRIBED);
+    for text in ["Subscribed labeler (full indexing): its labels are on Prism&#x27;s views", "Negated 2026-11-02 00:00 UTC", "Expired 2026-11-05 00:00 UTC", "Signature did not verify", "a post", &post, "version bafyreiversi", "gore"] {
+        assert!(card.contains(text) || card.contains(&text.replace("&#x27;", "&#39;")), "{text}: {card}");
+    }
+    assert_eq!(card.matches(">spam</span>").count(), 1, "one row per label, the newest: {card}");
+    assert!(!card.contains("never-read"), "a post Prism does not hold is not read: {card}");
+    assert!(!card.contains("action=\"/admin/labels/remove\""), "{card}");
+    h.db.drop_db().await;
+}

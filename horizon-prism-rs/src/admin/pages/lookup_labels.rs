@@ -179,6 +179,8 @@ pub struct CardRow {
 pub enum Source {
     /// This Prism.
     Prism,
+    /// A labeler full indexing subscribes to.
+    Subscribed,
     /// A community's labeler, read by Refract.
     Community(String),
 }
@@ -189,6 +191,7 @@ impl Source {
     pub fn words(&self) -> String {
         match self {
             Self::Prism => "This Prism: applied here and shown on Prism's views; !takedown and !hide are enforced.".to_string(),
+            Self::Subscribed => "Subscribed labeler (full indexing): its labels are on Prism's views for apps that ask for it.".to_string(),
             Self::Community(c) => format!("Community labeler ({c}), read by Refract."),
         }
     }
@@ -198,6 +201,7 @@ impl Source {
     fn rank(&self) -> u8 {
         match self {
             Self::Prism => 0,
+            Self::Subscribed => 3,
             Self::Community(_) => 4,
         }
     }
@@ -298,6 +302,7 @@ fn in_time<T>(rows: Result<T, sqlx::Error>, source: &str) -> Result<Option<T>, s
 
 type OwnTuple = (String, String, DateTime<Utc>);
 type RemovedTuple = (String, String, DateTime<Utc>, Option<String>);
+type FullTuple = (String, String, String, String, bool, DateTime<Utc>, Option<DateTime<Utc>>, bool);
 type CommunityTuple = (String, String, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, bool);
 
 /// The newest posts Prism holds of `did`.
@@ -362,6 +367,37 @@ async fn own(state: &AdminState, did: &str) -> Result<Option<Vec<Held>>, sqlx::E
     Ok(Some(out))
 }
 
+/// The subscribed labelers' labels full indexing holds on `uris`, by
+/// labeler, negations kept.
+async fn subscribed(state: &AdminState, uris: &[String]) -> Result<Option<Vec<(String, Held)>>, sqlx::Error> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(&format!("SET LOCAL statement_timeout = '{READ_TIMEOUT}'")).execute(&mut *tx).await?;
+    let rows: Result<Vec<FullTuple>, _> =
+        sqlx::query_as("SELECT src, uri, cid, val, neg, cts, exp, verified FROM full_labels WHERE uri = ANY($1)").bind(uris).fetch_all(&mut *tx).await;
+    let Some(rows) = in_time(rows, "subscribed")? else {
+        return Ok(None);
+    };
+    tx.commit().await?;
+    let now = Utc::now();
+    Ok(Some(
+        rows.into_iter()
+            .map(|(src, uri, cid, val, neg, cts, exp, verified)| (src, Held { uri, val, cid, cts: Some(cts), state: State::of(neg, Some(cts), exp, verified, now) }))
+            .collect(),
+    ))
+}
+
+/// `rows` grouped by labeler, in the order first seen.
+fn by_labeler(rows: Vec<(String, Held)>) -> Vec<(String, Vec<Held>)> {
+    let mut by: Vec<(String, Vec<Held>)> = Vec::new();
+    for (labeler, h) in rows {
+        match by.iter_mut().find(|(l, _)| *l == labeler) {
+            Some((_, v)) => v.push(h),
+            None => by.push((labeler, vec![h])),
+        }
+    }
+    by
+}
+
 /// The community labelers' labels Refract keeps of `did`, by labeler; the
 /// synthetic omission rows are not labels and never shown.
 async fn community(state: &AdminState, did: &str) -> Result<Option<Vec<(String, Held)>>, sqlx::Error> {
@@ -422,17 +458,18 @@ pub async fn held(state: &AdminState, subjects: &Subjects, community_name: Optio
         Some(_) => {}
         None => out.problems.push("Prism's own labels could not be read in time.".to_string()),
     }
+    match subscribed(state, &subjects.held()).await? {
+        Some(rows) => {
+            for (labeler, rows) in by_labeler(rows) {
+                out.cards.push(Card::of(name_of(state, &labeler).await?, &labeler, Source::Subscribed, subjects, rows));
+            }
+        }
+        None => out.problems.push("Prism's subscribed labelers' labels could not be read in time.".to_string()),
+    }
     match community(state, &subjects.did).await? {
         Some(rows) => {
-            let mut by: Vec<(String, Vec<Held>)> = Vec::new();
-            for (labeler, h) in rows {
-                match by.iter_mut().find(|(l, _)| *l == labeler) {
-                    Some((_, v)) => v.push(h),
-                    None => by.push((labeler, vec![h])),
-                }
-            }
             let name = community_name.unwrap_or("a community").to_string();
-            for (labeler, rows) in by {
+            for (labeler, rows) in by_labeler(rows) {
                 out.cards.push(Card::of(name_of(state, &labeler).await?, &labeler, Source::Community(name.clone()), subjects, rows));
             }
         }
