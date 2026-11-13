@@ -1,8 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ title }}</h1>
-{% if let Some(e) = error %}<div class="banner bad">{{ e }}</div>{% endif %}
+{% if let Some(at) = at %}<!--s:{{ at }}--><div id="{{ at }}" data-section data-step>{% endif %}
+{% if let Some(e) = error %}<div class="banner bad" role="alert">{{ e }}</div>{% endif %}
 <div class="card">
+<h2>{{ title }}</h2>
 <p>{{ what }}</p>
 <div class="banner">{{ undo }}</div>
 <form class="stack" method="post" action="{{ action }}">
@@ -14,9 +16,10 @@
 {% endfor %}
 {% if let Some(word) = typed %}
 <label for="typed">To confirm, type <code>{{ word }}</code></label>
-<input type="text" id="typed" name="typed" autocomplete="off" spellcheck="false" required>
+<input type="text" id="typed" name="typed" autocomplete="off" spellcheck="false"{% if error.is_some() %} aria-invalid="true"{% endif %} required>
 {% endif %}
-<div class="row"><a class="button secondary" href="{{ back }}{% if let Some(at) = at %}#{{ at }}{% endif %}">Cancel</a><button class="danger" type="submit">{{ button }}</button></div>
+<div class="row"><a class="button secondary" href="{{ back }}{% if let Some(at) = at %}#{{ at }}{% endif %}"{% if at.is_some() %} data-get{% endif %}>Cancel</a><button class="danger" type="submit">{{ button }}</button></div>
 </form>
 </div>
+{% if let Some(at) = at %}</div><!--/s:{{ at }}-->{% endif %}
 {% endblock %}

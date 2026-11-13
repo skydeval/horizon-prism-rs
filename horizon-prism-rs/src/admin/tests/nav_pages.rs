@@ -863,3 +863,50 @@ async fn signed_in_pages_carry_the_script() {
     }
     h.db.drop_db().await;
 }
+
+/// A confirmation takes the place of the section its form was in; its
+/// Cancel brings the section back; a form from before the upgrade, with no
+/// section, gets the whole confirmation page. Removing a community always
+/// asks.
+#[tokio::test]
+async fn confirmations_take_their_sections_place() {
+    let Some(h) = returns_harness("admin_nav_confirm").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    sqlx::query("INSERT INTO members (did, source) VALUES ($1, 'admin')").bind(BOB).execute(p).await.expect("member");
+    let csrf = csrf_of(&get(&alice, &format!("{}/admin/members", h.base)).await);
+    let aimed = |method: reqwest::Method, path: String, target: &'static str, form: Vec<(&'static str, String)>| {
+        let req = alice.http.request(method, format!("{}{path}", h.base)).header("x-prism-target", target).form(&form);
+        alice.send(req)
+    };
+    // A confirmation, cut to the section it takes the place of.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let ask = aimed(reqwest::Method::POST, "/admin/members/remove".into(), "member-list", vec![("csrf", csrf.clone()), ("back", "/admin/members".into()), ("at", "member-list".into()), ("did", BOB.into())]).await;
+    assert_eq!(ask.status, 200, "{}", ask.body);
+    assert_eq!(ask.headers.get("x-prism-section").and_then(|v| v.to_str().ok()), Some("member-list"));
+    assert!(ask.body.starts_with("<!--s:member-list--><div id=\"member-list\" data-section data-step>"), "{}", ask.body);
+    assert!(ask.body.contains("href=\"/admin/members#member-list\" data-get>Cancel</a>"), "{}", ask.body);
+    // A wrong typed word: the confirmation again, its status kept.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let wrong = aimed(reqwest::Method::POST, "/admin/members/remove".into(), "member-list", vec![("csrf", csrf.clone()), ("back", "/admin/members".into()), ("at", "member-list".into()), ("did", BOB.into()), ("confirm", "yes".into()), ("typed", "no".into())]).await;
+    assert_eq!((wrong.status, wrong.headers.get("x-prism-section").and_then(|v| v.to_str().ok())), (400, Some("member-list")));
+    // Cancel brings the section back as it is now.
+    let cancel = aimed(reqwest::Method::GET, "/admin/members".into(), "member-list", Vec::new()).await;
+    assert!(cancel.body.starts_with("<!--r:member-list--><div id=\"member-list\" data-section>"), "{}", cancel.body);
+    // Without a section: the confirmation as a page, for the whole body.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let old = aimed(reqwest::Method::POST, "/admin/members/remove".into(), "member-list", vec![("csrf", csrf.clone()), ("did", BOB.into())]).await;
+    assert!(old.status == 200 && old.body.starts_with("<!doctype html>") && old.headers.get("x-prism-section").is_none(), "{}", old.body);
+    // Removing a community asks first even with no account restored.
+    let before = count(p, "SELECT count(*) FROM admin_commands").await;
+    let ask = post(&alice, &format!("{}/admin/communities/remove", h.base), &[("csrf", &csrf), ("back", "/admin/communities"), ("at", "refract-list"), ("name", "community-a")]).await;
+    assert_eq!(ask.status, 200, "{}", ask.body);
+    assert!(ask.body.contains("community-a is taken off the list.") && ask.body.contains("data-step"), "{}", ask.body);
+    assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before);
+    let done = post(&alice, &format!("{}/admin/communities/remove", h.base), &[("csrf", &csrf), ("back", "/admin/communities"), ("at", "refract-list"), ("name", "community-a"), ("confirm", "yes")]).await;
+    assert_eq!(done.status, 303, "{}", done.body);
+    assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before + 1);
+    h.db.drop_db().await;
+}

@@ -621,7 +621,28 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
     let Some(at) = list.iter().position(|c| c.name == form.name) else {
         return refuse(&state, &op, &ret(&state, &headers, form.back.as_deref(), form.at.as_deref()), Vec::new(), super::problem("That community is no longer listed; reload the page."));
     };
-    if let Some(response) = ask(&state, &op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref(), &form.name, "Remove", "/admin/communities/remove", vec![hidden_field("name", &form.name)], form.confirm.as_deref()).await {
+    // Always asked: it deletes an entry, and with restored accounts it
+    // makes them pending.
+    let n = match restored(&state, Some(&form.name)).await {
+        Ok(n) => n,
+        Err(e) => return super::internal_error(&state, &e),
+    };
+    let mut what = format!("{} is taken off the list.", form.name);
+    if n > 0 {
+        what.push(' ');
+        what.push_str(&pending_words(n, state.settings.running.refract.disable_delay_hours));
+    }
+    let page = Confirm {
+        title: "Remove",
+        what,
+        undo: if n > 0 { "Undoing the change before then keeps them." } else { "You can add it again later." },
+        action: "/admin/communities/remove",
+        hidden: vec![hidden_field("name", &form.name)],
+        typed: None,
+        button: "Remove",
+    }
+    .page(&op, &back(&state, &headers, form.back.as_deref()), form.at.as_deref());
+    if let Some(response) = confirmed(page, form.confirm.as_deref(), None) {
         return response;
     }
     list.remove(at);
