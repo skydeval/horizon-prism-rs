@@ -15,7 +15,7 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{ConfirmPage, Hidden, Nav, back_to, css, enqueue, message, render, typed_matches, typed_word, when};
+use super::{ConfirmPage, Hidden, Nav, Return, back_to, css, draft_back, enqueue_back, fields, problem, problem_with, render, typed_matches, typed_word, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
 use crate::admin::menu::PageId;
@@ -46,7 +46,6 @@ struct OperatorsPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     operators: Vec<OperatorRow>,
     hosts: Vec<HostRow>,
 }
@@ -123,7 +122,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, PageId::Operators)),
             title: "Operators".to_string(),
-            csrf: op.csrf.clone(),
             operators,
             hosts,
         },
@@ -145,17 +143,29 @@ pub struct OperatorForm {
     pub add_host: Option<String>,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
-fn refused(op: &Operator, state: &AdminState, status: StatusCode, text: &str) -> Response {
-    message(state, Some(Nav::at(op, "/admin/operators")), status, "Not done", text, Some(("/admin/operators", "Operators")))
+/// Where an operators action returns.
+fn ret(state: &AdminState, headers: &HeaderMap, form: &OperatorForm) -> Return {
+    Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), "/admin/operators")
+}
+
+/// A refused form: again on its page, as typed, the problem said and its
+/// field marked.
+fn refused(state: &AdminState, headers: &HeaderMap, op: &Operator, form: &OperatorForm, field: Option<&str>, text: &str) -> Response {
+    let typed: Vec<(&str, &str)> = [("input", form.input.as_str()), ("note", form.note.as_str()), ("pattern", form.pattern.as_str())].into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    let problems = field.map_or_else(|| problem(text), |f| problem_with(f, text));
+    draft_back(state, op, &ret(state, headers, form), fields(&typed), problems)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn confirm_page(op: &Operator, back: String, title: &str, what: String, undo: &str, action: &str, hidden: Vec<Hidden>, typed: Option<String>, button: &str) -> ConfirmPage {
+fn confirm_page(op: &Operator, back: String, at: Option<&str>, title: &str, what: String, undo: &str, action: &str, hidden: Vec<Hidden>, typed: Option<String>, button: &str) -> ConfirmPage {
     ConfirmPage {
+        at: crate::admin::menu::checked_at(at),
         css: css(),
         nav: Some(Nav::at(op, &back)),
         back,
@@ -191,7 +201,7 @@ pub async fn add(
     let input = form.input.trim().trim_start_matches('@').to_string();
     let valid = proto_blue::syntax::Did::is_valid(&input) || proto_blue::syntax::Handle::is_valid(&input.to_ascii_lowercase());
     if !valid {
-        return refused(&op, &state, StatusCode::BAD_REQUEST, "Enter a handle or a DID.");
+        return refused(&state, &headers, &op, &form, Some("input"), "Enter a handle or a DID.");
     }
     let note = Some(form.note.trim().to_string()).filter(|n| !n.is_empty());
     let add_host = form.add_host.as_deref() == Some("yes");
@@ -203,6 +213,7 @@ pub async fn add(
         let page = confirm_page(
             &op,
             back_to(&state, &headers, form.back.as_deref(), "/admin/operators"),
+            form.at.as_deref(),
             "Add an operator and allow their server",
             format!("{input} becomes an operator, and sign-in from their account's server is allowed. Anyone who can make an account on that server with a stolen identity could then try to sign in here."),
             "You can remove the operator and the server again later.",
@@ -213,7 +224,7 @@ pub async fn add(
         );
         return render(StatusCode::OK, &page);
     }
-    enqueue(&state, &op, &AdminCommand::OperatorAdd { input: input.to_ascii_lowercase(), note, add_host }).await
+    enqueue_back(&state, &op, &AdminCommand::OperatorAdd { input: input.to_ascii_lowercase(), note, add_host }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/operators/remove` (typed; never the last operator).
@@ -233,7 +244,7 @@ pub async fn remove(
         Err(e) => return super::internal_error(&state, &e),
     };
     if count <= 1 {
-        return refused(&op, &state, StatusCode::CONFLICT, "This is the last operator. Add another operator first.");
+        return refused(&state, &headers, &op, &form, None, "This is the last operator. Add another operator first.");
     }
     let word = match typed_word(&state, &did).await {
         Ok(w) => w,
@@ -244,7 +255,7 @@ pub async fn remove(
     } else {
         format!("{did} stops being an operator and is signed out at once.")
     };
-    let mut page = confirm_page(&op, back_to(&state, &headers, form.back.as_deref(), "/admin/operators"), "Remove an operator", what, "They can be added again later.", "/admin/operators/remove", vec![hidden("did", &did)], Some(word.clone()), "Remove operator");
+    let mut page = confirm_page(&op, back_to(&state, &headers, form.back.as_deref(), "/admin/operators"), form.at.as_deref(), "Remove an operator", what, "They can be added again later.", "/admin/operators/remove", vec![hidden("did", &did)], Some(word.clone()), "Remove operator");
     if form.confirm.as_deref() != Some("yes") {
         return render(StatusCode::OK, &page);
     }
@@ -252,7 +263,7 @@ pub async fn remove(
         page.error = Some(format!("Type {word} exactly to confirm."));
         return render(StatusCode::BAD_REQUEST, &page);
     }
-    enqueue(&state, &op, &AdminCommand::OperatorRemove { did }).await
+    enqueue_back(&state, &op, &AdminCommand::OperatorRemove { did }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/operators/hosts/add`.
@@ -267,8 +278,8 @@ pub async fn host_add(
         Err(response) => return response,
     };
     match parse_pattern(&form.pattern) {
-        Ok(pattern) => enqueue(&state, &op, &AdminCommand::OperatorHostAdd { pattern }).await,
-        Err(problem) => refused(&op, &state, StatusCode::BAD_REQUEST, &format!("That is {problem}.")),
+        Ok(pattern) => enqueue_back(&state, &op, &AdminCommand::OperatorHostAdd { pattern }, ret(&state, &headers, &form)).await,
+        Err(why) => refused(&state, &headers, &op, &form, Some("pattern"), &format!("That is {why}.")),
     }
 }
 
@@ -298,7 +309,7 @@ pub async fn host_remove(
     } else {
         (format!("Sign-in from {pattern} stops. Operators whose account is there are signed out at their next request."), None)
     };
-    let mut page = confirm_page(&op, back_to(&state, &headers, form.back.as_deref(), "/admin/operators"), "Stop allowing a server", what, "You can allow it again later.", "/admin/operators/hosts/remove", vec![hidden("pattern", &pattern)], typed.clone(), "Remove");
+    let mut page = confirm_page(&op, back_to(&state, &headers, form.back.as_deref(), "/admin/operators"), form.at.as_deref(), "Stop allowing a server", what, "You can allow it again later.", "/admin/operators/hosts/remove", vec![hidden("pattern", &pattern)], typed.clone(), "Remove");
     if form.confirm.as_deref() != Some("yes") {
         return render(StatusCode::OK, &page);
     }
@@ -308,5 +319,5 @@ pub async fn host_remove(
         page.error = Some(format!("Type {word} exactly to confirm."));
         return render(StatusCode::BAD_REQUEST, &page);
     }
-    enqueue(&state, &op, &AdminCommand::OperatorHostRemove { pattern }).await
+    enqueue_back(&state, &op, &AdminCommand::OperatorHostRemove { pattern }, ret(&state, &headers, &form)).await
 }

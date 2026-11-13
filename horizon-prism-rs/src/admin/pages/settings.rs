@@ -19,7 +19,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::Value;
 
-use super::{ConfirmPage, Hidden, Nav, back_to, css, enqueue, message, render, setting_name, typed_matches};
+use super::{ConfirmPage, Hidden, Nav, Return, back_to, css, enqueue_back, message, render, setting_name, typed_matches};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
 use crate::admin::menu::{self, MENU, PageId};
@@ -36,7 +36,6 @@ struct IndexPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     /// The search's words, as asked.
     q: String,
     /// The settings the search found, or every setting without one.
@@ -244,7 +243,6 @@ pub async fn index(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
             css: css(),
             nav: Some(Nav::page(&op, PageId::Settings)),
             title: "All settings".to_string(),
-            csrf: op.csrf.clone(),
             q,
             found,
             aside,
@@ -282,16 +280,10 @@ pub async fn group(slug: Result<Path<String>, PathRejection>, RawQuery(raw): Raw
     }
 }
 
-/// The name of the page at `back`, for a "Back to …" link.
-fn back_label(back: &str) -> String {
-    match menu::locate(back) {
-        Some((id, _, _)) => format!("Back to {}", id.page().name),
-        None => "Back to the settings".to_string(),
-    }
-}
-
-fn refused(state: &AdminState, op: &Operator, back: &str, text: &str) -> Response {
-    message(state, Some(Nav::at(op, back)), StatusCode::BAD_REQUEST, "Not saved", text, Some((back, &back_label(back))))
+/// A refused save: the form again on its page, as typed, with its
+/// problems.
+fn refused(state: &AdminState, op: &Operator, ret: &Return, pairs: &[(String, String)], problems: Vec<(Option<String>, String)>) -> Response {
+    super::draft_back(state, op, ret, pairs.to_vec(), problems)
 }
 
 /// What a typed change does, in words.
@@ -321,6 +313,7 @@ fn first<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 #[allow(clippy::too_many_arguments)]
 fn confirm_typed(op: &Operator, back: String, action: &str, pairs: &[(String, String)], what: String, word: String, error: Option<String>) -> ConfirmPage {
     ConfirmPage {
+        at: crate::admin::menu::checked_at(first(pairs, "at")),
         css: css(),
         nav: Some(Nav::at(op, &back)),
         back,
@@ -331,7 +324,7 @@ fn confirm_typed(op: &Operator, back: String, action: &str, pairs: &[(String, St
         csrf: op.csrf.clone(),
         hidden: pairs
             .iter()
-            .filter(|(k, _)| !matches!(k.as_str(), "csrf" | "confirm" | "typed" | "back"))
+            .filter(|(k, _)| !matches!(k.as_str(), "csrf" | "confirm" | "typed" | "back" | "at"))
             .map(|(name, value)| Hidden { name: name.clone(), value: value.clone() })
             .collect(),
         typed: Some(word),
@@ -379,7 +372,8 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
     // A setting with forms of its own is never saved here.
     if let Some(own) = sections.iter().find(|s| s.own_form && named(s)) {
         let back = back_to(state, headers, first(pairs, "back"), &view::place(own).path());
-        return refused(state, &op, &back, "That setting is changed on its own page.");
+        let ret = Return { to: back, at: crate::admin::menu::checked_at(first(pairs, "at")) };
+        return refused(state, &op, &ret, pairs, super::problem("That setting is changed on its own page."));
     }
     let (mut changes, mut problems, mut words) = (Vec::new(), Vec::new(), Vec::new());
     let mut whats = Vec::new();
@@ -400,7 +394,7 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
                         resolved.as_str()
                     }
                     Err(e) => {
-                        problems.push(format!("{}: {e}.", setting_name(&f.key)));
+                        problems.push((Some(f.key.clone()), format!("{}: {e}.", setting_name(&f.key))));
                         continue;
                     }
                 }
@@ -410,7 +404,7 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
             let value = match registry::parse(&f.kind, text, &rctx) {
                 Ok(v) => v,
                 Err(e) => {
-                    problems.push(format!("{}: {e}.", setting_name(&f.key)));
+                    problems.push((Some(f.key.clone()), format!("{}: {e}.", setting_name(&f.key))));
                     continue;
                 }
             };
@@ -429,11 +423,13 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
     }
     let fallback = changed_at.or(named_at).filter(|_| !problems.is_empty() || !changes.is_empty()).unwrap_or_else(|| PageId::Settings.page().href.to_string());
     let back = back_to(state, headers, first(pairs, "back"), &fallback);
+    let ret = Return { to: back.clone(), at: crate::admin::menu::checked_at(first(pairs, "at")) };
     if !problems.is_empty() {
-        return refused(state, &op, &back, &format!("Nothing was saved. {}", problems.join(" ")));
+        problems.insert(0, (None, "Nothing was saved.".to_string()));
+        return refused(state, &op, &ret, pairs, problems);
     }
     if changes.is_empty() {
-        return message(state, Some(Nav::at(&op, &back)), StatusCode::OK, "Nothing changed", "The form had no changes to save.", Some((&back, &back_label(&back))));
+        return super::nothing_back(state, &op, &ret, "Nothing to save.");
     }
     if !words.is_empty() {
         let word = words.join(" ");
@@ -444,7 +440,7 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
             return render(status, &confirm_typed(&op, back, "/admin/settings/save", pairs, whats.join(" "), word, error));
         }
     }
-    enqueue(state, &op, &AdminCommand::SettingsSet { changes }).await
+    enqueue_back(state, &op, &AdminCommand::SettingsSet { changes }, ret).await
 }
 
 /// An accounts box with each handle replaced by its DID, one per line; DIDs
@@ -483,8 +479,10 @@ pub struct KeyForm {
     pub version: i64,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel and Back.
+    /// The page the form was on, for Cancel, Back and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// `POST /admin/settings/reset`: remove the saved value, back to the
@@ -501,8 +499,8 @@ pub async fn reset(
     };
     let ctx = &state.settings;
     let Some((section, field)) = registry::lookup(&form.key, &ctx.networks()) else {
-        let back = back_to(&state, &headers, form.back.as_deref(), "/admin/settings");
-        return refused(&state, &op, &back, "That is not a setting that can be changed here.");
+        let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), "/admin/settings");
+        return refused(&state, &op, &ret, &[], super::problem("That is not a setting that can be changed here."));
     };
     let rows = match saved_rows(&state).await {
         Ok(r) => r,
@@ -513,7 +511,10 @@ pub async fn reset(
     if let Some(word) = registry::typed_word(&field, &current, &to) {
         let confirmed = form.confirm.as_deref() == Some("yes");
         if !confirmed || !typed_matches(word, form.typed.as_deref()) {
-            let pairs = vec![("key".to_string(), form.key.clone()), ("version".to_string(), form.version.to_string())];
+            let mut pairs = vec![("key".to_string(), form.key.clone()), ("version".to_string(), form.version.to_string())];
+            if let Some(at) = &form.at {
+                pairs.push(("at".to_string(), at.clone()));
+            }
             let error = confirmed.then(|| format!("Type {word} exactly to confirm."));
             let status = if error.is_some() { StatusCode::BAD_REQUEST } else { StatusCode::OK };
             // Cancel goes back to the page the reset was asked from, carried
@@ -522,7 +523,8 @@ pub async fn reset(
             return render(status, &confirm_typed(&op, cancel, "/admin/settings/reset", &pairs, typed_what(&form.key).to_string(), word.to_string(), error));
         }
     }
-    enqueue(&state, &op, &AdminCommand::SettingsSet { changes: vec![Change { key: form.key, value: None, base_version: form.version }] }).await
+    let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), &view::place(&section).path());
+    enqueue_back(&state, &op, &AdminCommand::SettingsSet { changes: vec![Change { key: form.key, value: None, base_version: form.version }] }, ret).await
 }
 
 /// `POST /admin/settings/keep`: keep the saved value although `app.toml`
@@ -542,11 +544,12 @@ pub async fn keep(
         Err(e) => return super::internal_error(&state, &e),
     };
     let Some(row) = rows.get(&form.key) else {
-        let back = back_to(&state, &headers, form.back.as_deref(), "/admin/settings");
-        return refused(&state, &op, &back, "That setting has no saved value any more.");
+        let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), "/admin/settings");
+        return refused(&state, &op, &ret, &[], super::problem("That setting has no saved value any more."));
     };
     let change = Change { key: form.key.clone(), value: Some(row.value.clone()), base_version: form.version };
-    enqueue(&state, &op, &AdminCommand::SettingsSet { changes: vec![change] }).await
+    let fallback = view::place_of(&form.key, &state.settings).map_or_else(|| "/admin/settings".to_string(), view::Place::path);
+    enqueue_back(&state, &op, &AdminCommand::SettingsSet { changes: vec![change] }, Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), &fallback)).await
 }
 
 /// The confirmation of a restart.
@@ -597,10 +600,12 @@ pub async fn restart(
                 typed: None,
                 button: "Restart".to_string(),
                 error: None,
+                at: None,
             },
         );
     }
-    enqueue(&state, &op, &AdminCommand::Restart).await
+    let back = back_to(&state, &headers, form.back.as_deref(), "/admin/settings");
+    super::enqueue_to(&state, &op, &AdminCommand::Restart, &back).await
 }
 
 /// A URL with any `user:password@` removed.

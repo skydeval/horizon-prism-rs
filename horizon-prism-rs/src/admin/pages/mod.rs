@@ -31,15 +31,15 @@ pub mod storage;
 pub mod thread_lens;
 
 use askama::Template;
-use axum::http::header::REFERER;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::header::{LOCATION, REFERER};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::auth::{Banners, Operator};
-use super::menu::{self, Current, MENU, PageId, SECTIONS, TABS, Tab};
-use super::{AdminState, CSS_HREF};
+use super::auth::{self, Banners, Draft, Operator};
+use super::menu::{self, Crumb, Current, MENU, PageId, SECTIONS, TABS, Tab};
+use super::{ADMIN_JS_HREF, ADMIN_JS_SRI, AdminState, CSS_HREF, LivePage, blocks};
 use crate::admin_executor::AdminCommand;
 use crate::cli::dispatch::submit_as;
 
@@ -74,6 +74,15 @@ pub struct Nav {
     pub theme: String,
     /// The pending ends, counted on the Pending ends tab's link.
     pub pending_ends: i64,
+    /// The page's ancestors, outermost first: its breadcrumbs. Empty on a
+    /// menu page.
+    pub trail: Vec<Crumb>,
+    /// Where the page is, which every form carries as `back`.
+    pub here: String,
+    /// The outcome of the action that returned here.
+    pub notice: Option<Notice>,
+    /// A refused form's draft: its fields refilled, its problems shown.
+    pub draft: Option<Draft>,
 }
 
 /// A heading of the sidebar with its items.
@@ -114,6 +123,10 @@ impl Nav {
             banners: op.banners,
             theme: op.theme.class(),
             pending_ends: 0,
+            trail: Vec::new(),
+            here: op.here.clone(),
+            notice: op.notice.clone(),
+            draft: op.draft.clone(),
         }
     }
 
@@ -128,7 +141,7 @@ impl Nav {
     #[must_use]
     pub fn under(op: &Operator, id: PageId) -> Self {
         let tab = (id == PageId::Communities).then_some(Tab::Accounts);
-        Self::with(op, id, Current::Parent, tab, TitleFrom::Own)
+        Self { trail: menu::trail(&op.here), ..Self::with(op, id, Current::Parent, tab, TitleFrom::Own) }
     }
 
     /// A Communities tab.
@@ -136,17 +149,114 @@ impl Nav {
     pub fn tab(op: &Operator, tab: Tab) -> Self {
         debug_assert!(tab.built(), "{tab:?} is not built");
         let mark = if tab == Tab::Communities { Current::Page } else { Current::Parent };
-        Self::with(op, PageId::Communities, mark, Some(tab), TitleFrom::Tab)
+        Self { trail: menu::trail(tab.href()), ..Self::with(op, PageId::Communities, mark, Some(tab), TitleFrom::Tab) }
     }
 
     /// A page with no page of its own (a confirmation, a message, a
     /// refusal): it marks the page `back` is on.
     #[must_use]
     pub fn at(op: &Operator, back: &str) -> Self {
-        match menu::locate(back) {
+        let nav = match menu::locate(back) {
             Some((id, mark, tab)) => Self::with(op, id, mark, tab, TitleFrom::Own),
-            None => Self::under(op, PageId::Settings),
+            None => Self::with(op, PageId::Settings, Current::Parent, None, TitleFrom::Own),
+        };
+        let mut trail = menu::trail(back);
+        if let Some(name) = menu::name_of(back) {
+            trail.push(Crumb { href: back.to_string(), name });
         }
+        // Its forms go back where it came from, not to the action's path.
+        Self { trail, here: back.to_string(), ..nav }
+    }
+
+    /// The breadcrumbs' last step, the page shown: a tab's own name, else
+    /// the page's title.
+    #[must_use]
+    pub fn crumb_title(&self, title: &str) -> String {
+        match (self.title_from, self.tab) {
+            (TitleFrom::Tab, Some(tab)) => tab.name().to_string(),
+            _ => title.to_string(),
+        }
+    }
+
+    /// The notice of section `id`.
+    #[must_use]
+    pub fn notice_at(&self, id: &str) -> Option<&Notice> {
+        self.notice.as_ref().filter(|n| n.at.as_deref() == Some(id) && blocks::has(&self.here, id))
+    }
+
+    /// A notice with no section on this page: shown at the top of `main`.
+    #[must_use]
+    pub fn notice_top(&self) -> Option<&Notice> {
+        self.notice.as_ref().filter(|n| n.at.as_deref().is_none_or(|a| !blocks::has(&self.here, a)))
+    }
+
+    /// The draft of section `id`.
+    #[must_use]
+    pub fn draft_at(&self, id: &str) -> Option<&Draft> {
+        self.draft.as_ref().filter(|d| d.at.as_deref() == Some(id) && blocks::has(&self.here, id))
+    }
+
+    /// A draft with no section on this page: shown at the top of `main`.
+    #[must_use]
+    pub fn draft_top(&self) -> Option<&Draft> {
+        self.draft.as_ref().filter(|d| d.at.as_deref().is_none_or(|a| !blocks::has(&self.here, a)))
+    }
+
+    /// A field of the form in section `at`: as typed in its draft, else
+    /// `stored`.
+    #[must_use]
+    pub fn typed(&self, at: &str, name: &str, stored: &str) -> String {
+        match self.draft_at(at) {
+            Some(d) => d.value(name).unwrap_or_default().to_string(),
+            None => stored.to_string(),
+        }
+    }
+
+    /// [`Self::typed`] for one of several forms in a section, told apart by
+    /// a field: the draft applies when its `key` field is `key_value` (a
+    /// missing one counts as empty).
+    #[must_use]
+    pub fn typed_for(&self, at: &str, key: &str, key_value: &str, name: &str, stored: &str) -> String {
+        match self.draft_for(at, key, key_value) {
+            Some(d) => d.value(name).unwrap_or_default().to_string(),
+            None => stored.to_string(),
+        }
+    }
+
+    /// Whether a problem of the draft of section `at` names the field.
+    #[must_use]
+    pub fn invalid(&self, at: &str, name: &str) -> bool {
+        self.draft_at(at).is_some_and(|d| d.names(name))
+    }
+
+    /// [`Self::invalid`] for one of several forms in a section.
+    #[must_use]
+    pub fn invalid_for(&self, at: &str, key: &str, key_value: &str, name: &str) -> bool {
+        self.draft_for(at, key, key_value).is_some_and(|d| d.names(name))
+    }
+
+    /// The draft of section `at` whose `key` field is `key_value`.
+    #[must_use]
+    pub fn draft_for(&self, at: &str, key: &str, key_value: &str) -> Option<&Draft> {
+        self.draft_at(at).filter(|d| d.value(key).unwrap_or_default() == key_value)
+    }
+
+    /// The admin script's path.
+    #[must_use]
+    pub fn js(&self) -> &'static str {
+        ADMIN_JS_HREF.as_str()
+    }
+
+    /// Its integrity value.
+    #[must_use]
+    pub fn sri(&self) -> &'static str {
+        ADMIN_JS_SRI.as_str()
+    }
+
+    /// The last crumb: where the back link goes.
+    #[must_use]
+    pub fn parent(&self) -> Option<&Crumb> {
+        self.trail.last()
     }
 
     /// The sidebar's headings with their built items, the current one
@@ -243,6 +353,7 @@ pub fn back_to(state: &AdminState, headers: &HeaderMap, form_back: Option<&str>,
 }
 
 /// A link on a message page.
+#[derive(Debug, Clone)]
 pub struct Link {
     pub href: String,
     pub label: String,
@@ -264,10 +375,18 @@ pub fn css() -> &'static str {
     CSS_HREF.as_str()
 }
 
-/// Render a template with a status.
+/// Render a template with a status. A page that loads the admin script
+/// asks for the policy that lets it run ([`LivePage`]).
 pub fn render(status: StatusCode, page: &impl Template) -> Response {
     match page.render() {
-        Ok(html) => (status, Html(html)).into_response(),
+        Ok(html) => {
+            let live = html.contains(ADMIN_JS_HREF.as_str());
+            let mut response = (status, Html(html)).into_response();
+            if live {
+                response.extensions_mut().insert(LivePage);
+            }
+            response
+        }
         Err(error) => {
             tracing::error!(event = "admin_render_failed", %error, "an admin page failed to render");
             (StatusCode::INTERNAL_SERVER_ERROR, "page error").into_response()
@@ -329,17 +448,198 @@ pub async fn not_found() -> Response {
     )
 }
 
-/// Queue a command for the signed-in operator and go to its page.
-pub async fn enqueue(state: &AdminState, op: &Operator, cmd: &AdminCommand) -> Response {
+/// Where an action's answer goes: the page the form was on and its
+/// section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Return {
+    /// A path [`menu::safe_back`] accepts.
+    pub to: String,
+    /// The section, checked by [`menu::valid_at`].
+    pub at: Option<String>,
+}
+
+impl Return {
+    /// The form's `back` (else the `Referer`, else `fallback`, the
+    /// action's own page) and its `at`.
+    #[must_use]
+    pub fn new(state: &AdminState, headers: &HeaderMap, back: Option<&str>, at: Option<&str>, fallback: &str) -> Self {
+        Self { to: back_to(state, headers, back, fallback), at: menu::checked_at(at) }
+    }
+
+    /// The same page, in another section.
+    #[must_use]
+    pub fn at(self, at: Option<&str>) -> Self {
+        Self { at: menu::checked_at(at), ..self }
+    }
+}
+
+/// `303` to `to` with `pairs` and the section `at` added to its query,
+/// then `#{at}`. A `Location` that is not a valid header value is `to`'s
+/// path alone.
+#[must_use]
+pub fn see_other(to: &str, pairs: &[(&str, &str)], at: Option<&str>) -> Response {
+    let mut all: Vec<(&str, &str)> = pairs.to_vec();
+    if let Some(a) = at {
+        all.push(("at", a));
+    }
+    let mut location = menu::with_params(to, &all);
+    if let Some(a) = at {
+        location.push('#');
+        location.push_str(a);
+    }
+    let value = HeaderValue::try_from(location).or_else(|_| HeaderValue::try_from(to.split_once('?').map_or(to, |(p, _)| p)));
+    match value {
+        Ok(v) => (StatusCode::SEE_OTHER, [(LOCATION, v)]).into_response(),
+        Err(_) => Redirect::to("/admin").into_response(),
+    }
+}
+
+/// A refused form: kept as a draft for the operator's session, and
+/// answered with the page it was on, which shows it again with its
+/// problems.
+#[must_use]
+pub fn draft_back(state: &AdminState, op: &Operator, ret: &Return, fields: Vec<(String, String)>, problems: Vec<(Option<String>, String)>) -> Response {
+    let token = auth::keep_draft(state, op, Draft { fields, problems, at: ret.at.clone(), info: None });
+    see_other(&ret.to, &[("draft", &token)], ret.at.as_deref())
+}
+
+/// A form that changed nothing: back to its page, which says so.
+#[must_use]
+pub fn nothing_back(state: &AdminState, op: &Operator, ret: &Return, text: &str) -> Response {
+    let token = auth::keep_draft(state, op, Draft { fields: Vec::new(), problems: Vec::new(), at: ret.at.clone(), info: Some(text.to_string()) });
+    see_other(&ret.to, &[("draft", &token)], ret.at.as_deref())
+}
+
+/// A problem with no field named.
+#[must_use]
+pub fn problem(text: &str) -> Vec<(Option<String>, String)> {
+    vec![(None, text.to_string())]
+}
+
+/// A problem with the field `name`.
+#[must_use]
+pub fn problem_with(name: &str, text: &str) -> Vec<(Option<String>, String)> {
+    vec![(Some(name.to_string()), text.to_string())]
+}
+
+/// A form's fields, owned.
+#[must_use]
+pub fn fields(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+}
+
+/// Queue a command for the signed-in operator; its id.
+async fn submit(state: &AdminState, op: &Operator, cmd: &AdminCommand) -> Result<i64, Response> {
     let (command, _) = cmd.to_row();
     match submit_as(&state.pool, cmd, Some(&op.did)).await {
         Ok(id) => {
             metrics::counter!("admin_commands_enqueued_total", "command" => command).increment(1);
             tracing::info!(event = "admin_command_enqueued", id, command, did = %op.did, "admin command queued from the web UI");
-            Redirect::to(&format!("/admin/commands/{id}")).into_response()
+            Ok(id)
         }
-        Err(error) => internal_error(state, &error),
+        Err(error) => Err(internal_error(state, &error)),
     }
+}
+
+/// Wait up to [`AdminState::command_wait`] for command `id` to finish,
+/// reading its state every 100 ms; its last state.
+pub async fn wait_for(state: &AdminState, id: i64) -> Option<String> {
+    let until = tokio::time::Instant::now() + state.command_wait;
+    loop {
+        let now: Option<String> = sqlx::query_scalar("SELECT state FROM admin_commands WHERE id = $1").bind(id).fetch_optional(&state.pool).await.ok().flatten();
+        if matches!(now.as_deref(), Some("done" | "failed")) || tokio::time::Instant::now() >= until {
+            return now;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100).min(until.saturating_duration_since(tokio::time::Instant::now()))).await;
+    }
+}
+
+/// Queue a command and wait briefly for it: its id and its last state.
+///
+/// # Errors
+///
+/// The page of a database failure.
+pub async fn enqueue_wait(state: &AdminState, op: &Operator, cmd: &AdminCommand) -> Result<(i64, Option<String>), Response> {
+    let id = submit(state, op, cmd).await?;
+    let last = if state.command_wait.is_zero() { None } else { wait_for(state, id).await };
+    Ok((id, last))
+}
+
+/// Queue a command, wait briefly for it, and return to where the form
+/// was, with the command's outcome as a notice there.
+pub async fn enqueue_back(state: &AdminState, op: &Operator, cmd: &AdminCommand, ret: Return) -> Response {
+    match enqueue_wait(state, op, cmd).await {
+        Ok((id, _)) => see_other(&ret.to, &[("done", &id.to_string())], ret.at.as_deref()),
+        Err(response) => response,
+    }
+}
+
+/// Queue a command and go to its page, which links back to `back`: the
+/// restart, whose page reloads until Prism is back.
+pub async fn enqueue_to(state: &AdminState, op: &Operator, cmd: &AdminCommand, back: &str) -> Response {
+    match submit(state, op, cmd).await {
+        Ok(id) => see_other(&format!("/admin/commands/{id}"), &[("back", back)], None),
+        Err(response) => response,
+    }
+}
+
+/// The outcome of an action, shown where it was done.
+#[derive(Debug, Clone)]
+pub struct Notice {
+    /// The section it belongs to; none: the top of the page.
+    pub at: Option<String>,
+    pub text: String,
+    /// Done, rather than failed or still running.
+    pub ok: bool,
+    /// A failure, said as an alert.
+    pub alert: bool,
+    pub link: Option<Link>,
+    /// An `operator add` refused for its host: send it again allowing it.
+    pub offer: Option<commands::HostOffer>,
+}
+
+type NoticeRow = (String, Value, String, Option<Value>);
+
+/// The notice of command `done` for operator `did`, when it is theirs and
+/// at most 10 minutes old; `here` is where it is shown.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn notice_of(state: &AdminState, did: &str, done: &str, at: Option<String>, here: &str) -> Result<Option<Notice>, sqlx::Error> {
+    let Ok(id) = done.parse::<i64>() else {
+        return Ok(None);
+    };
+    let row: Option<NoticeRow> = sqlx::query_as(
+        "SELECT command, args, state, result FROM admin_commands WHERE id = $1 AND requested_by = $2 AND created_at > now() - interval '10 minutes'",
+    )
+    .bind(id)
+    .bind(did)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((command, args, run, result)) = row else {
+        return Ok(None);
+    };
+    let notice = match run.as_str() {
+        "done" => Notice { at, text: outcome(&command, &run, result.as_ref()), ok: true, alert: false, link: None, offer: None },
+        "failed" => {
+            let error = result.as_ref().and_then(|r| r.get("error")).and_then(Value::as_str).unwrap_or("no reason given").to_string();
+            let offer = (command == "operator add" && error.contains("not on the allowed list")).then(|| commands::HostOffer {
+                input: args.get("input").and_then(Value::as_str).unwrap_or_default().to_string(),
+                note: args.get("note").and_then(Value::as_str).unwrap_or_default().to_string(),
+            });
+            Notice { at, text: format!("Not done: {error}"), ok: false, alert: true, link: None, offer }
+        }
+        _ => Notice {
+            at,
+            text: "Still running in the background.".to_string(),
+            ok: false,
+            alert: false,
+            link: Some(Link { href: menu::with_params(&format!("/admin/commands/{id}"), &[("back", here)]), label: "See its progress".to_string() }),
+            offer: None,
+        },
+    };
+    Ok(Some(notice))
 }
 
 /// A time as pages show it.
@@ -665,6 +965,9 @@ pub struct ConfirmPage {
     /// Where Cancel goes, carried as a hidden field so a wrong typed word
     /// keeps it.
     pub back: String,
+    /// The section the form was in: the confirmation takes its place, and
+    /// the return lands there.
+    pub at: Option<String>,
 }
 
 /// What a confirmation page says and sends (§5.5).
@@ -679,9 +982,10 @@ pub struct Confirm<'a> {
 }
 
 impl Confirm<'_> {
-    /// The page, for `op`, with Cancel going to `back`.
+    /// The page, for `op`, with Cancel going to `back`, in place of the
+    /// section `at`.
     #[must_use]
-    pub fn page(self, op: &Operator, back: &str) -> ConfirmPage {
+    pub fn page(self, op: &Operator, back: &str, at: Option<&str>) -> ConfirmPage {
         ConfirmPage {
             css: css(),
             nav: Some(Nav::at(op, back)),
@@ -695,6 +999,7 @@ impl Confirm<'_> {
             button: self.button.to_string(),
             error: None,
             back: back.to_string(),
+            at: menu::checked_at(at),
         }
     }
 }

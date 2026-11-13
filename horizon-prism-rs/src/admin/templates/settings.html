@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
 <p class="muted">Each page lists its settings with what they do, the value saved now and the default. Some apply at once;
@@ -24,6 +25,7 @@ the others apply after a restart. Every change is recorded in the audit log.</p>
 </div>
 {% endif %}
 
+{% call m::refreshed(nav, "settings-lists", false) %}{% endcall %}
 {% if !aside.is_empty() %}
 <h2 id="aside">Saved settings that could not be used</h2>
 <div class="banner bad">When Prism last started, these saved values did not work with the rest of the settings, so Prism
@@ -64,12 +66,13 @@ used the values from app.toml instead. Change or clear them on their page.</div>
 </table>
 </div>
 {% endif %}
+{% call m::end_refreshed("settings-lists") %}{% endcall %}
 
 <div class="card" id="restart">
 <h2>Restart Prism</h2>
 {% if supervised %}
 <p>A restart applies the changes waiting for one. Prism is unavailable for about a minute.</p>
-<form method="post" action="/admin/restart"><input type="hidden" name="csrf" value="{{ csrf }}">
+<form method="post" action="/admin/restart" data-full>{% call m::meta_full(nav) %}{% endcall %}
 <button class="secondary" type="submit">Restart Prism…</button></form>
 {% else %}
 <p>Prism cannot restart itself on this server; ask whoever runs it.</p>

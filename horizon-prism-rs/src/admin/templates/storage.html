@@ -3,7 +3,7 @@
 <h1>{{ title }}</h1>
 <p class="muted">How much room Prism has and how much it uses, then what it keeps and for how long.</p>
 
-<div class="card">
+{% call m::refreshed(nav, "storage-status", false) %}{% endcall %}<div class="card">
 <h2>Database and Redis</h2>
 {% for f in space %}<div class="fact"><span class="l">{{ f.label }}</span><span class="v">{{ f.value }}</span></div>
 {% endfor %}
@@ -34,7 +34,7 @@ see it: the install notes say how (a read-only mount; Prism only reads the disk'
 <p class="muted">Compression starts once 10,000 posts are stored, once 10,000 profiles are, and once 10,000 other records
 (lists, starter packs, gates, polls, labelers, settings) are. Each compressed row leaves a dead row behind, which Postgres
 reuses; <code>VACUUM FULL</code> on its table (posts, actors, lists, …) or pg_repack returns the space.</p>
-</div>
+</div>{% call m::end_refreshed("storage-status") %}{% endcall %}
 
 <div class="card">
 <h2>Kryphocron post values</h2>

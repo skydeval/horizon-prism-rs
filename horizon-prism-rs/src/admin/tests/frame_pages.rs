@@ -907,7 +907,7 @@ async fn every_old_address_redirects() {
     // The command page's link for that DID carries it too.
     let checked = post(&alice, &url("/admin/communities/accounts/check"), &[("csrf", &csrf_of(&list)), ("did", "did:web:h%3A8080")]).await;
     assert_eq!(checked.status, 303, "{}", checked.body);
-    let command = location(&checked).expect("command").to_string();
+    let command = newest_command_page(h.pool()).await;
     sqlx::query("UPDATE admin_commands SET state = 'done', result = '{}' WHERE state = 'queued'").execute(h.pool()).await.expect("done");
     let ran = get(&alice, &url(&command)).await;
     assert!(ran.body.contains("href=\"/admin/communities/accounts/did:web:h%253A8080\""), "{}", ran.body);
@@ -989,7 +989,7 @@ async fn only_built_pages_and_no_stale_links() {
     let list = &pages.iter().find(|(p, _)| p == "/admin/communities/accounts").expect("list").1;
     let csrf = csrf_of(list);
     let refused = post(&alice, &url("/admin/communities/accounts/add"), &[("csrf", &csrf), ("input", "not a handle")]).await;
-    assert_eq!(refused.status, 400, "{}", refused.body);
+    let refused = refused_page(&alice, &h.base, &refused).await;
     pages.push(("a refusal".to_string(), refused));
     let ended = post(&alice, &url("/admin/communities/accounts/end"), &[("csrf", &csrf), ("did", BOB)]).await;
     assert_eq!(ended.status, 200, "{}", ended.body);
@@ -998,7 +998,8 @@ async fn only_built_pages_and_no_stale_links() {
     assert_eq!(not_saved.status, 400, "{}", not_saved.body);
     pages.push(("not saved".to_string(), not_saved));
     let resync = post(&alice, &url("/admin/members/resync"), &[("csrf", &csrf), ("did", BOB)]).await;
-    let command = location(&resync).expect("command").to_string();
+    assert_eq!(resync.status, 303);
+    let command = newest_command_page(h.pool()).await;
     pages.push((command.clone(), get(&alice, &url(&command)).await));
     // A typed settings change's confirmation.
     let typed = post(&alice, &url("/admin/settings/save"), &[("csrf", &csrf), ("farsight.fallback.enabled", "on")]).await;
@@ -1010,8 +1011,8 @@ async fn only_built_pages_and_no_stale_links() {
     assert!(switch.body.contains("action=\"/admin/indexing/switch\""), "{}", switch.body);
     pages.push(("the indexing confirmation".to_string(), switch));
     let bad = post(&alice, &url("/admin/indexing/switch"), &[("csrf", &csrf), ("value", "everything")]).await;
-    assert_eq!(bad.status, 400, "{}", bad.body);
-    assert!(bad.body.contains("href=\"/admin/indexing\">Indexing</a>"), "{}", bad.body);
+    let bad = refused_page(&alice, &h.base, &bad).await;
+    assert!(bad.body.contains("Choose Kryphocron only, Community or Full network."), "{}", bad.body);
     pages.push(("the indexing refusal".to_string(), bad));
     for (path, page) in &pages {
         let body = &page.body;
@@ -1022,7 +1023,10 @@ async fn only_built_pages_and_no_stale_links() {
         }
         assert!(!body.contains("style="), "{path}: an inline style");
         assert!(!body.contains("tabindex"), "{path}: a tab index");
-        assert_eq!(body.contains("<script"), path == "/admin", "{path}: scripts");
+        // Home's live feed alone has its own script; every signed-in page
+        // has the admin script, and nothing else.
+        assert_eq!(body.contains(JS_HREF.as_str()), path == "/admin", "{path}: the live feed's script");
+        assert_eq!(body.matches("<script").count(), usize::from(body.contains("<nav class=\"sidebar\"")) + usize::from(path == "/admin"), "{path}: scripts");
         for old in [
             "Refract accounts",
             "<h1>Instance</h1>",

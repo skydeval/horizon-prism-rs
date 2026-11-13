@@ -1,6 +1,6 @@
 [package]
 name = "horizon-prism-rs"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.90"
 license = "MPL-2.0"
@@ -84,6 +84,8 @@ rand = "0.9"
 chrono = "0.4"
 hex = "0.4"
 base64 = "0.22"
+# The admin script's integrity value (SHA-384); already in the lock.
+sha2 = "0.10"
 # Seals Thread Lens paging cursors (design-v3 §5.15.14).
 chacha20poly1305 = "0.10"
 blake3 = "1"

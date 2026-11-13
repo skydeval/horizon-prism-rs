@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block main_class %} class="wide"{% endblock %}
 {% block content %}
 <h1>{{ title }}</h1>
@@ -7,24 +8,27 @@
 through this Prism, marked with their community. Each change below saves the whole list at once and applies
 without a restart. The accounts themselves, one by one, are on <a href="/admin/communities/accounts">the Accounts tab</a>.</p>
 
+{% call m::refreshed(nav, "refract-files", true) %}{% endcall %}
 {% for c in file_changes %}
 <div class="banner">{{ c.what }}: app.toml now says {{ c.file }}; the value saved here still applies.
 To use app.toml's instead, change it below.
-<form class="inline" method="post" action="/admin/settings/keep"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="version" value="{{ c.version }}"><button class="secondary" type="submit">Keep the saved value</button></form></div>
+<form class="inline" method="post" action="/admin/settings/keep">{% call m::meta(nav, "refract-files") %}{% endcall %}<input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="version" value="{{ c.version }}"><button class="secondary" type="submit">Keep the saved value</button></form></div>
 {% endfor %}
+{% call m::end_refreshed("refract-files") %}{% endcall %}
 
-<div class="card" id="refract-switch">
+{% call m::refreshed(nav, "refract-switch", true) %}{% endcall %}<div class="card">
 <h2>Keep these accounts</h2>
 {% if enabled %}
 <p class="ok">On: accounts of the enabled communities below are kept.</p>
-<form class="inline" method="post" action="/admin/communities/switch"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="enabled" value="false"><button class="secondary" type="submit">Turn off…</button></form>
+<form class="inline" method="post" action="/admin/communities/switch">{% call m::meta(nav, "refract-switch") %}{% endcall %}<input type="hidden" name="enabled" value="false"><button class="secondary" type="submit">Turn off…</button></form>
 {% else %}
 <p class="muted">Off: no account is kept, and none is looked at.</p>
-<form class="inline" method="post" action="/admin/communities/switch"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="enabled" value="true"><button type="submit">Turn on</button></form>
+<form class="inline" method="post" action="/admin/communities/switch">{% call m::meta(nav, "refract-switch") %}{% endcall %}<input type="hidden" name="enabled" value="true"><button type="submit">Turn on</button></form>
 {% endif %}
-</div>
+</div>{% call m::end_refreshed("refract-switch") %}{% endcall %}
 
 <h2>Communities</h2>
+{% call m::section(nav, "refract-list") %}{% endcall %}
 <div class="scroll">
 <table class="dense" id="refract-communities">
 <thead><tr><th class="name">Community</th><th class="list">Servers</th><th class="name">Decisions read from</th><th class="list">Ends on</th><th class="list">Accounts</th><th class="actions"></th></tr></thead>
@@ -37,8 +41,8 @@ To use app.toml's instead, change it below.
 <td class="list"><div class="chips">{% for g in c.gone_list %}<code class="chip">{{ g }}</code>{% endfor %}</div></td>
 <td class="list"><div class="counts">{% for n in c.counts %}<a href="{{ n.href }}"{% if n.n == 0 %} class="zero"{% endif %}>{{ n.n }} {{ n.state }}</a>{% endfor %}</div></td>
 <td class="actions">
-<form class="inline" method="post" action="/admin/communities/toggle"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">{% if c.enabled %}Disable…{% else %}Enable{% endif %}</button></form>
-<form class="inline" method="post" action="/admin/communities/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">Remove…</button></form>
+<form class="inline" method="post" action="/admin/communities/toggle">{% call m::meta(nav, "refract-list") %}{% endcall %}<input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">{% if c.enabled %}Disable…{% else %}Enable{% endif %}</button></form>
+<form class="inline" method="post" action="/admin/communities/remove">{% call m::meta(nav, "refract-list") %}{% endcall %}<input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">Remove…</button></form>
 </td>
 </tr>
 {% else %}
@@ -51,27 +55,23 @@ To use app.toml's instead, change it below.
 <p class="muted">Accounts of communities no longer listed: {% for u in unlisted %}{{ u.name }} ({{ u.count }}){% if !loop.last %}, {% endif %}{% endfor %}.</p>
 {% endif %}
 
-{% if pending > 0 %}
-<p>{{ pending }} pending end{% if pending != 1 %}s{% endif %}, hidden now and ended unless kept — <a href="/admin/communities/pending">Pending ends</a></p>
-{% endif %}
-
 <h2>Edit</h2>
 <div class="grid">
 {% for c in communities %}
 <div class="card">
 <h3>{{ c.name }}</h3>
 <form class="stack" method="post" action="/admin/communities/save">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "refract-list") %}{% endcall %}
 <input type="hidden" name="original" value="{{ c.name }}">
-<label>Name</label><input type="text" name="name" value="{{ c.name }}" spellcheck="false" required>
-<label>Tier</label><select name="tier"><option value="1"{% if c.tier == 1 %} selected{% endif %}>1: its own servers and AppView</option><option value="2"{% if c.tier == 2 %} selected{% endif %}>2: its own servers and labeler</option></select>
-<label>Servers</label><input type="text" name="pds_patterns" value="{{ c.patterns }}" spellcheck="false">
+<label>Name</label><input type="text" name="name" value="{{ c.form.name }}"{% call m::invalid_for(nav, "refract-list", "original", c.name, "name") %}{% endcall %} spellcheck="false" required>
+<label>Tier</label><select name="tier"{% call m::invalid_for(nav, "refract-list", "original", c.name, "tier") %}{% endcall %}><option value="1"{% if c.form.tier == "1" %} selected{% endif %}>1: its own servers and AppView</option><option value="2"{% if c.form.tier == "2" %} selected{% endif %}>2: its own servers and labeler</option></select>
+<label>Servers</label><input type="text" name="pds_patterns" value="{{ c.form.patterns }}" spellcheck="false">
 <p class="hint">Hosts its accounts live on, separated by commas; <code>*.host</code> covers every host under it.</p>
-<label>AppView network</label><input type="text" name="appview_network" value="{{ c.appview }}" spellcheck="false">
-<label>Labeler DID</label><input type="text" name="labeler_did" value="{{ c.labeler }}" spellcheck="false">
-<label>Labels read</label><select name="label_source"><option value=""{% if c.source.is_empty() %} selected{% endif %}>—</option><option value="labeler"{% if c.source == "labeler" %} selected{% endif %}>from the labeler</option><option value="appview"{% if c.source == "appview" %} selected{% endif %}>through the AppView</option></select>
-<label>Labels that end an account or hide a post</label><input type="text" name="gone_labels" value="{{ c.gone }}" spellcheck="false">
-<label><input type="checkbox" name="enabled"{% if c.enabled %} checked{% endif %}> Enabled</label>
+<label>AppView network</label><input type="text" name="appview_network" value="{{ c.form.appview }}" spellcheck="false">
+<label>Labeler DID</label><input type="text" name="labeler_did" value="{{ c.form.labeler }}" spellcheck="false">
+<label>Labels read</label><select name="label_source"{% call m::invalid_for(nav, "refract-list", "original", c.name, "label_source") %}{% endcall %}><option value=""{% if c.form.source.is_empty() %} selected{% endif %}>—</option><option value="labeler"{% if c.form.source == "labeler" %} selected{% endif %}>from the labeler</option><option value="appview"{% if c.form.source == "appview" %} selected{% endif %}>through the AppView</option></select>
+<label>Labels that end an account or hide a post</label><input type="text" name="gone_labels" value="{{ c.form.gone }}" spellcheck="false">
+<label><input type="checkbox" name="enabled"{% if c.form.enabled %} checked{% endif %}> Enabled</label>
 <div class="row"><button type="submit">Save</button></div>
 </form>
 </div>
@@ -79,19 +79,23 @@ To use app.toml's instead, change it below.
 <div class="card">
 <h3>Add a community</h3>
 <form class="stack" method="post" action="/admin/communities/save">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<label>Name</label><input type="text" name="name" spellcheck="false" required>
-<label>Tier</label><select name="tier"><option value="1">1: its own servers and AppView</option><option value="2">2: its own servers and labeler</option></select>
-<label>Servers</label><input type="text" name="pds_patterns" spellcheck="false" placeholder="*.example.social">
-<label>AppView network</label><input type="text" name="appview_network" spellcheck="false">
-<label>Labeler DID</label><input type="text" name="labeler_did" spellcheck="false">
-<label>Labels read</label><select name="label_source"><option value="">—</option><option value="labeler">from the labeler</option><option value="appview">through the AppView</option></select>
-<label>Labels that end an account or hide a post</label><input type="text" name="gone_labels" spellcheck="false" placeholder="the defaults">
-<label><input type="checkbox" name="enabled" checked> Enabled</label>
+{% call m::meta(nav, "refract-list") %}{% endcall %}
+<label>Name</label><input type="text" name="name" value="{{ adding.name }}"{% call m::invalid_for(nav, "refract-list", "original", "", "name") %}{% endcall %} spellcheck="false" required>
+<label>Tier</label><select name="tier"{% call m::invalid_for(nav, "refract-list", "original", "", "tier") %}{% endcall %}><option value="1"{% if adding.tier == "1" %} selected{% endif %}>1: its own servers and AppView</option><option value="2"{% if adding.tier == "2" %} selected{% endif %}>2: its own servers and labeler</option></select>
+<label>Servers</label><input type="text" name="pds_patterns" value="{{ adding.patterns }}" spellcheck="false" placeholder="*.example.social">
+<label>AppView network</label><input type="text" name="appview_network" value="{{ adding.appview }}" spellcheck="false">
+<label>Labeler DID</label><input type="text" name="labeler_did" value="{{ adding.labeler }}" spellcheck="false">
+<label>Labels read</label><select name="label_source"{% call m::invalid_for(nav, "refract-list", "original", "", "label_source") %}{% endcall %}><option value=""{% if adding.source.is_empty() %} selected{% endif %}>—</option><option value="labeler"{% if adding.source == "labeler" %} selected{% endif %}>from the labeler</option><option value="appview"{% if adding.source == "appview" %} selected{% endif %}>through the AppView</option></select>
+<label>Labels that end an account or hide a post</label><input type="text" name="gone_labels" value="{{ adding.gone }}" spellcheck="false" placeholder="the defaults">
+<label><input type="checkbox" name="enabled"{% if adding.enabled %} checked{% endif %}> Enabled</label>
 <div class="row"><button type="submit">Add</button></div>
 </form>
 </div>
 </div>
+{% call m::end_section("refract-list") %}{% endcall %}
+{% call m::refreshed(nav, "refract-pending", false) %}{% endcall %}{% if pending > 0 %}
+<p>{{ pending }} pending end{% if pending != 1 %}s{% endif %}, hidden now and ended unless kept — <a href="/admin/communities/pending">Pending ends</a></p>
+{% endif %}{% call m::end_refreshed("refract-pending") %}{% endcall %}
 <h2>Settings</h2>
 {% include "settings_block.html" %}
 <p class="muted">The same from the command line: <code>admin settings set refract.communities '&lt;json&gt;'</code>,

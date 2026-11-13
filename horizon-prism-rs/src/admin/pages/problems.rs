@@ -16,7 +16,7 @@ use chrono::DateTime;
 use redis::Value;
 use serde::Deserialize;
 
-use super::{Confirm, Nav, confirmed, css, enqueue, hidden_field, message, render, when};
+use super::{Confirm, Nav, Return, confirmed, css, enqueue_back, hidden_field, render, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin_executor::AdminCommand;
@@ -40,7 +40,6 @@ struct ProblemsPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     /// `None`: Redis could not be read.
     letters: Option<Vec<DeadLetter>>,
     /// The network stream in one phrase.
@@ -123,7 +122,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, crate::admin::menu::PageId::Problems)),
             title: "Problems".to_string(),
-            csrf: op.csrf.clone(),
             letters,
             stream,
         },
@@ -137,12 +135,19 @@ pub struct LetterForm {
     #[serde(default)]
     pub id: String,
     pub confirm: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
-fn bad_id(state: &AdminState, op: &crate::admin::auth::Operator) -> Response {
-    message(state, Some(Nav::at(op, "/admin/problems")), StatusCode::BAD_REQUEST, "Not done", "That is not a record on this page.", Some(("/admin/problems", "Problems")))
+/// Where a Problems action returns.
+fn ret(state: &AdminState, headers: &HeaderMap, back: Option<&str>, at: Option<&str>) -> Return {
+    Return::new(state, headers, back, at, "/admin/problems")
+}
+
+fn bad_id(state: &AdminState, headers: &HeaderMap, op: &crate::admin::auth::Operator, form: &LetterForm) -> Response {
+    super::draft_back(state, op, &ret(state, headers, form.back.as_deref(), form.at.as_deref()), Vec::new(), super::problem("That is not a record on this page."))
 }
 
 /// `POST /admin/problems/replay`: `deadletter replay`.
@@ -153,9 +158,9 @@ pub async fn replay(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
     };
     let id = form.id.trim().to_string();
     if !is_stream_id(&id) {
-        return bad_id(&state, &op);
+        return bad_id(&state, &headers, &op, &form);
     }
-    enqueue(&state, &op, &AdminCommand::DeadletterReplay { id }).await
+    enqueue_back(&state, &op, &AdminCommand::DeadletterReplay { id }, ret(&state, &headers, form.back.as_deref(), form.at.as_deref())).await
 }
 
 /// `POST /admin/problems/dismiss`: `deadletter drop`, confirmed.
@@ -166,7 +171,7 @@ pub async fn dismiss(State(state): State<AdminState>, ConnectInfo(peer): Connect
     };
     let id = form.id.trim().to_string();
     if !is_stream_id(&id) {
-        return bad_id(&state, &op);
+        return bad_id(&state, &headers, &op, &form);
     }
     let page = Confirm {
         title: "Dismiss a record",
@@ -177,11 +182,11 @@ pub async fn dismiss(State(state): State<AdminState>, ConnectInfo(peer): Connect
         typed: None,
         button: "Dismiss",
     }
-    .page(&op, &super::back_to(&state, &headers, form.back.as_deref(), "/admin/problems"));
+    .page(&op, &super::back_to(&state, &headers, form.back.as_deref(), "/admin/problems"), form.at.as_deref());
     if let Some(response) = confirmed(page, form.confirm.as_deref(), None) {
         return response;
     }
-    enqueue(&state, &op, &AdminCommand::DeadletterDrop { id }).await
+    enqueue_back(&state, &op, &AdminCommand::DeadletterDrop { id }, ret(&state, &headers, form.back.as_deref(), form.at.as_deref())).await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -189,8 +194,10 @@ pub struct SweepForm {
     #[serde(default)]
     pub csrf: String,
     pub confirm: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// `POST /admin/problems/sweep`: `deadletter sweep`, confirmed.
@@ -208,11 +215,11 @@ pub async fn sweep(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
         typed: None,
         button: "Clear out",
     }
-    .page(&op, &super::back_to(&state, &headers, form.back.as_deref(), "/admin/problems"));
+    .page(&op, &super::back_to(&state, &headers, form.back.as_deref(), "/admin/problems"), form.at.as_deref());
     if let Some(response) = confirmed(page, form.confirm.as_deref(), None) {
         return response;
     }
-    enqueue(&state, &op, &AdminCommand::DeadletterSweep { dry_run: false }).await
+    enqueue_back(&state, &op, &AdminCommand::DeadletterSweep { dry_run: false }, ret(&state, &headers, form.back.as_deref(), form.at.as_deref())).await
 }
 
 #[cfg(test)]

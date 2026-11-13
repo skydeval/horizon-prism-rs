@@ -244,8 +244,9 @@ async fn aster_moderators_take_handles_or_dids() {
     // An unknown handle: nothing queued, the handle named in the problem.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let bad = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("aster.moderators", "@nobody.example.com"), ("confirm", "yes"), ("typed", "REVEAL")]).await;
-    assert_eq!(bad.status, 400, "{}", bad.body);
-    assert!(bad.body.contains("nobody.example.com"), "{}", bad.body);
+    assert_eq!(returned_to(&bad), "/admin/modules/aster");
+    let bad = refused_page(&alice, &h.base, &bad).await;
+    assert!(bad.body.contains("nobody.example.com:"), "{}", bad.body);
     assert!(last().await.is_none(), "nothing queued");
 
     // A handle (with @) and a DID: both saved as DIDs, in order.
@@ -280,7 +281,7 @@ async fn aster_moderators_take_handles_or_dids() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let same = format!("mod.example.com\n{other}");
     let resaved = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("aster.moderators", &same)]).await;
-    assert!(resaved.body.contains("Nothing changed"), "{}", resaved.body);
+    assert!(refused_page(&alice, &h.base, &resaved).await.body.contains("Nothing to save."), "{}", resaved.body);
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_commands").fetch_one(p).await.expect("count"), queued);
     h.db.drop_db().await;
 }

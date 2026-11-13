@@ -182,6 +182,8 @@ mod tests {
             "0074_full_trial_samples",
             // Counts from a log, folded in the background.
             "0075_count_log",
+            // Where a sign-in continues.
+            "0076_admin_return_to",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

@@ -1,0 +1,12 @@
+{#- Shared pieces of the admin pages. Macros see only their arguments, so
+    each takes the page's `nav`. -#}
+{% macro meta(nav, at) %}{% if let Some(nav) = nav %}<input type="hidden" name="csrf" value="{{ nav.csrf }}"><input type="hidden" name="back" value="{{ nav.here }}"><input type="hidden" name="at" value="{{ at }}">{% endif %}{% endmacro %}
+{% macro meta_full(nav) %}{% if let Some(nav) = nav %}<input type="hidden" name="csrf" value="{{ nav.csrf }}"><input type="hidden" name="back" value="{{ nav.here }}">{% endif %}{% endmacro %}
+{% macro section(nav, id) %}<!--s:{{ id }}--><div id="{{ id }}" data-section>{% include "notice.html" %}{% endmacro %}
+{% macro end_section(id) %}</div><!--/s:{{ id }}-->{% endmacro %}
+{% macro refreshed(nav, id, target) %}<!--r:{{ id }}--><div id="{{ id }}"{% if target %} data-section{% endif %}>{% include "notice.html" %}{% endmacro %}
+{% macro end_refreshed(id) %}</div><!--/r:{{ id }}-->{% endmacro %}
+{% macro typed(nav, at, name, stored) %}{% if let Some(nav) = nav %}{{ nav.typed(at, name, stored) }}{% else %}{{ stored }}{% endif %}{% endmacro %}
+{% macro typed_for(nav, at, key, key_value, name, stored) %}{% if let Some(nav) = nav %}{{ nav.typed_for(at, key, key_value, name, stored) }}{% else %}{{ stored }}{% endif %}{% endmacro %}
+{% macro invalid(nav, at, name) %}{% if let Some(nav) = nav %}{% if nav.invalid(at, name) %} aria-invalid="true"{% endif %}{% endif %}{% endmacro %}
+{% macro invalid_for(nav, at, key, key_value, name) %}{% if let Some(nav) = nav %}{% if nav.invalid_for(at, key, key_value, name) %} aria-invalid="true"{% endif %}{% endif %}{% endmacro %}

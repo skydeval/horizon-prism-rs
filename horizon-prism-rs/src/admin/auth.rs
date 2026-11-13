@@ -27,7 +27,7 @@ use tokio::sync::Semaphore;
 
 use super::operators::{endpoint_host, host_allowed, is_operator, normalize_endpoint, patterns};
 use super::theme::Theme;
-use super::{AdminState, pages};
+use super::{AdminState, menu, pages};
 use crate::xrpc::rate_limit::{client_ip, ip_key, retry_after_of};
 
 /// The session cookie.
@@ -197,6 +197,90 @@ pub struct Operator {
     pub banners: Banners,
     /// Their own look of the pages (#810).
     pub theme: Theme,
+    /// Where the request is: its path and query, without the return's own
+    /// `done`, `at` and `draft`. Every form carries it as `back`.
+    pub here: String,
+    /// The outcome of the action that returned here (`done` and `at`).
+    pub notice: Option<pages::Notice>,
+    /// A refused form's draft (`draft`): what was typed, and why it was
+    /// refused.
+    pub draft: Option<Draft>,
+    /// The session's hash, which drafts are kept under.
+    session: [u8; 32],
+}
+
+/// A refused form, kept for its page to show again: its fields, what was
+/// wrong (the field's name where known, and the words), and its section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub fields: Vec<(String, String)>,
+    pub problems: Vec<(Option<String>, String)>,
+    pub at: Option<String>,
+    /// A notice instead of problems: "Nothing to save."
+    pub info: Option<String>,
+}
+
+impl Draft {
+    /// A field's value as it was typed.
+    #[must_use]
+    pub fn value(&self, name: &str) -> Option<&str> {
+        self.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    /// Whether a problem names the field.
+    #[must_use]
+    pub fn names(&self, name: &str) -> bool {
+        self.problems.iter().any(|(f, _)| f.as_deref() == Some(name))
+    }
+}
+
+/// How long a draft is kept, and how many a session keeps.
+pub const DRAFT_LIFETIME: Duration = Duration::from_secs(600);
+pub const DRAFTS_PER_SESSION: usize = 20;
+
+/// The drafts of every session, in memory: a restart forgets them.
+#[derive(Default)]
+pub struct Drafts(std::sync::Mutex<std::collections::HashMap<[u8; 32], Vec<Kept>>>);
+
+/// A kept draft: its token, when it was made, and the draft.
+type Kept = (String, std::time::Instant, Draft);
+
+impl Drafts {
+    /// Keep `draft` for the session `session`; its token. The oldest of a
+    /// session's goes past [`DRAFTS_PER_SESSION`]; expired ones go.
+    fn put(&self, session: [u8; 32], mut draft: Draft) -> String {
+        draft.fields.retain(|(k, _)| !matches!(k.as_str(), "csrf" | "confirm" | "typed"));
+        // Never more than one request's body.
+        let mut size = 0;
+        draft.fields.retain(|(k, v)| {
+            size += k.len() + v.len();
+            size <= super::BODY_LIMIT
+        });
+        let token = hex::encode(rand::random::<[u8; 16]>());
+        let mut all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.retain(|_, list| {
+            list.retain(|(_, made, _)| made.elapsed() < DRAFT_LIFETIME);
+            !list.is_empty()
+        });
+        let list = all.entry(session).or_default();
+        list.push((token.clone(), std::time::Instant::now(), draft));
+        if list.len() > DRAFTS_PER_SESSION {
+            list.remove(0);
+        }
+        token
+    }
+
+    /// The session's draft `token`, while it is kept.
+    fn get(&self, session: &[u8; 32], token: &str) -> Option<Draft> {
+        let all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.get(session)?.iter().find(|(t, made, _)| t == token && made.elapsed() < DRAFT_LIFETIME).map(|(_, _, d)| d.clone())
+    }
+}
+
+/// Keep a refused form for the operator's own session; its token.
+#[must_use]
+pub fn keep_draft(state: &AdminState, op: &Operator, draft: Draft) -> String {
+    state.drafts.put(op.session, draft)
 }
 
 /// The two banners of every page (admin-ui design §6, §8.4, §8.5).
@@ -238,6 +322,17 @@ impl Operator {
         self.handle.as_deref().unwrap_or(&self.did)
     }
 }
+
+/// The page's own path and query, as [`super::here`] wrote it, without
+/// the return's parameters.
+#[must_use]
+pub fn here_of(headers: &HeaderMap) -> String {
+    let raw = headers.get(super::HERE_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("/admin");
+    super::menu::without_params(raw, RETURN_PARAMS)
+}
+
+/// The query pairs a return adds: the command, the section, the draft.
+pub const RETURN_PARAMS: &[&str] = &["done", "at", "draft"];
 
 /// What a request is about to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,8 +459,15 @@ pub async fn end_session(state: &AdminState, headers: &HeaderMap) {
     }
 }
 
-fn to_login() -> Response {
-    Redirect::to("/admin/login").into_response()
+/// To sign-in, which comes back here afterwards: the page asked for (a
+/// GET), or the page the form was on (a POST's `Referer`), when it is one
+/// of this admin's.
+fn to_login(state: &AdminState, headers: &HeaderMap, need: Need) -> Response {
+    let back = if need == Need::Change { pages::back_to(state, headers, None, "") } else { here_of(headers) };
+    if back.is_empty() || !menu::safe_back(&back) {
+        return Redirect::to("/admin/login").into_response();
+    }
+    Redirect::to(&menu::with_params("/admin/login", &[("return_to", &back)])).into_response()
 }
 
 /// Cut a session off (§5.4): the row is deleted and the event logged.
@@ -481,6 +583,35 @@ pub async fn check_session(state: &AdminState, id_hash: &[u8; 32], refresh: Refr
     Ok(session)
 }
 
+/// The section a script's request is aimed at: `X-Prism-Target`, when it
+/// is a section's id.
+#[must_use]
+pub fn target_of(headers: &HeaderMap) -> Option<String> {
+    menu::checked_at(headers.get(TARGET_HEADER).and_then(|v| v.to_str().ok()))
+}
+
+/// The request header naming the section a script's request is aimed at.
+pub const TARGET_HEADER: &str = "x-prism-target";
+/// The answer header naming the section an answer was cut to.
+pub const SECTION_HEADER: &str = "x-prism-section";
+
+/// A refusal before the handler runs, so nothing was done: for the script,
+/// only a notice for the top of its section (`fragment`); else a page
+/// saying `text`, with a way back to where the form was.
+fn refused(state: &AdminState, headers: &HeaderMap, status: StatusCode, title: &str, text: &str, fragment: &str) -> Response {
+    if let Some(target) = target_of(headers) {
+        // `fragment` is one of this file's own fixed sentences.
+        let body = format!("<p class=\"notice bad\" role=\"alert\">{fragment}</p>");
+        let mut response = (status, axum::response::Html(body)).into_response();
+        if let Ok(v) = HeaderValue::try_from(target) {
+            response.headers_mut().insert(axum::http::HeaderName::from_static(SECTION_HEADER), v);
+        }
+        return response;
+    }
+    let back = pages::back_to(state, headers, None, "/admin");
+    pages::message(state, None, status, title, text, Some((&back, "Back")))
+}
+
 /// The signed-in operator for this request (§5.4), or the response to give
 /// instead: a redirect to setup or sign-in, a cut-off, a refusal, or `429`.
 /// A [`Need::Change`] also needs the form's CSRF token and an `Origin` of
@@ -502,19 +633,19 @@ pub async fn require(
         return Err(Redirect::to("/admin/setup").into_response());
     }
     let Some(bytes) = session_bytes(headers) else {
-        return Err(to_login());
+        return Err(to_login(state, headers, need));
     };
     let csrf = csrf_token(&bytes);
     if need == Need::Change {
         let token_ok = form_csrf.is_some_and(|t| ct_eq(t.as_bytes(), csrf.as_bytes()));
         if !token_ok || !origin_ok(headers, &state.public_hostname) {
-            return Err(pages::message(
+            return Err(refused(
                 state,
-                None,
+                headers,
                 StatusCode::FORBIDDEN,
                 "Not done",
                 "This form is out of date or did not come from this page. Go back, reload the page and try again.",
-                Some(("/admin", "Home")),
+                "This form is out of date. Reload the page and try again.",
             ));
         }
     }
@@ -522,7 +653,7 @@ pub async fn require(
     let session = match load_session(state, &id_hash).await {
         Ok(s) => s,
         Err(Refusal::Db(e)) => return Err(internal(e)),
-        Err(_) => return Err(to_login()),
+        Err(_) => return Err(to_login(state, headers, need)),
     };
     // The limits come before any outbound call.
     let limited = match need {
@@ -530,28 +661,16 @@ pub async fn require(
         Need::Change => state.limits.mutations.check_key(&id_hash),
     };
     if let Err(not_until) = limited {
-        let page = pages::message(
-            state,
-            None,
-            StatusCode::TOO_MANY_REQUESTS,
-            "Slow down",
-            "Too many requests in a short time. Wait a moment and try again.",
-            None,
-        );
+        let text = "Too many requests in a short time. Wait a moment and try again.";
+        let page = refused(state, headers, StatusCode::TOO_MANY_REQUESTS, "Slow down", text, text);
         return Err(with_retry_after(page, retry_after_of(&not_until)));
     }
     match verify(state, &id_hash, &session, need == Need::Change, Some(ip)).await {
         Ok(()) => {}
         Err(Refusal::Db(e)) => return Err(internal(e)),
         Err(Refusal::CouldNotConfirm) => {
-            return Err(pages::message(
-                state,
-                None,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Try again",
-                "Prism could not confirm your account just now; try again.",
-                None,
-            ));
+            let text = "Prism could not confirm your account just now; try again.";
+            return Err(refused(state, headers, StatusCode::SERVICE_UNAVAILABLE, "Try again", text, text));
         }
         Err(refusal) => return Err(cut_page(state, refusal.reason())),
     }
@@ -575,7 +694,16 @@ pub async fn require(
     let (handle, theme) = row.map_or((None, Theme::default()), |(h, mode, scheme, font)| (h, Theme::from_stored(&mode, &scheme, &font)));
     // Watching needs no banners.
     let banners = if need == Need::Poll { Banners::default() } else { banners(state).await.map_err(internal)? };
-    Ok(Operator { did, handle, csrf, banners, theme })
+    let here = here_of(headers);
+    let raw = headers.get(super::HERE_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let notice = match menu::query_value(raw, "done") {
+        Some(done) if need != Need::Poll => {
+            pages::notice_of(state, &did, &done, menu::checked_at(menu::query_value(raw, "at").as_deref()), &here).await.map_err(internal)?
+        }
+        _ => None,
+    };
+    let draft = menu::query_value(raw, "draft").and_then(|t| state.drafts.get(&id_hash, &t));
+    Ok(Operator { did, handle, csrf, banners, theme, here, notice, draft, session: id_hash })
 }
 
 #[cfg(test)]

@@ -760,3 +760,15 @@ label.choice input { margin: 0; accent-color: var(--accent); }
    under it at the cell's right edge. */
 .layout table.limits-table input[type=text] { width: 7rem; }
 .layout table.limits-table button.reset { display: block; margin: 0.3rem 0 0 auto; padding: 0.15rem 0.5rem; font-size: 0.8rem; }
+
+/* Where a nested screen sits, and the way back; the outcome of an action
+   where it was done; a section waiting for its answer. */
+.layout nav.crumbs ol { list-style: none; margin: 0 0 0.25rem; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem; font-size: 0.85rem; color: var(--muted); }
+.layout nav.crumbs li + li::before { content: "›"; margin-right: 0.35rem; }
+.layout p.back { margin: 0 0 0.5rem; font-size: 0.9rem; }
+.layout .notice { margin: 0 0 0.75rem; padding: 0.5rem 0.75rem; border-left: 3px solid var(--accent); background: var(--card); }
+.layout .notice.bad { border-left-color: var(--bad); }
+.layout [aria-busy="true"] { opacity: 0.6; }
+/* A marked block that is a grid item keeps its card as tall as its row. */
+.layout .grid > [data-section], .layout .grid > [id] { display: flex; flex-direction: column; }
+.layout .grid > [data-section] > .card, .layout .grid > [id] > .card { flex: 1; }

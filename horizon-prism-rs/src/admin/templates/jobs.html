@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
 <p class="muted">Sync jobs read accounts from their own servers: a new member's first sync, the accounts around members,
@@ -6,6 +7,7 @@ private posts and who may see them, and subscribed lists. They run in the backgr
 {% if !public.is_empty() %}<div class="banner">{{ public }} — <a href="/admin/indexing">Indexing</a></div>{% endif %}
 
 <h2>Sync jobs</h2>
+{% call m::refreshed(nav, "jobs-sync", false) %}{% endcall %}
 {% if let Some(rows) = depths %}
 {% if rows.is_empty() %}<p class="muted">No sync jobs yet.</p>{% else %}
 <div class="scroll">
@@ -22,10 +24,12 @@ private posts and who may see them, and subscribed lists. They run in the backgr
 {% else %}
 <div class="banner">Prism could not count the jobs in time. Reload the page in a moment.</div>
 {% endif %}
+{% call m::end_refreshed("jobs-sync") %}{% endcall %}
 
 <h2>Accounts Prism could not read</h2>
 <p class="muted">These accounts are deleted, taken down by their server, or switched off by their owner. That is normal on
 the network and nothing needs doing: Prism reads them again by itself when they come back.</p>
+{% call m::refreshed(nav, "jobs-unread", false) %}{% endcall %}
 {% if unavailable.is_empty() %}<p class="muted">None.</p>{% else %}
 <div class="scroll">
 <table>
@@ -40,8 +44,10 @@ the network and nothing needs doing: Prism reads them again by itself when they 
 <p class="muted">This counts every unavailable job, including those of accounts Prism no longer follows, which are deleted
 after 30 days.</p>
 {% endif %}
+{% call m::end_refreshed("jobs-unread") %}{% endcall %}
 
 <h2>Failed jobs</h2>
+{% call m::refreshed(nav, "jobs-failed", true) %}{% endcall %}
 {% if let Some(rows) = failed %}
 {% if rows.is_empty() %}<p class="muted">{% if failed_elsewhere.is_empty() %}No job has failed.{% else %}No job of an account Prism follows has failed.{% endif %}</p>{% else %}
 <p class="muted">Jobs that failed after trying again several times (for about two days for the accounts around members, a
@@ -58,7 +64,7 @@ hours. The 100 most recent. "Try again" queues the same kind of sync for that ac
 <td class="num">{{ f.attempts }}</td>
 <td class="text"><div class="cell-text">{{ f.error }}</div></td>
 <td class="when">{{ f.when }}</td>
-<td class="actions">{% if f.retry %}<form class="inline" method="post" action="/admin/jobs/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ f.did }}"><input type="hidden" name="depth" value="{{ f.depth }}"><button class="secondary" type="submit">Try again</button></form>{% endif %}</td>
+<td class="actions">{% if f.retry %}<form class="inline" method="post" action="/admin/jobs/retry">{% call m::meta(nav, "jobs-failed") %}{% endcall %}<input type="hidden" name="did" value="{{ f.did }}"><input type="hidden" name="depth" value="{{ f.depth }}"><button class="secondary" type="submit">Try again</button></form>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
@@ -67,9 +73,10 @@ hours. The 100 most recent. "Try again" queues the same kind of sync for that ac
 {% endif %}
 {% if !failed_elsewhere.is_empty() %}<p class="muted">{{ failed_elsewhere }}</p>{% endif %}
 {% endif %}
+{% call m::end_refreshed("jobs-failed") %}{% endcall %}
 
 <h2>Clean-up of the accounts Prism follows</h2>
-<div class="card">
+{% call m::refreshed(nav, "jobs-cleanup", true) %}{% endcall %}<div class="card">
 <p>Every night Prism stops following accounts it no longer needs: no member follows them, has interacted with them
 lately, or subscribes to a list of theirs. Their stored public data is deleted at the daily clean-up an hour later.</p>
 <div class="fact"><span class="l">Last run</span><span class="v">{{ sweep.last }}</span></div>
@@ -78,10 +85,10 @@ lately, or subscribes to a list of theirs. Their stored public data is deleted a
 <div class="fact"><span class="l">Runs that failed since Prism started</span><span class="v">{{ sweep.failed }}</span></div>
 <div class="fact"><span class="l">Weekly count repair, last run</span><span class="v">{{ sweep.weekly }}</span></div>
 <div class="row">
-<form class="inline" method="post" action="/admin/jobs/scope-check"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" type="submit">Check (changes nothing)</button></form>
-<form class="inline" method="post" action="/admin/jobs/scope-rebuild"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" type="submit">Clean up now…</button></form>
+<form class="inline" method="post" action="/admin/jobs/scope-check">{% call m::meta(nav, "jobs-cleanup") %}{% endcall %}<button class="secondary" type="submit">Check (changes nothing)</button></form>
+<form class="inline" method="post" action="/admin/jobs/scope-rebuild">{% call m::meta(nav, "jobs-cleanup") %}{% endcall %}<button class="secondary" type="submit">Clean up now…</button></form>
 </div>
 <p class="muted">"Check" counts what the next clean-up would add and remove, and changes nothing. The timing and the limit
 are on <a href="/admin/storage">Storage</a>.</p>
-</div>
+</div>{% call m::end_refreshed("jobs-cleanup") %}{% endcall %}
 {% endblock %}

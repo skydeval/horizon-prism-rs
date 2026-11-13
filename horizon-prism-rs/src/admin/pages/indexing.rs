@@ -15,7 +15,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::health::Figure;
-use super::{ConfirmPage, Hidden, Nav, ago, back_to, css, enqueue, message, render, typed_matches, when};
+use super::{ConfirmPage, Hidden, Nav, Return, ago, back_to, css, enqueue_back, render, typed_matches, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::health::count;
@@ -71,7 +71,6 @@ struct IndexingPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     public: PublicView,
     /// A refill's progress, while one runs.
     refill: Vec<Figure>,
@@ -305,7 +304,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(response) => return response,
     };
     let sections = view::sections_at(Place::Page(PageId::Indexing), &state.settings.networks());
-    let settings = match view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
+    let settings = match view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -348,8 +347,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, PageId::Indexing)),
             title: PageId::Indexing.page().name.to_string(),
-            csrf: op.csrf.clone(),
-            public: PublicView { phase: phase_words(mode).to_string(), chosen },
+            public: PublicView {
+                phase: phase_words(mode).to_string(),
+                chosen: op.draft.as_ref().filter(|d| d.at.as_deref() == Some("indexing-switch")).and_then(|d| d.value("value")).map_or(chosen, str::to_string),
+            },
             refill,
             full,
             trial,
@@ -367,8 +368,10 @@ pub struct SwitchForm {
     pub value: String,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// `POST /admin/indexing/switch`, also at `/admin/settings/public-scope`
@@ -380,7 +383,8 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         Err(response) => return response,
     };
     let Some(value) = ScopeValue::parse(&form.value) else {
-        return message(&state, Some(Nav::at(&op, HERE)), StatusCode::BAD_REQUEST, "Not saved", "Choose Kryphocron only, Community or Full network.", Some((HERE, "Indexing")));
+        let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), HERE);
+        return super::draft_back(&state, &op, &ret, super::fields(&[("value", &form.value)]), super::problem_with("value", "Choose Kryphocron only, Community or Full network."));
     };
     let full_running = state.scope.public_breadth() == crate::indexing::Breadth::Full;
     let ask: Option<(&str, String, String, String)> = match value {
@@ -428,6 +432,7 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
             typed: Some(word.to_string()),
             button: "Switch".to_string(),
             error: None,
+            at: crate::admin::menu::checked_at(form.at.as_deref()),
         };
         if form.confirm.as_deref() != Some("yes") {
             return render(StatusCode::OK, &page);
@@ -437,7 +442,7 @@ pub async fn switch(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
             return render(StatusCode::BAD_REQUEST, &page);
         }
     }
-    enqueue(&state, &op, &AdminCommand::IndexingPublicScope { value }).await
+    enqueue_back(&state, &op, &AdminCommand::IndexingPublicScope { value }, Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), HERE)).await
 }
 
 /// The live writer against the relays over the last 10 minutes, in words,
@@ -456,8 +461,10 @@ pub struct TrialForm {
     pub csrf: String,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// One trial form's confirm page and command: `word` typed, then `cmd`.
@@ -477,6 +484,7 @@ async fn trial_form(state: &AdminState, op: &crate::admin::auth::Operator, heade
         typed: Some(word.to_string()),
         button: button.to_string(),
         error: None,
+        at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
     if form.confirm.as_deref() != Some("yes") {
         return render(StatusCode::OK, &page);
@@ -485,7 +493,7 @@ async fn trial_form(state: &AdminState, op: &crate::admin::auth::Operator, heade
         page.error = Some(format!("Type {word} exactly to confirm."));
         return render(StatusCode::BAD_REQUEST, &page);
     }
-    enqueue(state, op, &cmd).await
+    enqueue_back(state, op, &cmd, Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), HERE)).await
 }
 
 /// `POST /admin/indexing/trial`: "Try full network", typed `FULL`, with the

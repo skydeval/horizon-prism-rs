@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
-<div class="card">
+{% call m::section(nav, "indexing-switch") %}{% endcall %}<div class="card">
 <h2>Public data</h2>
 <p>What Prism indexes. 'Kryphocron only' keeps only what kryphocron posts and Horizon features need (blocks, follows
 involving members, profiles, members' own records), and Prism stops answering public Bluesky requests. Switching to it
@@ -15,9 +16,9 @@ added.</p>
 {% endfor %}
 <p><span class="pill">Applies at once</span></p>
 <form class="stack" method="post" action="/admin/indexing/switch">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "indexing-switch") %}{% endcall %}
 <label for="public-scope">Public data</label>
-<select id="public-scope" name="value">
+<select id="public-scope" name="value"{% call m::invalid(nav, "indexing-switch", "value") %}{% endcall %}>
 <option value="community"{% if public.chosen == "community" %} selected{% endif %}>Community</option>
 <option value="kryphocron_only"{% if public.chosen == "kryphocron_only" %} selected{% endif %}>Kryphocron only</option>
 <option value="full"{% if public.chosen == "full" %} selected{% endif %}>Full network</option>
@@ -25,9 +26,9 @@ added.</p>
 <div class="row"><button type="submit">Save public data</button></div>
 </form>
 <p class="muted tech">technical name: indexing.public_scope</p>
-</div>
+</div>{% call m::end_section("indexing-switch") %}{% endcall %}
 
-{% if full.shown %}
+{% call m::refreshed(nav, "indexing-full", false) %}{% endcall %}{% if full.shown %}
 <h2>Full network</h2>
 <div class="card">
 {% for w in full.warnings %}<div class="banner">{{ w }}</div>
@@ -41,10 +42,10 @@ added.</p>
 {% for f in full.suspended %}<div class="fact"><span class="l">{{ f.label }}</span><span class="v">{{ f.value }}</span></div>
 {% endfor %}
 </div>
-{% endif %}
+{% endif %}{% call m::end_refreshed("indexing-full") %}{% endcall %}
 
 <h2>Full network trial</h2>
-<div class="card">
+{% call m::refreshed(nav, "indexing-trial", true) %}{% endcall %}<div class="card">
 <p>A trial indexes the full network for a while, then goes back to the mode it started from, removes what it added
 and checks that nothing is left. Its limits (how long, how much the database may grow, the free-space floor, and
 whether history is crawled) are the trial settings below.</p>
@@ -55,23 +56,23 @@ whether history is crawled) are the trial settings below.</p>
 {% if let Some(last) = trial.last %}<p><strong>Last trial:</strong> {{ last }}</p>{% endif %}
 {% if trial.can_start %}
 <form class="stack" method="post" action="/admin/indexing/trial">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "indexing-trial") %}{% endcall %}
 <div class="row"><button type="submit">Try full network…</button></div>
 </form>
 {% endif %}
 {% if trial.can_end %}
 <form class="stack" method="post" action="/admin/indexing/trial-end">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "indexing-trial") %}{% endcall %}
 <div class="row"><button class="secondary" type="submit">End trial…</button></div>
 </form>
 {% endif %}
 {% if trial.can_dismiss %}
 <form class="stack" method="post" action="/admin/indexing/trial-dismiss">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "indexing-trial") %}{% endcall %}
 <div class="row"><button class="secondary" type="submit">Dismiss the result…</button></div>
 </form>
 {% endif %}
-</div>
+</div>{% call m::end_refreshed("indexing-trial") %}{% endcall %}
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}

@@ -240,7 +240,12 @@ async fn t_f5_csp_per_page() {
     let home = get(&h, "/admin", &cookie).await;
     assert_eq!(home.status, 200);
     assert_headers_with(&home.headers, "home", CSP_LIVE);
-    for path in ["/admin/members", "/admin/audit", "/admin/tiles", "/admin/operators", "/admin/nowhere", "/admin/activity", JS_HREF.as_str(), CSS_HREF.as_str()] {
+    // Every signed-in page loads the admin script, so it has the policy
+    // that lets it run; the rest keep the plain one.
+    for path in ["/admin/members", "/admin/audit", "/admin/operators"] {
+        assert_headers_with(&get(&h, path, &cookie).await.headers, path, CSP_LIVE);
+    }
+    for path in ["/admin/tiles", "/admin/nowhere", "/admin/activity", JS_HREF.as_str(), CSS_HREF.as_str(), ADMIN_JS_HREF.as_str()] {
         assert_headers_with(&get(&h, path, &cookie).await.headers, path, CSP);
     }
     let s = open(&h, &cookie, &page_id(), "").await;

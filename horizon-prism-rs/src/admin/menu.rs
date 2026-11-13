@@ -388,6 +388,126 @@ pub fn safe_back(back: &str) -> bool {
     false
 }
 
+/// A step of a page's breadcrumb trail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crumb {
+    pub href: String,
+    pub name: String,
+}
+
+fn crumb(href: &str, name: &str) -> Crumb {
+    Crumb { href: href.to_string(), name: name.to_string() }
+}
+
+/// The ancestors of the page at `path` (query ignored), outermost first;
+/// empty for a menu page, Appearance and the Communities tab.
+#[must_use]
+pub fn trail(path: &str) -> Vec<Crumb> {
+    let path = path.split_once('?').map_or(path, |(p, _)| p);
+    let communities = || crumb(Tab::Communities.href(), Tab::Communities.name());
+    if TABS.iter().any(|t| *t != Tab::Communities && t.href() == path) {
+        return vec![communities()];
+    }
+    if PageId::at(path).is_some() || path == Tab::Communities.href() {
+        return Vec::new();
+    }
+    if path.starts_with("/admin/communities/accounts/") {
+        return vec![communities(), crumb(Tab::Accounts.href(), Tab::Accounts.name())];
+    }
+    if path.starts_with("/admin/commands/") {
+        let audit = PageId::Audit.page();
+        return vec![crumb(audit.href, audit.name)];
+    }
+    if path.starts_with("/admin/settings/") {
+        let settings = PageId::Settings.page();
+        return vec![crumb(settings.href, settings.name)];
+    }
+    Vec::new()
+}
+
+/// A crumb's name for the page at `path` (query ignored): a page's or a
+/// tab's name, "Account", "Command {id}", "Set at install" or "Running".
+#[must_use]
+pub fn name_of(path: &str) -> Option<String> {
+    let path = path.split_once('?').map_or(path, |(p, _)| p);
+    if let Some(tab) = TABS.iter().find(|t| t.href() == path) {
+        return Some(tab.name().to_string());
+    }
+    if let Some(id) = PageId::at(path) {
+        return Some(id.page().name.to_string());
+    }
+    if path.strip_prefix("/admin/communities/accounts/").is_some_and(|d| !d.is_empty()) {
+        return Some("Account".to_string());
+    }
+    if let Some(id) = path.strip_prefix("/admin/commands/").filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) {
+        return Some(format!("Command {id}"));
+    }
+    match path {
+        "/admin/settings/installed" => Some("Set at install".to_string()),
+        "/admin/settings/running" => Some("Running".to_string()),
+        _ => None,
+    }
+}
+
+/// Whether `at`, a section's id, may name where a return lands:
+/// `^[a-z][a-z0-9-]{0,63}$`.
+#[must_use]
+pub fn valid_at(at: &str) -> bool {
+    let b = at.as_bytes();
+    !b.is_empty() && b.len() <= 64 && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// `at` when it is [`valid_at`], else nothing.
+#[must_use]
+pub fn checked_at(at: Option<&str>) -> Option<String> {
+    at.map(str::trim).filter(|a| valid_at(a)).map(str::to_string)
+}
+
+/// The query pairs of `query` whose name is not one of `names`, as they
+/// were written.
+fn other_pairs<'a>(query: &'a str, names: &[&str]) -> Vec<&'a str> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let name = pair.split_once('=').map_or(*pair, |(n, _)| n);
+            !names.contains(&name)
+        })
+        .collect()
+}
+
+/// `to` with the query pairs named `names` taken out; the others stay as
+/// they were written.
+#[must_use]
+pub fn without_params(to: &str, names: &[&str]) -> String {
+    let Some((path, query)) = to.split_once('?') else {
+        return to.to_string();
+    };
+    let kept = other_pairs(query, names);
+    if kept.is_empty() { path.to_string() } else { format!("{path}?{}", kept.join("&")) }
+}
+
+/// The first value named `name` in `to`'s query, decoded.
+#[must_use]
+pub fn query_value(to: &str, name: &str) -> Option<String> {
+    let (_, query) = to.split_once('?')?;
+    url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
+}
+
+/// `to` (a checked path) with `pairs` added to its query, each value
+/// form-encoded. A pair whose name is already in the query replaces it.
+#[must_use]
+pub fn with_params(to: &str, pairs: &[(&str, &str)]) -> String {
+    let names: Vec<&str> = pairs.iter().map(|(n, _)| *n).collect();
+    let (path, query) = to.split_once('?').unwrap_or((to, ""));
+    let mut out: Vec<String> = other_pairs(query, &names).into_iter().map(str::to_string).collect();
+    for (name, value) in pairs {
+        let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+        out.push(format!("{name}={encoded}"));
+    }
+    if out.is_empty() { path.to_string() } else { format!("{path}?{}", out.join("&")) }
+}
+
 /// A redirect's `Location`: the new path, the request's own query, then the
 /// fragment.
 #[must_use]
@@ -582,9 +702,78 @@ mod tests {
             "/admin/settings/nowhere",
             "/admin/members#x",
             "/admin//members",
+            "/admin/members?back=//evil.example",
+            "/admin/members/add",
+            "/admin/login",
+            "/admin/oauth/callback",
+            "/admin/static/x.js",
             "",
         ] {
             assert!(!safe_back(bad), "{bad:?}");
+        }
+    }
+
+    /// Every nested screen has its ancestors as its trail; no menu page,
+    /// Appearance or the Communities tab has one.
+    #[test]
+    fn trails_follow_where_a_page_sits() {
+        let names = |path: &str| trail(path).into_iter().map(|c| (c.href, c.name)).collect::<Vec<_>>();
+        let pair = |h: &str, n: &str| (h.to_string(), n.to_string());
+        for p in PAGES {
+            assert!(trail(p.href).is_empty(), "{}", p.href);
+            assert_eq!(name_of(p.href).as_deref(), Some(p.name), "{}", p.href);
+        }
+        assert!(trail("/admin/communities").is_empty());
+        assert!(trail("/admin/members?page=2").is_empty());
+        assert_eq!(names("/admin/communities/accounts?state=restored"), [pair("/admin/communities", "Communities")]);
+        assert_eq!(names("/admin/communities/pending"), [pair("/admin/communities", "Communities")]);
+        assert_eq!(
+            names("/admin/communities/accounts/did:plc:abc"),
+            [pair("/admin/communities", "Communities"), pair("/admin/communities/accounts", "Accounts")]
+        );
+        assert_eq!(names("/admin/commands/12"), [pair("/admin/audit", "Audit log")]);
+        assert_eq!(names("/admin/settings/installed"), [pair("/admin/settings", "All settings")]);
+        assert_eq!(names("/admin/settings/running"), [pair("/admin/settings", "All settings")]);
+        assert_eq!(name_of("/admin/communities/accounts/did:plc:abc").as_deref(), Some("Account"));
+        assert_eq!(name_of("/admin/commands/12?back=/admin").as_deref(), Some("Command 12"));
+        assert_eq!(name_of("/admin/settings/installed").as_deref(), Some("Set at install"));
+        assert_eq!(name_of("/admin/settings/running").as_deref(), Some("Running"));
+        assert_eq!(name_of("/admin/communities/pending").as_deref(), Some("Pending ends"));
+        assert_eq!(name_of("/admin/nowhere"), None);
+        // Every path a trail names is a way back.
+        for path in ["/admin/communities/accounts/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "/admin/commands/3", "/admin/settings/running", "/admin/communities/pending"] {
+            for c in trail(path) {
+                assert!(safe_back(&c.href), "{}", c.href);
+            }
+        }
+    }
+
+    /// Only an id of the pattern names a section; query pairs are added
+    /// encoded and replace their own names, and are taken out again.
+    #[test]
+    fn sections_and_query_pairs() {
+        for ok in ["settings", "member-add", "a", "x9-y", &"a".repeat(64)] {
+            assert!(valid_at(ok), "{ok}");
+        }
+        for bad in ["", "Settings", "9a", "-a", "a_b", "a b", "a#b", "a/b", &"a".repeat(65), "é"] {
+            assert!(!valid_at(bad), "{bad:?}");
+        }
+        assert_eq!(checked_at(Some("member-add")).as_deref(), Some("member-add"));
+        assert_eq!(checked_at(Some("x\"><script>")), None);
+        assert_eq!(checked_at(None), None);
+        assert_eq!(with_params("/admin/members", &[("done", "5"), ("at", "member-add")]), "/admin/members?done=5&at=member-add");
+        assert_eq!(with_params("/admin/members?page=2", &[("done", "5")]), "/admin/members?page=2&done=5");
+        assert_eq!(with_params("/admin/members?done=1&at=x&page=2", &[("done", "5"), ("at", "y")]), "/admin/members?page=2&done=5&at=y");
+        assert_eq!(with_params("/admin/commands/4", &[("back", "/admin/members?page=2")]), "/admin/commands/4?back=%2Fadmin%2Fmembers%3Fpage%3D2");
+        assert_eq!(with_params("/admin/lookup?q=did:web:h%253A8080", &[("at", "lookup-actions")]), "/admin/lookup?q=did:web:h%253A8080&at=lookup-actions");
+        assert_eq!(without_params("/admin/members?page=2&done=5&at=x&draft=t", &["done", "at", "draft"]), "/admin/members?page=2");
+        assert_eq!(without_params("/admin/members?done=5", &["done"]), "/admin/members");
+        assert_eq!(without_params("/admin/members", &["done"]), "/admin/members");
+        // A return built from a safe path stays a valid header value.
+        for to in ["/admin/members", "/admin/communities/accounts/did:web:h%253A8080", "/admin/lookup?q=did:plc:bbbb"] {
+            assert!(safe_back(to));
+            let loc = with_params(to, &[("done", "12"), ("at", "member-add")]);
+            assert!(axum::http::HeaderValue::try_from(format!("{loc}#member-add")).is_ok(), "{loc}");
         }
     }
 

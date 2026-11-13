@@ -23,6 +23,7 @@
 //! same code as the CLI's. Reads query the database directly.
 
 pub mod auth;
+pub mod blocks;
 pub mod fonts;
 pub mod health;
 pub mod lexicons;
@@ -44,9 +45,9 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Path, RawQuery, Request};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION};
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path, RawQuery, Request};
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, LOCATION};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
@@ -60,6 +61,9 @@ use crate::config::AppConfig;
 use auth::Limits;
 use operators::OperatorIdentity;
 use settings::SettingsContext;
+
+/// How long an action waits for its command by default.
+pub const COMMAND_WAIT: Duration = Duration::from_secs(2);
 
 /// Request bodies the admin router accepts (§3).
 pub const BODY_LIMIT: usize = 64 * 1024;
@@ -78,6 +82,24 @@ pub const JS: &str = include_str!("static/live.js");
 pub static JS_HREF: LazyLock<String> =
     LazyLock::new(|| format!("/admin/static/live-{}.js", &blake3::hash(JS.as_bytes()).to_hex()[..12]));
 
+/// Every signed-in page's script: a form's answer replaces its section in
+/// place. Compiled in.
+pub const ADMIN_JS: &str = include_str!("static/admin.js");
+
+/// Its path, hashed like the stylesheet's.
+pub static ADMIN_JS_HREF: LazyLock<String> =
+    LazyLock::new(|| format!("/admin/static/admin-{}.js", &blake3::hash(ADMIN_JS.as_bytes()).to_hex()[..12]));
+
+/// Its subresource-integrity value: SHA-384, base64.
+pub static ADMIN_JS_SRI: LazyLock<String> = LazyLock::new(|| {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    format!("sha384-{}", base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(ADMIN_JS.as_bytes())))
+});
+
+/// The largest page the section layer reads; a bigger one passes whole.
+pub const SECTION_BODY_LIMIT: usize = 4 * 1024 * 1024;
+
 /// The `Content-Security-Policy` of every `/admin` response (§3) but
 /// Home's.
 pub const CSP: &str = "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -85,6 +107,10 @@ pub const CSP: &str = "default-src 'none'; style-src 'self'; font-src 'self'; im
 /// Home's policy (admin-ui-live-feed design §8): its one script and its
 /// stream, from this origin only.
 pub const CSP_LIVE: &str = "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/// The hashed static files' and fonts' `Cache-Control`: kept a year, and
+/// never rewritten on the way.
+pub const IMMUTABLE: &str = "public, max-age=31536000, immutable, no-transform";
 
 /// Every `/admin` response's `Cache-Control` unless its handler set one.
 pub const NO_STORE: &str = "no-store, no-transform";
@@ -159,6 +185,11 @@ pub struct Inner {
     /// Endpoint usage since the start (§10.3); empty until
     /// [`AdminState::with_usage`].
     pub usage: usage::Usage,
+    /// How long an action waits for its command before it returns to its
+    /// page; past it, the page says the command is still running.
+    pub command_wait: Duration,
+    /// Refused forms, kept for their pages to show again.
+    pub drafts: auth::Drafts,
 }
 
 /// The admin router's state. Cheap to clone.
@@ -204,7 +235,20 @@ impl AdminState {
             farsight_report: pages::farsight::ReportCache::default(),
             disks: settings.disks,
             usage: usage::Usage::default(),
+            command_wait: COMMAND_WAIT,
+            drafts: auth::Drafts::default(),
         }))
+    }
+
+    /// The same state, an action waiting up to `wait` for its command.
+    /// Call it before the state is cloned.
+    #[must_use]
+    pub fn with_command_wait(mut self, wait: Duration) -> Self {
+        match Arc::get_mut(&mut self.0) {
+            Some(inner) => inner.command_wait = wait,
+            None => tracing::error!(event = "admin_command_wait_not_set", "the admin state was shared before its command wait was set"),
+        }
+        self
     }
 
     /// The same state, reading `usage` for the stats page: the counters
@@ -295,6 +339,90 @@ async fn headers(request: Request, next: Next) -> Response {
     response
 }
 
+/// The request header holding the page's own path and query, written by
+/// [`here`] for every request; what a client sent under it is replaced.
+pub const HERE_HEADER: &str = "x-prism-here";
+
+/// The outermost layer: the request's original path and query (the router
+/// is nested at `/admin`) into [`HERE_HEADER`], so every form can carry
+/// where it was.
+async fn here(mut request: Request, next: Next) -> Response {
+    let uri = request.extensions().get::<OriginalUri>().map_or_else(|| request.uri().clone(), |o| o.0.clone());
+    let value = uri.path_and_query().map_or_else(|| uri.path().to_string(), |pq| pq.as_str().to_string());
+    let headers = request.headers_mut();
+    headers.remove(HERE_HEADER);
+    if let Ok(v) = HeaderValue::try_from(value) {
+        headers.insert(HeaderName::from_static(HERE_HEADER), v);
+    }
+    next.run(request).await
+}
+
+/// What `cut` takes of a page for the section `target`: the section (or the
+/// refreshed block of that id), then every other refreshed block, each with
+/// its markers. `None` when the page has no such block.
+#[must_use]
+pub fn cut(html: &str, target: &str) -> Option<String> {
+    let find = |kind: char, id: &str| -> Option<(usize, usize)> {
+        let open = format!("<!--{kind}:{id}-->");
+        let close = format!("<!--/{kind}:{id}-->");
+        let a = html.find(&open)?;
+        let b = a + html[a..].find(&close)? + close.len();
+        Some((a, b))
+    };
+    let (a, b) = find('s', target).or_else(|| find('r', target))?;
+    let mut out = html[a..b].to_string();
+    let mut at = 0;
+    while let Some(open) = html[at..].find("<!--r:").map(|o| at + o) {
+        let id_end = open + html[open..].find("-->").unwrap_or(0);
+        let id = &html[open + "<!--r:".len()..id_end];
+        match find('r', id) {
+            Some((x, y)) if x == open => {
+                if id != target {
+                    out.push('\n');
+                    out.push_str(&html[x..y]);
+                }
+                at = y;
+            }
+            _ => at = id_end.max(open + 1),
+        }
+    }
+    Some(out)
+}
+
+/// The section layer: a GET or POST a page's script aimed at a section
+/// (`X-Prism-Target`) is answered with that section and the page's
+/// refreshed blocks only, from the full page its handler made, the
+/// status, headers and extensions kept. A redirect, an error page, a
+/// stream, a file or a page without that section passes unchanged.
+async fn sections(request: Request, next: Next) -> Response {
+    let target = matches!(*request.method(), Method::GET | Method::POST).then(|| auth::target_of(request.headers())).flatten();
+    let response = next.run(request).await;
+    let Some(target) = target else {
+        return response;
+    };
+    let html = response.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
+    let cut_status = matches!(response.status().as_u16(), 200 | 400 | 403 | 409 | 429 | 503);
+    if !html || !cut_status || response.headers().contains_key(auth::SECTION_HEADER) {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let size = axum::body::HttpBody::size_hint(&body).exact();
+    if size.is_none_or(|n| n > SECTION_BODY_LIMIT as u64) {
+        return Response::from_parts(parts, body);
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, SECTION_BODY_LIMIT).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Some(out) = std::str::from_utf8(&bytes).ok().and_then(|page| cut(page, &target)) else {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    parts.headers.insert(CONTENT_LENGTH, HeaderValue::from(out.len()));
+    if let Ok(v) = HeaderValue::try_from(target) {
+        parts.headers.insert(HeaderName::from_static(auth::SECTION_HEADER), v);
+    }
+    Response::from_parts(parts, axum::body::Body::from(out))
+}
+
 /// The hashed stylesheet and script (§4; admin-ui-live-feed design §5.3).
 async fn static_file(Path(file): Path<String>) -> Response {
     let path = format!("/admin/static/{file}");
@@ -302,13 +430,15 @@ async fn static_file(Path(file): Path<String>) -> Response {
         ("text/css; charset=utf-8", CSS)
     } else if path == *JS_HREF {
         ("text/javascript; charset=utf-8", JS)
+    } else if path == *ADMIN_JS_HREF {
+        ("text/javascript; charset=utf-8", ADMIN_JS)
     } else {
         return StatusCode::NOT_FOUND.into_response();
     };
     (
         [
             (CONTENT_TYPE, HeaderValue::from_static(content_type)),
-            (CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable")),
+            (CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE)),
         ],
         body,
     )
@@ -444,7 +574,9 @@ pub fn router(state: AdminState) -> Router {
     let admin = admin
         .fallback(pages::not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(middleware::from_fn(sections))
         .layer(middleware::from_fn(headers))
+        .layer(middleware::from_fn(here))
         .with_state(state);
     Router::new().nest("/admin", admin)
 }

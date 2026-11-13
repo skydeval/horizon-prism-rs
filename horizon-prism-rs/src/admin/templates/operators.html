@@ -1,10 +1,12 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
 <p class="muted">Operators run this Prism and may use these pages. They sign in with their own account, on its own
 server; that server must be on the list below.</p>
 
 <h2>Operators</h2>
+{% call m::refreshed(nav, "operator-list", true) %}{% endcall %}
 <div class="scroll">
 <table>
 <thead><tr><th class="name">Account</th><th class="text">Note</th><th class="name">Server (last seen)</th><th class="when">Added</th><th class="actions"></th></tr></thead>
@@ -15,29 +17,31 @@ server; that server must be on the list below.</p>
 <td class="text"><div class="cell-text">{{ o.note }}</div></td>
 <td class="name">{% if o.host.is_empty() %}unknown{% else %}{{ o.host }}{% endif %}<br><span class="muted">checked {{ o.checked }}</span>{% if !o.can_sign_in %}<br><span class="bad wrap">cannot sign in: server not allowed</span>{% endif %}</td>
 <td class="when">{{ o.added }}<br><span class="muted">by {{ o.added_by }}</span></td>
-<td class="actions"><form class="inline" method="post" action="/admin/operators/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ o.did }}"><button class="secondary" type="submit">Remove</button></form></td>
+<td class="actions"><form class="inline" method="post" action="/admin/operators/remove">{% call m::meta(nav, "operator-list") %}{% endcall %}<input type="hidden" name="did" value="{{ o.did }}"><button class="secondary" type="submit">Remove</button></form></td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
-<div class="card">
+{% call m::end_refreshed("operator-list") %}{% endcall %}
+{% call m::section(nav, "operator-add") %}{% endcall %}<div class="card">
 <h3>Add an operator</h3>
 <form class="stack" method="post" action="/admin/operators/add">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "operator-add") %}{% endcall %}
 <label for="op-input">Handle or DID</label>
-<input type="text" id="op-input" name="input" spellcheck="false" required>
+<input type="text" id="op-input" name="input" value="{% call m::typed(nav, "operator-add", "input", "") %}{% endcall %}"{% call m::invalid(nav, "operator-add", "input") %}{% endcall %} spellcheck="false" required>
 <label for="op-note">Note (for yourselves, e.g. a name)</label>
-<input type="text" id="op-note" name="note">
+<input type="text" id="op-note" name="note" value="{% call m::typed(nav, "operator-add", "note", "") %}{% endcall %}">
 <div class="row"><button type="submit">Add operator</button></div>
 </form>
-</div>
+</div>{% call m::end_section("operator-add") %}{% endcall %}
 
 <h2>Servers operators may sign in from</h2>
 <div class="banner">Only list servers where you control who can have an account. If someone took over an operator's
 account identity, they would have to move it to one of these servers to sign in here. A large shared server
 (such as <code>*.host.bsky.network</code>) is allowed, but anyone who can make an account there with a stolen identity
 could use it.</div>
+{% call m::refreshed(nav, "host-list", true) %}{% endcall %}
 {% if hosts.is_empty() %}
 <div class="banner bad">No server is listed, so an operator on any server can sign in. Only the operator list decides
 who.</div>
@@ -51,19 +55,20 @@ who.</div>
 <td class="name"><code>{{ h.pattern }}</code></td>
 <td class="text"><div class="cell-text">{{ h.covers }}</div></td>
 <td class="when">{{ h.added }}<br><span class="muted">by {{ h.added_by }}</span></td>
-<td class="actions"><form class="inline" method="post" action="/admin/operators/hosts/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="pattern" value="{{ h.pattern }}"><button class="secondary" type="submit">Remove</button></form></td>
+<td class="actions"><form class="inline" method="post" action="/admin/operators/hosts/remove">{% call m::meta(nav, "host-list") %}{% endcall %}<input type="hidden" name="pattern" value="{{ h.pattern }}"><button class="secondary" type="submit">Remove</button></form></td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
-<div class="card">
+{% call m::end_refreshed("host-list") %}{% endcall %}
+{% call m::section(nav, "host-add") %}{% endcall %}<div class="card">
 <h3>Allow a server</h3>
 <form class="stack" method="post" action="/admin/operators/hosts/add">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{% call m::meta(nav, "host-add") %}{% endcall %}
 <label for="pattern">Server name, or <code>*.</code> and a name for every server under it</label>
-<input type="text" id="pattern" name="pattern" spellcheck="false" placeholder="pds.example.com" required>
+<input type="text" id="pattern" name="pattern" value="{% call m::typed(nav, "host-add", "pattern", "") %}{% endcall %}"{% call m::invalid(nav, "host-add", "pattern") %}{% endcall %} spellcheck="false" placeholder="pds.example.com" required>
 <div class="row"><button type="submit">Allow</button></div>
 </form>
-</div>
+</div>{% call m::end_section("host-add") %}{% endcall %}
 {% endblock %}

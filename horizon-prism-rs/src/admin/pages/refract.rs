@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::communities::PendingView;
-use super::{ConfirmPage, Hidden, Nav, back_to, confirmed, css, enqueue, message, render, typed_word, when, when_opt};
+use super::{ConfirmPage, Hidden, Nav, Return, back_to, confirmed, css, enqueue_back, enqueue_wait, message, render, see_other, typed_word, when, when_opt};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
 use crate::admin::menu::{PageId, Tab, account_href, lookup_href};
@@ -53,7 +53,6 @@ struct RefractPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     enabled: bool,
     states: Vec<&'static str>,
     communities: Vec<String>,
@@ -247,7 +246,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::tab_with(&op, Tab::Accounts, pending)),
             title: PageId::Communities.page().name.to_string(),
-            csrf: op.csrf.clone(),
             enabled: live.refract_enabled,
             states: STATES.to_vec(),
             communities,
@@ -298,7 +296,6 @@ struct AccountPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     enabled: bool,
     did: String,
     state: String,
@@ -468,7 +465,6 @@ pub async fn account(
             nav: Some(Nav::under(&op, PageId::Communities)),
             title: if handle.is_empty() { did.clone() } else { handle.clone() },
             lookup: lookup_href(&did),
-            csrf: op.csrf.clone(),
             enabled: state.settings.live.load().refract_enabled,
             state_words: state_words(&row.state),
             can_end: in_r,
@@ -492,15 +488,10 @@ pub async fn account(
     )
 }
 
-/// A refusal on this page.
-fn refuse(state: &AdminState, op: &Operator, title: &str, text: &str) -> Response {
-    message(state, Some(Nav::at(op, ACCOUNTS)), StatusCode::BAD_REQUEST, title, text, Some((ACCOUNTS, "the Accounts tab")))
-}
-
 /// The refusal of a check while Refract is off: the command would fail.
-fn off(state: &AdminState, op: &Operator) -> Option<Response> {
+fn off(state: &AdminState, op: &Operator, ret: &Return) -> Option<Response> {
     (!state.settings.live.load().refract_enabled).then(|| {
-        refuse(state, op, "Not checked", "Refract is off, so nothing is checked. Turn it on on the Communities tab first.")
+        super::draft_back(state, op, ret, Vec::new(), super::problem("Refract is off, so nothing is checked. Turn it on on the Communities tab first."))
     })
 }
 
@@ -510,6 +501,9 @@ pub struct AddForm {
     pub csrf: String,
     #[serde(default)]
     pub input: String,
+    /// The page the form was on, and its section.
+    pub back: Option<String>,
+    pub at: Option<String>,
 }
 
 /// `POST /admin/communities/accounts/add` (and the old `/admin/refract/add`):
@@ -520,12 +514,22 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = off(&state, &op) {
+    let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), ACCOUNTS);
+    if let Some(r) = off(&state, &op, &ret) {
         return r;
     }
     match super::members::account(&state, &form.input).await {
-        Ok(did) => enqueue(&state, &op, &AdminCommand::RefractCheck { did }).await,
-        Err(problem) => refuse(&state, &op, "Not added", &problem),
+        Ok(did) => {
+            // The new account's page once its check has run; until then
+            // that page knows nothing of it, so the form's section says it
+            // is still running.
+            match enqueue_wait(&state, &op, &AdminCommand::RefractCheck { did: did.clone() }).await {
+                Ok((id, Some(last))) if last == "done" => see_other(&account_href(&did), &[("done", &id.to_string())], None),
+                Ok((id, _)) => see_other(&ret.to, &[("done", &id.to_string())], ret.at.as_deref()),
+                Err(response) => response,
+            }
+        }
+        Err(text) => super::draft_back(&state, &op, &ret, super::fields(&[("input", &form.input)]), super::problem_with("input", &text)),
     }
 }
 
@@ -538,12 +542,20 @@ pub struct DidForm {
     pub confirm: Option<String>,
     pub typed: Option<String>,
     pub reason: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
-fn invalid_did(state: &AdminState, op: &Operator, did: &str) -> Option<Response> {
-    (!proto_blue::syntax::Did::is_valid(did)).then(|| refuse(state, op, "Not done", "That is not a valid DID."))
+fn invalid_did(state: &AdminState, op: &Operator, ret: &Return, did: &str) -> Option<Response> {
+    (!proto_blue::syntax::Did::is_valid(did)).then(|| super::draft_back(state, op, ret, Vec::new(), super::problem("That is not a valid DID.")))
+}
+
+/// Where an account action returns.
+fn ret(state: &AdminState, headers: &HeaderMap, form: &DidForm) -> Return {
+    let fallback = if proto_blue::syntax::Did::is_valid(&form.did) { account_href(&form.did) } else { ACCOUNTS.to_string() };
+    Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), &fallback)
 }
 
 /// `POST /admin/communities/accounts/check` (and the old
@@ -553,10 +565,11 @@ pub async fn check(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did).or_else(|| off(&state, &op)) {
+    let ret = ret(&state, &headers, &form);
+    if let Some(r) = invalid_did(&state, &op, &ret, &form.did).or_else(|| off(&state, &op, &ret)) {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::RefractCheck { did: form.did.clone() }).await
+    enqueue_back(&state, &op, &AdminCommand::RefractCheck { did: form.did.clone() }, ret).await
 }
 
 /// `POST /admin/communities/accounts/end` (and the old
@@ -567,7 +580,7 @@ pub async fn end(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did) {
+    if let Some(r) = invalid_did(&state, &op, &ret(&state, &headers, &form), &form.did) {
         return r;
     }
     let current: Option<String> = match sqlx::query_scalar("SELECT state FROM refract_dids WHERE did = $1").bind(&form.did).fetch_optional(&state.pool).await {
@@ -575,7 +588,7 @@ pub async fn end(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         Err(e) => return super::internal_error(&state, &e),
     };
     if !matches!(current.as_deref(), Some("restored" | "grace")) {
-        return refuse(&state, &op, "Not removed", "Only a restored account, or one in grace, can be removed.");
+        return super::draft_back(&state, &op, &ret(&state, &headers, &form), Vec::new(), super::problem("Only a restored account, or one in grace, can be removed."));
     }
     let word = match typed_word(&state, &form.did).await {
         Ok(w) => w,
@@ -603,11 +616,17 @@ pub async fn end(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         typed: Some(word),
         button: "Remove".to_string(),
         error: None,
+        at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
     if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
         return response;
     }
-    enqueue(&state, &op, &AdminCommand::RefractEnd { did: form.did.clone(), reason }).await
+    // The account's page is gone with it: back to the list it was on, the
+    // notice at the top.
+    match enqueue_wait(&state, &op, &AdminCommand::RefractEnd { did: form.did.clone(), reason }).await {
+        Ok((id, _)) => see_other(ACCOUNTS, &[("done", &id.to_string())], None),
+        Err(response) => response,
+    }
 }
 
 #[cfg(test)]

@@ -29,6 +29,8 @@ struct LoginPage {
     presession: String,
     input: String,
     error: Option<String>,
+    /// Where the sign-in continues, when it was sent here from a page.
+    return_to: String,
 }
 
 /// The page that sends the browser on to a URL (§5.2 step 3): a link and a
@@ -44,7 +46,12 @@ pub struct ContinuePage {
     pub url: String,
 }
 
-fn login_page(status: StatusCode, input: &str, error: Option<String>) -> Response {
+/// Where a sign-in may continue: a page of this admin, else nowhere.
+fn safe_return(return_to: Option<&str>) -> Option<&str> {
+    return_to.filter(|r| crate::admin::menu::safe_back(r))
+}
+
+fn login_page(status: StatusCode, input: &str, error: Option<String>, return_to: Option<&str>) -> Response {
     let presession = random_token();
     let mut response = render(
         status,
@@ -55,17 +62,24 @@ fn login_page(status: StatusCode, input: &str, error: Option<String>) -> Respons
             presession: presession.clone(),
             input: input.to_string(),
             error,
+            return_to: safe_return(return_to).unwrap_or_default().to_string(),
         },
     );
     response.headers_mut().insert(SET_COOKIE, presession_cookie(&presession));
     response
 }
 
-/// `GET /admin/login`.
-pub async fn form(State(state): State<AdminState>) -> Response {
+/// Sign-in's query: where it continues.
+#[derive(Debug, Default, Deserialize)]
+pub struct LoginQuery {
+    pub return_to: Option<String>,
+}
+
+/// `GET /admin/login`; `?return_to=` names the page it continues to.
+pub async fn form(State(state): State<AdminState>, Query(q): Query<LoginQuery>) -> Response {
     match setup_code::operators_exist(&state.pool).await {
         Ok(false) => Redirect::to("/admin/setup").into_response(),
-        Ok(true) => login_page(StatusCode::OK, "", None),
+        Ok(true) => login_page(StatusCode::OK, "", None, q.return_to.as_deref()),
         Err(e) => super::internal_error(&state, &e),
     }
 }
@@ -76,6 +90,8 @@ pub struct LoginForm {
     pub input: String,
     #[serde(default)]
     pub presession: String,
+    /// Where the sign-in continues.
+    pub return_to: Option<String>,
 }
 
 /// A handle or DID typed into a form, resolved afresh (§5.2 step 2, §5.3):
@@ -139,11 +155,12 @@ pub(crate) async fn start_flow(
     endpoint: &str,
     purpose: &str,
     code_hash: Option<[u8; 32]>,
+    return_to: Option<&str>,
 ) -> Result<String, String> {
     let started = oauth::start(&state.oauth, endpoint).await?;
     sqlx::query(
-        "INSERT INTO admin_oauth_states (state, did, issuer, verifier, dpop_jwk, purpose, setup_code_hash, pds_endpoint) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        "INSERT INTO admin_oauth_states (state, did, issuer, verifier, dpop_jwk, purpose, setup_code_hash, pds_endpoint, return_to) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(&started.state)
     .bind(did)
@@ -153,6 +170,7 @@ pub(crate) async fn start_flow(
     .bind(purpose)
     .bind(code_hash.map(|h| h.to_vec()))
     .bind(endpoint)
+    .bind(safe_return(return_to))
     .execute(&state.pool)
     .await
     .map_err(|e| {
@@ -191,22 +209,22 @@ pub async fn submit(
         Err(e) => return super::internal_error(&state, &e),
     }
     if !presession_ok(&headers, &form.presession) || !origin_ok(&headers, &state.public_hostname) {
-        return login_page(StatusCode::FORBIDDEN, &form.input, Some("This form expired. Try again.".to_string()));
+        return login_page(StatusCode::FORBIDDEN, &form.input, Some("This form expired. Try again.".to_string()), form.return_to.as_deref());
     }
     if let Err(not_until) = state.limits.login.check_key(&ip_key(ip)) {
-        let page = login_page(StatusCode::TOO_MANY_REQUESTS, &form.input, Some("Too many sign-in attempts; wait a minute.".to_string()));
+        let page = login_page(StatusCode::TOO_MANY_REQUESTS, &form.input, Some("Too many sign-in attempts; wait a minute.".to_string()), form.return_to.as_deref());
         return auth::with_retry_after(page, retry_after_of(&not_until));
     }
     let (did, endpoint) = match resolve_input(&state, &form.input).await {
         Ok(found) => found,
-        Err(problem) => return login_page(StatusCode::BAD_REQUEST, &form.input, Some(problem)),
+        Err(problem) => return login_page(StatusCode::BAD_REQUEST, &form.input, Some(problem), form.return_to.as_deref()),
     };
     if let Some(refusal) = refusal(&state, &did, &endpoint, ip).await {
         return refusal;
     }
-    match start_flow(&state, &did, &endpoint, "login", None).await {
+    match start_flow(&state, &did, &endpoint, "login", None, form.return_to.as_deref()).await {
         Ok(url) => continue_to(url),
-        Err(problem) => login_page(StatusCode::BAD_GATEWAY, &form.input, Some(problem)),
+        Err(problem) => login_page(StatusCode::BAD_GATEWAY, &form.input, Some(problem), form.return_to.as_deref()),
     }
 }
 
@@ -218,7 +236,7 @@ async fn refusal(state: &AdminState, did: &str, endpoint: &str, ip: IpAddr) -> O
         Ok(false) => {
             log_login(state, Some(did), "not_operator", Some(ip)).await;
             tracing::info!(event = "admin_login_refused", reason = "not_operator", did, "sign-in refused");
-            return Some(login_page(StatusCode::FORBIDDEN, did, Some("That account is not an operator of this Prism.".to_string())));
+            return Some(login_page(StatusCode::FORBIDDEN, did, Some("That account is not an operator of this Prism.".to_string()), None));
         }
         Err(e) => return Some(super::internal_error(state, &e)),
     }
@@ -237,6 +255,7 @@ async fn refusal(state: &AdminState, did: &str, endpoint: &str, ip: IpAddr) -> O
             StatusCode::FORBIDDEN,
             did,
             Some(format!("Your account is hosted on {host}, which is not on this Prism's list of allowed servers.")),
+            None,
         ));
     }
     None
@@ -274,7 +293,7 @@ pub struct CallbackQuery {
     pub error: Option<String>,
 }
 
-type StateRow = (String, String, String, serde_json::Value, String, Option<Vec<u8>>, String);
+type StateRow = (String, String, String, serde_json::Value, String, Option<Vec<u8>>, String, Option<String>);
 
 /// `GET /admin/oauth/callback` (§5.2 step 4, §5.3). The state is used
 /// once; the DID is resolved afresh and must still be on the endpoint the
@@ -296,7 +315,7 @@ pub async fn callback(
     let row: Option<StateRow> = match sqlx::query_as(
         "DELETE FROM admin_oauth_states WHERE state = $1 AND created_at > now() - interval '10 minutes' \
          AND purpose IN ('login', 'setup') \
-         RETURNING did, issuer, verifier, dpop_jwk, purpose, setup_code_hash, pds_endpoint",
+         RETURNING did, issuer, verifier, dpop_jwk, purpose, setup_code_hash, pds_endpoint, return_to",
     )
     .bind(key)
     .fetch_optional(&state.pool)
@@ -305,7 +324,7 @@ pub async fn callback(
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),
     };
-    let Some((did, issuer, verifier, dpop_jwk, purpose, code_hash, endpoint)) = row else {
+    let Some((did, issuer, verifier, dpop_jwk, purpose, code_hash, endpoint, return_to)) = row else {
         return failed("This sign-in has expired or was already used. Start again.");
     };
     let oauth_failed = |reason: String| oauth_failed(&state, &did, ip, reason);
@@ -352,7 +371,9 @@ pub async fn callback(
                     nav: None,
                     title: "Signed in".to_string(),
                     text: "You are signed in.".to_string(),
-                    url: "/admin".to_string(),
+                    // Back to the page sign-in was asked from, checked again;
+                    // setup starts at Home.
+                    url: safe_return(return_to.as_deref()).filter(|_| purpose == "login").unwrap_or("/admin").to_string(),
                 },
             );
             response.headers_mut().insert(SET_COOKIE, cookie);

@@ -154,7 +154,7 @@ async fn health_jobs_and_home() {
     assert_eq!(last_command(&queued(p).await), ("backfill".to_string(), json!({"did": BOB, "depth": "scope"}), Some(ALICE.to_string())));
     let before = queued(p).await.len();
     let refused = post(&alice, &url("/admin/jobs/retry"), &[("csrf", &csrf), ("did", CAROL), ("depth", "list_sync")]).await;
-    assert_eq!(refused.status, 400);
+    assert!(refused_page(&alice, &h.base, &refused).await.body.contains("That job cannot be tried again from here."));
     assert_eq!(queued(p).await.len(), before);
 
     // The clean-up: a check changes nothing and needs no confirmation; a
@@ -308,7 +308,7 @@ async fn problems_lists_dead_letters() {
     assert_eq!(sweep.status, 303, "{}", sweep.body);
     assert_eq!(last_command(&queued(h.pool()).await), ("deadletter sweep".to_string(), json!({"dry_run": false}), Some(ALICE.to_string())));
     let bad = post(&alice, &format!("{}/admin/problems/replay", h.base), &[("csrf", &csrf), ("id", "nope")]).await;
-    assert_eq!(bad.status, 400);
+    assert!(refused_page(&alice, &h.base, &bad).await.body.contains("That is not a record on this page."));
     let _: i64 = redis::cmd("XDEL").arg(&stream).arg(&id).query_async(&mut redis).await.expect("xdel");
     h.db.drop_db().await;
 }

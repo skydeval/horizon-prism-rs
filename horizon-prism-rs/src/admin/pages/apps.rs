@@ -39,7 +39,7 @@ async fn show(state: &AdminState, headers: &HeaderMap, peer: SocketAddr, open: b
         Err(response) => return response,
     };
     let sections = view::sections_at(Place::Page(id), &state.settings.networks());
-    let settings = match view::settings_block(state, &op.csrf, &sections, open).await {
+    let settings = match view::settings_block(state, &op, &sections, open).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(state, &e),
     };

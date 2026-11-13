@@ -18,7 +18,7 @@ use axum::response::Response;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 
-use super::{Confirm, Nav, confirmed, css, enqueue, message, render, when, when_opt};
+use super::{Confirm, Nav, Return, confirmed, css, enqueue_back, render, when, when_opt};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::health::count;
@@ -104,7 +104,6 @@ struct JobsPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     /// `None`: the counts did not finish in time.
     depths: Option<Vec<DepthRow>>,
     failed: Option<Vec<FailedRow>>,
@@ -278,7 +277,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, crate::admin::menu::PageId::Jobs)),
             title: "Jobs".to_string(),
-            csrf: op.csrf.clone(),
             depths,
             failed,
             failed_elsewhere,
@@ -300,8 +298,15 @@ pub struct JobForm {
     pub depth: String,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
+}
+
+/// Where a Jobs action returns.
+fn ret(state: &AdminState, headers: &HeaderMap, form: &JobForm) -> Return {
+    Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), "/admin/jobs")
 }
 
 /// `POST /admin/jobs/retry`: a `backfill` of the failed job's kind.
@@ -312,15 +317,8 @@ pub async fn retry(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
     };
     let did = form.did.trim().to_string();
     match Depth::parse(form.depth.trim()) {
-        Some(depth) if proto_blue::syntax::Did::is_valid(&did) => enqueue(&state, &op, &AdminCommand::Backfill { did, depth: Some(depth) }).await,
-        _ => message(
-            &state,
-            Some(Nav::at(&op, "/admin/jobs")),
-            StatusCode::BAD_REQUEST,
-            "Not done",
-            "That job cannot be tried again from here.",
-            Some(("/admin/jobs", "Jobs")),
-        ),
+        Some(depth) if proto_blue::syntax::Did::is_valid(&did) => enqueue_back(&state, &op, &AdminCommand::Backfill { did, depth: Some(depth) }, ret(&state, &headers, &form)).await,
+        _ => super::draft_back(&state, &op, &ret(&state, &headers, &form), Vec::new(), super::problem("That job cannot be tried again from here.")),
     }
 }
 
@@ -331,7 +329,7 @@ pub async fn scope_check(State(state): State<AdminState>, ConnectInfo(peer): Con
         Ok(op) => op,
         Err(response) => return response,
     };
-    enqueue(&state, &op, &AdminCommand::ScopeRebuild { dry_run: true }).await
+    enqueue_back(&state, &op, &AdminCommand::ScopeRebuild { dry_run: true }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/jobs/scope-rebuild`: one clean-up now, typed `REBUILD`.
@@ -352,11 +350,11 @@ pub async fn scope_rebuild(State(state): State<AdminState>, ConnectInfo(peer): C
         typed: Some("REBUILD".to_string()),
         button: "Clean up now",
     }
-    .page(&op, &super::back_to(&state, &headers, form.back.as_deref(), "/admin/jobs"));
+    .page(&op, &super::back_to(&state, &headers, form.back.as_deref(), "/admin/jobs"), form.at.as_deref());
     if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
         return response;
     }
-    enqueue(&state, &op, &AdminCommand::ScopeRebuild { dry_run: false }).await
+    enqueue_back(&state, &op, &AdminCommand::ScopeRebuild { dry_run: false }, ret(&state, &headers, &form)).await
 }
 
 #[cfg(test)]

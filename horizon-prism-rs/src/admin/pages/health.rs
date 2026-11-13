@@ -14,7 +14,7 @@ use axum::response::Response;
 use serde::Deserialize;
 
 use super::home::HomeQuery;
-use super::{Confirm, Nav, ago, bytes, confirmed, css, enqueue, render, when};
+use super::{Confirm, Nav, Return, ago, bytes, confirmed, css, enqueue_back, render, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, banners, require};
 use crate::admin::health::{self, Action, Check, Snapshot, count, gather};
@@ -74,7 +74,6 @@ struct HealthPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     started: String,
     /// Under five minutes since the start: say why checks show no data.
     young: bool,
@@ -280,8 +279,10 @@ pub struct ResyncForm {
     pub csrf: String,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// `GET /admin/health`; with `?auto=1` (its own reload) a [`Need::Poll`].
@@ -311,7 +312,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav { banners: b, ..Nav::page(&op, crate::admin::menu::PageId::Health) }),
             title: "Health".to_string(),
-            csrf: op.csrf.clone(),
             started: format!("{} ({})", when(started), ago(started)),
             young: chrono::Utc::now() - started < chrono::TimeDelta::minutes(5),
             checks: checks.into_iter().map(CheckView::from).collect(),
@@ -336,11 +336,11 @@ pub async fn resync(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         typed: Some("RESYNC".to_string()),
         button: "Re-sync",
     }
-    .page(&op, &super::back_to(&state, &headers, form.back.as_deref(), "/admin/health"));
+    .page(&op, &super::back_to(&state, &headers, form.back.as_deref(), "/admin/health"), form.at.as_deref());
     if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
         return response;
     }
-    enqueue(&state, &op, &AdminCommand::Resync).await
+    enqueue_back(&state, &op, &AdminCommand::Resync, Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), "/admin/health")).await
 }
 
 /// The checks that need attention, worst first, and how many have no data

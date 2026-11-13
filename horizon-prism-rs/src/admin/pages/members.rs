@@ -15,7 +15,7 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{ConfirmPage, Hidden, Nav, back_to, css, enqueue, message, render, typed_matches, typed_word, when, when_opt};
+use super::{ConfirmPage, Hidden, Nav, Return, back_to, css, draft_back, enqueue_back, fields, problem, problem_with, render, typed_matches, typed_word, when, when_opt};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
 use crate::admin::menu::{PageId, lookup_href};
@@ -52,7 +52,6 @@ struct MembersPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     rows: Vec<MemberRow>,
     denials: Vec<DenialRow>,
     total: i64,
@@ -164,7 +163,7 @@ pub async fn page(
     };
     let (farsight, memory) = farsight_flags(&state);
     let sections = view::sections_at(view::Place::Page(PageId::Members), &state.settings.networks());
-    let settings = match view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
+    let settings = match view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -174,7 +173,6 @@ pub async fn page(
             css: css(),
             nav: Some(Nav::page(&op, PageId::Members)),
             title: "Members".to_string(),
-            csrf: op.csrf.clone(),
             rows,
             denials,
             total,
@@ -198,6 +196,9 @@ pub struct AddForm {
     pub csrf: String,
     #[serde(default)]
     pub input: String,
+    /// The page the form was on, and its section.
+    pub back: Option<String>,
+    pub at: Option<String>,
 }
 
 /// An account typed into a form: a DID as is, a handle resolved (both
@@ -230,8 +231,11 @@ pub async fn add(
         Err(response) => return response,
     };
     match account(&state, &form.input).await {
-        Ok(did) => enqueue(&state, &op, &AdminCommand::MemberAdd { did }).await,
-        Err(problem) => message(&state, Some(Nav::at(&op, "/admin/members")), StatusCode::BAD_REQUEST, "Not added", &problem, Some(("/admin/members", "Members"))),
+        Ok(did) => enqueue_back(&state, &op, &AdminCommand::MemberAdd { did }, Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), "/admin/members")).await,
+        Err(text) => {
+            let ret = Return::new(&state, &headers, form.back.as_deref(), form.at.as_deref(), "/admin/members");
+            draft_back(&state, &op, &ret, fields(&[("input", &form.input)]), problem_with("input", &text))
+        }
     }
 }
 
@@ -244,8 +248,10 @@ pub struct DidForm {
     pub confirm: Option<String>,
     pub typed: Option<String>,
     pub reason: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
 /// Where Cancel goes from a member action's confirmation.
@@ -253,10 +259,17 @@ fn back(state: &AdminState, headers: &HeaderMap, form: &DidForm) -> String {
     back_to(state, headers, form.back.as_deref(), "/admin/members")
 }
 
-/// The refusal of a DID that is not one.
-fn invalid_did(state: &AdminState, op: &Operator, did: &str) -> Option<Response> {
-    (!proto_blue::syntax::Did::is_valid(did)).then(|| {
-        message(state, Some(Nav::at(op, "/admin/members")), StatusCode::BAD_REQUEST, "Not done", "That is not a valid DID.", Some(("/admin/members", "Members")))
+/// Where a member action returns.
+fn ret(state: &AdminState, headers: &HeaderMap, form: &DidForm) -> Return {
+    Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), "/admin/members")
+}
+
+/// The refusal of a DID that is not one: the form again, with the DID
+/// marked.
+fn invalid_did(state: &AdminState, headers: &HeaderMap, op: &Operator, form: &DidForm) -> Option<Response> {
+    (!proto_blue::syntax::Did::is_valid(&form.did)).then(|| {
+        let typed = fields(&[("did", &form.did), ("reason", form.reason.as_deref().unwrap_or_default())]);
+        draft_back(state, op, &ret(state, headers, form), typed, problem_with("did", "That is not a valid DID."))
     })
 }
 
@@ -287,7 +300,7 @@ pub async fn remove(
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did) {
+    if let Some(r) = invalid_did(&state, &headers, &op, &form) {
         return r;
     }
     let back = back(&state, &headers, &form);
@@ -304,11 +317,12 @@ pub async fn remove(
         typed: None,
         button: "Remove member".to_string(),
         error: None,
+        at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
     if let Err(r) = confirmed(&state, &form, page).await {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::MemberRemove { did: form.did.clone() }).await
+    enqueue_back(&state, &op, &AdminCommand::MemberRemove { did: form.did.clone() }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/members/deny` (typed: the account's handle).
@@ -322,7 +336,7 @@ pub async fn deny(
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did) {
+    if let Some(r) = invalid_did(&state, &headers, &op, &form) {
         return r;
     }
     let reason = form.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
@@ -344,11 +358,12 @@ pub async fn deny(
         typed: None,
         button: "Deny".to_string(),
         error: None,
+        at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
     if let Err(r) = confirmed(&state, &form, page).await {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::MemberDeny { did: form.did.clone(), reason }).await
+    enqueue_back(&state, &op, &AdminCommand::MemberDeny { did: form.did.clone(), reason }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/members/resync`: sync the account again from its server (a
@@ -363,23 +378,16 @@ pub async fn resync(
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did) {
+    if let Some(r) = invalid_did(&state, &headers, &op, &form) {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::Backfill { did: form.did.clone(), depth: None }).await
+    enqueue_back(&state, &op, &AdminCommand::Backfill { did: form.did.clone(), depth: None }, ret(&state, &headers, &form)).await
 }
 
 /// The refusal of a Farsight action on a Prism without Farsight.
-fn no_farsight(state: &AdminState, op: &Operator) -> Option<Response> {
+fn no_farsight(state: &AdminState, headers: &HeaderMap, op: &Operator, form: &DidForm) -> Option<Response> {
     state.health.farsight.is_none().then(|| {
-        message(
-            state,
-            Some(Nav::at(op, "/admin/members")),
-            StatusCode::BAD_REQUEST,
-            "Not done",
-            "Farsight is not set up on this Prism, so there is nothing to ask it.",
-            Some(("/admin/members", "Members")),
-        )
+        draft_back(state, op, &ret(state, headers, form), Vec::new(), problem("Farsight is not set up on this Prism, so there is nothing to ask it."))
     })
 }
 
@@ -396,10 +404,10 @@ pub async fn farsight_prime(
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did).or_else(|| no_farsight(&state, &op)) {
+    if let Some(r) = invalid_did(&state, &headers, &op, &form).or_else(|| no_farsight(&state, &headers, &op, &form)) {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::FarsightPrime { did: form.did.clone(), force: true }).await
+    enqueue_back(&state, &op, &AdminCommand::FarsightPrime { did: form.did.clone(), force: true }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/members/farsight-forget` (typed: the member's handle):
@@ -414,7 +422,7 @@ pub async fn farsight_forget(
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did).or_else(|| no_farsight(&state, &op)) {
+    if let Some(r) = invalid_did(&state, &headers, &op, &form).or_else(|| no_farsight(&state, &headers, &op, &form)) {
         return r;
     }
     let back = back(&state, &headers, &form);
@@ -434,11 +442,12 @@ pub async fn farsight_forget(
         typed: None,
         button: "Forget".to_string(),
         error: None,
+        at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
     if let Err(r) = confirmed(&state, &form, page).await {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::FarsightForget { did: form.did.clone() }).await
+    enqueue_back(&state, &op, &AdminCommand::FarsightForget { did: form.did.clone() }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/members/lists-purge` (typed: the account's handle): delete
@@ -453,7 +462,7 @@ pub async fn lists_purge(
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did) {
+    if let Some(r) = invalid_did(&state, &headers, &op, &form) {
         return r;
     }
     let back = back(&state, &headers, &form);
@@ -473,11 +482,12 @@ pub async fn lists_purge(
         typed: None,
         button: "Clean up lists".to_string(),
         error: None,
+        at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
     if let Err(r) = confirmed(&state, &form, page).await {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::ListsPurge { did: form.did.clone() }).await
+    enqueue_back(&state, &op, &AdminCommand::ListsPurge { did: form.did.clone() }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/members/allow`: lifts a denial; adds nothing.
@@ -491,8 +501,8 @@ pub async fn allow(
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &form.did) {
+    if let Some(r) = invalid_did(&state, &headers, &op, &form) {
         return r;
     }
-    enqueue(&state, &op, &AdminCommand::MemberAllow { did: form.did.clone() }).await
+    enqueue_back(&state, &op, &AdminCommand::MemberAllow { did: form.did.clone() }, ret(&state, &headers, &form)).await
 }

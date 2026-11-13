@@ -98,7 +98,7 @@ pub async fn account_lookups(State(state): State<AdminState>, ConnectInfo(peer):
         Err(response) => return response,
     };
     let sections = view::sections_at(Place::Page(PageId::AccountLookups), &state.settings.networks());
-    let settings = match view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
+    let settings = match view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -123,7 +123,7 @@ async fn settings_only(state: &AdminState, headers: &HeaderMap, peer: SocketAddr
         Err(response) => return response,
     };
     let sections = view::sections_at(Place::Page(id), &state.settings.networks());
-    let settings = match view::settings_block(state, &op.csrf, &sections, open).await {
+    let settings = match view::settings_block(state, &op, &sections, open).await {
         Ok(b) if table => b.table(),
         Ok(b) => b,
         Err(e) => return super::internal_error(state, &e),

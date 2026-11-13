@@ -22,7 +22,7 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{Confirm, Nav, back_to, confirmed, css, enqueue, hidden_field, message, render, typed_word, when};
+use super::{Confirm, Nav, Return, back_to, confirmed, css, enqueue_back, hidden_field, render, typed_word, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::menu::PageId;
@@ -232,7 +232,6 @@ struct LabelsPage {
     css: &'static str,
     nav: Option<Nav>,
     title: String,
-    csrf: String,
     q: String,
     val: String,
     problem: Option<String>,
@@ -463,7 +462,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         }
     };
     let sections = view::sections_at(Place::Page(PageId::Labels), &state.settings.networks());
-    let settings = match view::settings_block(&state, &op.csrf, &sections, q.open.as_deref() == Some("advanced")).await {
+    let settings = match view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -489,14 +488,13 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             css: css(),
             nav: Some(Nav::page(&op, PageId::Labels)),
             title: "Labels".to_string(),
-            csrf: op.csrf.clone(),
             subject: filter.as_ref().map(|s| s.key().to_string()).unwrap_or_default(),
             q: text.clone(),
             val: val.to_string(),
             problem,
             rows,
             filters: choices(val),
-            choices: choices(""),
+            choices: choices(op.draft.as_ref().filter(|d| d.at.as_deref() == Some("label-add")).and_then(|d| d.value("val")).unwrap_or_default()),
             page,
             prev: (page > 0).then(|| page_link(&text, val, page - 1)),
             next: has_next.then(|| page_link(&text, val, page + 1)),
@@ -519,12 +517,22 @@ pub struct LabelForm {
     pub val: String,
     pub confirm: Option<String>,
     pub typed: Option<String>,
-    /// The page the form was on, for Cancel.
+    /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
+    /// The form's section.
+    pub at: Option<String>,
 }
 
-fn refuse(state: &AdminState, op: &crate::admin::auth::Operator, text: &str) -> Response {
-    message(state, Some(Nav::at(op, "/admin/labels")), StatusCode::BAD_REQUEST, "Not done", text, Some(("/admin/labels", "Labels")))
+/// Where a label action returns.
+fn ret(state: &AdminState, headers: &HeaderMap, form: &LabelForm) -> Return {
+    Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), "/admin/labels")
+}
+
+/// A refused form: again on its page, as typed, the problem said and its
+/// field marked.
+fn refuse(state: &AdminState, headers: &HeaderMap, op: &crate::admin::auth::Operator, form: &LabelForm, field: Option<&str>, text: &str) -> Response {
+    let problems = field.map_or_else(|| super::problem(text), |f| super::problem_with(f, text));
+    super::draft_back(state, op, &ret(state, headers, form), super::fields(&[("subject", &form.subject), ("val", &form.val)]), problems)
 }
 
 /// What a label does to its subject, for a confirmation.
@@ -543,14 +551,14 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         Err(response) => return response,
     };
     let Some(val) = LABEL_VALUES.iter().find(|v| **v == form.val.trim()).copied() else {
-        return refuse(&state, &op, "Choose one of the labels on the page.");
+        return refuse(&state, &headers, &op, &form, Some("val"), "Choose one of the labels on the page.");
     };
     // The confirmation sends the stored form back; anything else is read.
     let subject = match stored_subject(&form.subject) {
         Some(s) => s,
         None => match read_subject(&state, &form.subject).await {
             Ok(s) => s,
-            Err(problem) => return refuse(&state, &op, &problem),
+            Err(problem) => return refuse(&state, &headers, &op, &form, Some("subject"), &problem),
         },
     };
     if val == "!takedown" {
@@ -571,12 +579,12 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
             typed: Some(word),
             button: "Take down",
         }
-        .page(&op, &back_to(&state, &headers, form.back.as_deref(), "/admin/labels"));
+        .page(&op, &back_to(&state, &headers, form.back.as_deref(), "/admin/labels"), form.at.as_deref());
         if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
             return response;
         }
     }
-    enqueue(&state, &op, &AdminCommand::LabelAdd { subject: subject.key().to_string(), val: val.to_string() }).await
+    enqueue_back(&state, &op, &AdminCommand::LabelAdd { subject: subject.key().to_string(), val: val.to_string() }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/labels/remove` (typed: the account's handle).
@@ -586,7 +594,7 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         Err(response) => return response,
     };
     let (Some(subject), Some(val)) = (stored_subject(&form.subject), LABEL_VALUES.iter().find(|v| **v == form.val.trim()).copied()) else {
-        return refuse(&state, &op, "That label cannot be removed from here.");
+        return refuse(&state, &headers, &op, &form, None, "That label cannot be removed from here.");
     };
     let word = match typed_word(&state, &subject.did).await {
         Ok(w) => w,
@@ -601,11 +609,11 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         typed: Some(word),
         button: "Remove label",
     }
-    .page(&op, &back_to(&state, &headers, form.back.as_deref(), "/admin/labels"));
+    .page(&op, &back_to(&state, &headers, form.back.as_deref(), "/admin/labels"), form.at.as_deref());
     if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
         return response;
     }
-    enqueue(&state, &op, &AdminCommand::LabelRemove { subject: subject.key().to_string(), val: val.to_string() }).await
+    enqueue_back(&state, &op, &AdminCommand::LabelRemove { subject: subject.key().to_string(), val: val.to_string() }, ret(&state, &headers, &form)).await
 }
 
 #[cfg(test)]

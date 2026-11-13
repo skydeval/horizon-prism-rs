@@ -106,9 +106,9 @@ async fn instance_page_and_lexicons() {
     // session of an account that is not an operator.
     let alice = complete_setup(&h, ALICE).await;
     let stranger = Browser::new();
-    for path in ["/admin/about", "/admin/lexicons/app/nearhorizon/actor/getMembership.json"] {
+    for (path, to) in [("/admin/about", "/admin/login?return_to=%2Fadmin%2Fabout"), ("/admin/lexicons/app/nearhorizon/actor/getMembership.json", "/admin/login")] {
         let page = get(&stranger, &url(path)).await;
-        assert_eq!((page.status, page.headers.get(LOCATION).and_then(|v| v.to_str().ok())), (303, Some("/admin/login")), "{path}");
+        assert_eq!((page.status, page.headers.get(LOCATION).and_then(|v| v.to_str().ok())), (303, Some(to)), "{path}");
     }
     let not_operator = test_support::session(h.pool(), BOB, PDS).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -122,7 +122,7 @@ async fn instance_page_and_lexicons() {
 
     let page = get(&alice, &url("/admin/about")).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert_admin_headers(&page, "/admin/about");
+    assert_headers_with(&page.headers, "/admin/about", CSP_LIVE);
     let old = get(&alice, &url("/admin/instance")).await;
     assert_eq!((old.status, old.headers.get(LOCATION).and_then(|v| v.to_str().ok())), (308, Some("/admin/about")));
     let body = &page.body;
@@ -160,8 +160,8 @@ async fn instance_page_and_lexicons() {
     assert!(served_at < not_offered_at, "{body}");
     assert!(body.contains("<code>test.instance</code>"), "{body}");
     // No live feed: no script, no stream.
-    assert!(!body.contains("<script") && !body.contains("/live") && !body.contains("live.js"), "{body}");
-    assert!(!page.headers.get("content-security-policy").and_then(|v| v.to_str().ok()).unwrap_or_default().contains("script-src"));
+    assert!(!body.contains(JS_HREF.as_str()) && !body.contains("/admin/live"), "{body}");
+    assert_eq!(body.matches("<script").count(), 1, "the admin script alone: {body}");
 
     // A known lexicon is JSON; an unknown path is a 404.
     let lex = get(&alice, &url("/admin/lexicons/app/nearhorizon/actor/getMembership.json")).await;

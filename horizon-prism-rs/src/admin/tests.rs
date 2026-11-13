@@ -24,6 +24,9 @@ mod frame_pages;
 mod settings_homes;
 // The moderation services on Labels, Health and Look up.
 mod moderation_pages;
+// Breadcrumbs and the way back, where every action lands, notices, drafts,
+// sections and the sign-in's return.
+mod nav_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -206,6 +209,12 @@ async fn harness_supervised(name: &str) -> Option<Harness> {
 
 /// [`harness_full`] over the settings `ctx`.
 async fn harness_settings(name: &str, timing: live::Timing, snippets: bool, inputs: health::HealthInputs, ctx: settings::SettingsContext) -> Option<Harness> {
+    harness_waiting(name, timing, snippets, inputs, ctx, Duration::ZERO).await
+}
+
+/// [`harness_settings`], an action waiting up to `wait` for its command
+/// (none: the tests have no executor).
+async fn harness_waiting(name: &str, timing: live::Timing, snippets: bool, inputs: health::HealthInputs, ctx: settings::SettingsContext, wait: Duration) -> Option<Harness> {
     let db = fresh_db(name).await?;
     let identity = Arc::new(StubIdentity::default());
     let oauth = Arc::new(StubAs::default());
@@ -235,7 +244,8 @@ async fn harness_settings(name: &str, timing: live::Timing, snippets: bool, inpu
         hub.clone(),
     )
     .with_health(inputs)
-    .with_usage(usage.clone());
+    .with_usage(usage.clone())
+    .with_command_wait(wait);
     let (auth, drainer) = verifier(StubFetcher::default(), 10, 4);
     let app = AppState {
         hydrator: crate::hydration::testing::hydrator(&db.pool, ScopeSets::default()),
@@ -364,6 +374,30 @@ fn field(body: &str, name: &str) -> Option<String> {
 
 async fn latest_state(pool: &PgPool) -> String {
     sqlx::query_scalar("SELECT state FROM admin_oauth_states ORDER BY created_at DESC LIMIT 1").fetch_one(pool).await.expect("state")
+}
+
+/// The newest command's own page: an action returns to its form's page,
+/// so a test that reads the command page goes there itself.
+async fn newest_command_page(pool: &PgPool) -> String {
+    let id: i64 = sqlx::query_scalar("SELECT max(id) FROM admin_commands").fetch_one(pool).await.expect("id");
+    format!("/admin/commands/{id}")
+}
+
+/// Where an action returned: its `Location` without the return's own pairs
+/// and fragment.
+fn returned_to(page: &Page) -> String {
+    let loc = page.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    menu::without_params(loc.split('#').next().unwrap_or_default(), crate::admin::auth::RETURN_PARAMS)
+}
+
+/// A refused form comes back to its page with a draft: that page, as the
+/// browser follows it.
+async fn refused_page(b: &Browser, base: &str, page: &Page) -> Page {
+    assert_eq!(page.status, 303, "{}", page.body);
+    let loc = page.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert!(loc.contains("draft="), "{loc}");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    b.get(&format!("{base}{}", loc.split('#').next().unwrap_or_default())).await
 }
 
 async fn count(pool: &PgPool, sql: &str) -> i64 {
@@ -865,10 +899,13 @@ async fn t_a7_csrf_and_confirmation() {
     let (command, by): (String, Option<String>) =
         sqlx::query_as("SELECT command, requested_by FROM admin_commands").fetch_one(p).await.expect("row");
     assert_eq!((command.as_str(), by.as_deref()), ("member remove", Some(ALICE)));
+    // It returns to Members, saying it is still running, with a link to
+    // the command's page.
     let location = done.headers.get(LOCATION).and_then(|v| v.to_str().ok()).expect("location").to_string();
+    assert!(location.starts_with("/admin/members?done="), "{location}");
     let page = alice.get(&format!("{}{location}", h.base)).await;
     assert_eq!(page.status, 200);
-    assert!(page.body.contains("Waiting to run") && page.body.contains("http-equiv=\"refresh\""), "{}", page.body);
+    assert!(page.body.contains("Still running in the background.") && page.body.contains("See its progress"), "{}", page.body);
     // The audit log lists it, by who.
     let activity = alice.get(&format!("{}/admin/audit?what=member+remove", h.base)).await;
     assert_eq!(activity.status, 200);
@@ -877,7 +914,7 @@ async fn t_a7_csrf_and_confirmation() {
     assert_eq!(alice.post(&format!("{}/admin/logout", h.base), &[("csrf", "x")]).await.status, 403);
     let out = alice.post(&format!("{}/admin/logout", h.base), &[("csrf", &alice_csrf)]).await;
     assert_eq!(out.status, 303);
-    assert_eq!(alice.get(&format!("{}/admin", h.base)).await.headers.get(LOCATION).and_then(|v| v.to_str().ok()), Some("/admin/login"));
+    assert_eq!(alice.get(&format!("{}/admin", h.base)).await.headers.get(LOCATION).and_then(|v| v.to_str().ok()), Some("/admin/login?return_to=%2Fadmin"));
     h.db.drop_db().await;
 }
 
@@ -946,11 +983,14 @@ async fn t_a16_headers_everywhere() {
         // Under the ten-pages-a-second limit.
         tokio::time::sleep(Duration::from_millis(120)).await;
         let page = alice.send(alice.http.get(format!("{}{path}", h.base)).header("origin", "https://elsewhere.example")).await;
-        let csp = if path == "/admin" { CSP_LIVE } else { CSP };
+        // A page that loads the admin script: every signed-in page.
+        let csp = if page.body.contains(ADMIN_JS_HREF.as_str()) { CSP_LIVE } else { CSP };
+        let html = page.headers.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
+        assert_eq!(page.status == 200 && html && !["/admin/login", "/admin/tiles"].contains(&path), page.body.contains(ADMIN_JS_HREF.as_str()), "{path}");
         assert_headers_with(&page.headers, path, csp);
         let cache = page.headers.get("cache-control").and_then(|v| v.to_str().ok()).unwrap_or_default();
         if path == js || path == css {
-            assert_eq!(cache, "public, max-age=31536000, immutable", "{path}");
+            assert_eq!(cache, "public, max-age=31536000, immutable, no-transform", "{path}");
         } else {
             assert_eq!(cache, NO_STORE, "{path}");
         }

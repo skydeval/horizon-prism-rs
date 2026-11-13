@@ -213,7 +213,7 @@ pub async fn serve(file: Result<Path<String>, PathRejection>) -> Response {
     (
         [
             (CONTENT_TYPE, HeaderValue::from_static(content_type)),
-            (CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable")),
+            (CACHE_CONTROL, HeaderValue::from_static(super::IMMUTABLE)),
         ],
         body,
     )

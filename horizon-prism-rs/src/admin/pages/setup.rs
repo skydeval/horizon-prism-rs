@@ -108,7 +108,7 @@ pub async fn submit(
         Err(problem) => return setup_page(StatusCode::BAD_REQUEST, &form.input, Some(problem)),
     };
     metrics::counter!("admin_setup_attempts_total", "outcome" => "started").increment(1);
-    match start_flow(&state, &did, &endpoint, "setup", Some(hash)).await {
+    match start_flow(&state, &did, &endpoint, "setup", Some(hash), None).await {
         Ok(url) => continue_to(url),
         Err(problem) => setup_page(StatusCode::BAD_GATEWAY, &form.input, Some(problem)),
     }
