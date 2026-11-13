@@ -958,3 +958,67 @@ async fn sign_in_comes_back() {
     assert_eq!(posted.headers.get(LOCATION).and_then(|v| v.to_str().ok()), Some("/admin/login?return_to=%2Fadmin%2Flookup%3Fq%3Dx"));
     h.db.drop_db().await;
 }
+
+/// With a label service, the Labels page's own blocks follow the rest:
+/// the services' cards are a section for their Check now, the requests
+/// sent are a refreshed block, and a service label's Remove names its
+/// source and section; each action returns to its section.
+#[tokio::test]
+async fn the_label_services_forms_return_to_their_sections() {
+    use crate::moderation::subscriber::{Role, Statuses};
+
+    const SERVICE: &str = "did:web:labels.example";
+    let statuses = Statuses::new(&[(SERVICE.to_string(), Role::Public)]);
+    let inputs = health::HealthInputs { moderation: Some(statuses), ..health::HealthInputs::default() };
+    let mut file = test_support::no_auto_join();
+    file.moderation.services = vec![SERVICE.to_string()];
+    file.moderation.label_service = SERVICE.to_string();
+    let Some(h) = harness_waiting("admin_nav_label_service", quick(), true, inputs, settings::SettingsContext::from_file(file), Duration::ZERO).await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    crate::test_support::actors::put(p, BOB, &[("handle", "'bob.example.com'")]).await;
+    crate::moderation::sources::sync(p, &crate::moderation::sources::public(&[SERVICE])).await.expect("bind");
+    sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, 'porn', false, now(), true, 1)")
+        .bind(SERVICE)
+        .bind(BOB)
+        .execute(p)
+        .await
+        .expect("label");
+    sqlx::query(
+        "INSERT INTO admin_commands (command, args, requested_by, state, result, finished_at) \
+         VALUES ('label add', jsonb_build_object('subject', $1::text, 'val', 'nudity'), $2, 'done', jsonb_build_object('appliedBy', 'service', 'service', $3::text), now())",
+    )
+    .bind(BOB)
+    .bind(ALICE)
+    .bind(SERVICE)
+    .execute(p)
+    .await
+    .expect("sent");
+    let page = get(&alice, &format!("{}/admin/labels", h.base)).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let services = block(&page.body, "labels-services").expect("services");
+    assert!(services.contains("data-section"), "{services}");
+    let check = post_forms(services).into_iter().find(|(a, _, _)| a == "/admin/labels/check").expect("check now");
+    assert_eq!((check.1.as_deref(), field(&check.2, "at").as_deref()), (Some("/admin/labels"), Some("labels-services")));
+    let waiting = block(&page.body, "labels-waiting").expect("waiting");
+    assert!(waiting.contains("Sent, waiting") && !waiting.contains("data-section"), "{waiting}");
+    assert!(post_forms(waiting).is_empty());
+    let list = block(&page.body, "labels-list").expect("list");
+    let remove = post_forms(list).into_iter().find(|(a, _, f)| a == "/admin/labels/remove" && f.contains("name=\"source\" value=\"service\"")).expect("service remove");
+    assert_eq!((remove.1.as_deref(), field(&remove.2, "at").as_deref()), (Some("/admin/labels"), Some("labels-list")));
+    let csrf = csrf_of(&page);
+    let yes = ("confirm", "yes");
+    for c in [
+        case("/admin/labels", "/admin/labels/check", "labels-services", &[]),
+        case("/admin/labels", "/admin/labels/remove", "labels-list", &[("subject", BOB), ("val", "porn"), ("source", "service"), yes, ("typed", "bob.example.com")]),
+    ] {
+        returns(&h, &alice, &csrf, &c).await;
+    }
+    let sent: Vec<(String, Value)> = sqlx::query_as("SELECT command, args FROM admin_commands ORDER BY id DESC LIMIT 2").fetch_all(p).await.expect("commands");
+    assert_eq!(sent[0].0, "label remove");
+    assert_eq!(sent[0].1["source"], json!("service"), "{:?}", sent[0].1);
+    assert_eq!(sent[1].0, "label service check");
+    h.db.drop_db().await;
+}

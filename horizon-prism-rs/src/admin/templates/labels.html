@@ -30,7 +30,7 @@ who uses this Prism.</p>
 </div>
 </div>
 
-{% call m::refreshed(nav, "labels-services", false) %}{% endcall %}{% if !groups.is_empty() || takedowns.is_some() %}
+{% call m::refreshed(nav, "labels-services", true) %}{% endcall %}{% if !groups.is_empty() || takedowns.is_some() %}
 <h2>Moderation services</h2>
 <p class="muted">Prism reads each service's labels and enforces its takedowns, suspensions and hides as it does its own.
 What a service takes down, Prism removes, and fetches again when the takedown ends. They are not listed below.</p>
@@ -75,7 +75,7 @@ What a service takes down, Prism removes, and fetches again when the takedown en
 {% endfor %}
 {% endif %}{% call m::end_refreshed("labels-services") %}{% endcall %}
 
-{% if !waiting.is_empty() %}
+{% call m::refreshed(nav, "labels-waiting", false) %}{% endcall %}{% if !waiting.is_empty() %}
 <h2>Sent, waiting</h2>
 <div class="scroll">
 <table>
@@ -86,7 +86,7 @@ What a service takes down, Prism removes, and fetches again when the takedown en
 </tbody>
 </table>
 </div>
-{% endif %}
+{% endif %}{% call m::end_refreshed("labels-waiting") %}{% endcall %}
 
 <h2>Labels in use</h2>
 {% if let Some(n) = own_note %}<p class="muted">{{ n }}</p>{% endif %}
