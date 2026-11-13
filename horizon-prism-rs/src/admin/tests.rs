@@ -25,6 +25,8 @@ mod settings_homes;
 // Breadcrumbs and the way back, where every action lands, notices, drafts,
 // sections and the sign-in's return.
 mod nav_pages;
+// Look up's label cards.
+mod lookup_labels_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
