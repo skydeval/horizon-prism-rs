@@ -163,7 +163,14 @@ impl LabelService {
         None
     }
 
-    async fn base(&self) -> Result<(String, String), ()> {
+    /// The service's origin (`https://{host}{port}`) and its host, from
+    /// its DID document.
+    ///
+    /// # Errors
+    ///
+    /// The document names no usable endpoint.
+    #[allow(clippy::result_unit_err)]
+    pub async fn base(&self) -> Result<(String, String), ()> {
         let doc = self.docs.doc(&self.did, false).await;
         let base = origin(doc.as_ref().and_then(|d| d.endpoint.as_deref())).map_err(|_| ())?;
         let host = base.trim_start_matches("https://").to_string();

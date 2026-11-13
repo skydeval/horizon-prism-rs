@@ -419,3 +419,43 @@ fn embedded_uris_are_the_posts_a_view_embeds() {
     assert!(embedded_uris(&not_post).is_empty());
     assert!(embedded_uris(&json!({})).is_empty());
 }
+
+/// With a label service, its Reveal holders are the moderators:
+/// `aster.moderators` is not read, nobody is served before the first
+/// read, a holder is served and anyone else refused.
+#[tokio::test]
+async fn the_label_services_holders_decide() {
+    use super::holders::{Kept, RevealHolders};
+
+    let Some(db) = fresh_db("aster_holders_decide").await else {
+        return;
+    };
+    let p = &db.pool;
+    actor(p, OTHER, "other.test", "Other").await;
+    let target = post(p, OTHER, "3kexample333", "a post", None, None).await;
+    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let h = hydrator_with_farsight(p, ScopeSets::default(), farsight);
+    let base = fake_upstream(Arc::new(Upstream::default())).await;
+    let service = "did:web:cairn.example";
+    let input = json!({"uri": target});
+    // Both listed in `aster.moderators`; nothing read yet: nobody.
+    let mut unread = state(h.clone(), ladder(h.clone(), &base), live_with(&[MODERATOR, OTHER]), roomy());
+    unread.app.membership.aster_holders = RevealHolders::new(Some(service), None);
+    let url = serve(unread).await;
+    for (caller, key) in [(MODERATOR, 3), (OTHER, 4)] {
+        let (status, body) = call(&url, caller, key, &input).await;
+        assert!(status == 403 && body.contains("\"NotPermitted\""), "{caller}: {status} {body}");
+    }
+    // Read: only the holder, the list ignored.
+    let kept: Kept = serde_json::from_value(json!({"service": service, "holders": [OTHER], "fetchedAt": "2026-11-12T10:00:00Z", "outcome": "ok"})).expect("kept");
+    let mut read = state(h.clone(), ladder(h.clone(), &base), live_with(&[MODERATOR]), roomy());
+    read.app.membership.aster_holders = RevealHolders::new(Some(service), Some(kept));
+    let url = serve(read).await;
+    assert_eq!(call(&url, MODERATOR, 3, &input).await.0, 403, "listed, not a holder");
+    let (status, body) = call(&url, OTHER, 4, &input).await;
+    assert_eq!(status, 200, "{body}");
+    let logged = rows(p).await;
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].0, OTHER);
+    db.drop_db().await;
+}

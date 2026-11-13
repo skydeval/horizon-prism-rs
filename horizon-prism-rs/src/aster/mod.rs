@@ -1,11 +1,13 @@
-//! Aster: `app.nearhorizon.aster.getPost`, served to the accounts listed in
-//! `aster.moderators` only, and its log.
+//! Aster: `app.nearhorizon.aster.getPost`, served to the moderators only,
+//! and its log. The moderators are the accounts listed in
+//! `aster.moderators`, or, with a label service set, its holders of the
+//! Reveal permission ([`holders`]).
 //!
 //! - A procedure (POST, JSON `{uri}`), with a service token whose `lxm` is
 //!   the method. Authentication only: the caller need not be a member.
 //! - The `aster` rate class is charged by the caller's DID before the list
-//!   is read. A caller not on the live list is `403 NotPermitted`, the same
-//!   for an empty list; nothing is stored for it.
+//!   is read. A caller who is not a moderator now is `403 NotPermitted`,
+//!   the same for an empty list; nothing is stored for it.
 //! - `uri` must be `at://<DID>/app.bsky.feed.post/<rkey>`; anything else is
 //!   `400 InvalidRequest`.
 //! - The moderation gate applies as everywhere: a post it refuses is the
@@ -19,6 +21,7 @@
 //!   content.
 
 pub mod audit;
+pub mod holders;
 
 #[cfg(test)]
 mod tests;
@@ -142,8 +145,8 @@ pub async fn get_post(
     let ip = request_ip(&s.app, &headers, peer);
     s.app.limits.charge(GET_POST, Family::Aster, Some(&caller.did), ip)?;
     let req = request_handle(None, ip);
-    // 3. The live list, read at each call.
-    if !s.live.load().aster_moderators.contains(&caller.did) {
+    // 3. The moderators now: the label service's holders, else the live list.
+    if !s.app.membership.aster_holders.allows(&caller.did, &s.live.load().aster_moderators) {
         metrics::counter!(METRIC_REFUSED, "reason" => "not_moderator").increment(1);
         return Err(XrpcError::new(StatusCode::FORBIDDEN, "NotPermitted", "This account may not use this method"));
     }

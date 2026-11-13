@@ -719,6 +719,22 @@ async fn service_rows(state: &AdminState) -> Result<Vec<ServiceRow>, sqlx::Error
         .collect())
 }
 
+/// The label service card's line on the kryphocron labeler its Reveal list
+/// names (`twin`, once read) against `kryphocron_services`, when they do
+/// not match.
+#[must_use]
+pub fn twin_line(service: &str, twin: Option<&Option<String>>, kryphocron_services: &[String]) -> Option<String> {
+    match twin? {
+        Some(t) if !kryphocron_services.contains(t) => Some(format!(
+            "{service}'s kryphocron labeler is {t}, which is not under Kryphocron moderation services: Prism does not read its labels."
+        )),
+        None if !kryphocron_services.is_empty() => {
+            Some(format!("{service} names no kryphocron labeler of its own: the Kryphocron moderation services set up here are not its."))
+        }
+        _ => None,
+    }
+}
+
 /// The rows' names from the offered set, and the note on a label of
 /// Prism's whose value no moderation service lists.
 fn name_rows(rows: &mut [LabelRow], groups: &[ChoiceGroup], profiles: Option<&crate::moderation::profiles::Profiles>) {
@@ -804,6 +820,20 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             return super::internal_error(&state, &e);
         }
     }
+    // The kryphocron labeler the label service names, once its Reveal list
+    // is read: only that one's labels are removable through it.
+    let twin: Option<Option<String>> = match (&service, state.health.aster_holders.as_ref().and_then(crate::aster::holders::RevealHolders::copy)) {
+        (Some(ls), Some(c)) if c.service == ls.did && c.read() => Some(c.twin),
+        _ => None,
+    };
+    if let (Some(ls), Some(tw)) = (&service, &twin) {
+        let kryphocron = &state.settings.running.moderation.kryphocron_services;
+        for r in service_rows_shown.iter_mut().filter(|r| kryphocron.contains(&r.source) && Some(&r.source) != tw.as_ref()) {
+            r.removable = false;
+            let note = format!("not {}'s kryphocron labeler: remove it there", ls.name);
+            r.note = if r.note.is_empty() { note } else { format!("{}; {note}", r.note) };
+        }
+    }
     let check = match &service {
         Some(ls) => match crate::moderation::label_service::read_check_state(&state.pool, &ls.did).await {
             Ok(c) => Some(c),
@@ -828,6 +858,9 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
                 }];
                 if state.settings.running.moderation.kryphocron_services.is_empty() {
                     lines.push("No kryphocron moderation service is set up: Prism refuses label requests on kryphocron records.".to_string());
+                }
+                if let Some(line) = twin_line(&ls.name, twin.as_ref(), &state.settings.running.moderation.kryphocron_services) {
+                    lines.push(line);
                 }
                 row.label_service = Some(lines);
             }

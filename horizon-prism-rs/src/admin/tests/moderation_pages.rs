@@ -452,3 +452,71 @@ async fn moderation_pages_mark_their_blocks() {
     assert_eq!(queued().await, before + 1);
     h.db.drop_db().await;
 }
+
+/// With a label service, the Reveal page lists its Reveal holders, says
+/// where they come from and when they were read, marks the moderators
+/// setting as not used, and words a refusal; the label service's card
+/// names a kryphocron labeler that is not set up here, and only the one
+/// it names has removable labels.
+#[tokio::test]
+async fn reveal_and_labels_follow_the_label_services_list() {
+    use crate::aster::holders::{Kept, RevealHolders};
+
+    const CAIRN: &str = "did:web:cairn.example";
+    const TWIN: &str = "did:web:twin.cairn.example";
+    let kept = |outcome: &str, twin: &str| -> Kept {
+        serde_json::from_value(json!({
+            "service": CAIRN, "holders": [BOB], "twin": twin, "updatedAt": "2026-11-12T10:00:00.000Z",
+            "fetchedAt": chrono::Utc::now(), "checkedAt": chrono::Utc::now(), "outcome": outcome,
+            "failingSince": (outcome != "ok").then(chrono::Utc::now),
+        }))
+        .expect("kept")
+    };
+    let holders = RevealHolders::new(Some(CAIRN), Some(kept("ok", TWIN)));
+    let statuses = Statuses::new(&[(CAIRN.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)]);
+    let inputs = HealthInputs { moderation: Some(statuses), aster_holders: Some(holders), ..HealthInputs::default() };
+    let mut file = test_support::no_auto_join();
+    file.moderation.services = vec![CAIRN.to_string()];
+    file.moderation.kryphocron_services = vec![KRYPHOCRON.to_string()];
+    file.moderation.label_service = CAIRN.to_string();
+    let Some(h) = harness_config("admin_reveal_holders", quick(), true, inputs, file).await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let url = |path: &str| format!("{}{path}", h.base);
+    crate::hydration::testing::actor(p, BOB, "bob.example.com", "Bob").await;
+    h.live.update(|v| v.aster_moderators = vec![CAROL.to_string()]);
+
+    let page = get(&alice, &url("/admin/modules/aster")).await;
+    let body = page.body.replace("&#39;", "&#x27;");
+    assert!(body.contains(&format!("From {CAIRN}&#x27;s team (the Reveal permission), read")), "{body}");
+    let moderators = super::nav_pages::block(&body, "aster-moderators").expect("moderators");
+    assert!(moderators.contains(&format!("<code>{BOB}</code>")) && !moderators.contains(CAROL), "the holders, not the list: {moderators}");
+    assert!(body.contains(&format!("Not used while {CAIRN} decides the moderators.")), "{body}");
+
+    // A kryphocron service's label the label service cannot remove: listed,
+    // not removable, and the card says why.
+    let uri = format!("at://{CAROL}/tools.kryphocron.feed.post/3kp");
+    sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, 'porn', false, now(), true, 1)")
+        .bind(KRYPHOCRON)
+        .bind(&uri)
+        .execute(p)
+        .await
+        .expect("label");
+    let labels = get(&alice, &url("/admin/labels")).await;
+    let body = labels.body.replace("&#39;", "&#x27;").replace("&#x2f;", "/");
+    assert!(body.contains(&format!("{CAIRN}&#x27;s kryphocron labeler is {TWIN}, which is not under Kryphocron moderation services")), "{body}");
+    let list = super::nav_pages::block(&body, "labels-list").expect("list");
+    assert!(list.contains(&uri) && list.contains(&format!("not {CAIRN}&#x27;s kryphocron labeler: remove it there")), "{list}");
+    assert!(!list.contains(&format!("name=\"subject\" value=\"{uri}\"")), "not removable: {list}");
+
+    // Its twin is the one set up here: removable, no line.
+    let named = RevealHolders::new(Some(CAIRN), Some(kept("refused", KRYPHOCRON)));
+    let words = crate::admin::pages::aster::source_words(&named, CAIRN, "did:web:prism.example", chrono::Utc::now());
+    assert!(words.1.as_deref().is_some_and(|w| w.contains(&format!("{CAIRN} does not know this Prism (did:web:prism.example) as its Prism: its operator sets `[prism] did`"))), "{words:?}");
+    assert!(crate::admin::pages::labels::twin_line(CAIRN, Some(&Some(KRYPHOCRON.to_string())), &[KRYPHOCRON.to_string()]).is_none());
+    assert!(crate::admin::pages::labels::twin_line(CAIRN, Some(&None), &[KRYPHOCRON.to_string()]).is_some());
+    assert!(crate::admin::pages::labels::twin_line(CAIRN, None, &[]).is_none(), "not read yet: nothing said");
+    h.db.drop_db().await;
+}

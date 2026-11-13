@@ -383,6 +383,13 @@ pub async fn run() -> Result<Stopped, StartupError> {
     crate::moderation::label_service::forget_other_checks(&pool, label_service_did.as_deref().unwrap_or_default())
         .await
         .map_err(|e| StartupError::new(1, format!("clearing old label service checks: {e}")))?;
+    // Who may reveal: with a label service, its Reveal holders, kept from
+    // the last read (another service's copy is deleted); else the list.
+    let aster_holders = crate::aster::holders::start(&pool, label_service_did.as_deref())
+        .await
+        .map_err(|e| StartupError::new(1, format!("loading the Reveal holders: {e}")))?;
+    // The label service's connects ask for its Reveal holders.
+    let (holders_tx, holders_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mut moderation_docs: Option<Arc<dyn crate::moderation::subscriber::LabelerDocs>> = None;
     // A service that moved between the lists is read again from the start
     // under its new role; lost here, the move would be lost for good.
@@ -622,13 +629,18 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 ),
             };
             let subscriber = subscriber.with_collected(takedowns_at_start.skipped.remove(did).unwrap_or_default()).with_connected(profile_tx.clone());
-            let subscriber = if label_service_did.as_deref() == Some(did.as_str()) { subscriber.with_connected(check_tx.clone()) } else { subscriber };
+            let subscriber = if label_service_did.as_deref() == Some(did.as_str()) {
+                subscriber.with_connected(check_tx.clone()).with_connected(holders_tx.clone())
+            } else {
+                subscriber
+            };
             tasks.push(subscriber.spawn());
         }
         moderation_docs = Some(docs);
     }
     drop(profile_tx);
     drop(check_tx);
+    drop(holders_tx);
 
     // Purges interrupted by a crash resume first (§6.11.7).
     {
@@ -977,6 +989,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 profiles: Some(moderation_profiles.clone()),
             });
             tasks.push(tokio::spawn(crate::moderation::label_service::run_checks(Arc::clone(&service), pool.clone(), check_rx)));
+            let reader = crate::aster::holders::Reader::new(pool.clone(), aster_holders.clone(), Arc::clone(&service));
+            tasks.push(tokio::spawn(reader.run(holders_rx)));
             Some(service)
         }
         _ => None,
@@ -1238,7 +1252,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .with_system_accounts_serving(system_accounts.serving_flag())
             .with_moderation_services(&cfg.file.moderation.services)
             .with_kryphocron_services(&cfg.file.moderation.kryphocron_services)
-            .with_profiles(moderation_profiles.clone()),
+            .with_profiles(moderation_profiles.clone())
+            .with_aster_holders(aster_holders.clone()),
     };
     let private_state = PrivateState::new(
         app.clone(),
@@ -1371,6 +1386,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         public: Some(public.clone()),
         counts: Some(Arc::clone(&counts_status)),
         profiles: Some(moderation_profiles.clone()),
+        aster_holders: Some(aster_holders.clone()),
     };
     // Pronouns and plural systems (plural-pronouns design §2.4, §2.8): the
     // listings run through the internal transport, with the background loop

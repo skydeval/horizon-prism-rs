@@ -104,8 +104,50 @@ struct AsterPage {
     /// How many reveals the fold holds at most.
     shown: i64,
     moderators: Vec<ModeratorRow>,
+    /// Where the moderators come from, in words.
+    source: String,
+    /// The last read of the label service's list, when it did not end well.
+    read_problem: Option<String>,
+    /// What an empty list means.
+    empty: String,
     /// The moderators, the log's days and the request limit.
     settings: SettingsBlock,
+}
+
+/// Where the moderators come from, what went wrong with the last read,
+/// and what an empty list means, for `holders` with `name` the label
+/// service's name and `prism` this Prism's DID.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn source_words(holders: &crate::aster::holders::RevealHolders, name: &str, prism: &str, now: DateTime<Utc>) -> (String, Option<String>, String) {
+    use crate::aster::holders::outcome;
+
+    if holders.service().is_none() {
+        return (
+            "From this Prism's settings.".to_string(),
+            None,
+            "No moderators yet: Reveal is off. Add handles or DIDs under Settings below.".to_string(),
+        );
+    }
+    let copy = holders.copy();
+    let source = match copy.as_ref().and_then(|c| c.fetched_at) {
+        Some(t) => format!("From {name}'s team (the Reveal permission), read {} ago.", crate::admin::health::minutes((now - t).num_seconds().max(0) as f64)),
+        None => format!("From {name}'s team (the Reveal permission): not read yet, so nobody may reveal."),
+    };
+    let problem = copy.as_ref().filter(|c| !c.outcome.is_empty() && c.outcome != outcome::OK).map(|c| {
+        let what = match c.outcome.as_str() {
+            outcome::NOT_SERVED => format!("{name} does not serve its Reveal list yet"),
+            outcome::REFUSED => format!("{name} does not know this Prism ({prism}) as its Prism: its operator sets `[prism] did`"),
+            outcome::INVALID => format!("{name}'s answer did not check"),
+            _ => format!("{name} did not answer"),
+        };
+        let then = if c.read() { "the last list read is used" } else { "nobody may reveal" };
+        match c.failing_since {
+            Some(t) => format!("{what}, since {}: {then}.", when(t)),
+            None => format!("{what}: {then}."),
+        }
+    });
+    (source, problem, format!("No moderators: nobody on {name}'s team holds the Reveal permission."))
 }
 
 /// The moderators box written by stored handle, one per line, with the DID
@@ -141,12 +183,32 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(e) => return super::internal_error(&state, &e),
     };
     let listed = state.settings.live.load().aster_moderators.clone();
-    let moderators = match moderators(&state.pool, &listed).await {
+    let holders = state.health.aster_holders.clone().unwrap_or_default();
+    let moderators = match moderators(&state.pool, &holders.moderators(&listed)).await {
         Ok(m) => m,
         Err(e) => return super::internal_error(&state, &e),
     };
+    let name = super::labels::label_service(&state).map_or_else(String::new, |s| s.name);
+    let (source, read_problem, empty) = source_words(&holders, &name, &format!("did:web:{}", state.public_hostname), Utc::now());
+    // With a label service deciding, the list is kept but not used.
+    if holders.service().is_some() {
+        for section in settings.everyday.iter_mut().chain(settings.advanced.iter_mut()).filter(|s| s.fields.iter().any(|f| f.key == "aster.moderators")) {
+            section.warning = Some(format!("Not used while {name} decides the moderators."));
+        }
+    }
     render(
         StatusCode::OK,
-        &AsterPage { css: css(), nav: Some(Nav::page(&op, PageId::Aster)), title: PageId::Aster.page().name.to_string(), reveals, shown: RECENT, moderators, settings },
+        &AsterPage {
+            css: css(),
+            nav: Some(Nav::page(&op, PageId::Aster)),
+            title: PageId::Aster.page().name.to_string(),
+            reveals,
+            shown: RECENT,
+            moderators,
+            source,
+            read_problem,
+            empty,
+            settings,
+        },
     )
 }
