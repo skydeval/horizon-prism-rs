@@ -3,9 +3,9 @@
 //! - `private_owners_not_ready_total`: private owners (§6.11.1) with no
 //!   readiness row;
 //! - `private_tier_last_event_age_seconds`: seconds since the live
-//!   firehose last delivered a private-tier op. Community PDSes must be
-//!   crawled by every private relay; a value past 24 h while private rows
-//!   exist says one is not, and is logged (`private_tier_ingest_stale`);
+//!   firehose last delivered a private-tier op. Nothing is logged for a
+//!   large value: a quiet tier looks the same as a relay that does not
+//!   crawl the community PDSes;
 //! - `private_subscribed_post_queue` and
 //!   `private_subscribed_post_queue_lag_seconds`: the subscribed-post
 //!   fan-out's rows not done, and the oldest one's age (private-activity-subs
@@ -27,8 +27,6 @@ use sqlx::PgPool;
 pub const METRIC_OWNERS_NOT_READY: &str = "private_owners_not_ready_total";
 /// `private_tier_last_event_age_seconds`.
 pub const METRIC_LAST_EVENT_AGE: &str = "private_tier_last_event_age_seconds";
-/// The age past which the tier is stale (§II-6.1).
-pub const STALE_AFTER_SECS: i64 = 24 * 3600;
 
 /// When the live firehose last delivered a private-tier op, in unix
 /// milliseconds; 0 for never in this process.
@@ -58,13 +56,6 @@ pub(crate) async fn owners_not_ready(pool: &PgPool) -> Result<i64, sqlx::Error> 
     )
     .fetch_one(pool)
     .await
-}
-
-/// Whether any private post is stored. Audiences are left out: the gauge
-/// measures relay delivery, and an audience is written by its methods, not
-/// delivered (private-audiences design §11).
-async fn rows_exist(pool: &PgPool) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_posts)").fetch_one(pool).await
 }
 
 /// The newest private post's `indexed_at`: the seed before the first event.
@@ -106,13 +97,6 @@ pub(crate) async fn sample(pool: &PgPool) -> Result<(), sqlx::Error> {
     let retained = super::schema::appearance_retained_count(pool).await?;
     #[allow(clippy::cast_precision_loss)]
     metrics::gauge!(super::appearance::METRIC_RETAINED_ROWS).set(retained as f64);
-    if age > STALE_AFTER_SECS && rows_exist(pool).await? {
-        tracing::warn!(
-            event = "private_tier_ingest_stale",
-            age_secs = age,
-            "no private-tier event from the relays for over 24 h while private rows exist: check that every private relay crawls the community PDSes"
-        );
-    }
     Ok(())
 }
 
