@@ -128,8 +128,8 @@ fn unlogged() -> XrpcError {
 }
 
 /// Log `view`; `503` with no content when it cannot be.
-async fn log(s: &AsterState, view: &View<'_>) -> Result<(), XrpcError> {
-    audit::record(s.app.hydrator.pool(), view).await.map_err(|_| unlogged())
+async fn log(s: &AsterState, view: &View<'_>, granted_by: Option<i64>) -> Result<(), XrpcError> {
+    audit::record_as(s.app.hydrator.pool(), view, "post", granted_by).await.map_err(|_| unlogged())
 }
 
 pub async fn get_post(
@@ -146,17 +146,20 @@ pub async fn get_post(
     s.app.limits.charge(GET_POST, Family::Aster, Some(&caller.did), ip)?;
     let req = request_handle(None, ip);
     // 3. The moderators now: the label service's holders, else the live list.
-    if !s.app.membership.aster_holders.allows(&caller.did, &s.live.load().aster_moderators) {
+    let Some(granted_by) = s.app.membership.aster_holders.granted_by(&caller.did, &s.live.load().aster_moderators) else {
         metrics::counter!(METRIC_REFUSED, "reason" => "not_moderator").increment(1);
         return Err(XrpcError::new(StatusCode::FORBIDDEN, "NotPermitted", "This account may not use this method"));
-    }
+    };
     let viewer = caller.did.as_str();
     // 4. The URI.
     let uri = serde_json::from_slice::<Input>(&bytes).map(|i| i.uri).ok();
     let given = uri.as_deref().unwrap_or_default();
     if !post_uri(given) {
-        let author = uri_author(given).filter(|d| proto_blue::syntax::Did::is_valid(d));
-        log(&s, &View { viewer, subject_uri: given, author, outcome: Outcome::Invalid, subject_cid: None, embedded: &[] }).await?;
+        // A hidden post's URI never lands in the log: it would sit outside
+        // the private tier and on the Reveal page.
+        let hidden = umbrae_core::uri::is_space_uri(given);
+        let (subject_uri, author) = if hidden { ("hidden", None) } else { (given, uri_author(given).filter(|d| proto_blue::syntax::Did::is_valid(d))) };
+        log(&s, &View { viewer, subject_uri, author, outcome: Outcome::Invalid, subject_cid: None, embedded: &[] }, granted_by).await?;
         return Err(XrpcError::invalid("Error: uri must be an app.bsky.feed.post at-uri"));
     }
     let uri = given;
@@ -188,7 +191,7 @@ pub async fn get_post(
         (LensNode::gap(uri, None, Gap::NotFound), Outcome::Withheld, None, Vec::new())
     };
     // 7. The log, before anything is sent.
-    log(&s, &View { viewer, subject_uri: uri, author, outcome, subject_cid: cid.as_deref(), embedded: &embedded }).await?;
+    log(&s, &View { viewer, subject_uri: uri, author, outcome, subject_cid: cid.as_deref(), embedded: &embedded }, granted_by).await?;
     // 8. The node.
     Ok((crate::threadlens::handlers::content_labelers(scope.as_deref()), Json(aster_node(&node))))
 }

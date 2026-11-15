@@ -84,9 +84,20 @@ fn cut(s: &str, max: usize) -> &str {
 ///
 /// The insert's database error; nothing is logged then but the failure.
 pub async fn record(pool: &PgPool, view: &View<'_>) -> Result<(), sqlx::Error> {
+    record_as(pool, view, "post", None).await
+}
+
+/// [`record`] with the row's `kind` (`post`, or `hidden` for a read of a
+/// hidden post) and the list that granted the caller (`None`: the label
+/// service's, or the settings'; else an Umbrae labeler's local id).
+///
+/// # Errors
+///
+/// The insert's database error.
+pub async fn record_as(pool: &PgPool, view: &View<'_>, kind: &str, granted_by: Option<i64>) -> Result<(), sqlx::Error> {
     let subject = cut(view.subject_uri, MAX_SUBJECT_BYTES);
     let result = sqlx::query(
-        "INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome, subject_cid, embedded_uris) VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome, subject_cid, embedded_uris, kind, granted_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(view.viewer)
     .bind(subject)
@@ -94,6 +105,8 @@ pub async fn record(pool: &PgPool, view: &View<'_>) -> Result<(), sqlx::Error> {
     .bind(view.outcome.label())
     .bind(view.subject_cid)
     .bind(view.embedded)
+    .bind(kind)
+    .bind(granted_by)
     .execute(pool)
     .await;
     match result {
@@ -102,6 +115,7 @@ pub async fn record(pool: &PgPool, view: &View<'_>) -> Result<(), sqlx::Error> {
                 target: "audit",
                 class = "aster",
                 event = "aster_view",
+                kind,
                 viewer = view.viewer,
                 subject = subject,
                 author = view.author,

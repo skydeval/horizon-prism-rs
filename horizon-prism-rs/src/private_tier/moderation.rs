@@ -73,6 +73,19 @@ fn listing_sql(column: &str) -> String {
     )
 }
 
+/// [`listing_sql`] with URIs compared byte-wise, so a page merges with
+/// hidden posts' listing tie for tie (the `_c` indexes).
+fn listing_sql_c(column: &str) -> String {
+    format!(
+        "SELECT uri, cid, created_at, record, record_ok, reply_root_uri, reply_root_cid, reply_parent_uri, reply_parent_cid, \
+                quote_uri, audience_uri, encoded_codec, encoded_generation, langs, self_labels \
+           FROM private_posts \
+          WHERE {column} = $1 AND (created_at, uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
+          ORDER BY created_at DESC, uri COLLATE \"C\" DESC \
+          LIMIT $4"
+    )
+}
+
 /// The listing's three filters: (parameter, column).
 const FILTERS: [(&str, &str); 3] = [("author", "author_did"), ("replyParent", "reply_parent_uri"), ("quoteOf", "quote_uri")];
 
@@ -195,7 +208,28 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
     let caller = authenticate_moderation(&s.app, authorization, GET_RECORD_VERSIONS).await?;
     let ip = request_ip(&s.app, &headers, peer);
     s.app.limits.charge(GET_RECORD_VERSIONS, Family::Moderation, Some(&caller.did), ip)?;
-    let (uri, asked) = asked_version(&Params::parse(raw.as_deref()))?;
+    let params = Params::parse(raw.as_deref());
+    // A space URI, while Umbrae runs: a hidden post is answered; any other
+    // space record is not held. Off, it is malformed below, as before.
+    if let Some(umbrae) = &s.umbrae
+        && let Some(given) = params.one("uri")
+        && umbrae_core::uri::is_space_uri(given)
+    {
+        let Some(hidden) = super::umbrae::duty::hidden_post(given) else {
+            return Err(not_found());
+        };
+        let asked = match params.one("cid") {
+            None => None,
+            Some(c) if c.parse::<Cid>().is_ok() => Some(c.to_string()),
+            Some(_) => return Err(XrpcError::invalid("Error: cid must be a cid")),
+        };
+        return match umbrae.record_versions(&hidden, asked.as_deref(), same_cid).await? {
+            Ok(body) => answer(body),
+            Err(Some(degraded)) => Err(not_found().with_degraded(degraded)),
+            Err(None) => Err(not_found()),
+        };
+    }
+    let (uri, asked) = asked_version(&params)?;
     let Some((did, collection, rkey)) = record_parts(&uri) else {
         return Err(not_found());
     };
@@ -300,13 +334,20 @@ impl ListCursor {
     }
 
     /// The cursor `text` names; `None` when it is not one.
+    #[cfg(test)]
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
+        Self::decode_with(text, false)
+    }
+
+    /// [`Self::decode`], also taking a hidden post's URI when `hidden`.
+    #[must_use]
+    pub fn decode_with(text: &str, hidden: bool) -> Option<Self> {
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text).ok()?;
         let text = String::from_utf8(bytes).ok()?;
         let (micros, uri) = text.split_once(':')?;
         let created_at = DateTime::from_timestamp_micros(micros.parse().ok()?)?;
-        AtUri::is_valid(uri).then(|| Self { created_at, uri: uri.to_string() })
+        (AtUri::is_valid(uri) || (hidden && super::umbrae::duty::hidden_post(uri).is_some())).then(|| Self { created_at, uri: uri.to_string() })
     }
 }
 
@@ -325,12 +366,17 @@ struct Listing {
 /// `400 InvalidRequest` for not exactly one of `author`, `replyParent` and
 /// `quoteOf`, a malformed DID or URI, a `limit` outside 1 to 25, or a
 /// cursor that is not one.
-fn asked_listing(params: &Params) -> Result<Listing, XrpcError> {
+fn asked_listing(params: &Params, hidden: bool) -> Result<Listing, XrpcError> {
     let given: Vec<(&str, &'static str, String)> =
         FILTERS.iter().filter_map(|&(param, column)| params.one(param).map(|v| (param, column, v.to_string()))).collect();
     let [(param, column, value)] = <[_; 1]>::try_from(given)
         .map_err(|_| XrpcError::invalid("Error: exactly one of author, replyParent and quoteOf is required"))?;
-    let valid = if param == "author" { Did::is_valid(&value) } else { AtUri::is_valid(&value) };
+    let valid = match param {
+        "author" => Did::is_valid(&value),
+        // A hidden post's replies, while Umbrae runs.
+        "replyParent" => AtUri::is_valid(&value) || (hidden && super::umbrae::duty::hidden_post(&value).is_some()),
+        _ => AtUri::is_valid(&value),
+    };
     if !valid {
         return Err(XrpcError::invalid(format!("Error: {param} must be {}", if param == "author" { "a did" } else { "an at-uri" })));
     }
@@ -340,7 +386,7 @@ fn asked_listing(params: &Params) -> Result<Listing, XrpcError> {
     }
     let cursor = match params.one("cursor").filter(|c| !c.is_empty()) {
         None => None,
-        Some(c) => Some(ListCursor::decode(c).ok_or_else(|| XrpcError::invalid("Error: malformed cursor"))?),
+        Some(c) => Some(ListCursor::decode_with(c, hidden).ok_or_else(|| XrpcError::invalid("Error: malformed cursor"))?),
     };
     Ok(Listing { column, value, limit, cursor })
 }
@@ -432,9 +478,41 @@ pub(super) async fn list_private_posts(State(s): State<PrivateState>, ConnectInf
     let caller = authenticate_moderation(&s.app, authorization, LIST_PRIVATE_POSTS).await?;
     let ip = request_ip(&s.app, &headers, peer);
     s.app.limits.charge(LIST_PRIVATE_POSTS, Family::Moderation, Some(&caller.did), ip)?;
-    let listing = asked_listing(&Params::parse(raw.as_deref()))?;
+    let Some(umbrae) = &s.umbrae else {
+        return list_kryphocron(&s, &asked_listing(&Params::parse(raw.as_deref()), false)?).await;
+    };
+    let listing = asked_listing(&Params::parse(raw.as_deref()), true)?;
     let degraded = !s.env.watermark_fresh();
-    let rows = page(s.app.hydrator.pool(), &listing).await?;
+    let pool = s.app.hydrator.pool();
+    let (at, after) = bound(listing.cursor.as_ref());
+    let mut items: Vec<super::umbrae::duty::Item> = Vec::new();
+    // A hidden reply parent has no kryphocron replies: one source only.
+    if !(listing.column == "reply_parent_uri" && umbrae_core::uri::is_space_uri(&listing.value)) {
+        let rows: Vec<Listed> = sqlx::query_as(&listing_sql_c(listing.column)).bind(&listing.value).bind(&at).bind(&after).bind(i64::from(listing.limit)).fetch_all(pool).await?;
+        items.extend(rows.iter().map(|r| (r.created_at, r.uri.clone(), r.item())));
+    }
+    match listing.column {
+        "author_did" => items.extend(umbrae.list_hidden(Some(&listing.value), None, (&at, &after), listing.limit).await?),
+        "reply_parent_uri" => items.extend(umbrae.list_hidden(None, Some(&listing.value), (&at, &after), listing.limit).await?),
+        _ => {}
+    }
+    // Newest first, URIs in byte order, as both statements sort.
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.as_bytes().cmp(a.1.as_bytes())));
+    items.truncate(usize::try_from(listing.limit).unwrap_or(usize::MAX));
+    let cursor = (items.len() == usize::try_from(listing.limit).unwrap_or(usize::MAX))
+        .then(|| items.last().map(|(t, u, _)| ListCursor { created_at: *t, uri: u.clone() }.encode()))
+        .flatten();
+    let mut body = json!({"posts": items.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(), "degraded": degraded});
+    if let Some(c) = cursor {
+        body["cursor"] = json!(c);
+    }
+    answer(body)
+}
+
+/// `listPrivatePosts` with Umbrae off: today's single statement.
+async fn list_kryphocron(s: &PrivateState, listing: &Listing) -> ModerationResult {
+    let degraded = !s.env.watermark_fresh();
+    let rows = page(s.app.hydrator.pool(), listing).await?;
     let cursor = (rows.len() == usize::try_from(listing.limit).unwrap_or(usize::MAX))
         .then(|| rows.last().map(|r| ListCursor { created_at: r.created_at, uri: r.uri.clone() }.encode()))
         .flatten();

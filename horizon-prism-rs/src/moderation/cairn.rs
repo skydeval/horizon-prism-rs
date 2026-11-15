@@ -29,6 +29,26 @@ pub fn origin(endpoint: Option<&str>) -> Result<String, &'static str> {
     Ok(format!("https://{host}{port}"))
 }
 
+/// The path prefix of cairn's direct surface, where its Umbrae and
+/// hidden-post methods are served (never under `/xrpc/` alone). The one
+/// place the prefix is written.
+pub const DIRECT_PREFIX: &str = "/direct";
+
+/// The base of cairn's flat direct surface at `origin`:
+/// `https://<host>/direct`, so a call's URL is `…/direct/xrpc/<nsid>`.
+#[must_use]
+pub fn direct_base(origin: &str) -> String {
+    format!("{origin}{DIRECT_PREFIX}")
+}
+
+/// The base of one cairn labeler's direct surface at `origin`, by cairn's
+/// numeric labeler id: `…/direct/l/<id>`, so a call's URL is
+/// `…/direct/l/<id>/xrpc/<nsid>`.
+#[must_use]
+pub fn labeler_base(origin: &str, id: i64) -> String {
+    format!("{origin}{DIRECT_PREFIX}/l/{id}")
+}
+
 /// One call.
 #[derive(Debug, Clone)]
 pub struct Call {

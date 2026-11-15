@@ -164,6 +164,8 @@ pub struct PrivateState {
     /// `private_notify.activity_subscriptions_max` (private-activity-subs
     /// design §4.1).
     pub(super) subscriptions_max: u32,
+    /// Umbrae, while it runs: the moderation reads answer hidden posts.
+    pub(super) umbrae: Option<std::sync::Arc<super::umbrae::Umbrae>>,
 }
 
 impl PrivateState {
@@ -218,7 +220,15 @@ impl PrivateState {
             reads_factor: usize::try_from(cfg.page_reads_factor).unwrap_or(2).max(1),
             bounds: schema::ReadBounds::new(cfg.max_chain, cfg.walk_batch_max),
             subscriptions_max: crate::config::PrivateNotifyConfig::default().activity_subscriptions_max,
+            umbrae: None,
         }
+    }
+
+    /// The moderation reads answer hidden posts from `umbrae` while it runs.
+    #[must_use]
+    pub(crate) fn with_umbrae(mut self, umbrae: Option<std::sync::Arc<super::umbrae::Umbrae>>) -> Self {
+        self.umbrae = umbrae;
+        self
     }
 
     /// `putActivitySubscription` caps each member at `max` subscriptions
