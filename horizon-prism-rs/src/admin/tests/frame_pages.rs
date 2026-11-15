@@ -58,13 +58,13 @@ async fn every_menu_item_renders() {
             assert!(page.body.contains(&format!("<title>{} · Horizon-Prism admin</title>", id.title())), "{}: {}", p.href, page.body);
         }
     }
-    // The whole menu: nine headings, twenty-six pages, six product tags.
+    // The whole menu: nine headings, twenty-seven pages, seven product tags.
     assert_eq!(MENU.len(), 9);
-    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 26);
+    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 27);
     let labels: Vec<&str> = MENU.iter().filter_map(|(_, ids)| ids.first().and_then(|id| id.section_label())).collect();
     assert_eq!(labels, ["Overview", "People", "Moderation", "Modules", "Data", "Private posts", "Apps", "Network", "System"]);
     let tags: Vec<&str> = MENU.iter().flat_map(|(_, ids)| ids.iter().filter_map(|id| id.page().tag)).collect();
-    assert_eq!(tags, ["Cairn/Ozone", "Farsight", "Refract", "Cairn", "kryphocron", "lodestar"]);
+    assert_eq!(tags, ["Cairn/Ozone", "Farsight", "Refract", "Cairn", "kryphocron", "umbrae", "lodestar"]);
     // A tag makes the title differ from the h1.
     let blocks = get(&alice, &format!("{}/admin/blocks", h.base)).await;
     assert!(blocks.body.contains("<title>Blocks · Farsight · Horizon-Prism admin</title>") && blocks.body.contains("<h1>Blocks</h1>"), "{}", blocks.body);
@@ -119,7 +119,7 @@ async fn the_sidebar_markup_is_the_mocks() {
             "Data",
             &[("/admin/indexing", "Indexing", None), ("/admin/storage", "Storage", None), ("/admin/jobs", "Jobs", None), ("/admin/problems", "Problems", None)],
         ),
-        ("private", "Private posts", &[("/admin/private", "Private posts", Some("kryphocron"))]),
+        ("private", "Private posts", &[("/admin/private", "Private posts", Some("kryphocron")), ("/admin/private/umbrae", "Hidden posts", Some("umbrae"))]),
         ("apps", "Apps", &[("/admin/apps", "What apps see", None), ("/admin/services", "Extra services", None), ("/admin/public-page", "Public page", None)]),
         (
             "network",

@@ -595,10 +595,11 @@ pub fn router(state: AdminState) -> Router {
         .route("/refract/add", route(post(pages::refract::add)))
         .route("/refract/check", route(post(pages::refract::check)))
         .route("/refract/end", route(post(pages::refract::end)))
-        .route("/refract/{did}", route(get(pages::refract::moved)));
+        .route("/refract/{did}", route(get(pages::refract::moved)))
+        // Shown whether or not Umbrae is on: the page says which.
+        .route("/private/umbrae", route(get(pages::umbrae::page)));
     if umbrae_on {
         admin = admin
-            .route("/health/umbrae", route(get(pages::umbrae::page)))
             .route("/umbrae/connect", route(post(pages::umbrae::connect)))
             .route("/umbrae/callback", route(get(pages::umbrae::callback)));
     }

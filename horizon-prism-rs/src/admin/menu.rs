@@ -25,6 +25,7 @@ pub enum PageId {
     Jobs,
     Problems,
     Private,
+    Umbrae,
     Apps,
     Services,
     PublicPage,
@@ -98,6 +99,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::Jobs, "/admin/jobs", "Jobs", None, Some(SectionKey::Data)),
     page(PageId::Problems, "/admin/problems", "Problems", None, Some(SectionKey::Data)),
     page(PageId::Private, "/admin/private", "Private posts", Some("kryphocron"), Some(SectionKey::Private)),
+    page(PageId::Umbrae, "/admin/private/umbrae", "Hidden posts", Some("umbrae"), Some(SectionKey::Private)),
     page(PageId::Apps, "/admin/apps", "What apps see", None, Some(SectionKey::Apps)),
     page(PageId::Services, "/admin/services", "Extra services", None, Some(SectionKey::Apps)),
     page(PageId::PublicPage, "/admin/public-page", "Public page", None, Some(SectionKey::Apps)),
@@ -121,7 +123,7 @@ pub const MENU: &[(SectionKey, &[PageId])] = &[
     (SectionKey::Moderation, &[PageId::Labels, PageId::Blocks, PageId::Communities, PageId::ThreadLens]),
     (SectionKey::Modules, &[PageId::Aster]),
     (SectionKey::Data, &[PageId::Indexing, PageId::Storage, PageId::Jobs, PageId::Problems]),
-    (SectionKey::Private, &[PageId::Private]),
+    (SectionKey::Private, &[PageId::Private, PageId::Umbrae]),
     (SectionKey::Apps, &[PageId::Apps, PageId::Services, PageId::PublicPage]),
     (SectionKey::Network, &[PageId::Relays, PageId::AccountLookups, PageId::Profiles, PageId::Limits]),
     (SectionKey::System, &[PageId::Health, PageId::Stats, PageId::About, PageId::Audit, PageId::Settings]),
@@ -526,7 +528,7 @@ pub fn location(to: &str, query: Option<&str>, fragment: &str) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [PageId; 27] = [
+    const ALL: [PageId; 28] = [
         PageId::Home,
         PageId::Members,
         PageId::Operators,
@@ -541,6 +543,7 @@ mod tests {
         PageId::Jobs,
         PageId::Problems,
         PageId::Private,
+        PageId::Umbrae,
         PageId::Apps,
         PageId::Services,
         PageId::PublicPage,
@@ -585,7 +588,7 @@ mod tests {
                 assert_eq!(id.page().section, Some(*key), "{id:?}");
             }
         }
-        assert_eq!(menu.len(), 26);
+        assert_eq!(menu.len(), 27);
         // Every page is built.
         assert!(PAGES.iter().all(|p| p.id.built()));
     }

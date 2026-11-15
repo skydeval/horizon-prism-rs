@@ -1,4 +1,4 @@
-//! Umbrae (`/admin/health/umbrae`, a page of Health): whether it runs, its setup steps and
+//! Umbrae (`/admin/private/umbrae`, under Private posts; shown whether or not it is on): whether it runs, its setup steps and
 //! their state, the client ID to give cairn, Connect the reader account,
 //! and the labelers by index and DID with their status. Counts only:
 //! never a hidden post or a member list.
@@ -60,7 +60,7 @@ pub struct PageQuery {
     problem: Option<String>,
 }
 
-/// `GET /admin/health/umbrae`.
+/// `GET /admin/private/umbrae`.
 pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     let op = match require(&state, &headers, peer, Need::Page, None).await {
         Ok(op) => op,
@@ -83,8 +83,8 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         StatusCode::OK,
         &UmbraePage {
             css: css(),
-            nav: Some(Nav::page(&op, PageId::Health)),
-            title: "Hidden posts and private labelers".to_string(),
+            nav: Some(Nav::page(&op, PageId::Umbrae)),
+            title: PageId::Umbrae.page().name.to_string(),
             state: state_words,
             running,
             steps: steps(&facts),
@@ -106,7 +106,7 @@ pub struct ConnectForm {
 
 fn back(problem: &str) -> Response {
     let q: String = url::form_urlencoded::Serializer::new(String::new()).append_pair("problem", problem).finish();
-    Redirect::to(&format!("/admin/health/umbrae?{q}")).into_response()
+    Redirect::to(&format!("/admin/private/umbrae?{q}")).into_response()
 }
 
 /// `POST /admin/umbrae/connect`: start the reader account's sign-in.
@@ -149,7 +149,7 @@ pub async fn callback(State(state): State<AdminState>, ConnectInfo(peer): Connec
     }
     let (Some(code), Some(st)) = (q.code, q.state) else { return back("The sign-in came back without its code.") };
     match labelers.reader.finish(&st, &code, q.iss.as_deref()).await {
-        Ok(()) => Redirect::to("/admin/health/umbrae").into_response(),
+        Ok(()) => Redirect::to("/admin/private/umbrae").into_response(),
         Err(why) => back(&why),
     }
 }
