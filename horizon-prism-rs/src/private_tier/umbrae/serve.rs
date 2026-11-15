@@ -28,7 +28,7 @@ use crate::moderation::Gate;
 
 /// A feed page's size at most, and by default.
 pub(crate) const MAX_LIMIT: u32 = 100;
-pub(crate) const DEFAULT_LIMIT: u32 = 50;
+pub(crate) const DEFAULT_LIMIT: u32 = 30;
 /// Refills when filtering empties a page.
 const REFILLS: usize = 3;
 
@@ -264,7 +264,7 @@ impl Umbrae {
             }
             at = last;
         }
-        let mut body = json!({"posts": posts});
+        let mut body = json!({"feed": posts});
         if let Some((t, u)) = next {
             body["cursor"] = json!(encode_cursor(t, &u));
         }

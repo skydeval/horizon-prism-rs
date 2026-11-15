@@ -461,7 +461,7 @@ mod serving {
         let missing = space.record(ALICE, "tools.umbrae.post", &tid(999)).expect("u").to_string();
         assert_eq!(u.posts(DAVE, std::slice::from_ref(&alice_post)).await.expect("p"), u.posts(DAVE, std::slice::from_ref(&missing)).await.expect("p"), "unreadable and missing alike");
         let feed = u.feed(BOB, None, 50, None).await.expect("feed");
-        assert_eq!(uris(&feed).len(), 2);
+        assert_eq!(feed["feed"].as_array().map(Vec::len), Some(2));
         // Bob blocks Alice: the space is gone for him.
         crate::test_support::graph::block(&u.pool, BOB, ALICE, "3kblockaaaa22").await;
         assert!(seen(BOB).await.is_empty(), "a block between viewer and authority");

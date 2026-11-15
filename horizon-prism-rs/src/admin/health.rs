@@ -1377,7 +1377,7 @@ pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health
     use crate::private_tier::umbrae::health::{UmbraeHealth, due_warning};
 
     const NAME: &str = "Umbrae";
-    let link = |c: Check| c.link("/admin/modules/umbrae", "Umbrae");
+    let link = |c: Check| c.link("/admin/health/umbrae", "Umbrae");
     let Some(u) = u else {
         return Vec::new();
     };

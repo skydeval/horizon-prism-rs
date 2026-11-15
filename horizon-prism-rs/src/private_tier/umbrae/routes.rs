@@ -95,7 +95,7 @@ pub(crate) fn router(state: UmbraeState) -> Router {
         .route(NOTIFY_PATH, post(notify))
         .route(&crate::admin::usage::path("private", PUT_DELEGATIONS), post(put_delegations))
         .route(&crate::admin::usage::path("private", GET_SPACES), axum::routing::get(get_spaces))
-        .route(&crate::admin::usage::path("private", GET_FEED), axum::routing::get(get_feed_get).post(get_feed))
+        .route(&crate::admin::usage::path("private", GET_FEED), post(get_feed))
         .route(&crate::admin::usage::path("private", GET_POSTS), post(get_posts))
         .route(&crate::admin::usage::path("private", GET_POST_THREAD), post(get_post_thread))
         .route(&crate::admin::usage::path("private", GET_BLOB), post(get_blob))
@@ -207,16 +207,6 @@ async fn feed_for(s: &UmbraeState, viewer: &str, input: FeedIn) -> Result<Respon
     Ok(private_json(StatusCode::OK, &body))
 }
 
-/// `getFeed` of every space, as a GET (it names no space).
-async fn get_feed_get(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::extract::RawQuery(raw): axum::extract::RawQuery) -> Result<Response, XrpcError> {
-    let viewer = member(&s, &headers, peer, GET_FEED).await?;
-    let params = crate::xrpc::auth::Params::parse(raw.as_deref());
-    if params.one("space").is_some() {
-        return Err(XrpcError::invalid("Error: a space is asked with POST"));
-    }
-    feed_for(&s, &viewer, FeedIn { space: None, limit: params.u32("limit")?, cursor: params.one("cursor").map(str::to_string) }).await
-}
-
 async fn get_feed(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_FEED).await?;
     let input: FeedIn = if body.is_empty() { FeedIn::default() } else { serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: malformed input"))? };
@@ -253,7 +243,7 @@ async fn get_post_thread(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     let viewer = member(&s, &headers, peer, GET_POST_THREAD).await?;
     let start = std::time::Instant::now();
     let input: ThreadIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uri is required"))?;
-    let found = s.umbrae.thread(&viewer, &input.uri, input.depth.unwrap_or(6).min(20), input.parent_height.unwrap_or(80).min(100)).await?;
+    let found = s.umbrae.thread(&viewer, &input.uri, input.depth.unwrap_or(6).min(1000), input.parent_height.unwrap_or(80).min(1000)).await?;
     let Some((mut thread, public_parent)) = found else {
         floor(start, s.floors.get_post_thread).await;
         super::reads(GET_POST_THREAD, "not_found");

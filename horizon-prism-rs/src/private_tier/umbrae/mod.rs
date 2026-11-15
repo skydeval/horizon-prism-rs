@@ -252,8 +252,7 @@ pub(crate) async fn start(
         tracing::error!(event = "umbrae_no_state_key", "Umbrae is on but APP_UMBRAE_STATE_KEY_HEX is not set: nothing of it runs");
         return Ok(Started::Not(NotRunning::NoStateKey));
     };
-    let lookup = crate::net::transport::lookup_for(crate::net::Intent::Internal, &cfg.file.net).map_err(|e| e.to_string())?;
-    let client = crate::net::NetClient::without_redirects(&crate::net::NetConfig::from_app(cfg), crate::net::Intent::Internal, lookup).map_err(|e| e.to_string())?;
+    let (client, public) = crate::net::transport::umbrae_clients(&crate::net::NetConfig::from_app(cfg), &cfg.file.net).map_err(|e| e.to_string())?;
     let wire = Wire::new(Arc::new(transport::HttpNet { client: client.clone() }), usize::try_from(u.repo_max_bytes).unwrap_or(usize::MAX));
     let dir = Dir(Arc::new(directory::ResolverDir::new(resolver)));
     let keys = ClientKeys::from_secrets(cfg.env.umbrae_client_key.as_ref(), cfg.env.umbrae_client_key_previous.as_ref(), cfg.env.umbrae_client_key_next.as_ref());
@@ -267,12 +266,6 @@ pub(crate) async fn start(
         tracing::info!(event = "umbrae_withheld_at_start", rows = withheld, "Umbrae rows taken down while off were withheld");
     }
     // The reader account and the labeler groups.
-    let public = crate::net::NetClient::with_lookup(
-        &crate::net::NetConfig::from_app(cfg),
-        crate::net::Intent::Public,
-        crate::net::transport::lookup_for(crate::net::Intent::Public, &cfg.file.net).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
     let reader = Arc::new(reader::Reader::new(pool.clone(), StateKey::new(state_key.expose()), u.account().map(str::to_string), umbrae.client.clone(), &cfg.env.public_hostname, public));
     reader.load().await.map_err(|e| format!("loading the Umbrae reader session: {e}"))?;
     let labelers = Arc::new(labelers::Labelers::new(reader, label_service.clone(), app.membership.aster_holders.clone()));

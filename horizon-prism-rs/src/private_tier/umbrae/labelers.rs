@@ -215,7 +215,17 @@ impl Umbrae {
         }
         if let Ok((base, _)) = service.base().await {
             let body = json!({"labeler": did, "at": crate::hydration::ts(Utc::now())});
-            let _ = service.calls.call(Call::post(&service.key, &service.did, &direct_base(&base), NOTE_GROUP_READ, &body, TIMEOUT, CAP)).await;
+            let answer = service.calls.call(Call::post(&service.key, &service.did, &direct_base(&base), NOTE_GROUP_READ, &body, TIMEOUT, CAP)).await;
+            // Status only: never fatal. A 400 is a labeler cairn does not hold.
+            let outcome = match &answer {
+                Ok(a) if a.status == 200 => "ok",
+                Ok(a) if a.status == 400 => "not_a_labeler",
+                _ => "failed",
+            };
+            metrics::counter!("umbrae_note_group_read_total", "outcome" => outcome).increment(1);
+            if outcome != "ok" {
+                tracing::debug!(event = "umbrae_note_group_read_refused", outcome, "noteGroupRead was not accepted");
+            }
         }
     }
 

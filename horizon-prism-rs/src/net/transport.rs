@@ -90,7 +90,7 @@ pub struct Transports {
 }
 
 /// The resolver of `intent` under `nameservers`.
-pub(crate) fn lookup_for(intent: Intent, nameservers: &NetSectionConfig) -> Result<HickoryLookup, NetError> {
+fn lookup_for(intent: Intent, nameservers: &NetSectionConfig) -> Result<HickoryLookup, NetError> {
     let built = match intent {
         Intent::Public => HickoryLookup::forwarding(&nameservers.public_nameservers, None),
         Intent::Internal => HickoryLookup::forwarding(&nameservers.internal_nameservers, None),
@@ -199,6 +199,20 @@ impl Transports {
             viewer_private: build(Intent::ViewerPrivate),
         }
     }
+}
+
+/// Umbrae's two clients: the internal intent's, never following a
+/// redirect and logging refusals without the host (space hosts, whose
+/// requests carry replayable signatures), and a public one for the reader
+/// account's OAuth.
+///
+/// # Errors
+///
+/// [`NetError::Build`] when a resolver or a client cannot be built.
+pub fn umbrae_clients(config: &NetConfig, nameservers: &NetSectionConfig) -> Result<(NetClient, NetClient), NetError> {
+    let hosts = NetClient::without_redirects(config, Intent::Internal, lookup_for(Intent::Internal, nameservers)?)?;
+    let public = NetClient::with_lookup(config, Intent::Public, lookup_for(Intent::Public, nameservers)?)?;
+    Ok((hosts, public))
 }
 
 /// `[net]` values `serve` refuses (design-v4 §13): an address no query can

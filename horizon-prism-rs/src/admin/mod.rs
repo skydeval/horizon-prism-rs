@@ -598,7 +598,7 @@ pub fn router(state: AdminState) -> Router {
         .route("/refract/{did}", route(get(pages::refract::moved)));
     if umbrae_on {
         admin = admin
-            .route("/modules/umbrae", route(get(pages::umbrae::page)))
+            .route("/health/umbrae", route(get(pages::umbrae::page)))
             .route("/umbrae/connect", route(post(pages::umbrae::connect)))
             .route("/umbrae/callback", route(get(pages::umbrae::callback)));
     }
