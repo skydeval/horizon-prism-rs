@@ -1,0 +1,181 @@
+//! Twin labels and takedowns on hidden posts (design §13).
+//!
+//! - A twin's `!takedown` on a hidden post withholds its row: `checked =
+//!   'withheld'`, CID kept, value emptied, in one statement under the
+//!   space's lock. The row stays so `held` is exact and op logs reconcile.
+//! - On an author's DID: every post and like of theirs, in every space.
+//!   Policy, member, group and labeler records are never withheld.
+//! - A restore queues the space's sync; the apply leaves the repo out of
+//!   the cursor once nothing refuses its withheld rows, and the next sync
+//!   fetches it in full.
+//! - At every start with Umbrae on, before any route is mounted, rows the
+//!   takedown set refuses now are withheld.
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+use sqlx::PgPool;
+
+use super::Umbrae;
+use super::engine::lock_space;
+
+/// A token only the takedown worker's lane makes, for a subject it is
+/// removing.
+pub struct Removal(());
+
+impl Removal {
+    /// For the takedown worker's removal of a hidden subject.
+    #[must_use]
+    pub(crate) fn for_lane() -> Self {
+        Self(())
+    }
+}
+
+/// Withhold a hidden post's row(s) by URI, whatever space holds it. Works
+/// whether or not Umbrae runs: one statement, no sync.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn withhold(pool: &PgPool, _removal: Removal, uri: &str) -> Result<u64, sqlx::Error> {
+    let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE uri = $1").bind(uri).fetch_all(pool).await?;
+    let mut n = 0;
+    for id in spaces {
+        let mut tx = pool.begin().await?;
+        lock_space(&mut tx, id).await?;
+        n += sqlx::query(
+            "UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL \
+             WHERE space_id = $1 AND uri = $2 AND checked IN ('post', 'like')",
+        )
+        .bind(id)
+        .bind(uri)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+    }
+    Ok(n)
+}
+
+/// Withhold every post and like by `did`, in every space.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn withhold_author(pool: &PgPool, _removal: Removal, did: &str) -> Result<u64, sqlx::Error> {
+    let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE repo = $1 AND checked IN ('post', 'like')").bind(did).fetch_all(pool).await?;
+    let mut n = 0;
+    for id in spaces {
+        let mut tx = pool.begin().await?;
+        lock_space(&mut tx, id).await?;
+        n += sqlx::query(
+            "UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL \
+             WHERE space_id = $1 AND repo = $2 AND checked IN ('post', 'like')",
+        )
+        .bind(id)
+        .bind(did)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+    }
+    Ok(n)
+}
+
+/// How a hidden post's restore stands, for the takedown lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restore {
+    /// The row is a post again.
+    Found,
+    /// Not held after the refetch, or its space is gone.
+    NotFound,
+    /// The space has no live credential (or Umbrae is off): wait.
+    Waiting,
+    /// A sync was queued; look again.
+    Queued,
+}
+
+/// Whether the hidden post at `uri` is a post again. Off, every restore
+/// waits.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn restore_state(pool: &PgPool, umbrae: Option<&Umbrae>, uri: &str) -> Result<Restore, sqlx::Error> {
+    let row: Option<(i64, String)> = sqlx::query_as("SELECT space_id, checked FROM private_space_records WHERE uri = $1 ORDER BY checked = 'post' DESC LIMIT 1").bind(uri).fetch_optional(pool).await?;
+    if row.as_ref().is_some_and(|(_, c)| c == "post") {
+        return Ok(Restore::Found);
+    }
+    let Some(space) = super::duty::hidden_post(uri).map(|u| u.space().to_string()) else { return Ok(Restore::NotFound) };
+    let space_row: Option<(i64, bool, Option<Vec<u8>>)> =
+        sqlx::query_as("SELECT id, deleted, sealed_cred FROM private_spaces WHERE uri = $1").bind(&space).fetch_optional(pool).await?;
+    let Some((id, deleted, sealed)) = space_row else { return Ok(Restore::NotFound) };
+    if deleted {
+        return Ok(Restore::NotFound);
+    }
+    let Some(u) = umbrae else { return Ok(Restore::Waiting) };
+    if u.credential(id, sealed.as_deref()).is_none_or(|c| c.needs_renewal(super::unix_now(), 0)) {
+        return Ok(Restore::Waiting);
+    }
+    // Two syncs: the first leaves the repo out of its cursor, the second
+    // fetches it in full.
+    u.queue_sync(id);
+    if row.is_none() {
+        return Ok(Restore::NotFound);
+    }
+    Ok(Restore::Queued)
+}
+
+/// An author's takedown ended: queue a sync of each space holding their
+/// withheld rows (the apply restores them from state).
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn restore_author(pool: &PgPool, umbrae: Option<&Umbrae>, did: &str) -> Result<(), sqlx::Error> {
+    let Some(u) = umbrae else { return Ok(()) };
+    let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE repo = $1 AND checked = 'withheld'").bind(did).fetch_all(pool).await?;
+    for id in spaces {
+        u.queue_sync(id);
+    }
+    Ok(())
+}
+
+impl Umbrae {
+    /// At the start: withhold every post and like the takedown set refuses
+    /// now (data kept from an earlier run never reaches a reader).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn reconcile_withheld(&self) -> Result<u64, sqlx::Error> {
+        let subjects: Vec<String> = sqlx::query_scalar("SELECT subject FROM takedowns WHERE state IN ('removing', 'active')").fetch_all(&self.pool).await?;
+        let mut n = 0;
+        for s in subjects {
+            n += if s.starts_with("did:") {
+                withhold_author(&self.pool, Removal::for_lane(), &s).await?
+            } else if super::duty::hidden_post(&s).is_some() {
+                withhold(&self.pool, Removal::for_lane(), &s).await?
+            } else {
+                0
+            };
+        }
+        Ok(n)
+    }
+
+    /// The twins' labels on hidden posts, shown to whoever may see them:
+    /// `{src, uri, val, cts}` with `cts` the view's `indexedAt`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn twin_labels(&self, uris: &[String]) -> Result<HashMap<String, Vec<Value>>, sqlx::Error> {
+        if uris.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(String, String, chrono::DateTime<chrono::Utc>)> =
+            sqlx::query_as("SELECT uri, cid, cid_at FROM private_space_records WHERE uri = ANY($1) AND checked = 'post'").bind(uris).fetch_all(&self.pool).await?;
+        let posts: Vec<crate::moderation::shown::ShownPost> = rows.into_iter().map(|(uri, cid, at)| crate::moderation::shown::ShownPost { uri, cid, indexed_at: crate::hydration::ts(at), stored_at: at }).collect();
+        Ok(crate::moderation::shown::kryphocron_labels(&self.pool, &posts).await?.into_iter().map(|((uri, _), labels)| (uri, labels)).collect())
+    }
+}

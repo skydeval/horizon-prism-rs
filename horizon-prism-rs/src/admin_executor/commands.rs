@@ -234,6 +234,11 @@ impl AdminCommand {
             if !(is_did(&subject) || uri_author(&subject).is_some_and(is_did)) {
                 return Err(InvalidCommand(format!("{command}: subject must be a DID or an at-uri")));
             }
+            // Prism's own labels are served publicly by URI prefix: a hidden
+            // post is labelled by the moderation service, never here.
+            if umbrae_core::uri::is_space_uri(&subject) {
+                return Err(InvalidCommand(format!("{command}: hidden posts are labelled by the moderation service")));
+            }
             let val = s("val")?;
             if !crate::moderation::profiles::valid_label_value(&val) {
                 return Err(InvalidCommand(format!("{command}: {val:?} is not a label value (lowercase letters and hyphens, at most 128 bytes, with an optional leading !)")));

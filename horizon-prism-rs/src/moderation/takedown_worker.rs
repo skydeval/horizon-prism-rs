@@ -86,7 +86,14 @@ pub struct TakedownWorker {
     copies: Arc<Copies>,
     wake: Wake,
     settings: Settings,
+    /// Umbrae, while it runs: hidden posts' restores sync their spaces.
+    umbrae: Arc<std::sync::OnceLock<Arc<crate::private_tier::umbrae::Umbrae>>>,
 }
+
+/// `last_answer` of a hidden post's restore waiting on Umbrae: a space
+/// with no live credential, or Umbrae off. Amber on Health, outside the
+/// overdue and failing counts; `transient` to a moderation service.
+pub const UMBRAE_WAITING: &str = "umbrae_waiting";
 
 /// The pause after `attempts` failures: a minute, doubling, at most an hour.
 #[must_use]
@@ -116,7 +123,15 @@ impl TakedownWorker {
             copies: Arc::clone(reconciler.copies()),
             wake: reconciler.wake().clone(),
             settings,
+            umbrae: Arc::default(),
         }
+    }
+
+    /// Hidden posts' restores sync their spaces through `umbrae`.
+    #[must_use]
+    pub(crate) fn with_umbrae(mut self, umbrae: Arc<std::sync::OnceLock<Arc<crate::private_tier::umbrae::Umbrae>>>) -> Self {
+        self.umbrae = umbrae;
+        self
     }
 
     /// Delete the dead letters a takedown names from `stream`.
@@ -171,7 +186,7 @@ impl TakedownWorker {
         // A row that keeps failing backs off, so this ends.
         while let Some(row) = self.next(uris).await? {
             if let Err(error) = self.work(&row).await {
-                tracing::warn!(event = "moderation_takedown_failed", subject = %row.subject, state = %row.state, %error, "a takedown step failed; backing off");
+                tracing::warn!(event = "moderation_takedown_failed", subject = %super::log_subject(&row.subject), state = %row.state, %error, "a takedown step failed; backing off");
                 self.back_off(&row, &error, Some(FAILED), row.waiting_since).await?;
             }
             done += 1;
@@ -217,6 +232,12 @@ impl TakedownWorker {
     }
 
     async fn remove_uri(&self, row: &Row) -> Result<(), String> {
+        // A hidden post: its row withheld in the private tier.
+        if crate::private_tier::umbrae::duty::hidden_post(&row.subject).is_some() {
+            use crate::private_tier::umbrae::takedown::{Removal, withhold};
+            withhold(&self.pool, Removal::for_lane(), &row.subject).await.map_err(|e| e.to_string())?;
+            return self.finish_active(row).await;
+        }
         let Some((repo, collection, rkey)) = parts(&row.subject) else {
             return self.finish_active(row).await;
         };
@@ -239,6 +260,10 @@ impl TakedownWorker {
 
     async fn remove_did(&self, row: &Row) -> Result<(), String> {
         self.purger.purge_waiting(&row.subject, PurgeKind::TakenDown).await.map_err(|e| e.to_string())?;
+        {
+            use crate::private_tier::umbrae::takedown::{Removal, withhold_author};
+            withhold_author(&self.pool, Removal::for_lane(), &row.subject).await.map_err(|e| e.to_string())?;
+        }
         self.forget_outside(&row.subject).await?;
         self.finish_active(row).await
     }
@@ -300,6 +325,9 @@ impl TakedownWorker {
     }
 
     async fn restore_uri(&self, row: &Row) -> Result<(), String> {
+        if crate::private_tier::umbrae::duty::hidden_post(&row.subject).is_some() {
+            return self.restore_hidden(row).await;
+        }
         let Some((repo, collection, rkey)) = parts(&row.subject) else {
             return self.finish(row, "uri", "deleted", RestoreAnswer::Gone, None).await;
         };
@@ -332,6 +360,41 @@ impl TakedownWorker {
             Step::Deleted => self.finish(row, "uri", "deleted", answer, Some(&row.subject)).await,
             Step::Abandon => self.abandon(row, &describe(&fetch.fetched), answer).await,
             Step::Retry { waiting_since } => self.back_off(row, &describe(&fetch.fetched), Some(answer.as_str()), waiting_since).await.map_err(|e| e.to_string()),
+        }
+    }
+
+    /// A hidden post's restore: found once its row is a post again; with
+    /// no live credential (or Umbrae off) parked an hour, its not-found
+    /// window restarted; otherwise the not-found wait applies.
+    async fn restore_hidden(&self, row: &Row) -> Result<(), String> {
+        use crate::private_tier::umbrae::takedown::{Restore, restore_state};
+        if self.writer.scope().read_guard().await.takedowns.refuses(&row.subject) {
+            return self.finish(row, "uri", "refused", RestoreAnswer::Transient, None).await;
+        }
+        let state = restore_state(&self.pool, self.umbrae.get().map(AsRef::as_ref), &row.subject).await.map_err(|e| e.to_string())?;
+        let fetched = match state {
+            Restore::Found => Fetched::Found,
+            Restore::Waiting => {
+                sqlx::query(
+                    "UPDATE takedowns SET not_before = now() + interval '1 hour', waiting_since = NULL, last_answer = $3, updated_at = now() \
+                     WHERE subject = $1 AND turn = $2 AND state = 'restoring'",
+                )
+                .bind(&row.subject)
+                .bind(row.turn)
+                .bind(UMBRAE_WAITING)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            Restore::NotFound | Restore::Queued => Fetched::RecordNotFound,
+        };
+        let answer = restore_answer(&fetched, false);
+        match next_step(answer, row.waiting_since, Utc::now(), self.settings.waits) {
+            Step::Write => self.finish(row, "uri", "restored", answer, None).await,
+            Step::Deleted => self.finish(row, "uri", "deleted", answer, None).await,
+            Step::Abandon => self.abandon(row, &describe(&fetched), answer).await,
+            Step::Retry { waiting_since } => self.back_off(row, &describe(&fetched), Some(answer.as_str()), waiting_since).await.map_err(|e| e.to_string()),
         }
     }
 
@@ -390,6 +453,9 @@ impl TakedownWorker {
         if finished {
             metrics::counter!(METRIC_RESTORES, "kind" => "did", "outcome" => "restored").increment(1);
             crate::plural::fill::account_event(&self.pool, did).await.map_err(|e| e.to_string())?;
+            // The account's hidden posts come back from state at their
+            // spaces' next syncs.
+            crate::private_tier::umbrae::takedown::restore_author(&self.pool, self.umbrae.get().map(AsRef::as_ref), did).await.map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -460,7 +526,7 @@ impl TakedownWorker {
         if n > 0 {
             let kind = if row.subject.starts_with("at://") { "uri" } else { "did" };
             metrics::counter!(METRIC_RESTORES, "kind" => kind, "outcome" => "abandoned").increment(1);
-            tracing::warn!(event = "moderation_takedown_restore_abandoned", subject = %row.subject, error, "a restore gave up on the PDS");
+            tracing::warn!(event = "moderation_takedown_restore_abandoned", subject = %super::log_subject(&row.subject), error, "a restore gave up on the PDS");
         }
         Ok(())
     }

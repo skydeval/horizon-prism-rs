@@ -43,10 +43,12 @@ pub fn public(dids: &[&str]) -> Vec<(String, Role)> {
 /// kryphocron source's rows apply only to kryphocron records (collections
 /// under `tools.kryphocron.`), a public source's only to everything else.
 /// The Rust form is [`Role::takes`]; `enforced_labels` holds the same rule.
-pub const BOUND_ROLE: &str = "((m.role = 'kryphocron') = (left(split_part(e.uri, '/', 4), 17) = 'tools.kryphocron.'))";
+pub const BOUND_ROLE: &str = "((m.role = 'kryphocron') = (left(split_part(e.uri, '/', 4), 17) = 'tools.kryphocron.' \
+     OR (split_part(e.uri, '/', 4) = 'space' AND split_part(e.uri, '/', 5) = 'tools.umbrae.space' AND split_part(e.uri, '/', 8) = 'tools.umbrae.post')))";
 
 /// Whether a takedown's `subject` is a kryphocron record.
-pub const KRYPHOCRON_SUBJECT: &str = "(left(split_part(subject, '/', 4), 17) = 'tools.kryphocron.')";
+pub const KRYPHOCRON_SUBJECT: &str = "(left(split_part(subject, '/', 4), 17) = 'tools.kryphocron.' \
+     OR (split_part(subject, '/', 4) = 'space' AND split_part(subject, '/', 5) = 'tools.umbrae.space' AND split_part(subject, '/', 8) = 'tools.umbrae.post'))";
 
 /// The enforced part of `external_labels`, as `enforced_labels` reads it,
 /// for a row `e` whose source is bound, [`BOUND_ROLE`] aside.

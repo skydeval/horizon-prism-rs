@@ -83,7 +83,8 @@ async fn the_rust_and_sql_bindings_agree() {
         }
     }
     assert!(kryphocron_subject(&kpost(A, "x")) && !kryphocron_subject(A) && !kryphocron_subject(&format!("at://{A}/tools.kryphocronx.feed.post/x")));
-    let migration = include_str!("../../migrations/0064_moderation_roles.sql");
+    // The view's latest definition: hidden posts are a kryphocron role's too.
+    let migration = include_str!("../../migrations/0078_umbrae_twin_subjects.sql");
     assert!(migration.contains(&BOUND_ROLE[1..BOUND_ROLE.len() - 1]), "the view holds the same rule");
     db.drop_db().await;
 }
@@ -368,6 +369,17 @@ fn shown_label_readers(files: &[(String, String)]) -> Vec<String> {
             let stray = names.iter().any(|i| !code[*i..].starts_with("shown::service_labels(") || !body.is_some_and(|(start, end)| (start..end).contains(i)));
             if stray || !calls.is_empty() {
                 found.push(format!("{rel}: outside load_labels"));
+            }
+            continue;
+        }
+        // Umbrae's twin labels on hidden posts: `twin_labels` alone.
+        if rel == "private_tier/umbrae/takedown.rs" {
+            let body = code.find("async fn twin_labels(").map(|start| (start, code[start..].find("
+    }
+").map_or(code.len(), |end| start + end)));
+            let names: Vec<usize> = code.match_indices("kryphocron_labels").map(|(i, _)| i).collect();
+            if names.iter().any(|i| !body.is_some_and(|(start, end)| (start..end).contains(i))) {
+                found.push(format!("{rel}: outside twin_labels"));
             }
             continue;
         }

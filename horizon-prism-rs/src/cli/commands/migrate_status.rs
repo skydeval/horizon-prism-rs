@@ -184,6 +184,10 @@ mod tests {
             "0075_count_log",
             // Where a sign-in continues.
             "0076_admin_return_to",
+            // Umbrae: spaces, their records, members, writers and labels.
+            "0077_umbrae",
+            // Kryphocron services label hidden posts too.
+            "0078_umbrae_twin_subjects",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

@@ -117,7 +117,7 @@ impl Role {
     /// [`crate::moderation::sources::BOUND_ROLE`].
     #[must_use]
     pub fn takes(self, uri: &str) -> bool {
-        kryphocron_subject(uri) == (self == Self::Kryphocron)
+        (kryphocron_subject(uri) || super::hidden_subject(uri)) == (self == Self::Kryphocron)
     }
 }
 
@@ -382,6 +382,11 @@ impl StreamLabel {
 #[must_use]
 pub fn subject_ok(uri: &str) -> bool {
     use proto_blue::syntax::{Did, Nsid, RecordKey};
+
+    // A hidden post, whether or not Umbrae runs: its twin's label is kept.
+    if super::hidden_subject(uri) {
+        return true;
+    }
 
     if uri.starts_with("did:") {
         return Did::is_valid(uri);

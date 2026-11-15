@@ -100,7 +100,8 @@ impl Takedowns {
             return false;
         }
         if subject.starts_with("at://") {
-            self.uris.contains(subject) || uri_author(subject).is_some_and(|did| self.dids.contains(did))
+            // A hidden post's author is in its path, not its authority.
+            self.uris.contains(subject) || super::subject_did(subject).is_some_and(|did| self.dids.contains(&did))
         } else {
             self.dids.contains(subject)
         }
@@ -584,7 +585,7 @@ pub async fn figures(pool: &PgPool) -> Result<Figures, sqlx::Error> {
 /// Rows in work longer than an hour that are not waiting on a PDS and are
 /// not failing ([`FAILING_SQL`] counts those): what Health fails on.
 pub const OVERDUE_SQL: &str = "SELECT count(*) FROM takedowns WHERE state IN ('removing', 'restoring') AND waiting_since IS NULL \
-     AND changed_at < now() - interval '1 hour' AND last_answer IS DISTINCT FROM 'failed'";
+     AND changed_at < now() - interval '1 hour' AND last_answer IS DISTINCT FROM 'failed' AND last_answer IS DISTINCT FROM 'umbrae_waiting'";
 
 /// Rows in work longer than an hour whose latest attempt failed at Prism's
 /// end (`last_answer` reads `failed`), waiting on a PDS or not: what Health
@@ -648,6 +649,8 @@ pub async fn restore_states(pool: &PgPool, caller: &str, subjects: &[String]) ->
 pub fn answer_word(last_answer: &str) -> &str {
     match last_answer {
         "not_found" => "notFound",
+        // A hidden post's restore waiting on Umbrae.
+        super::takedown_worker::UMBRAE_WAITING => "transient",
         other => other,
     }
 }
