@@ -1,0 +1,317 @@
+//! Umbrae: hidden-post groups, only-me spaces and private labeler groups,
+//! synced from their hosts and served to the viewers `umbrae::access`
+//! admits (umbrae-sync design).
+//!
+//! - Off by default (`[umbrae] enabled`): off, nothing here is mounted or
+//!   run, and Prism behaves as without it. On without
+//!   `APP_UMBRAE_STATE_KEY_HEX`, nothing runs either: a credential never
+//!   sits unsealed in the database.
+//! - Every table it keeps is a private-tier table, named only here.
+//! - Logs carry a local space id, counts and content-free errors, never a
+//!   DID, URI, space key, label value or token.
+
+pub(crate) mod blob;
+pub(crate) mod client;
+pub(crate) mod context;
+pub(crate) mod delegations;
+pub(crate) mod directory;
+pub(crate) mod duty;
+pub(crate) mod engine;
+pub(crate) mod health;
+pub(crate) mod json;
+pub(crate) mod labelers;
+pub(crate) mod labels;
+pub(crate) mod notify;
+pub(crate) mod reader;
+pub(crate) mod readers;
+pub(crate) mod retention;
+pub(crate) mod routes;
+pub(crate) mod seal;
+pub(crate) mod serve;
+pub(crate) mod takedown;
+pub(crate) mod transport;
+pub(crate) mod writers;
+
+#[cfg(test)]
+pub(crate) mod fake;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use tokio::sync::Mutex;
+use umbrae::SpaceState;
+use umbrae_core::uri::SpaceRef;
+
+use self::client::ClientKeys;
+use self::directory::Dir;
+use self::seal::StateKey;
+use self::transport::Wire;
+use crate::config::UmbraeConfig;
+
+/// Metrics. Labels are fixed words; never a DID or an id.
+pub mod metric {
+    pub const SPACES: &str = "umbrae_spaces";
+    pub const SYNCS: &str = "umbrae_syncs_total";
+    pub const SYNC_SECONDS: &str = "umbrae_sync_seconds";
+    pub const REPO_FAILURES: &str = "umbrae_repo_failures_total";
+    pub const DELEGATIONS: &str = "umbrae_delegations_total";
+    pub const NOTIFY: &str = "umbrae_notify_total";
+    pub const BLOB_FETCHES: &str = "umbrae_blob_fetches_total";
+    pub const LABELS: &str = "umbrae_labels";
+    pub const READS: &str = "umbrae_reads_total";
+}
+
+/// What a space is, by its type and key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Group,
+    OnlyMe,
+    Labeler,
+}
+
+impl Kind {
+    pub(crate) fn of(space: &SpaceRef) -> Option<Self> {
+        match space.space_type() {
+            umbrae::SPACE_TYPE if umbrae::space::is_only_me(space) => Some(Self::OnlyMe),
+            umbrae::SPACE_TYPE => Some(Self::Group),
+            umbrae::LABELER_SPACE_TYPE => Some(Self::Labeler),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Group => "group",
+            Self::OnlyMe => "only_me",
+            Self::Labeler => "labeler",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        match s {
+            "group" => Some(Self::Group),
+            "only_me" => Some(Self::OnlyMe),
+            "labeler" => Some(Self::Labeler),
+            _ => None,
+        }
+    }
+}
+
+/// A space as serving reads it: its derived state, kept in memory.
+#[derive(Debug, Clone)]
+pub(crate) struct Held {
+    pub id: i64,
+    pub space: SpaceRef,
+    pub kind: Kind,
+    pub state: SpaceState,
+    pub policy_ok: bool,
+    /// The last sync that returned.
+    pub synced_at: Option<DateTime<Utc>>,
+}
+
+impl Held {
+    /// Whether the space synced within `serve_stale_mins`.
+    pub(crate) fn live(&self, serve_stale_mins: u32, now: DateTime<Utc>) -> bool {
+        self.synced_at.is_some_and(|t| now - t <= chrono::TimeDelta::minutes(i64::from(serve_stale_mins)))
+    }
+}
+
+/// A sync to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Job {
+    pub id: i64,
+    /// From an empty cursor (the daily re-sync).
+    pub full: bool,
+}
+
+/// The subsystem. Cheap to share through an `Arc`.
+pub(crate) struct Umbrae {
+    pub(crate) pool: PgPool,
+    pub(crate) cfg: UmbraeConfig,
+    /// `APP_PUBLIC_HOSTNAME`: the notify endpoint and the client ID.
+    pub(crate) hostname: String,
+    pub(crate) key: StateKey,
+    pub(crate) wire: Wire,
+    pub(crate) dir: Dir,
+    pub(crate) client: Option<ClientKeys>,
+    pub(crate) states: ArcSwap<HashMap<i64, Arc<Held>>>,
+    pub(crate) queue: tokio::sync::mpsc::UnboundedSender<Job>,
+    pub(crate) jobs: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Job>>>,
+    pub(crate) writers: writers::Writers,
+    /// Spaces whose sync is running now.
+    pub(crate) running: std::sync::Mutex<HashSet<i64>>,
+    /// Each labeler group's audiences, by labeler DID: never served.
+    pub(crate) audiences: ArcSwap<HashMap<String, Arc<umbrae::labeler::Audiences>>>,
+    /// The labelers' reader and status, once started.
+    pub(crate) labelers: std::sync::OnceLock<Arc<labelers::Labelers>>,
+    /// Who may read hidden posts, once started.
+    pub(crate) readers: std::sync::OnceLock<readers::Readers>,
+}
+
+impl Umbrae {
+    /// The subsystem over its parts; nothing runs until [`Self::start`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(pool: PgPool, cfg: UmbraeConfig, hostname: &str, key: StateKey, wire: Wire, dir: Dir, client: Option<ClientKeys>, writers: writers::Writers) -> Arc<Self> {
+        let (queue, rx) = tokio::sync::mpsc::unbounded_channel();
+        Arc::new(Self {
+            pool,
+            cfg,
+            hostname: hostname.to_string(),
+            key,
+            wire,
+            dir,
+            client,
+            states: ArcSwap::from_pointee(HashMap::new()),
+            queue,
+            jobs: Mutex::new(Some(rx)),
+            writers,
+            running: std::sync::Mutex::new(HashSet::new()),
+            audiences: ArcSwap::from_pointee(HashMap::new()),
+            labelers: std::sync::OnceLock::new(),
+            readers: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// `https://<public hostname>`: where hosts send notifications.
+    pub(crate) fn notify_endpoint(&self) -> String {
+        format!("https://{}", self.hostname)
+    }
+
+    /// Queue a sync of `id`.
+    pub(crate) fn queue_sync(&self, id: i64) {
+        let _ = self.queue.send(Job { id, full: false });
+    }
+
+    /// One held space.
+    pub(crate) fn held(&self, id: i64) -> Option<Arc<Held>> {
+        self.states.load().get(&id).cloned()
+    }
+
+    /// Every held space.
+    pub(crate) fn all_held(&self) -> Arc<HashMap<i64, Arc<Held>>> {
+        self.states.load_full()
+    }
+
+    pub(crate) fn set_held(&self, held: Held) {
+        let id = held.id;
+        let held = Arc::new(held);
+        self.states.rcu(|m| {
+            let mut m = HashMap::clone(m);
+            m.insert(id, Arc::clone(&held));
+            m
+        });
+    }
+
+    pub(crate) fn drop_held(&self, id: i64) {
+        self.states.rcu(|m| {
+            let mut m = HashMap::clone(m);
+            m.remove(&id);
+            m
+        });
+    }
+}
+
+/// Why Umbrae is not running, for Health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotRunning {
+    Off,
+    NoStateKey,
+}
+
+/// What `serve` gets: the running subsystem and its routes, or why not.
+pub(crate) enum Started {
+    /// The subsystem, its routes, and the marker layer's state.
+    Running(Arc<Umbrae>, axum::Router, Box<routes::UmbraeState>),
+    Not(NotRunning),
+}
+
+/// Build and start Umbrae for `serve` when it is on and its state key is
+/// set: the worker, the status checks and the sweeps spawned into `tasks`.
+///
+/// # Errors
+///
+/// The client could not be built, or the spaces could not be loaded.
+pub(crate) async fn start(
+    cfg: &crate::config::AppConfig,
+    pool: &PgPool,
+    resolver: &crate::identity::IdentityResolver,
+    app: crate::xrpc::AppState,
+    label_service: Option<Arc<crate::moderation::label_service::LabelService>>,
+    tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<Started, String> {
+    let u = &cfg.file.umbrae;
+    if !u.enabled {
+        return Ok(Started::Not(NotRunning::Off));
+    }
+    let Some(state_key) = cfg.env.umbrae_state_key.as_ref() else {
+        tracing::error!(event = "umbrae_no_state_key", "Umbrae is on but APP_UMBRAE_STATE_KEY_HEX is not set: nothing of it runs");
+        return Ok(Started::Not(NotRunning::NoStateKey));
+    };
+    let lookup = crate::net::transport::lookup_for(crate::net::Intent::Internal, &cfg.file.net).map_err(|e| e.to_string())?;
+    let client = crate::net::NetClient::without_redirects(&crate::net::NetConfig::from_app(cfg), crate::net::Intent::Internal, lookup).map_err(|e| e.to_string())?;
+    let wire = Wire::new(Arc::new(transport::HttpNet { client: client.clone() }), usize::try_from(u.repo_max_bytes).unwrap_or(usize::MAX));
+    let dir = Dir(Arc::new(directory::ResolverDir::new(resolver)));
+    let keys = ClientKeys::from_secrets(cfg.env.umbrae_client_key.as_ref(), cfg.env.umbrae_client_key_previous.as_ref(), cfg.env.umbrae_client_key_next.as_ref());
+    let writers = writers::Writers::new(Some(resolver), Some(client));
+    let umbrae = Umbrae::new(pool.clone(), u.clone(), &cfg.env.public_hostname, StateKey::new(state_key.expose()), wire, dir, keys, writers);
+    let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
+    umbrae.load_audiences().await.map_err(|e| format!("loading the Umbrae audiences: {e}"))?;
+    // Data kept from an earlier run never reaches a reader untaken-down.
+    let withheld = umbrae.reconcile_withheld().await.map_err(|e| format!("reconciling Umbrae takedowns: {e}"))?;
+    if withheld > 0 {
+        tracing::info!(event = "umbrae_withheld_at_start", rows = withheld, "Umbrae rows taken down while off were withheld");
+    }
+    // The reader account and the labeler groups.
+    let public = crate::net::NetClient::with_lookup(
+        &crate::net::NetConfig::from_app(cfg),
+        crate::net::Intent::Public,
+        crate::net::transport::lookup_for(crate::net::Intent::Public, &cfg.file.net).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let reader = Arc::new(reader::Reader::new(pool.clone(), StateKey::new(state_key.expose()), u.account().map(str::to_string), umbrae.client.clone(), &cfg.env.public_hostname, public));
+    reader.load().await.map_err(|e| format!("loading the Umbrae reader session: {e}"))?;
+    let labelers = Arc::new(labelers::Labelers::new(reader, label_service.clone(), app.membership.aster_holders.clone()));
+    let _ = umbrae.labelers.set(Arc::clone(&labelers));
+    umbrae.load_reveal(&labelers).await.map_err(|e| format!("loading the Umbrae Reveal holders: {e}"))?;
+    if !u.labelers.is_empty() {
+        tasks.push(tokio::spawn(Arc::clone(&umbrae).run_labelers(labelers)));
+    }
+    tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
+    tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
+    tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
+    let readers = readers::Readers::load(pool, label_service.clone(), u.hidden_post_readers.clone()).await.map_err(|e| format!("loading the hidden-post readers: {e}"))?;
+    let _ = umbrae.readers.set(readers.clone());
+    tasks.push(tokio::spawn(Arc::clone(&umbrae).run_gauges()));
+    if readers.has_service() {
+        tasks.push(tokio::spawn(readers.clone().run(pool.clone())));
+    }
+    app.hydrator.set_extra_labels(Arc::new(routes::Attach(Arc::clone(&umbrae))));
+    let state = routes::UmbraeState {
+        app,
+        umbrae: Arc::clone(&umbrae),
+        window: Arc::default(),
+        floors: cfg.file.private_read.floor_ms.clone(),
+        blobs: Arc::new(tokio::sync::Semaphore::new(usize::try_from(u.blob_concurrency.max(1)).unwrap_or(1))),
+        blob_viewers: Arc::default(),
+        readers,
+    };
+    let router = routes::router(state.clone());
+    routes::set_notify_mounted();
+    tracing::info!(event = "umbrae_started", spaces = loaded, "Umbrae is running");
+    Ok(Started::Running(umbrae, router, Box::new(state)))
+}
+
+/// Count one read of `method` by its outcome word.
+pub(crate) fn reads(method: &'static str, outcome: &'static str) {
+    metrics::counter!(metric::READS, "method" => method, "outcome" => outcome).increment(1);
+}
+
+/// Unix seconds now.
+pub(crate) fn unix_now() -> i64 {
+    Utc::now().timestamp()
+}

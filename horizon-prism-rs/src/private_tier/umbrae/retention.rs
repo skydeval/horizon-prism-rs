@@ -1,0 +1,94 @@
+//! Retention (design §17): the hourly sweep.
+//!
+//! - A space with no successful sync for `stale_days` (0: never) is
+//!   dropped, unless its authority is held by its host: the authority's
+//!   status is checked first, by the refresher's rule. Suspended, taken
+//!   down or deactivated keeps it (its records are kept, shown to nobody);
+//!   active drops it; deleted purges the account; an open suspicion keeps
+//!   it; no answer keeps it for a further `stale_days`, counted from
+//!   `refresh_failing_since`.
+//! - Pending rows with no success for a day go, as do expired asks and
+//!   writer rows nothing names.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, TimeDelta, Utc};
+
+use super::Umbrae;
+use crate::identity::refresher::StatusRead;
+
+/// What the sweep did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Swept {
+    pub dropped: usize,
+    pub kept_held: usize,
+    pub pending: u64,
+}
+
+impl Umbrae {
+    /// One sweep.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn sweep(&self) -> Result<Swept, sqlx::Error> {
+        let pending = sqlx::query("DELETE FROM private_spaces WHERE pending AND first_seen < now() - interval '1 day'").execute(&self.pool).await?.rows_affected();
+        let mut out = Swept { pending, ..Swept::default() };
+        sqlx::query("DELETE FROM private_space_asks WHERE until_at < now()").execute(&self.pool).await?;
+        sqlx::query(
+            "DELETE FROM private_space_writers w WHERE NOT EXISTS (SELECT 1 FROM private_space_records r WHERE r.repo = w.did) \
+             AND NOT EXISTS (SELECT 1 FROM private_spaces s WHERE s.authority = w.did)",
+        )
+        .execute(&self.pool)
+        .await?;
+        if self.cfg.stale_days == 0 {
+            return Ok(out);
+        }
+        let days = TimeDelta::days(i64::from(self.cfg.stale_days));
+        let stale: Vec<(i64, String, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT id, authority, refresh_failing_since FROM private_spaces \
+             WHERE NOT pending AND COALESCE(synced_at, first_seen) < now() - make_interval(days => $1)",
+        )
+        .bind(i32::try_from(self.cfg.stale_days).unwrap_or(i32::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, authority, failing_since) in stale {
+            match self.check_status(&authority).await? {
+                StatusRead::Status(s) if s == "active" => {
+                    self.delete_space(id).await?;
+                    out.dropped += 1;
+                }
+                StatusRead::Status(_) | StatusRead::Suspect { .. } => {
+                    sqlx::query("UPDATE private_spaces SET refresh_failing_since = NULL WHERE id = $1").bind(id).execute(&self.pool).await?;
+                    out.kept_held += 1;
+                }
+                // The purge took the space with it.
+                StatusRead::Deleted(_) => out.dropped += 1,
+                StatusRead::Failure => match failing_since {
+                    Some(t) if Utc::now() - t > days => {
+                        self.delete_space(id).await?;
+                        out.dropped += 1;
+                    }
+                    Some(_) => {}
+                    None => {
+                        sqlx::query("UPDATE private_spaces SET refresh_failing_since = now() WHERE id = $1").bind(id).execute(&self.pool).await?;
+                    }
+                },
+            }
+        }
+        Ok(out)
+    }
+
+    /// Sweep every hour until aborted.
+    pub(crate) async fn run_sweeps(self: Arc<Self>) {
+        loop {
+            match self.sweep().await {
+                Ok(s) if s.dropped > 0 => tracing::info!(event = "umbrae_spaces_dropped", dropped = s.dropped, "stale Umbrae spaces were dropped"),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(event = "umbrae_sweep_failed", %error, "the Umbrae retention sweep failed"),
+            }
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+    }
+}

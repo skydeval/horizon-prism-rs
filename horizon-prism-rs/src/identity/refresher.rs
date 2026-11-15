@@ -176,6 +176,58 @@ pub fn is_repo_not_found(status: u16, body: &[u8]) -> bool {
                 .is_some_and(|e| e == "RepoNotFound"))
 }
 
+/// What one status read says about an account, by the refresher's rule
+/// (shared with Umbrae, which keeps no `actors` row for the DIDs it reads).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusRead {
+    /// `getRepoStatus` answered: the `actors.account_status` word.
+    Status(String),
+    /// Deleted now: a PLC tombstone, or a suspicion confirmed 24 h apart.
+    Deleted(&'static str),
+    /// A deletion suspected since `since` against `source` (a PDS
+    /// endpoint, or [`DID_WEB_SUSPECT`]); look again later.
+    Suspect { since: DateTime<Utc>, source: String },
+    /// No answer to act on.
+    Failure,
+}
+
+/// A failed resolution of `did` read by the refresher's rule: a PLC
+/// tombstone is a deletion at once; a did:web 404/410 a suspicion against
+/// [`DID_WEB_SUSPECT`]; anything else no answer.
+#[must_use]
+pub fn classify_resolution(target: &DidTarget, error: &IdentityError, prev_source: Option<&str>, prev_since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> StatusRead {
+    match error {
+        IdentityError::Tombstoned(_) if *target == DidTarget::Plc => StatusRead::Deleted("plc_tombstone"),
+        IdentityError::NotFound(_) | IdentityError::Gone(_) if matches!(target, DidTarget::Web { .. }) => {
+            match advance_suspicion(prev_source, prev_since, DID_WEB_SUSPECT, now) {
+                Suspicion::Deleted => StatusRead::Deleted("did_web_missing_24h"),
+                Suspicion::Open { since } => StatusRead::Suspect { since, source: DID_WEB_SUSPECT.to_string() },
+            }
+        }
+        _ => StatusRead::Failure,
+    }
+}
+
+/// A `getRepoStatus` answer from `endpoint` read by the refresher's rule:
+/// a 2xx is the status (`deleted` included); a `RepoNotFound`/404 a
+/// suspicion against the endpoint; anything else no answer.
+#[must_use]
+pub fn classify_repo_status(status: u16, body: &[u8], endpoint: &str, prev_source: Option<&str>, prev_since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> StatusRead {
+    if (200..300).contains(&status) {
+        return match serde_json::from_slice::<RepoStatus>(body) {
+            Ok(repo) => StatusRead::Status(account_status(&repo)),
+            Err(_) => StatusRead::Failure,
+        };
+    }
+    if is_repo_not_found(status, body) {
+        return match advance_suspicion(prev_source, prev_since, endpoint, now) {
+            Suspicion::Deleted => StatusRead::Deleted("repo_not_found_24h"),
+            Suspicion::Open { since } => StatusRead::Suspect { since, source: endpoint.to_string() },
+        };
+    }
+    StatusRead::Failure
+}
+
 /// Hook run when a DID transitions to `deleted`: the §6.11.7 `account_deleted`
 /// purge of every row authored by the DID, in every table. It must be
 /// idempotent; a failure is retried with the refresh's backoff.
@@ -431,19 +483,16 @@ impl IdentityRefresher {
         //    so the document is persisted.
         let fetched = match self.resolver.refresh_now(did, ResolveIntent::AdmittedAuthor).await {
             Ok(f) => f,
-            Err(IdentityError::Tombstoned(_)) if target == DidTarget::Plc => {
-                return self.mark_deleted(did, "plc_tombstone").await;
-            }
-            Err(IdentityError::NotFound(_) | IdentityError::Gone(_)) if matches!(target, DidTarget::Web { .. }) => {
-                return match advance_suspicion(prev_source, prev_since, DID_WEB_SUSPECT, now) {
-                    Suspicion::Deleted => self.mark_deleted(did, "did_web_missing_24h").await,
-                    Suspicion::Open { since } => {
-                        self.set_suspicion(did, since, DID_WEB_SUSPECT).await?;
+            Err(error) => {
+                return match classify_resolution(&target, &error, prev_source, prev_since, now) {
+                    StatusRead::Deleted(cause) => self.mark_deleted(did, cause).await,
+                    StatusRead::Suspect { since, source } => {
+                        self.set_suspicion(did, since, &source).await?;
                         Ok(Outcome::Recheck(SUSPICION_RECHECK))
                     }
+                    StatusRead::Status(_) | StatusRead::Failure => Err(error),
                 };
             }
-            Err(error) => return Err(error),
         };
         let info = extract_info(&fetched.doc, did);
         self.update_endpoint(did, info.pds_endpoint.as_deref(), prev_source == Some(DID_WEB_SUSPECT))
@@ -564,14 +613,13 @@ impl IdentityRefresher {
             }
             return Ok(Outcome::Done);
         }
-        if is_repo_not_found(status, &response.body) {
-            return match advance_suspicion(prev_source, prev_since, endpoint, now) {
-                Suspicion::Deleted => self.mark_deleted(did, "repo_not_found_24h").await,
-                Suspicion::Open { since } => {
-                    self.set_suspicion(did, since, endpoint).await?;
-                    Ok(Outcome::Recheck(SUSPICION_RECHECK))
-                }
-            };
+        match classify_repo_status(status, &response.body, endpoint, prev_source, prev_since, now) {
+            StatusRead::Deleted(cause) => return self.mark_deleted(did, cause).await,
+            StatusRead::Suspect { since, source } => {
+                self.set_suspicion(did, since, &source).await?;
+                return Ok(Outcome::Recheck(SUSPICION_RECHECK));
+            }
+            StatusRead::Status(_) | StatusRead::Failure => {}
         }
         Err(IdentityError::Upstream {
             did: did.to_string(),

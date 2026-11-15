@@ -91,7 +91,8 @@ async fn global_limit(
     request: Request,
     next: Next,
 ) -> Response {
-    let exempt = request.uri().path() == HEALTH_PATH && matches!(*request.method(), Method::GET | Method::HEAD);
+    let exempt = (request.uri().path() == HEALTH_PATH && matches!(*request.method(), Method::GET | Method::HEAD))
+        || (*request.method() == Method::POST && crate::private_tier::umbrae::routes::notify_exempt(request.uri().path()));
     if exempt {
         return next.run(request).await;
     }
@@ -202,15 +203,20 @@ fn unrouted(path: &str) -> Response {
 }
 
 fn cors() -> CorsLayer {
+    let mut allowed = vec![
+        AUTHORIZATION,
+        CONTENT_TYPE,
+        HeaderName::from_static("atproto-proxy"),
+        HeaderName::from_static("atproto-accept-labelers"),
+    ];
+    // Umbrae's direct calls, while it runs.
+    if crate::private_tier::umbrae::routes::notify_exempt(crate::private_tier::umbrae::routes::NOTIFY_PATH) {
+        allowed.push(HeaderName::from_static(crate::private_tier::umbrae::routes::DIRECT_HEADER));
+    }
     CorsLayer::new()
         .allow_origin(Any)
         .allow_methods([Method::GET, Method::POST])
-        .allow_headers([
-            AUTHORIZATION,
-            CONTENT_TYPE,
-            HeaderName::from_static("atproto-proxy"),
-            HeaderName::from_static("atproto-accept-labelers"),
-        ])
+        .allow_headers(allowed)
         .expose_headers([
             HeaderName::from_static("x-prism-sort-fallback"),
             HeaderName::from_static("ratelimit-reset"),

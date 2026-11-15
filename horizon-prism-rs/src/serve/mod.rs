@@ -939,6 +939,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     );
     // Kryphocron post values to fetch again from their authors' PDSes.
     tasks.push(crate::private_tier::value::ValueRepairs::new(pool.clone(), scope.clone(), Arc::clone(&source)).spawn());
+    // Umbrae, once it runs: hidden posts' takedown restores sync their spaces.
+    let umbrae_cell: Arc<std::sync::OnceLock<Arc<crate::private_tier::umbrae::Umbrae>>> = Arc::default();
     // The moderation services' takedowns: their removals and restores.
     tasks.extend(
         crate::moderation::takedown_worker::TakedownWorker::new(
@@ -957,6 +959,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             },
         )
         .with_dead_letters(redis.clone(), &fh.dead_letter_stream)
+        .with_umbrae(Arc::clone(&umbrae_cell))
         .spawn(),
     );
     // A record read from its author's PDS, for the moderation services'
@@ -1249,6 +1252,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .with_refusal_cache(cfg.file.community.enroll_refusal_cache_secs)
             .with_reindex_retry(cfg.file.community.reindex_retry_secs)
             .with_plural_read(cfg.file.plural.enabled)
+            .with_umbrae(cfg.file.umbrae.enabled)
             .with_system_accounts_serving(system_accounts.serving_flag())
             .with_moderation_services(&cfg.file.moderation.services)
             .with_kryphocron_services(&cfg.file.moderation.kryphocron_services)
@@ -1269,6 +1273,20 @@ pub async fn run() -> Result<Stopped, StartupError> {
     .with_search(&cfg.file.private_search)
     .with_plaintext_refused(cfg.file.private_any_pds.enabled)
     .with_activity_subscriptions_max(cfg.file.private_notify.activity_subscriptions_max);
+    // Umbrae (umbrae-sync design): only when on, with its state key.
+    let (umbrae, umbrae_routes, umbrae_marker, umbrae_health) = match crate::private_tier::umbrae::start(&cfg, &pool, &resolver, app.clone(), label_service.clone(), &mut tasks).await {
+        Ok(crate::private_tier::umbrae::Started::Running(u, routes, marker)) => {
+            let _ = umbrae_cell.set(Arc::clone(&u));
+            let health = crate::private_tier::umbrae::health::UmbraeHealth::Running(Arc::clone(&u));
+            (Some(u), routes, Some(marker), Some(health))
+        }
+        Ok(crate::private_tier::umbrae::Started::Not(why)) => (None, axum::Router::new(), None, Some(crate::private_tier::umbrae::health::UmbraeHealth::NotRunning(why))),
+        Err(error) => {
+            tracing::error!(event = "umbrae_start_failed", %error, "Umbrae could not start; Prism runs without it");
+            (None, axum::Router::new(), None, None)
+        }
+    };
+    let private_state = private_state.with_umbrae(umbrae.clone());
     // The subscribed-post fan-out (private-activity-subs design §5.2),
     // whenever the private tier is on.
     if !private.features().is_empty() {
@@ -1387,6 +1405,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         counts: Some(Arc::clone(&counts_status)),
         profiles: Some(moderation_profiles.clone()),
         aster_holders: Some(aster_holders.clone()),
+        umbrae: umbrae_health,
     };
     // Pronouns and plural systems (plural-pronouns design §2.4, §2.8): the
     // listings run through the internal transport, with the background loop
@@ -1516,6 +1535,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(crate::honest_501::router(&app, &cfg.file))
         .merge(proxied)
         .merge(crate::private_tier::handlers::router(private_state))
+        .merge(umbrae_routes)
         .merge(crate::constellation::resolve_did::router(resolve_did))
         .merge(crate::threadlens::router(thread_lens))
         .merge(crate::aster::router(aster))
@@ -1532,6 +1552,12 @@ pub async fn run() -> Result<Stopped, StartupError> {
             state: system_accounts,
         }))
         .merge(health::router(state));
+    // Umbrae's marker layer, inside the global limit: authenticated
+    // answers uncacheable, a ready member's direct call marked.
+    let merged = match umbrae_marker {
+        Some(state) => merged.layer(axum::middleware::from_fn_with_state(*state, crate::private_tier::umbrae::routes::marker)),
+        None => merged,
+    };
     // Every router has registered its methods by now.
     usage.load_registry();
     let routes = crate::xrpc::router::finalize_with(

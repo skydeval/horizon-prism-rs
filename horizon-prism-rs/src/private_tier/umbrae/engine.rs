@@ -1,0 +1,644 @@
+//! The sync engine (design §7): one sync of a space, the changes applied
+//! in one transaction, the derived state, the worker and its timers, and
+//! retention (§17).
+//!
+//! - A sync takes the space's sealed credential; without a live one the
+//!   space is due for a delegation and is not synced.
+//! - `held` answers from every stored row, whatever it checked as, so op
+//!   logs reconcile.
+//! - The apply holds the space's advisory lock, which a takedown's
+//!   withhold and restore also take, and reads the standing takedowns and
+//!   the deleted accounts inside it.
+//! - `Replaced` is applied as a diff: an unchanged CID keeps its
+//!   `stored_at` and `cid_at`, everything else is rewritten through the
+//!   takedown and deleted-account checks.
+//! - A repo holding `withheld` rows its takedowns no longer refuse is left
+//!   out of the cursor written, so the next sync fetches it in full.
+//! - A repo in neither the returned cursor nor a failed change is an
+//!   orphan: its rows are deleted.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use sqlx::{PgConnection, Row};
+use umbrae::SpaceState;
+use umbrae_core::Cid;
+use umbrae_core::drisl::{self, Value as D};
+use umbrae_core::policy::{MEMBER_RECORD, POLICY_RECORD};
+use umbrae_core::uri::SpaceRef;
+use umbrae_lexicons::{LabelerRecord, Record};
+use umbrae_sync::{Checked, Credential, RepoChange, SpaceCursor, SyncError, SyncedRecord};
+
+use super::{Held, Job, Kind, Umbrae, metric, seal, unix_now};
+
+/// A space synced with no notification at least this often.
+pub(crate) const TIMER: Duration = Duration::from_secs(600);
+/// The worker's backoff after a failed sync: 30 s doubling to 10 min.
+const BACKOFF_MIN: Duration = Duration::from_secs(30);
+const BACKOFF_MAX: Duration = Duration::from_secs(600);
+
+/// How one sync ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Synced {
+    Done,
+    /// No live credential: the space is due for a delegation.
+    NoCredential,
+    /// The host refused the credential (`SpaceNotFound`) or it expired: cleared.
+    CredentialCleared,
+    /// The host says the space is deleted: it and its records are gone.
+    Deleted,
+    /// Anything else, in words (content-free).
+    Failed(String),
+    /// No such space, or it is pending.
+    Unknown,
+}
+
+impl Synced {
+    fn word(&self) -> &'static str {
+        match self {
+            Self::Done => "ok",
+            Self::NoCredential => "no_credential",
+            Self::CredentialCleared => "credential_cleared",
+            Self::Deleted => "deleted",
+            Self::Failed(_) => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// A stored row's `checked` word for a synced record.
+pub(crate) fn checked_word(c: &Checked) -> &'static str {
+    match c {
+        Checked::Hidden(Record::Post(_)) => "post",
+        Checked::Hidden(Record::Like(_)) => "like",
+        Checked::Hidden(Record::Group(_)) => "group",
+        Checked::Labeler(l) => match l.as_ref() {
+            LabelerRecord::Label(_) => "label",
+            LabelerRecord::Profile(_) => "labeler_profile",
+            LabelerRecord::Policies(_) => "labeler_policies",
+            LabelerRecord::Reasons(_) => "labeler_reasons",
+            LabelerRecord::Audience(_) => "labeler_audience",
+        },
+        Checked::Other => "other",
+        Checked::UnknownSpace | Checked::Invalid(_) => "invalid",
+    }
+}
+
+/// One row as it is written.
+#[derive(Debug, Clone)]
+pub(crate) struct RowOut {
+    pub repo: String,
+    pub collection: String,
+    pub rkey: String,
+    pub uri: String,
+    pub cid: String,
+    pub value: Vec<u8>,
+    pub checked: &'static str,
+    pub created_at: Option<DateTime<Utc>>,
+    pub reply_root: Option<String>,
+    pub reply_parent: Option<String>,
+}
+
+fn datetime(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
+}
+
+/// What the takedown set refuses now, for the records in hand.
+#[derive(Debug, Default)]
+pub(crate) struct Refused(HashSet<String>);
+
+impl Refused {
+    /// Whether a post or like at `uri` by `author` is refused.
+    pub(crate) fn refuses(&self, uri: &str, author: &str) -> bool {
+        self.0.contains(uri) || self.0.contains(author)
+    }
+}
+
+/// A strong ref's target as its URI.
+fn target_text(t: &umbrae_lexicons::Target) -> String {
+    match t {
+        umbrae_lexicons::Target::Hidden(u) => u.to_string(),
+        umbrae_lexicons::Target::Public(p) => p.to_string(),
+    }
+}
+
+/// The row for `record`: a refused post or like is `withheld`, its CID
+/// kept and its value empty.
+pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
+    let uri = record.uri.to_string();
+    let author = record.uri.author().to_string();
+    let mut checked = checked_word(&record.checked);
+    let (mut created_at, mut reply_root, mut reply_parent) = (None, None, None);
+    match &record.checked {
+        Checked::Hidden(Record::Post(p)) => {
+            created_at = datetime(&p.created_at);
+            if let Some(r) = &p.reply {
+                reply_root = Some(target_text(&r.root.target));
+                reply_parent = Some(target_text(&r.parent.target));
+            }
+        }
+        Checked::Hidden(Record::Like(l)) => {
+            // A like keeps its subject where a post keeps its parent.
+            created_at = datetime(&l.created_at);
+            reply_parent = Some(target_text(&l.subject.target));
+        }
+        _ => {}
+    }
+    let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();
+    if matches!(checked, "post" | "like") && refused.refuses(&uri, &author) {
+        checked = "withheld";
+        value = Vec::new();
+        (created_at, reply_root, reply_parent) = (None, None, None);
+    }
+    RowOut {
+        repo: author,
+        collection: record.uri.collection().to_string(),
+        rkey: record.uri.rkey().to_string(),
+        uri,
+        cid: record.cid.to_string(),
+        value,
+        checked,
+        created_at,
+        reply_root,
+        reply_parent,
+    }
+}
+
+/// Upsert one row. An unchanged CID keeps `stored_at` and `cid_at`.
+pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO private_space_records (space_id, repo, collection, rkey, uri, cid, value, checked, created_at, reply_root, reply_parent) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+         ON CONFLICT (space_id, repo, collection, rkey) DO UPDATE SET \
+           uri = EXCLUDED.uri, value = EXCLUDED.value, checked = EXCLUDED.checked, created_at = EXCLUDED.created_at, \
+           reply_root = EXCLUDED.reply_root, reply_parent = EXCLUDED.reply_parent, \
+           cid_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.cid_at ELSE now() END, \
+           stored_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.stored_at ELSE now() END, \
+           cid = EXCLUDED.cid",
+    )
+    .bind(space_id)
+    .bind(&r.repo)
+    .bind(&r.collection)
+    .bind(&r.rkey)
+    .bind(&r.uri)
+    .bind(&r.cid)
+    .bind(&r.value)
+    .bind(r.checked)
+    .bind(r.created_at)
+    .bind(&r.reply_root)
+    .bind(&r.reply_parent)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The space's advisory lock, for this transaction.
+pub(crate) async fn lock_space(conn: &mut PgConnection, space_id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('umbrae-space:' || $1::text, 0))").bind(space_id).execute(conn).await?;
+    Ok(())
+}
+
+/// The subjects of `subjects` a takedown stands on now.
+pub(crate) async fn standing(conn: &mut PgConnection, subjects: &[String]) -> Result<Refused, sqlx::Error> {
+    if subjects.is_empty() {
+        return Ok(Refused::default());
+    }
+    let found: Vec<String> = sqlx::query_scalar("SELECT subject FROM takedowns WHERE state IN ('removing', 'active') AND subject = ANY($1)").bind(subjects).fetch_all(conn).await?;
+    Ok(Refused(found.into_iter().collect()))
+}
+
+/// The DIDs of `dids` whose accounts are deleted.
+async fn gone(conn: &mut PgConnection, dids: &[String]) -> Result<HashSet<String>, sqlx::Error> {
+    if dids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let found: Vec<String> = sqlx::query_scalar("SELECT did FROM private_space_gone WHERE did = ANY($1)").bind(dids).fetch_all(conn).await?;
+    Ok(found.into_iter().collect())
+}
+
+/// A space's row, as a sync reads it.
+#[derive(Debug, sqlx::FromRow)]
+struct SpaceRow {
+    uri: String,
+    kind: String,
+    cursor: Option<serde_json::Value>,
+    sealed_cred: Option<Vec<u8>>,
+    deleted: bool,
+}
+
+/// The authority's policy and member rows of a space, decoded.
+async fn authority_records(conn: &mut PgConnection, space_id: i64, authority: &str) -> Result<Vec<(String, String, BTreeMap<String, D>)>, sqlx::Error> {
+    let rows: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT collection, rkey, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = ANY($3)",
+    )
+    .bind(space_id)
+    .bind(authority)
+    .bind([POLICY_RECORD, MEMBER_RECORD].map(str::to_string).to_vec())
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(c, k, v)| match drisl::decode(&v).ok()? {
+            D::Map(m) => Some((c, k, m)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The derived state of a space from its authority's rows.
+pub(crate) fn derive_state(space: &SpaceRef, kind: Kind, records: &[(String, String, BTreeMap<String, D>)]) -> (SpaceState, bool) {
+    let state = SpaceState::from_authority_records(space.clone(), records.iter().map(|(c, k, m)| (c.as_str(), k.as_str(), m)));
+    let ok = state.policy.as_ref().is_some_and(|p| match kind {
+        Kind::Labeler => umbrae::labeler::check_labeler_policy(space, p).is_ok(),
+        Kind::Group | Kind::OnlyMe => umbrae::space::check_policy(space, p).is_ok(),
+    });
+    (state, ok)
+}
+
+impl Umbrae {
+    /// The space's credential, when sealed and still opening.
+    pub(crate) fn credential(&self, space_id: i64, sealed: Option<&[u8]>) -> Option<Credential> {
+        let plain = self.key.open(&seal::credential_aad(space_id), sealed?)?;
+        serde_json::from_slice(&plain).ok()
+    }
+
+    /// Seal `cred` for `space_id`'s row.
+    pub(crate) fn seal_credential(&self, space_id: i64, cred: &Credential) -> Vec<u8> {
+        self.key.seal(&seal::credential_aad(space_id), &serde_json::to_vec(cred).unwrap_or_default())
+    }
+
+    /// Load every held space's state at the start, and reset `in_flight`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn load(&self) -> Result<usize, sqlx::Error> {
+        sqlx::query("UPDATE private_spaces SET in_flight = 0 WHERE in_flight <> 0").execute(&self.pool).await?;
+        let rows: Vec<(i64, String, String, Option<DateTime<Utc>>)> =
+            sqlx::query_as("SELECT id, uri, kind, synced_at FROM private_spaces WHERE NOT deleted AND NOT pending").fetch_all(&self.pool).await?;
+        let mut conn = self.pool.acquire().await?;
+        let mut n = 0;
+        for (id, uri, kind, synced_at) in rows {
+            let (Ok(space), Some(kind)) = (SpaceRef::parse(&uri), Kind::parse(&kind)) else { continue };
+            let records = authority_records(&mut conn, id, space.authority()).await?;
+            let (state, policy_ok) = derive_state(&space, kind, &records);
+            self.set_held(Held { id, space, kind, state, policy_ok, synced_at });
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// One sync of space `id`; `full` starts from an empty cursor.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn sync_one(&self, id: i64, full: bool) -> Result<Synced, sqlx::Error> {
+        let started = Instant::now();
+        let row: Option<SpaceRow> =
+            sqlx::query_as("SELECT uri, kind, cursor, sealed_cred, deleted FROM private_spaces WHERE id = $1 AND NOT pending").bind(id).fetch_optional(&self.pool).await?;
+        let Some(row) = row.filter(|r| !r.deleted) else {
+            return Ok(Synced::Unknown);
+        };
+        let (Ok(space), Some(kind)) = (SpaceRef::parse(&row.uri), Kind::parse(&row.kind)) else {
+            return Ok(Synced::Unknown);
+        };
+        let now = unix_now();
+        let Some(cred) = self.credential(id, row.sealed_cred.as_deref()).filter(|c| !c.needs_renewal(now, 0)) else {
+            return Ok(Synced::NoCredential);
+        };
+        let held: HashMap<(String, String, String), Cid> = {
+            let rows: Vec<(String, String, String, String)> =
+                sqlx::query_as("SELECT repo, collection, rkey, cid FROM private_space_records WHERE space_id = $1").bind(id).fetch_all(&self.pool).await?;
+            rows.into_iter().filter_map(|(r, c, k, cid)| Some(((r, c, k), Cid::parse(&cid).ok()?))).collect()
+        };
+        let cursor: SpaceCursor = if full { SpaceCursor::default() } else { row.cursor.and_then(|c| serde_json::from_value(c).ok()).unwrap_or_default() };
+        let lookup = |r: &str, c: &str, k: &str| held.get(&(r.to_string(), c.to_string(), k.to_string())).copied();
+        let result = umbrae_sync::sync_space(&self.wire, &self.dir, &cred, &cursor, &lookup, now).await;
+        let outcome = match result {
+            Ok((next, changes)) => {
+                self.apply(id, &space, kind, next, changes).await?;
+                Synced::Done
+            }
+            Err(SyncError::CredentialExpired) => {
+                self.clear_credential(id).await?;
+                Synced::CredentialCleared
+            }
+            Err(e) if e.is_space_not_found() => {
+                self.clear_credential(id).await?;
+                Synced::CredentialCleared
+            }
+            Err(SyncError::Xrpc { ref error, .. }) if error.as_str() == "SpaceDeleted" => {
+                self.delete_space(id).await?;
+                Synced::Deleted
+            }
+            Err(e) => {
+                sqlx::query("UPDATE private_spaces SET failing_since = COALESCE(failing_since, now()) WHERE id = $1").bind(id).execute(&self.pool).await?;
+                Synced::Failed(e.to_string())
+            }
+        };
+        metrics::counter!(metric::SYNCS, "kind" => kind.word(), "outcome" => outcome.word()).increment(1);
+        metrics::histogram!(metric::SYNC_SECONDS).record(started.elapsed().as_secs_f64());
+        if let Synced::Failed(why) = &outcome {
+            tracing::warn!(event = "umbrae_sync_failed", space_id = id, error = %why, "an Umbrae space did not sync; retrying with backoff");
+        }
+        Ok(outcome)
+    }
+
+    async fn clear_credential(&self, id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE private_spaces SET sealed_cred = NULL, cred_expires = NULL, cred_issued = NULL WHERE id = $1").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Delete a space and its records (the host said it is deleted, or
+    /// retention dropped it).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn delete_space(&self, id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM private_spaces WHERE id = $1").bind(id).execute(&self.pool).await?;
+        self.drop_held(id);
+        Ok(())
+    }
+
+    /// Apply one sync's changes in one transaction, then the derived state.
+    async fn apply(&self, id: i64, space: &SpaceRef, kind: Kind, next: SpaceCursor, changes: Vec<RepoChange>) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        lock_space(&mut tx, id).await?;
+        // The subjects in hand: each record's URI and author, and each repo.
+        let mut subjects: BTreeSet<String> = BTreeSet::new();
+        let mut repos: BTreeSet<String> = BTreeSet::new();
+        for c in &changes {
+            match c {
+                RepoChange::Replaced { repo, records } => {
+                    repos.insert(repo.clone());
+                    subjects.insert(repo.clone());
+                    subjects.extend(records.iter().map(|r| r.uri.to_string()));
+                }
+                RepoChange::Ops { repo, ops } => {
+                    repos.insert(repo.clone());
+                    subjects.insert(repo.clone());
+                    subjects.extend(ops.iter().filter_map(|o| o.record.as_ref()).map(|r| r.uri.to_string()));
+                }
+                RepoChange::Removed { repo } | RepoChange::Failed { repo, .. } => {
+                    repos.insert(repo.clone());
+                }
+            }
+        }
+        let subjects: Vec<String> = subjects.into_iter().collect();
+        let refused = standing(&mut tx, &subjects).await?;
+        let gone = gone(&mut tx, &repos.iter().cloned().collect::<Vec<_>>()).await?;
+        let mut failed: HashSet<String> = HashSet::new();
+        for change in &changes {
+            match change {
+                RepoChange::Replaced { repo, records } => {
+                    if gone.contains(repo) {
+                        sqlx::query("DELETE FROM private_space_records WHERE space_id = $1 AND repo = $2").bind(id).bind(repo).execute(&mut *tx).await?;
+                        continue;
+                    }
+                    let mut keep_c = Vec::with_capacity(records.len());
+                    let mut keep_k = Vec::with_capacity(records.len());
+                    for r in records {
+                        let out = row_of(r, &refused);
+                        upsert(&mut tx, id, &out).await?;
+                        keep_c.push(out.collection);
+                        keep_k.push(out.rkey);
+                    }
+                    sqlx::query(
+                        "DELETE FROM private_space_records WHERE space_id = $1 AND repo = $2 \
+                         AND (collection, rkey) NOT IN (SELECT c, k FROM unnest($3::text[], $4::text[]) AS u (c, k))",
+                    )
+                    .bind(id)
+                    .bind(repo)
+                    .bind(&keep_c)
+                    .bind(&keep_k)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                RepoChange::Ops { repo, ops } => {
+                    if gone.contains(repo) {
+                        continue;
+                    }
+                    for op in ops {
+                        match (&op.cid, &op.record) {
+                            (None, _) => {
+                                sqlx::query("DELETE FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")
+                                    .bind(id)
+                                    .bind(repo)
+                                    .bind(&op.collection)
+                                    .bind(&op.rkey)
+                                    .execute(&mut *tx)
+                                    .await?;
+                            }
+                            (Some(_), Some(record)) => upsert(&mut tx, id, &row_of(record, &refused)).await?,
+                            // A later op of the path carries its record.
+                            (Some(_), None) => {}
+                        }
+                    }
+                }
+                RepoChange::Removed { repo } => {
+                    sqlx::query("DELETE FROM private_space_records WHERE space_id = $1 AND repo = $2").bind(id).bind(repo).execute(&mut *tx).await?;
+                }
+                RepoChange::Failed { repo, error } => {
+                    failed.insert(repo.clone());
+                    let reason = match error {
+                        SyncError::Transport(umbrae_sync::TransportError::TooLarge) => "too_large",
+                        SyncError::Transport(_) | SyncError::Resolve(_) => "unreachable",
+                        SyncError::Xrpc { .. } => "refused",
+                        _ => "invalid",
+                    };
+                    metrics::counter!(metric::REPO_FAILURES, "reason" => reason).increment(1);
+                }
+            }
+        }
+        // Orphans: repos in neither the returned cursor nor a failed change.
+        let keep: Vec<String> = next.repos.keys().cloned().chain(failed.iter().cloned()).collect();
+        sqlx::query("DELETE FROM private_space_records WHERE space_id = $1 AND NOT (repo = ANY($2))").bind(id).bind(&keep).execute(&mut *tx).await?;
+        // Refetch from state: a repo whose withheld rows nothing refuses now
+        // is left out of the cursor, so the next sync fetches it in full.
+        let mut cursor = next;
+        let withheld: Vec<(String, String)> =
+            sqlx::query_as("SELECT repo, uri FROM private_space_records WHERE space_id = $1 AND checked = 'withheld'").bind(id).fetch_all(&mut *tx).await?;
+        if !withheld.is_empty() {
+            let subjects: Vec<String> = withheld.iter().flat_map(|(r, u)| [r.clone(), u.clone()]).collect();
+            let refused_now = standing(&mut tx, &subjects).await?;
+            for (repo, uri) in &withheld {
+                if !refused_now.refuses(uri, repo) {
+                    cursor.repos.remove(repo);
+                }
+            }
+        }
+        sqlx::query("UPDATE private_spaces SET cursor = $2, synced_at = now(), failing_since = NULL, refresh_failing_since = NULL WHERE id = $1")
+            .bind(id)
+            .bind(serde_json::to_value(&cursor).unwrap_or_default())
+            .execute(&mut *tx)
+            .await?;
+        let held = self.derive(&mut tx, id, space, kind).await?;
+        tx.commit().await?;
+        self.set_held(held);
+        // Every writer and the authority get their status looked at.
+        let mut dids: Vec<String> = cursor.repos.keys().cloned().collect();
+        dids.push(space.authority().to_string());
+        self.writers.note(&dids);
+        Ok(())
+    }
+
+    /// Re-derive a space's state inside the apply's transaction: the
+    /// policy, `policy_ok`, the member list, and for a labeler its labels.
+    async fn derive(&self, tx: &mut PgConnection, id: i64, space: &SpaceRef, kind: Kind) -> Result<Held, sqlx::Error> {
+        let records = authority_records(tx, id, space.authority()).await?;
+        let (state, policy_ok) = derive_state(space, kind, &records);
+        sqlx::query("UPDATE private_spaces SET policy_ok = $2 WHERE id = $1").bind(id).bind(policy_ok).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM private_space_members WHERE space_id = $1").bind(id).execute(&mut *tx).await?;
+        if kind != Kind::Labeler {
+            let (mut dids, mut reads, mut writes) = (Vec::new(), Vec::new(), Vec::new());
+            for (did, access) in state.members.iter() {
+                dids.push(did.to_string());
+                reads.push(access.read);
+                writes.push(access.write);
+            }
+            if !dids.is_empty() {
+                sqlx::query("INSERT INTO private_space_members (space_id, did, can_read, can_write) SELECT $1, d, r, w FROM unnest($2::text[], $3::bool[], $4::bool[]) AS u (d, r, w)")
+                    .bind(id)
+                    .bind(&dids)
+                    .bind(&reads)
+                    .bind(&writes)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        if kind == Kind::Labeler {
+            self.derive_labels(tx, id, space).await?;
+        }
+        let synced_at: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT synced_at FROM private_spaces WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
+        Ok(Held { id, space: space.clone(), kind, state, policy_ok, synced_at })
+    }
+
+    /// Run the worker until aborted: the queue, the 10-minute timer and the
+    /// daily full re-sync, at most `sync_concurrency` at once and never one
+    /// space twice within `min_sync_gap_secs`.
+    pub(crate) async fn run(self: Arc<Self>) {
+        let Some(mut rx) = self.jobs.lock().await.take() else { return };
+        let mut pending: BTreeMap<i64, bool> = BTreeMap::new();
+        let mut last: HashMap<i64, Instant> = HashMap::new();
+        let mut not_before: HashMap<i64, (Instant, Duration)> = HashMap::new();
+        let mut full_on: HashMap<i64, chrono::NaiveDate> = HashMap::new();
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(i64, Synced)>();
+        let gap = Duration::from_secs(u64::from(self.cfg.min_sync_gap_secs));
+        let limit = usize::try_from(self.cfg.sync_concurrency.max(1)).unwrap_or(1);
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let mut timer = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tokio::select! {
+                got = rx.recv() => match got {
+                    Some(job) => {
+                        let e = pending.entry(job.id).or_insert(false);
+                        *e |= job.full;
+                    }
+                    None => return,
+                },
+                Some((id, outcome)) = done_rx.recv() => {
+                    self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+                    match outcome {
+                        Synced::Failed(_) => {
+                            let wait = not_before.get(&id).map_or(BACKOFF_MIN, |(_, w)| (*w * 2).min(BACKOFF_MAX));
+                            not_before.insert(id, (Instant::now() + wait, wait));
+                            pending.insert(id, false);
+                        }
+                        _ => {
+                            not_before.remove(&id);
+                        }
+                    }
+                }
+                _ = timer.tick() => {
+                    match self.timer_due(&mut full_on).await {
+                        Ok(due) => {
+                            for job in due {
+                                let e = pending.entry(job.id).or_insert(false);
+                                *e |= job.full;
+                            }
+                        }
+                        Err(error) => tracing::warn!(event = "umbrae_timer_failed", %error, "the Umbrae sync timer could not read the spaces"),
+                    }
+                }
+                _ = tick.tick() => {}
+            }
+            let now = Instant::now();
+            let running = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
+            let mut room = limit.saturating_sub(running);
+            let ready: Vec<i64> = pending
+                .keys()
+                .copied()
+                .filter(|id| !self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(id))
+                .filter(|id| last.get(id).is_none_or(|t| now.duration_since(*t) >= gap))
+                .filter(|id| not_before.get(id).is_none_or(|(t, _)| now >= *t))
+                .collect();
+            for id in ready {
+                if room == 0 {
+                    break;
+                }
+                let full = pending.remove(&id).unwrap_or(false);
+                room -= 1;
+                last.insert(id, now);
+                self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id);
+                let (this, done) = (Arc::clone(&self), done_tx.clone());
+                tokio::spawn(async move {
+                    let outcome = match this.sync_one(id, full).await {
+                        Ok(o) => o,
+                        Err(error) => Synced::Failed(error.to_string()),
+                    };
+                    let _ = done.send((id, outcome));
+                });
+            }
+        }
+    }
+
+    /// The spaces the timer makes due: every space with a live credential
+    /// not synced for 10 minutes, and the day's full re-syncs.
+    async fn timer_due(&self, full_on: &mut HashMap<i64, chrono::NaiveDate>) -> Result<Vec<Job>, sqlx::Error> {
+        let rows: Vec<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT id, synced_at FROM private_spaces WHERE NOT deleted AND NOT pending AND sealed_cred IS NOT NULL AND cred_expires > now()",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let now = Utc::now();
+        let today = now.date_naive();
+        let secs_today = i64::from(chrono::Timelike::num_seconds_from_midnight(&now.time()));
+        let mut out = Vec::new();
+        for (id, synced_at) in rows {
+            // Each space's slot in the day, from its id.
+            let slot = i64::try_from(u64::from_le_bytes(blake3::hash(&id.to_le_bytes()).as_bytes()[..8].try_into().unwrap_or([0; 8])) % 86_400).unwrap_or(0);
+            let full = secs_today >= slot && full_on.get(&id) != Some(&today);
+            if full {
+                full_on.insert(id, today);
+                out.push(Job { id, full: true });
+            } else if synced_at.is_none_or(|t| now - t >= TimeDelta::from_std(TIMER).unwrap_or(TimeDelta::MAX)) {
+                out.push(Job { id, full: false });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The row of a space for its URI: its id, creating it pending when new.
+/// `in_flight` is raised in the same statement.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn claim_row(conn: &mut PgConnection, uri: &str, authority: &str, kind: Kind) -> Result<(i64, bool, Option<Vec<u8>>), sqlx::Error> {
+    let row = sqlx::query(
+        "INSERT INTO private_spaces (uri, authority, kind, pending, in_flight) VALUES ($1, $2, $3, true, 1) \
+         ON CONFLICT (uri) DO UPDATE SET in_flight = private_spaces.in_flight + 1 \
+         RETURNING id, (xmax = 0) AS created, sealed_notify",
+    )
+    .bind(uri)
+    .bind(authority)
+    .bind(kind.word())
+    .fetch_one(conn)
+    .await?;
+    Ok((row.get("id"), row.get("created"), row.get("sealed_notify")))
+}

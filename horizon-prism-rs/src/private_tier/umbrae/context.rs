@@ -1,0 +1,135 @@
+//! `ViewContext` for one viewer (design §11.2): a snapshot loaded before
+//! the access checks for the viewer and the DIDs involved.
+//!
+//! - `is_active`: the viewer from `actors`; anyone else from the stored
+//!   writer status, `active` → yes, another status → no, missing or over
+//!   24 h old → unknown. For `wanted` the last known status counts at any
+//!   age.
+//! - `blocked(a, b)`: yes when a block either way is stored; no only when
+//!   both directions are known, a direction `x → y` being known when `x`
+//!   is a member (Prism indexes members' blocks and list blocks);
+//!   otherwise unknown, which denies.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use sqlx::PgPool;
+use umbrae::{Tri, ViewContext};
+
+/// A status older than this is unknown for serving.
+pub(crate) const SERVE_AGE: TimeDelta = TimeDelta::hours(24);
+
+/// The snapshot.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Ctx {
+    viewer: Option<String>,
+    viewer_active: bool,
+    active: HashMap<String, Tri>,
+    members: HashSet<String>,
+    /// `(a, b)` → whether `a` blocks `b`, for the pairs loaded.
+    blocks: HashMap<(String, String), bool>,
+}
+
+impl Ctx {
+    /// Load the snapshot for `viewer` and `dids`; `any_age` counts the last
+    /// known status whatever its age.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn load(pool: &PgPool, viewer: Option<&str>, dids: &[String], any_age: bool) -> Result<Self, sqlx::Error> {
+        let mut all: Vec<String> = dids.to_vec();
+        if let Some(v) = viewer {
+            all.push(v.to_string());
+        }
+        all.sort();
+        all.dedup();
+        let rows: Vec<(String, String, DateTime<Utc>)> =
+            sqlx::query_as("SELECT did, status, checked_at FROM private_space_writers WHERE did = ANY($1)").bind(&all).fetch_all(pool).await?;
+        let now = Utc::now();
+        let active = rows
+            .into_iter()
+            .map(|(did, status, at)| {
+                let tri = match status.as_str() {
+                    "active" if any_age || now - at <= SERVE_AGE => Tri::Yes,
+                    "active" | "unknown" => Tri::Unknown,
+                    _ => Tri::No,
+                };
+                (did, tri)
+            })
+            .collect();
+        let members: HashSet<String> = sqlx::query_scalar("SELECT did FROM members WHERE did = ANY($1)").bind(&all).fetch_all(pool).await?.into_iter().collect();
+        let mut ctx = Self { viewer: viewer.map(str::to_string), viewer_active: false, active, members, blocks: HashMap::new() };
+        if let Some(v) = viewer {
+            let status: Option<String> =
+                sqlx::query_scalar("SELECT account_status FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1)").bind(v).fetch_optional(pool).await?;
+            ctx.viewer_active = status.as_deref() == Some("active");
+            for did in all.iter().filter(|d| d.as_str() != v) {
+                let (a, b) = super::super::schema::blocks_between(pool, v, did).await?;
+                ctx.blocks.insert((v.to_string(), did.clone()), a);
+                ctx.blocks.insert((did.clone(), v.to_string()), b);
+            }
+        }
+        Ok(ctx)
+    }
+
+    /// A snapshot from fixed answers (tests).
+    #[cfg(test)]
+    pub(crate) fn fixed(viewer: &str, active: &[(&str, Tri)], members: &[&str], blocks: &[(&str, &str)]) -> Self {
+        let members: HashSet<String> = members.iter().map(|s| s.to_string()).collect();
+        let mut out = Self { viewer: Some(viewer.to_string()), viewer_active: true, active: active.iter().map(|(d, t)| (d.to_string(), *t)).collect(), members, blocks: HashMap::new() };
+        for (a, b) in blocks {
+            out.blocks.insert((a.to_string(), b.to_string()), true);
+        }
+        let dids: Vec<String> = out.active.keys().cloned().collect();
+        for d in dids {
+            out.blocks.entry((viewer.to_string(), d.clone())).or_insert(false);
+            out.blocks.entry((d, viewer.to_string())).or_insert(false);
+        }
+        out
+    }
+
+    /// One direction: `Some(blocks)` when known.
+    fn direction(&self, x: &str, y: &str) -> Option<bool> {
+        match self.blocks.get(&(x.to_string(), y.to_string())) {
+            Some(true) => Some(true),
+            Some(false) if self.members.contains(x) => Some(false),
+            _ => None,
+        }
+    }
+}
+
+impl ViewContext for Ctx {
+    fn is_active(&self, did: &str) -> Tri {
+        if self.viewer.as_deref() == Some(did) {
+            return if self.viewer_active { Tri::Yes } else { Tri::No };
+        }
+        self.active.get(did).copied().unwrap_or(Tri::Unknown)
+    }
+
+    fn blocked(&self, a: &str, b: &str) -> Tri {
+        match (self.direction(a, b), self.direction(b, a)) {
+            (Some(true), _) | (_, Some(true)) => Tri::Yes,
+            (Some(false), Some(false)) => Tri::No,
+            _ => Tri::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A block either way is yes; no only with both directions known; an
+    /// unknown status or an unloaded pair is unknown.
+    #[test]
+    fn blocks_and_statuses() {
+        let ctx = Ctx::fixed("did:plc:v", &[("did:plc:m", Tri::Yes), ("did:plc:n", Tri::Yes), ("did:plc:b", Tri::Yes)], &["did:plc:v", "did:plc:m"], &[("did:plc:b", "did:plc:v")]);
+        assert_eq!(ctx.blocked("did:plc:v", "did:plc:m"), Tri::No, "both members");
+        assert_eq!(ctx.blocked("did:plc:v", "did:plc:n"), Tri::Unknown, "a non-member's direction is unknown");
+        assert_eq!(ctx.blocked("did:plc:v", "did:plc:b"), Tri::Yes, "a stored block, whoever made it");
+        assert_eq!(ctx.blocked("did:plc:v", "did:plc:z"), Tri::Unknown, "not loaded");
+        assert_eq!(ctx.is_active("did:plc:v"), Tri::Yes);
+        assert_eq!(ctx.is_active("did:plc:z"), Tri::Unknown);
+    }
+}
