@@ -1534,7 +1534,6 @@ dependencies = [
  "unicode-normalization",
  "url",
  "webpki-roots",
- "zeroize",
  "zstd",
 ]
 
