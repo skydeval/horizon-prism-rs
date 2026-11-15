@@ -30,10 +30,18 @@ impl OperatorIdentity for IdentityResolver {
         Self::resolve_handle(self, handle).await
     }
 
+    /// Two tries of [`FRESH_TIMEOUT`] each: an operator's host is often a
+    /// small server, slow on the first request after a quiet spell.
     async fn resolve_fresh(&self, did: &str) -> Result<DidDocInfo, String> {
-        Self::resolve_fresh(self, did).await.map_err(|e| e.to_string())
+        match self.resolve_fresh_within(did, FRESH_TIMEOUT).await {
+            Ok(info) => Ok(info),
+            Err(_) => self.resolve_fresh_within(did, FRESH_TIMEOUT).await.map_err(|e| e.to_string()),
+        }
     }
 }
+
+/// How long one fresh resolution of an operator may take.
+pub const FRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A PDS endpoint in the one form sessions compare (§5.3): scheme,
 /// lowercased host, a port only when not the scheme's own, the path
