@@ -13,6 +13,7 @@
 pub mod cache;
 pub mod fetch_cell;
 pub mod handle_lookup;
+pub mod keys;
 pub mod lodestar;
 #[cfg(test)]
 mod lodestar_batch_tests;

@@ -90,7 +90,7 @@ pub struct Transports {
 }
 
 /// The resolver of `intent` under `nameservers`.
-fn lookup_for(intent: Intent, nameservers: &NetSectionConfig) -> Result<HickoryLookup, NetError> {
+pub(crate) fn lookup_for(intent: Intent, nameservers: &NetSectionConfig) -> Result<HickoryLookup, NetError> {
     let built = match intent {
         Intent::Public => HickoryLookup::forwarding(&nameservers.public_nameservers, None),
         Intent::Internal => HickoryLookup::forwarding(&nameservers.internal_nameservers, None),

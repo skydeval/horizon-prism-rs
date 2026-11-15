@@ -25,9 +25,25 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The Umbrae commit the vendored export must be (its tag `v0.2.0`).
+const UMBRAE_PIN: &str = "cff42a4d1c463ee4d092b1edc530e9090eddfb30";
+
+/// Fail the build when `vendor/umbrae/PINNED` is missing or names another
+/// commit, so a stale export never builds silently.
+fn check_umbrae_pin(manifest: &Path) {
+    let pinned = manifest.join("vendor").join("umbrae").join("PINNED");
+    println!("cargo:rerun-if-changed={}", pinned.to_str().expect("the vendor path must be UTF-8"));
+    let text = std::fs::read_to_string(&pinned).unwrap_or_else(|_| {
+        panic!("vendor/umbrae/PINNED is missing: export Umbrae at its pinned tag into horizon-prism-rs/vendor/umbrae/ (commit {UMBRAE_PIN})")
+    });
+    let commit = text.lines().find_map(|l| l.strip_prefix("commit ")).map(str::trim).unwrap_or_default();
+    assert!(commit == UMBRAE_PIN, "vendor/umbrae/PINNED names commit {commit:?}, not {UMBRAE_PIN}: export Umbrae again at the pinned tag");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    check_umbrae_pin(&manifest);
     let root = manifest.join("..").join("lexicons");
     let mut files = Vec::new();
     if root.is_dir() {

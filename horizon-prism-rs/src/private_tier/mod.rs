@@ -49,6 +49,7 @@ pub(crate) mod root_gates;
 mod schema;
 mod stages;
 pub(crate) mod stats;
+pub(crate) mod umbrae;
 #[cfg(test)]
 pub(crate) mod test_rows;
 pub(crate) mod value;

@@ -92,15 +92,29 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 ///
 /// [`AllAddressesBlocked`] when nothing survives.
 pub fn filter_resolved(host: &str, addrs: Vec<IpAddr>) -> Result<Vec<IpAddr>, AllAddressesBlocked> {
+    filter_resolved_logged(host, addrs, false)
+}
+
+/// [`filter_resolved`], logging a refusal without the host when `quiet`
+/// (a host a private DID names).
+///
+/// # Errors
+///
+/// [`AllAddressesBlocked`] when nothing survives.
+pub fn filter_resolved_logged(host: &str, addrs: Vec<IpAddr>, quiet: bool) -> Result<Vec<IpAddr>, AllAddressesBlocked> {
     let total = addrs.len();
     let kept: Vec<IpAddr> = addrs.into_iter().filter(|ip| !is_blocked(*ip)).collect();
     if kept.is_empty() {
-        tracing::warn!(
-            event = "ssrf_guard_blocked",
-            host,
-            resolved = total,
-            "every resolved address is in a blocked range",
-        );
+        if quiet {
+            tracing::warn!(event = "ssrf_guard_blocked", resolved = total, "every resolved address is in a blocked range");
+        } else {
+            tracing::warn!(
+                event = "ssrf_guard_blocked",
+                host,
+                resolved = total,
+                "every resolved address is in a blocked range",
+            );
+        }
         return Err(AllAddressesBlocked {
             host: host.to_string(),
         });
@@ -260,12 +274,22 @@ impl HostLookup for HickoryLookup {
 /// reqwest DNS resolver that applies the §8.5 guard to every answer.
 pub struct GuardedResolver<L: HostLookup> {
     lookup: Arc<L>,
+    quiet: bool,
 }
 
 impl<L: HostLookup> GuardedResolver<L> {
     pub fn new(lookup: L) -> Self {
         Self {
             lookup: Arc::new(lookup),
+            quiet: false,
+        }
+    }
+
+    /// A resolver whose refusals are logged without the host.
+    pub fn quiet(lookup: L) -> Self {
+        Self {
+            lookup: Arc::new(lookup),
+            quiet: true,
         }
     }
 }
@@ -274,9 +298,10 @@ impl<L: HostLookup> Resolve for GuardedResolver<L> {
     fn resolve(&self, name: Name) -> Resolving {
         let lookup = Arc::clone(&self.lookup);
         let host = name.as_str().to_string();
+        let quiet = self.quiet;
         Box::pin(async move {
             let resolved = lookup.lookup(host.clone()).await?;
-            let kept = filter_resolved(&host, resolved).map_err(|e| Box::new(e) as BoxError)?;
+            let kept = filter_resolved_logged(&host, resolved, quiet).map_err(|e| Box::new(e) as BoxError)?;
             // Port 0 is replaced by the scheme's port (or the URL's explicit port).
             let addrs: Addrs = Box::new(kept.into_iter().map(|ip| SocketAddr::new(ip, 0)));
             Ok::<Addrs, BoxError>(addrs)

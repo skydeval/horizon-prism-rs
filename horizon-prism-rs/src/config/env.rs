@@ -29,6 +29,15 @@ pub const ENV_PRIVATE_CURSOR_KEY_HEX: &str = "APP_PRIVATE_CURSOR_KEY_HEX";
 /// stored it must stay the same, on every replica.
 pub const ENV_SYSTEM_ACCOUNTS_KEY_HEX: &str = "APP_SYSTEM_ACCOUNTS_KEY_HEX";
 pub const ENV_ALLOW_STARTUP_MIGRATE: &str = "APP_ALLOW_STARTUP_MIGRATE";
+/// Seals Umbrae's credentials, notify tokens and the reader account's
+/// tokens at rest. Without it nothing of Umbrae runs.
+pub const ENV_UMBRAE_STATE_KEY_HEX: &str = "APP_UMBRAE_STATE_KEY_HEX";
+/// The P-256 private key of Umbrae's confidential client.
+pub const ENV_UMBRAE_CLIENT_KEY_HEX: &str = "APP_UMBRAE_CLIENT_KEY_HEX";
+/// The client key being retired, still published.
+pub const ENV_UMBRAE_CLIENT_KEY_PREVIOUS_HEX: &str = "APP_UMBRAE_CLIENT_KEY_PREVIOUS_HEX";
+/// The client key about to be used, published only.
+pub const ENV_UMBRAE_CLIENT_KEY_NEXT_HEX: &str = "APP_UMBRAE_CLIENT_KEY_NEXT_HEX";
 pub const ENV_LOG_LEVEL: &str = "APP_LOG_LEVEL";
 /// The one variable without the `APP_` prefix: Farsight's API key.
 pub const ENV_FARSIGHT_TOKEN: &str = "FARSIGHT_TOKEN";
@@ -138,6 +147,14 @@ pub struct EnvConfig {
     /// `APP_SUPERVISED=1`: a supervisor restarts `serve` when it exits, so
     /// a restart from the admin UI brings it back.
     pub supervised: bool,
+    /// `APP_UMBRAE_STATE_KEY_HEX`.
+    pub umbrae_state_key: Option<Secret32>,
+    /// `APP_UMBRAE_CLIENT_KEY_HEX`.
+    pub umbrae_client_key: Option<Secret32>,
+    /// `APP_UMBRAE_CLIENT_KEY_PREVIOUS_HEX`.
+    pub umbrae_client_key_previous: Option<Secret32>,
+    /// `APP_UMBRAE_CLIENT_KEY_NEXT_HEX`.
+    pub umbrae_client_key_next: Option<Secret32>,
 }
 
 impl EnvConfig {
@@ -214,7 +231,22 @@ impl EnvConfig {
             Some(hex) => Some(Secret32::from_hex(&hex).map_err(|r| invalid(ENV_SYSTEM_ACCOUNTS_KEY_HEX, r))?),
         };
 
+        let optional_key = |var: &'static str| -> Result<Option<Secret32>, ConfigError> {
+            match lookup(var).filter(|v| !v.trim().is_empty()) {
+                None => Ok(None),
+                Some(hex) => Ok(Some(Secret32::from_hex(&hex).map_err(|r| invalid(var, r))?)),
+            }
+        };
+        let umbrae_state_key = optional_key(ENV_UMBRAE_STATE_KEY_HEX)?;
+        let umbrae_client_key = optional_key(ENV_UMBRAE_CLIENT_KEY_HEX)?;
+        let umbrae_client_key_previous = optional_key(ENV_UMBRAE_CLIENT_KEY_PREVIOUS_HEX)?;
+        let umbrae_client_key_next = optional_key(ENV_UMBRAE_CLIENT_KEY_NEXT_HEX)?;
+
         Ok(Self {
+            umbrae_state_key,
+            umbrae_client_key,
+            umbrae_client_key_previous,
+            umbrae_client_key_next,
             threadlens_cursor_key,
             private_cursor_key,
             system_accounts_key,
@@ -275,6 +307,10 @@ impl EnvConfig {
         for (var, off) in [
             (ENV_THREADLENS_CURSOR_KEY_HEX, "a key is made for this run, so Thread Lens cursors stop working at each restart"),
             (ENV_SYSTEM_ACCOUNTS_KEY_HEX, "system accounts are off"),
+            (ENV_UMBRAE_STATE_KEY_HEX, "Umbrae does not run"),
+            (ENV_UMBRAE_CLIENT_KEY_HEX, "Umbrae reads no private labeler"),
+            (ENV_UMBRAE_CLIENT_KEY_PREVIOUS_HEX, "the previous Umbrae client key is not published"),
+            (ENV_UMBRAE_CLIENT_KEY_NEXT_HEX, "the next Umbrae client key is not published"),
         ] {
             if let Some(Err(e)) = key(var) {
                 note(var, format!("{e}; {off}"));

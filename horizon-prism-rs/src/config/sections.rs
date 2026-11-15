@@ -2908,6 +2908,83 @@ impl Default for AsterConfig {
     }
 }
 
+/// One private labeler group Prism reads with its own account.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UmbraeLabeler {
+    pub did: String,
+    /// `moderation` (its values apply for members) or `labels_only`.
+    pub kind: UmbraeLabelerKind,
+}
+
+/// What an Umbrae labeler's labels may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UmbraeLabelerKind {
+    Moderation,
+    LabelsOnly,
+}
+
+impl UmbraeLabelerKind {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Moderation => "moderation",
+            Self::LabelsOnly => "labels_only",
+        }
+    }
+}
+
+/// `[umbrae]`: hidden-post groups and private labelers. Off by default;
+/// off, nothing of it is mounted or run. A restart applies it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UmbraeConfig {
+    pub enabled: bool,
+    /// Prism's own account, the read member of every private labeler
+    /// group: a DID, or empty.
+    pub account: String,
+    pub labelers: Vec<UmbraeLabeler>,
+    /// Who may read hidden posts when no label service is set: DIDs.
+    pub hidden_post_readers: Vec<String>,
+    /// Days a space may go without a successful sync before it is dropped
+    /// (0: never).
+    pub stale_days: u32,
+    /// Minutes after which an unsynced space is served to its author only.
+    pub serve_stale_mins: u32,
+    pub blob_max_bytes: u64,
+    pub blob_concurrency: u32,
+    pub repo_max_bytes: u64,
+    pub sync_concurrency: u32,
+    pub min_sync_gap_secs: u32,
+}
+
+impl Default for UmbraeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            account: String::new(),
+            labelers: Vec::new(),
+            hidden_post_readers: Vec::new(),
+            stale_days: 30,
+            serve_stale_mins: 60,
+            blob_max_bytes: 104_857_600,
+            blob_concurrency: 8,
+            repo_max_bytes: 16_777_216,
+            sync_concurrency: 4,
+            min_sync_gap_secs: 2,
+        }
+    }
+}
+
+impl UmbraeConfig {
+    /// `account`, when set.
+    #[must_use]
+    pub fn account(&self) -> Option<&str> {
+        Some(self.account.as_str()).filter(|s| !s.is_empty())
+    }
+}
+
 /// Everything read from `app.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -2975,6 +3052,7 @@ pub struct FileConfig {
     pub thread_outline: ThreadOutlineConfig,
     pub aster: AsterConfig,
     pub lookup: LookupConfig,
+    pub umbrae: UmbraeConfig,
     /// The B-5 bench's head source; only under `bench-heads`.
     #[cfg(feature = "bench-heads")]
     pub bench: BenchConfig,

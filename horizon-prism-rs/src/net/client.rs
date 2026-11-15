@@ -404,13 +404,31 @@ impl NetClient {
     ///
     /// [`NetError::Build`] when TLS setup fails.
     pub fn with_lookup<L: HostLookup>(config: &NetConfig, intent: Intent, lookup: L) -> Result<Self, NetError> {
+        Self::build(config, intent, lookup, true, false)
+    }
+
+    /// A client of `intent` that never follows a redirect (a 3xx is the
+    /// answer) and logs an address refusal without the host: for requests
+    /// whose signature must never reach another host, to hosts a private
+    /// DID names.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Build`] when TLS setup fails.
+    pub fn without_redirects<L: HostLookup>(config: &NetConfig, intent: Intent, lookup: L) -> Result<Self, NetError> {
+        Self::build(config, intent, lookup, false, true)
+    }
+
+    fn build<L: HostLookup>(config: &NetConfig, intent: Intent, lookup: L, follow: bool, quiet: bool) -> Result<Self, NetError> {
         let policy = UrlPolicy {
             http_allowed_origins: Arc::new(config.http_allowed_origins.clone()),
             allow_loopback: false,
             #[cfg(feature = "standin-hosts")]
             standin: super::standin::Standins::for_intent(&config.standin, intent),
         };
-        let redirect_policy = {
+        let redirect_policy = if !follow {
+            redirect::Policy::none()
+        } else {
             let policy = policy.clone();
             redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() > MAX_REDIRECTS {
@@ -432,7 +450,7 @@ impl NetClient {
         };
         let http = builder
             .no_proxy()
-            .dns_resolver(Arc::new(GuardedResolver::new(lookup)))
+            .dns_resolver(Arc::new(if quiet { GuardedResolver::quiet(lookup) } else { GuardedResolver::new(lookup) }))
             .redirect(redirect_policy)
             // No `Referer` on a redirect: a hop never names the URL before it.
             .referer(false)
@@ -468,6 +486,27 @@ impl NetClient {
                 standin: super::standin::Standins::default(),
             },
             intent: Intent::Public,
+        }
+    }
+
+    /// [`Self::loopback_for_tests`] that follows no redirect.
+    #[cfg(test)]
+    pub(crate) fn loopback_without_redirects_for_tests() -> Self {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .expect("test client");
+        Self {
+            http,
+            policy: UrlPolicy {
+                http_allowed_origins: Arc::new(Vec::new()),
+                allow_loopback: true,
+                #[cfg(feature = "standin-hosts")]
+                standin: super::standin::Standins::default(),
+            },
+            intent: Intent::Internal,
         }
     }
 

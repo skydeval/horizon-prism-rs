@@ -104,6 +104,14 @@ rustix = { version = "1", features = ["fs"] }
 # The record codec: zstd with trained dictionaries.
 # Already in the graph.
 zstd = "0.13"
+# Umbrae (hidden-post groups, private labelers), vendored at its pinned tag
+# into vendor/ (outside git); build.rs checks the pin.
+umbrae-core = { path = "vendor/umbrae/umbrae/crates/umbrae-core" }
+umbrae-lexicons = { path = "vendor/umbrae/umbrae/crates/umbrae-lexicons" }
+umbrae = { path = "vendor/umbrae/umbrae/crates/umbrae" }
+umbrae-sync = { path = "vendor/umbrae/umbrae/crates/umbrae-sync" }
+# The confidential client's key and its attestations. Already in the graph.
+p256 = { version = "0.13", features = ["ecdsa"] }
 
 [dev-dependencies]
 # The fake labeler's `subscribeLabels` stream in the label tests.

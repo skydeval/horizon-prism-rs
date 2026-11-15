@@ -283,6 +283,9 @@ pub struct IdentityResolver {
     lodestar: Option<Arc<Lodestar>>,
     /// The request's deadline, which a lodestar call never passes.
     deadline: Option<Instant>,
+    /// Log failures without the DID or the error's text (which names it):
+    /// lookups whose DIDs must never reach a log.
+    quiet: bool,
 }
 
 impl IdentityResolver {
@@ -322,6 +325,7 @@ impl IdentityResolver {
             intent,
             lodestar: None,
             deadline: None,
+            quiet: false,
         }
     }
 
@@ -334,7 +338,14 @@ impl IdentityResolver {
             intent,
             lodestar: self.lodestar.clone(),
             deadline: self.deadline,
+            quiet: self.quiet,
         }
+    }
+
+    /// This view, logging its failures without the DID or the error's text.
+    #[must_use]
+    pub fn quiet(&self) -> Self {
+        Self { quiet: true, ..self.clone() }
     }
 
     /// This view, reading identities from `lodestar` first on public
@@ -553,7 +564,11 @@ impl IdentityResolver {
         let cached = match self.inner.cache.lookup(did).await {
             Ok(found) => found,
             Err(error) => {
-                tracing::warn!(event = "did_cache_read_failed", did, %error, "did_cache read failed; fetching");
+                if self.quiet {
+                    tracing::warn!(event = "did_cache_read_failed", "did_cache read failed; fetching");
+                } else {
+                    tracing::warn!(event = "did_cache_read_failed", did, %error, "did_cache read failed; fetching");
+                }
                 None
             }
         };
@@ -806,7 +821,11 @@ impl IdentityResolver {
         let did = did.to_string();
         tokio::spawn(async move {
             if let Err(error) = this.refresh_read(&did, intent, &admit_all).await {
-                tracing::debug!(event = "did_background_refresh_failed", did = %did, %error, "background DID refresh failed");
+                if this.quiet {
+                    tracing::debug!(event = "did_background_refresh_failed", "background DID refresh failed");
+                } else {
+                    tracing::debug!(event = "did_background_refresh_failed", did = %did, %error, "background DID refresh failed");
+                }
             }
             if let Ok(mut refreshing) = this.inner.refreshing.lock() {
                 refreshing.remove(&did);

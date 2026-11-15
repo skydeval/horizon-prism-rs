@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 pub use env::{
     DEFAULT_CONFIG_PATH, DEFAULT_DATA_DIR, DEFAULT_LOG_LEVEL, ENV_ALLOW_STARTUP_MIGRATE,
     ENV_CONFIG_PATH, ENV_CORRELATION_KEY_HEX, ENV_DATA_DIR, ENV_DATABASE_URL, ENV_FARSIGHT_TOKEN, ENV_LOG_LEVEL, ENV_THREADLENS_CURSOR_KEY_HEX,
-    ENV_PRIVATE_CURSOR_KEY_HEX, ENV_PUBLIC_HOSTNAME, ENV_REDIS_URL, ENV_SERVICE_SIGNING_KEY_HEX, ENV_SUPERVISED, ENV_SYSTEM_ACCOUNTS_KEY_HEX,
+    ENV_PRIVATE_CURSOR_KEY_HEX, ENV_PUBLIC_HOSTNAME, ENV_REDIS_URL, ENV_SERVICE_SIGNING_KEY_HEX, ENV_SUPERVISED, ENV_SYSTEM_ACCOUNTS_KEY_HEX, ENV_UMBRAE_STATE_KEY_HEX, ENV_UMBRAE_CLIENT_KEY_HEX, ENV_UMBRAE_CLIENT_KEY_PREVIOUS_HEX, ENV_UMBRAE_CLIENT_KEY_NEXT_HEX,
     EnvConfig, Secret32,
     SecretToken, SecretUrl, config_path, validate_hostname,
 };
@@ -30,7 +30,7 @@ pub use sections::{
     IndexRequestConfig, LabelSource, ModerationConfig, PluralConfig, PrivateAnyPdsConfig, RefractCommunity, RefractConfig, default_gone_labels, PrivateNotifyConfig, PrivatePushConfig, PrivateReadConfig, PrivateReadFloors, PrivateSearchConfig, PublicPageClient, PublicPageConfig, PublicScope, RateClassConfig, RateLimitsConfig,
     RetentionConfig, SchemaBackfillConfig, SearchConfig, SuggestionsConfig, LiveNow, UnspeccedConfig, SuggestedTopic, TrendsConfig, SchemaIndexConfig, ScopeConfig, ScopePolicy, ScopeWindows, ServiceConfig, ServiceState, StorageConfig,
     StarterPacksConfig, SyncConfig, ThreadConfig, ThreadMutesConfig, ThreadOutlineConfig, ThreadV2Config, UtcTimeOfDay, VideoConfig,
-    VideoPlayback, background_burst, background_rate_per_sec,
+    VideoPlayback, background_burst, background_rate_per_sec, UmbraeConfig, UmbraeLabeler, UmbraeLabelerKind,
 };
 #[cfg(feature = "bench-heads")]
 pub use sections::BenchConfig;

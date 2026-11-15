@@ -3,3 +3,5 @@ horizon-prism-rs/target
 .chainlink
 .claude
 docker/.env
+# The Umbrae export at its pinned tag (umbrae-sync design §4.3): never in git.
+horizon-prism-rs/vendor/
