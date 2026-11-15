@@ -38,8 +38,9 @@ async fn settings_pages_and_their_forms() {
         .filter(|id| sections.iter().any(|s| s.home == **id))
         .map(|id| (id.page().href.to_string(), id.page().name))
         .collect();
-    // Labels holds the moderation services; Reveal its moderators.
-    assert_eq!(homes.len(), 16);
+    // Labels holds the moderation services; Reveal its moderators; Hidden
+    // posts the `[umbrae]` settings.
+    assert_eq!(homes.len(), 17);
     for (path, title) in homes {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let page = alice.get(&url(&path)).await;

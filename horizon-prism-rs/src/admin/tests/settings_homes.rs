@@ -583,6 +583,64 @@ async fn kryphocron_page_holds_its_settings() {
     h.db.drop_db().await;
 }
 
+/// Hidden posts holds the `[umbrae]` settings below its status, also while
+/// Umbrae is off; the tuning knobs are folded, every card applies after a
+/// restart, and the labelers save from the page as `did kind` lines.
+#[tokio::test]
+async fn umbrae_page_holds_its_settings() {
+    let Some(h) = harness("admin_homes_umbrae").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let url = |path: &str| format!("{}{path}", h.base);
+    let page = get(&alice, &url("/admin/private/umbrae")).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("<h1>Hidden posts</h1>") && body.contains("<h2>Settings</h2>"), "{body}");
+    assert!(body.find("<h2>Settings</h2>") > body.find("<h1>Hidden posts</h1>"), "below the status");
+    assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
+    assert!(body.contains("<details class=\"advanced\" id=\"advanced\"><summary>Advanced</summary>"), "{body}");
+    let networks: Vec<String> = Vec::new();
+    let sections = view::sections_at(Place::Page(PageId::Umbrae), &networks);
+    let mut keys = 0;
+    for s in &sections {
+        assert!(card(body, &s.slug()).contains("<span class=\"pill\">Applies after a restart</span>"), "{}", s.title);
+        for f in &s.fields {
+            assert_eq!(folded(body, &f.key), s.advanced, "{}", f.key);
+            assert!(f.key.starts_with("umbrae."), "{}", f.key);
+            keys += 1;
+        }
+    }
+    assert_eq!(keys, 11);
+    assert!(!body.contains("APP_UMBRAE_STATE_KEY_HEX=") && !body.contains("name=\"APP_UMBRAE"), "keys are never settings");
+    assert!(get(&alice, &url("/admin/private/umbrae?open=advanced")).await.body.contains("<details class=\"advanced\" id=\"advanced\" open>"));
+    let csrf = csrf_of(&page);
+
+    // Saving from the page: nothing changed leads back to it; the labelers
+    // queue as their list.
+    let save = url("/admin/settings/save");
+    let back = "/admin/private/umbrae";
+    let same = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.labelers", "")]).await;
+    assert_eq!(returned_to(&same), back);
+    let a = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    let lines = format!("{a} labels_only\n{a} labels_only");
+    let saved = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.labelers", &lines), ("version:umbrae.labelers", "0")]).await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    assert_eq!(
+        queued(p).await.last().map(|q| q.1.clone()),
+        Some(json!({"changes": [{"key": "umbrae.labelers", "value": [{"did": a, "kind": "labels_only"}], "base_version": 0}]}))
+    );
+    // A bad line is refused in words, and nothing more is queued.
+    let before = queued(p).await.len();
+    let bad = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.labelers", "nope moderation"), ("version:umbrae.labelers", "0")]).await;
+    assert_eq!(returned_to(&bad), back);
+    let shown = refused_page(&alice, &h.base, &bad).await;
+    assert!(shown.body.contains("Private labelers: nope is not a DID"), "{}", shown.body);
+    assert_eq!(queued(p).await.len(), before);
+    h.db.drop_db().await;
+}
+
 /// What apps see, Extra services and Public page each hold their settings,
 /// none folded; each saves from its page, and the old group addresses
 /// redirect to the page itself and still save; Public page links the page

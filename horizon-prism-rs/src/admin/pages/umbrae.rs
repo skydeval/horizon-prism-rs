@@ -1,7 +1,8 @@
 //! Umbrae (`/admin/private/umbrae`, under Private posts; shown whether or not it is on): whether it runs, its setup steps and
 //! their state, the client ID to give cairn, Connect the reader account,
-//! and the labelers by index and DID with their status. Counts only:
-//! never a hidden post or a member list.
+//! and the labelers by index and DID with their status, then the
+//! `[umbrae]` settings, the tuning knobs folded. Counts only: never a
+//! hidden post or a member list.
 
 use std::net::SocketAddr;
 
@@ -16,6 +17,7 @@ use super::{Nav, css, render};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::menu::PageId;
+use crate::admin::settings::view::{self, Place, SettingsBlock};
 use crate::private_tier::umbrae::NotRunning;
 use crate::private_tier::umbrae::health::{Facts, LabelerFacts, UmbraeHealth};
 
@@ -42,22 +44,26 @@ struct UmbraePage {
     labelers: Vec<LabelerFacts>,
     counts: String,
     problem: Option<String>,
+    /// The `[umbrae]` settings, the tuning knobs folded.
+    settings: SettingsBlock,
 }
 
 /// The setup steps (design §9.1) with their state.
 fn steps(f: &Facts) -> Vec<Step> {
     vec![
-        Step { text: "Create an account for Prism on a PDS that hosts spaces, and set [umbrae] account.".into(), done: f.account.is_some() },
+        Step { text: "Create an account for Prism on a PDS that hosts spaces, and set it as Prism's account below.".into(), done: f.account.is_some() },
         Step { text: "Set APP_UMBRAE_CLIENT_KEY_HEX (a P-256 key) and APP_UMBRAE_STATE_KEY_HEX, and restart.".into(), done: f.client_key },
         Step { text: "Give cairn's operator the account DID and the client ID below.".into(), done: f.account.is_some() && f.client_key },
         Step { text: "Connect the reader account.".into(), done: f.reader_connected },
-        Step { text: "Add each labeler to [umbrae] labelers with its kind, and restart.".into(), done: !f.labelers.is_empty() },
+        Step { text: "Add each labeler with its kind under Private labelers below, and restart.".into(), done: !f.labelers.is_empty() },
     ]
 }
 
 #[derive(Deserialize, Default)]
 pub struct PageQuery {
     problem: Option<String>,
+    /// `advanced` opens the fold.
+    open: Option<String>,
 }
 
 /// `GET /admin/private/umbrae`.
@@ -79,6 +85,11 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         "Groups and only-me spaces: {} live, {} due for a delegation, {} failing, {} stale, {} pending. Labeler groups: {} live, {} due.",
         g.live, g.due, g.failing, g.stale, g.pending, facts.labeler_groups.live, facts.labeler_groups.due
     );
+    let sections = view::sections_at(Place::Page(PageId::Umbrae), &state.settings.networks());
+    let settings = match view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
+        Ok(b) => b,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     render(
         StatusCode::OK,
         &UmbraePage {
@@ -95,6 +106,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             labelers: facts.labelers.clone(),
             counts,
             problem: q.problem,
+            settings,
         },
     )
 }

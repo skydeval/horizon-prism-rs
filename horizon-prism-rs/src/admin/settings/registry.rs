@@ -48,6 +48,9 @@ pub enum Kind {
     LiveNow,
     /// `topic | link | name | description`, one per line.
     Topics,
+    /// `did kind`, one per line: Umbrae's private labelers, each
+    /// `moderation` or `labels_only`.
+    Labelers,
     /// The Refract communities list, one JSON value:
     /// edited on the Communities page, which saves the whole list.
     Communities,
@@ -57,7 +60,7 @@ impl Kind {
     /// Whether the form shows a box of several lines.
     #[must_use]
     pub fn multiline(&self) -> bool {
-        matches!(self, Self::Hosts | Self::Dids { .. } | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
+        matches!(self, Self::Hosts | Self::Dids { .. } | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Labelers | Self::Communities)
     }
 }
 
@@ -300,6 +303,66 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         .advanced(),
         one(PageId::Private, "private_notify.backfill_max_age_hours", "Notify about late private posts for", "When Prism finds a private post while catching up rather than as it happens, it notifies people only if the post was made within this many hours, so an old post found late notifies nobody.", whole(0, 87_600, "hours")),
         one(PageId::Private, "private_search.max_age_days", "How far back private search reaches", "How far back a search of private posts reaches.", whole(1, 36_500, "days")),
+        // Hidden posts (Umbrae); its keys stay in .env.
+        one(
+            PageId::Umbrae,
+            "umbrae.enabled",
+            "Hidden posts",
+            "When on, Prism keeps the hidden posts of groups and only-me spaces that members share with it, and reads the private labelers below. It also needs APP_UMBRAE_STATE_KEY_HEX in .env; keys are set there, never here. Changes apply after a restart.",
+            Kind::Switch,
+        ),
+        one(
+            PageId::Umbrae,
+            "umbrae.account",
+            "Prism's account",
+            "The account Prism reads private labelers with, by DID: an account made for Prism on a server that hosts spaces. Each labeler adds it to its group. Empty if you use no private labelers. Changes apply after a restart.",
+            Kind::Text,
+        ),
+        one(
+            PageId::Umbrae,
+            "umbrae.labelers",
+            "Private labelers",
+            "Private labelers, one per line: the labeler's DID, a space, then moderation or labels_only. A moderation labeler's labels may hide or warn for members; a labels_only labeler's are shown as labels only. Their labels reach members only. A labeler cannot also be a moderation service on the Labels page. Changes apply after a restart.",
+            Kind::Labelers,
+        ),
+        section(
+            PageId::Umbrae,
+            "Who may read any hidden post",
+            "Accounts, by DID, one per line, that may open any hidden post Prism holds, for moderation; every opening is logged. Used only when nothing is chosen under Send labels to on the Labels page; with a service chosen, that service decides. Changes apply after a restart.",
+            false,
+            vec![Field { typed: Typed::Growing("HIDDEN"), ..field("umbrae.hidden_post_readers", "Who may read any hidden post", Kind::Dids { max: usize::MAX }) }],
+        ),
+        many(
+            PageId::Umbrae,
+            "When a space stops syncing",
+            "Spaces Prism has not synced for a while. After the minutes, a space is shown to its author only and a private labeler's labels are not shown; after the days, the space is dropped (0 never drops one). Changes apply after a restart.",
+            vec![
+                field("umbrae.serve_stale_mins", "Author only after", whole(1, 525_600, "minutes")),
+                field("umbrae.stale_days", "Drop it after", whole(0, 36_500, "days (0 never)")),
+            ],
+        )
+        .advanced(),
+        many(
+            PageId::Umbrae,
+            "Files in hidden posts",
+            "The largest image or video Prism fetches for a hidden post, and how many it fetches at once. Changes apply after a restart.",
+            vec![
+                field("umbrae.blob_max_bytes", "Largest file", whole(1, i64::MAX, "bytes")),
+                field("umbrae.blob_concurrency", "At once", whole(1, 1000, "files")),
+            ],
+        )
+        .advanced(),
+        many(
+            PageId::Umbrae,
+            "Syncing spaces",
+            "The largest copy of one space Prism downloads, how many spaces it syncs at once, and the least time between two syncs of the same space. Changes apply after a restart.",
+            vec![
+                field("umbrae.repo_max_bytes", "Largest space", whole(1, i64::MAX, "bytes")),
+                field("umbrae.sync_concurrency", "At once", whole(1, 1000, "spaces")),
+                field("umbrae.min_sync_gap_secs", "Least time between syncs", whole(0, 86_400, "seconds")),
+            ],
+        )
+        .advanced(),
         // Labels.
         section(
             PageId::Labels,
@@ -686,6 +749,10 @@ pub fn form_text(kind: &Kind, v: &Value) -> String {
             })
             .unwrap_or_default(),
         Kind::Communities => serde_json::to_string_pretty(v).unwrap_or_default(),
+        Kind::Labelers => v
+            .as_array()
+            .map(|a| a.iter().map(|e| format!("{} {}", e.get("did").map(s).unwrap_or_default(), e.get("kind").map(s).unwrap_or_default())).collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default(),
         Kind::Topics => v
             .as_array()
             .map(|a| {
@@ -728,7 +795,7 @@ pub fn words(kind: &Kind, v: &Value, ctx: &Context) -> String {
         }
         Kind::TimeOfDay => format!("{text} UTC"),
         _ if text.is_empty() => "none".to_string(),
-        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
+        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics | Kind::Labelers => text.lines().collect::<Vec<_>>().join("; "),
         _ => text,
     }
 }
@@ -851,6 +918,28 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
         Kind::Communities => {
             let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("enter the list as JSON: {e}"))?;
             if v.is_array() { Ok(v) } else { Err("enter the list as a JSON array".to_string()) }
+        }
+        Kind::Labelers => {
+            let mut out: Vec<Value> = Vec::new();
+            for line in lines() {
+                let wrong = || format!("each line is a labeler's DID, a space, then moderation or labels_only: {line}");
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                let [did, kind] = parts.as_slice() else { return Err(wrong()) };
+                if !proto_blue::syntax::Did::is_valid(did) {
+                    return Err(format!("{did} is not a DID"));
+                }
+                let kind = kind.to_ascii_lowercase();
+                if !matches!(kind.as_str(), "moderation" | "labels_only") {
+                    return Err(wrong());
+                }
+                let entry = serde_json::json!({ "did": did, "kind": kind });
+                match out.iter().find(|e| e.get("did").and_then(Value::as_str) == Some(*did)) {
+                    Some(e) if *e == entry => {}
+                    Some(_) => return Err(format!("{did} is listed twice, with different kinds")),
+                    None => out.push(entry),
+                }
+            }
+            Ok(Value::Array(out))
         }
         Kind::Topics => {
             let mut out = Vec::new();
@@ -975,6 +1064,20 @@ mod tests {
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
+        add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.account", "umbrae.labelers", "umbrae.hidden_post_readers"]);
+        add(
+            PageId::Umbrae,
+            true,
+            &[
+                "umbrae.stale_days",
+                "umbrae.serve_stale_mins",
+                "umbrae.blob_max_bytes",
+                "umbrae.blob_concurrency",
+                "umbrae.repo_max_bytes",
+                "umbrae.sync_concurrency",
+                "umbrae.min_sync_gap_secs",
+            ],
+        );
         add(PageId::Aster, true, &["rate_limits.aster.per_sec", "rate_limits.aster.burst"]);
         add(
             PageId::Indexing,
@@ -1058,7 +1161,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 126);
+        assert_eq!(want.len(), 137);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -1196,5 +1299,57 @@ mod tests {
         assert_eq!((days.home, days.advanced, days.live), (PageId::Aster, false, false));
         let (rate, _) = lookup("rate_limits.aster.burst", &ctx.networks).expect("key");
         assert_eq!((rate.home, rate.advanced, rate.live), (PageId::Aster, true, false));
+    }
+
+    /// Umbrae's settings: every key of `[umbrae]` on its page, all after a
+    /// restart; the labelers one per line as `did kind`, each checked,
+    /// repeats dropped; adding a hidden-post reader needs the typed word.
+    #[test]
+    fn umbrae_settings_take_labelers_and_readers() {
+        let ctx = Context { networks: networks(), proxied: Vec::new() };
+        let all = keys(&ctx.networks);
+        let fields = ["enabled", "account", "labelers", "hidden_post_readers", "stale_days", "serve_stale_mins", "blob_max_bytes", "blob_concurrency", "repo_max_bytes", "sync_concurrency", "min_sync_gap_secs"];
+        let file = overlay::json(&FileConfig::default());
+        assert_eq!(file["umbrae"].as_object().map(|o| o.len()), Some(fields.len()), "every [umbrae] key is registered");
+        for f in fields {
+            let key = format!("umbrae.{f}");
+            assert!(all.contains(&key), "{key}");
+            let (s, _) = lookup(&key, &ctx.networks).expect("key");
+            assert_eq!((s.home, s.live), (PageId::Umbrae, false), "{key}");
+            assert!(s.help.contains("Changes apply after a restart."), "{key}");
+            assert!(!s.help.contains("_HEX") || key == "umbrae.enabled", "{key}");
+        }
+        let (_, f) = lookup("umbrae.labelers", &ctx.networks).expect("key");
+        assert_eq!(f.kind, Kind::Labelers);
+        assert!(f.kind.multiline());
+        let a = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "did:web:labels.community-a.example";
+        let both = json!([{"did": a, "kind": "moderation"}, {"did": b, "kind": "labels_only"}]);
+        assert_eq!(parse(&f.kind, &format!("{a} moderation\n\n  {b}   labels_only \n{a} moderation"), &ctx), Ok(both.clone()));
+        assert_eq!(parse(&f.kind, &format!("{a} Moderation"), &ctx), Ok(json!([{"did": a, "kind": "moderation"}])));
+        assert_eq!(parse(&f.kind, "", &ctx), Ok(json!([])));
+        assert_eq!(form_text(&f.kind, &both), format!("{a} moderation\n{b} labels_only"));
+        assert_eq!(parse(&f.kind, &form_text(&f.kind, &both), &ctx), Ok(both.clone()));
+        assert_eq!(words(&f.kind, &both, &ctx), format!("{a} moderation; {b} labels_only"));
+        assert_eq!(words(&f.kind, &json!([]), &ctx), "none");
+        assert_eq!(parse(&f.kind, "labels.example moderation", &ctx), Err("labels.example is not a DID".into()));
+        assert!(parse(&f.kind, a, &ctx).is_err(), "no kind");
+        assert!(parse(&f.kind, &format!("{a} hide"), &ctx).is_err(), "not a kind");
+        assert!(parse(&f.kind, &format!("{a} moderation extra"), &ctx).is_err(), "too many words");
+        assert_eq!(parse(&f.kind, &format!("{a} moderation\n{a} labels_only"), &ctx), Err(format!("{a} is listed twice, with different kinds")));
+        // What the form saves is what `[umbrae] labelers` reads.
+        let cfg = overlay::build(&toml::Table::new(), &[("umbrae.labelers".to_string(), both)], &FileConfig::default()).expect("build");
+        assert_eq!(cfg.umbrae.labelers.len(), 2);
+        assert_eq!((cfg.umbrae.labelers[1].did.as_str(), cfg.umbrae.labelers[1].kind), (b, crate::config::UmbraeLabelerKind::LabelsOnly));
+        // The readers: DIDs, a word to grow.
+        let (_, r) = lookup("umbrae.hidden_post_readers", &ctx.networks).expect("key");
+        assert_eq!(r.kind, Kind::Dids { max: usize::MAX });
+        assert_eq!(typed_word(&r, &json!([]), &json!([a])), Some("HIDDEN"));
+        assert_eq!(typed_word(&r, &json!([a]), &json!([])), None);
+        // The tuning knobs are folded.
+        for key in ["umbrae.stale_days", "umbrae.blob_max_bytes", "umbrae.min_sync_gap_secs"] {
+            assert!(lookup(key, &ctx.networks).expect("key").0.advanced, "{key}");
+        }
+        assert!(!lookup("umbrae.enabled", &ctx.networks).expect("key").0.advanced);
     }
 }
