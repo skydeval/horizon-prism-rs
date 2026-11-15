@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="muted">Hidden posts in groups and only-me spaces, synced with members' delegations and shown only to the people each space admits;
+and private labelers' labels, read with Prism's own account and shown to members only.</p>
+<p>{{ state }}</p>
+{% if let Some(p) = problem %}<div class="banner bad">{{ p }}</div>{% endif %}
+{% if running %}
+<p class="muted">{{ counts }}</p>
+
+<h2>Setup</h2>
+<ol>
+{% for s in steps %}<li>{% if s.done %}Done: {% else %}To do: {% endif %}{{ s.text }}</li>
+{% endfor %}
+</ol>
+<p>Client ID to give cairn: <code>{{ client_id }}</code></p>
+
+<h2>Reader account</h2>
+<p>{{ reader }}</p>
+{% if can_connect %}<form method="post" action="/admin/umbrae/connect"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Connect the reader account</button></form>{% endif %}
+
+<h2>Labelers</h2>
+<div class="scroll">
+<table>
+<thead><tr><th class="name">#</th><th class="text">DID</th><th class="name">Kind</th><th class="text">Status</th></tr></thead>
+<tbody>
+{% for l in labelers %}
+<tr><td class="name">{{ l.index }}</td><td class="text"><div class="cell-text"><code>{{ l.did }}</code></div></td><td class="name">{{ l.kind }}</td><td class="text">{{ l.status }}{% if l.unknown_to_cairn %}; not known to cairn{% endif %}</td></tr>
+{% else %}
+<tr><td colspan="4" class="muted">No labelers in [umbrae] labelers.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<p class="muted">Twin labels on hidden posts: accepted.</p>
+{% endif %}
+{% endblock %}

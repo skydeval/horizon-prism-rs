@@ -20,6 +20,9 @@ pub enum PageId {
     Communities,
     ThreadLens,
     Aster,
+    /// Umbrae's page: reached from Health while Umbrae runs, never in the
+    /// sidebar.
+    Umbrae,
     Indexing,
     Storage,
     Jobs,
@@ -93,6 +96,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::Communities, "/admin/communities", "Communities", Some("Refract"), Some(SectionKey::Moderation)),
     page(PageId::ThreadLens, "/admin/thread-lens", "Thread Lens", None, Some(SectionKey::Moderation)),
     page(PageId::Aster, "/admin/modules/aster", "Reveal", Some("Cairn"), Some(SectionKey::Modules)),
+    page(PageId::Umbrae, "/admin/modules/umbrae", "Hidden posts and private labelers", Some("Umbrae"), Some(SectionKey::Modules)),
     page(PageId::Indexing, "/admin/indexing", "Indexing", None, Some(SectionKey::Data)),
     page(PageId::Storage, "/admin/storage", "Storage", None, Some(SectionKey::Data)),
     page(PageId::Jobs, "/admin/jobs", "Jobs", None, Some(SectionKey::Data)),
@@ -208,7 +212,9 @@ impl PageId {
     /// Whether the page exists now: in [`MENU`], or Appearance.
     #[must_use]
     pub fn built(self) -> bool {
-        self == Self::Appearance || MENU.iter().any(|(_, ids)| ids.contains(&self))
+        // Umbrae's page is built, but off the sidebar: it is reached from
+        // Health while Umbrae runs.
+        matches!(self, Self::Appearance | Self::Umbrae) || MENU.iter().any(|(_, ids)| ids.contains(&self))
     }
 
     /// The label of the heading it sits under.
@@ -526,7 +532,7 @@ pub fn location(to: &str, query: Option<&str>, fragment: &str) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [PageId; 27] = [
+    const ALL: [PageId; 28] = [
         PageId::Home,
         PageId::Members,
         PageId::Operators,
@@ -536,6 +542,7 @@ mod tests {
         PageId::Communities,
         PageId::ThreadLens,
         PageId::Aster,
+        PageId::Umbrae,
         PageId::Indexing,
         PageId::Storage,
         PageId::Jobs,

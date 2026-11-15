@@ -64,8 +64,18 @@ pub async fn recent_reveals(pool: &PgPool, moderator: Option<&str>, author: Opti
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(at, did, handle, uri, outcome)| RevealRow { at: when(at), who: handle.unwrap_or(did), uri, outcome: outcome_words(&outcome) })
+        .map(|(at, did, handle, uri, outcome)| RevealRow { at: when(at), who: handle.unwrap_or(did), uri: shown_subject(uri), outcome: outcome_words(&outcome) })
         .collect())
+}
+
+/// A logged subject as the page shows it: a read of a hidden post by its
+/// local space id only.
+fn shown_subject(uri: String) -> String {
+    match uri.strip_prefix("hidden:") {
+        Some(rest) => format!("a hidden post (space {})", rest.split(':').next().unwrap_or_default()),
+        None if uri == "hidden" => "a hidden post".to_string(),
+        None => uri,
+    }
 }
 
 /// Reveals shown on the page, folded at its foot; the Audit page has the

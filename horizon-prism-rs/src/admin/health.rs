@@ -356,6 +356,8 @@ pub struct HealthInputs {
     pub profiles: Option<crate::moderation::profiles::Profiles>,
     /// Who may reveal: the label service's kept Reveal holders.
     pub aster_holders: Option<crate::aster::holders::RevealHolders>,
+    /// Umbrae, when `[umbrae]` is on.
+    pub(crate) umbrae: Option<crate::private_tier::umbrae::health::UmbraeHealth>,
 }
 
 impl HealthInputs {
@@ -1360,6 +1362,84 @@ pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
         out.push(counts_check(crate::counts::health(status, &state.pool).await));
     }
     out.extend(full_checks(state).await);
+    out.extend(umbrae_checks(state.health.umbrae.as_ref()).await);
+    out
+}
+
+/// The Umbrae lines (design §18): off says so; on without its state key
+/// is a problem; on, a summary, with warnings for spaces waiting over an
+/// hour for a delegation, a disconnected reader while labelers are
+/// configured, a labeler cairn has not added or does not list, a reader on
+/// the previous client key, and blocks a non-member's posts depend on.
+/// Never a refusal.
+pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health::UmbraeHealth>) -> Vec<Check> {
+    use crate::private_tier::umbrae::NotRunning;
+    use crate::private_tier::umbrae::health::{UmbraeHealth, due_warning};
+
+    const NAME: &str = "Umbrae";
+    let link = |c: Check| c.link("/admin/modules/umbrae", "Umbrae");
+    let Some(u) = u else {
+        return Vec::new();
+    };
+    let umbrae = match u {
+        UmbraeHealth::NotRunning(NotRunning::Off) => return Vec::new(),
+        UmbraeHealth::NotRunning(NotRunning::NoStateKey) => {
+            return vec![link(Check::new(NAME, Level::Red, "Umbrae is on but needs APP_UMBRAE_STATE_KEY_HEX: nothing of it runs."))];
+        }
+        UmbraeHealth::Running(umbrae) => umbrae,
+    };
+    let f = match umbrae.facts().await {
+        Ok(f) => f,
+        Err(error) => return vec![Check::no_data(NAME, &format!("the Umbrae counts could not be read ({error})"))],
+    };
+    let mut out = Vec::new();
+    let g = &f.groups;
+    let summary = format!("{} group{} live, {} due, {} failing, {} stale.", g.live, if g.live == 1 { "" } else { "s" }, g.due, g.failing, g.stale);
+    out.push(link(match due_warning(g) {
+        Some(w) => Check::new(NAME, Level::Amber, format!("{summary} {w}")),
+        None => Check::new(NAME, Level::Ok, summary),
+    }));
+    out.push(Check::new("Umbrae blocks", Level::Amber, "Blocks by accounts that are not members are not known to Prism: their hidden posts, and groups they author, are shown to nobody but their authors."));
+    if !f.labelers.is_empty() {
+        const LABELERS: &str = "Umbrae labelers";
+        let failing: Vec<String> = f.labelers.iter().filter(|l| !l.ok).map(|l| format!("labeler {} ({}): {}", l.index, l.did, l.status)).collect();
+        let unknown: Vec<String> = f.labelers.iter().filter(|l| l.unknown_to_cairn).map(|l| format!("labeler {} is not known to cairn", l.index)).collect();
+        let mut amber = Vec::new();
+        if !f.client_key {
+            amber.push("Labeler groups need APP_UMBRAE_CLIENT_KEY_HEX.".to_string());
+        }
+        if !f.reader_connected {
+            amber.push(format!("The reader account is {}.", f.reader));
+        }
+        if f.reader_previous_key {
+            amber.push("The reader session is on the previous client key: connect it again.".to_string());
+        }
+        if f.list_failed {
+            amber.push("cairn's labeler list could not be read: no Umbrae Reveal holders.".to_string());
+        }
+        amber.extend(failing);
+        amber.extend(unknown);
+        out.push(link(if amber.is_empty() {
+            Check::new(LABELERS, Level::Ok, format!("{} labeler{} live.", f.labelers.len(), if f.labelers.len() == 1 { "" } else { "s" }))
+        } else {
+            Check::new(LABELERS, Level::Amber, amber.join(" "))
+        }));
+    }
+    // Blob fetches are buffered whole: warn when they could take over a
+    // quarter of the container's memory (a setting, never a refusal).
+    let limit = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok().and_then(|s| s.trim().parse::<u64>().ok());
+    if let Some(limit) = limit
+        && f.blob_bytes > limit / 4
+    {
+        out.push(link(Check::new("Umbrae blobs", Level::Amber, "umbrae.blob_concurrency × umbrae.blob_max_bytes is over a quarter of this container's memory.")));
+    }
+    if f.readers_from_service {
+        out.push(link(match &f.readers {
+            Some((o, Some(_))) if o == crate::aster::holders::outcome::OK => Check::new("Hidden-post readers", Level::Ok, "Read from the label service."),
+            Some((o, _)) => Check::new("Hidden-post readers", Level::Info, format!("Reading the label service's hidden-post readers ended {o}.")),
+            None => Check::new("Hidden-post readers", Level::Info, "Not read yet: nobody may read hidden posts."),
+        }));
+    }
     out
 }
 
