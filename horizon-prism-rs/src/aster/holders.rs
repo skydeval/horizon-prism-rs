@@ -110,6 +110,9 @@ impl Kept {
 pub struct RevealHolders {
     service: Option<Arc<str>>,
     copy: Arc<RwLock<Option<Kept>>>,
+    /// Umbrae labelers' lists, by each labeler group's local id: their
+    /// holders reveal too.
+    extra: Arc<RwLock<std::collections::BTreeMap<i64, Kept>>>,
 }
 
 impl std::fmt::Debug for RevealHolders {
@@ -122,7 +125,7 @@ impl RevealHolders {
     /// For `service` (the label service, when set), with `copy` kept.
     #[must_use]
     pub fn new(service: Option<&str>, copy: Option<Kept>) -> Self {
-        Self { service: service.map(Arc::from), copy: Arc::new(RwLock::new(copy)) }
+        Self { service: service.map(Arc::from), copy: Arc::new(RwLock::new(copy)), extra: Arc::default() }
     }
 
     /// The label service, when it decides.
@@ -143,22 +146,61 @@ impl RevealHolders {
 
     /// Whether `did` may reveal: with a label service, when its kept
     /// answer names `did` (nobody before the first); else when `listed`
-    /// (`aster.moderators`) does.
+    /// (`aster.moderators`) does; or when an Umbrae labeler's kept list
+    /// names it.
     #[must_use]
     pub fn allows(&self, did: &str, listed: &[String]) -> bool {
-        match &self.service {
+        self.granted_by(did, listed).is_some()
+    }
+
+    /// Which list lets `did` reveal: `Some(None)` the label service's (or
+    /// the settings'), `Some(Some(id))` the Umbrae labeler group `id`'s.
+    #[must_use]
+    pub fn granted_by(&self, did: &str, listed: &[String]) -> Option<Option<i64>> {
+        let base = match &self.service {
             None => listed.iter().any(|d| d == did),
             Some(_) => self.copy.read().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|c| c.read() && c.holders.iter().any(|d| d == did)),
+        };
+        if base {
+            return Some(None);
         }
+        self.extra.read().unwrap_or_else(PoisonError::into_inner).iter().find(|(_, c)| c.read() && c.holders.iter().any(|d| d == did)).map(|(id, _)| Some(*id))
+    }
+
+    /// Keep (or, with `None`, drop) Umbrae labeler group `id`'s list.
+    pub fn set_extra(&self, id: i64, copy: Option<Kept>) {
+        let mut extra = self.extra.write().unwrap_or_else(PoisonError::into_inner);
+        match copy {
+            Some(c) => {
+                extra.insert(id, c);
+            }
+            None => {
+                extra.remove(&id);
+            }
+        }
+    }
+
+    /// Umbrae labeler group `id`'s kept list.
+    #[must_use]
+    pub fn extra(&self, id: i64) -> Option<Kept> {
+        self.extra.read().unwrap_or_else(PoisonError::into_inner).get(&id).cloned()
     }
 
     /// The moderators now, in order: the holders, or `listed`.
     #[must_use]
     pub fn moderators(&self, listed: &[String]) -> Vec<String> {
-        match &self.service {
+        let mut out = match &self.service {
             None => listed.to_vec(),
             Some(_) => self.copy().filter(Kept::read).map(|c| c.holders).unwrap_or_default(),
+        };
+        for c in self.extra.read().unwrap_or_else(PoisonError::into_inner).values().filter(|c| c.read()) {
+            for d in &c.holders {
+                if !out.contains(d) {
+                    out.push(d.clone());
+                }
+            }
         }
+        out
     }
 }
 

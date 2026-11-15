@@ -71,6 +71,8 @@ pub const FEATURE_THREAD_LENS_LABELERS: &str = "threadLens.labelers";
 pub const FEATURE_THREAD_LENS_HANDLE_ANCHOR: &str = "threadLens.handleAnchor";
 /// `refract` (refract design §7.1): the Refract endpoints are on.
 pub const FEATURE_REFRACT: &str = "refract";
+/// Umbrae's methods are served (`[umbrae] enabled`).
+pub const FEATURE_UMBRAE_READ: &str = "umbrae.read";
 /// `refract.search`: `app.nearhorizon.refract.searchActors` and
 /// `searchActorsTypeahead` are served; listed with [`FEATURE_REFRACT`].
 pub const FEATURE_REFRACT_SEARCH: &str = "refract.search";
@@ -112,6 +114,8 @@ pub struct MembershipSettings {
     /// `plural.enabled` (plural-pronouns design §2.9): `plural.read` is
     /// listed.
     pub plural_read: bool,
+    /// `[umbrae] enabled`: [`FEATURE_UMBRAE_READ`] is listed.
+    pub umbrae: bool,
     /// System accounts serve (system-accounts design §1 D-9, amendment 1):
     /// `account.systemAccounts` is listed, for every caller. Read on every
     /// call: it turns on when the catch-up is done.
@@ -147,6 +151,7 @@ impl MembershipSettings {
             live: LiveSettings::default(),
             reindex_retry_secs: CommunityConfig::default().reindex_retry_secs,
             plural_read: crate::config::PluralConfig::default().enabled,
+            umbrae: false,
             system_accounts: crate::system_accounts::Serving::fixed(false),
             moderation_services: std::sync::Arc::from(Vec::new()),
             kryphocron_services: std::sync::Arc::from(Vec::new()),
@@ -184,6 +189,13 @@ impl MembershipSettings {
     }
 
     /// `plural.enabled` from the config.
+    #[must_use]
+    pub fn with_umbrae(mut self, enabled: bool) -> Self {
+        self.umbrae = enabled;
+        self
+    }
+
+    /// Whether the plural read is listed.
     #[must_use]
     pub fn with_plural_read(mut self, enabled: bool) -> Self {
         self.plural_read = enabled;
@@ -312,6 +324,10 @@ impl MembershipSettings {
         // non-members alike.
         if self.system_accounts.get() {
             out.push(crate::system_accounts::FEATURE);
+        }
+        // Umbrae: hidden posts and private labelers, while on.
+        if self.umbrae {
+            out.push(FEATURE_UMBRAE_READ);
         }
         out
     }

@@ -265,6 +265,22 @@ struct Inner {
     cfg: HydrationConfig,
     /// `moderation.label_service`: its labels go on every public view.
     label_service: Option<String>,
+    /// Umbrae labelers' labels, while Umbrae runs: added for a marked
+    /// request's viewer only, never cached.
+    extra_labels: std::sync::OnceLock<std::sync::Arc<dyn ExtraLabels>>,
+}
+
+tokio::task_local! {
+    /// The viewer of a request the Umbrae marker layer marked (a ready
+    /// member's direct call): only inside it are Umbrae labels added. Work
+    /// spawned from the request does not inherit it.
+    pub static EXTRA_LABELS_VIEWER: String;
+}
+
+/// Labels added to a marked request's views (Umbrae labelers').
+#[async_trait::async_trait]
+pub trait ExtraLabels: Send + Sync {
+    async fn labels(&self, viewer: &str, subjects: &[String]) -> HashMap<String, Vec<Value>>;
 }
 
 /// The hydrator. Cheap to clone.
@@ -586,6 +602,7 @@ impl Hydrator {
                 trends: trends::State::default(),
                 cfg,
                 label_service: None,
+                extra_labels: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -593,6 +610,11 @@ impl Hydrator {
     /// Put the label service's labels on every public view, and the other
     /// public moderation services' when a request names them. Called on a
     /// hydrator not yet cloned.
+    /// Add Umbrae labelers' labels to marked requests' views. Set once.
+    pub fn set_extra_labels(&self, extra: std::sync::Arc<dyn ExtraLabels>) {
+        let _ = self.inner.extra_labels.set(extra);
+    }
+
     #[must_use]
     pub fn with_label_service(mut self, did: Option<String>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
@@ -1071,6 +1093,12 @@ impl Hydrator {
                     }
                 }
                 Err(error) => tracing::warn!(event = "full_labels_read_failed", %error, "reading third-party labels failed; views carry the operator's labels only"),
+            }
+        }
+        // Umbrae labelers' labels: only for a marked request's viewer.
+        if let (Some(extra), Ok(viewer)) = (self.inner.extra_labels.get(), EXTRA_LABELS_VIEWER.try_with(Clone::clone)) {
+            for (subject, labels) in extra.labels(&viewer, subjects).await {
+                out.entry(subject).or_default().extend(labels);
             }
         }
         Ok(out)
