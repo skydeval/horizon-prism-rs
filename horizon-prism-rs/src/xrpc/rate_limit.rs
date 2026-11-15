@@ -325,6 +325,18 @@ pub const SERVED: &[Served] = &[
     served("tools.cairn.appview.listPrivatePosts", Family::Moderation, false),
     // A listed account only, per DID.
     served("app.nearhorizon.aster.getPost", Family::Aster, false),
+    // Umbrae: members only, per DID; hidden-post readers as Reveal's.
+    served("app.nearhorizon.umbrae.putDelegations", Family::Private, false),
+    served("app.nearhorizon.umbrae.getSpaces", Family::Private, false),
+    served("app.nearhorizon.umbrae.getFeed", Family::Private, false),
+    served("app.nearhorizon.umbrae.getPosts", Family::Private, false),
+    served("app.nearhorizon.umbrae.getPostThread", Family::Private, false),
+    served("app.nearhorizon.umbrae.getBlob", Family::Private, false),
+    served("app.nearhorizon.umbrae.getLabelers", Family::Private, false),
+    served("app.nearhorizon.umbrae.getLabelerImage", Family::Private, false),
+    served("app.nearhorizon.umbrae.getLabels", Family::Private, false),
+    served("app.nearhorizon.umbrae.getHiddenPost", Family::Aster, false),
+    served("tools.cairn.appview.getHiddenBlob", Family::Moderation, false),
 ];
 
 /// Methods charged more than one token of their bucket. A private search

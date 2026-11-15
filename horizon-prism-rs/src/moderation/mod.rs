@@ -275,6 +275,78 @@ pub async fn gate(pool: &PgPool, subject: &str, refract: RefractView<'_>) -> Res
         .unwrap_or(Gate::Visible))
 }
 
+/// A subject as a log line may print it: `hidden` for a space URI (a
+/// hidden post's URI never reaches a log), else as it is.
+#[must_use]
+pub fn log_subject(subject: &str) -> &str {
+    if umbrae_core::uri::is_space_uri(subject) { "hidden" } else { subject }
+}
+
+/// Whether `uri` is a hidden post: a `tools.umbrae.post` in a
+/// `tools.umbrae.space`, by its parsed URI.
+#[must_use]
+pub fn hidden_subject(uri: &str) -> bool {
+    umbrae_core::uri::SpaceRecordUri::parse(uri).is_ok_and(|u| u.space().space_type() == "tools.umbrae.space" && u.collection() == "tools.umbrae.post")
+}
+
+/// The DID a subject names: a DID itself, a hidden post's author (never
+/// its space's authority), else an at-URI's authority.
+#[must_use]
+pub fn subject_did(subject: &str) -> Option<String> {
+    if subject.starts_with("did:") {
+        return Some(subject.to_string());
+    }
+    if umbrae_core::uri::is_space_uri(subject) {
+        return umbrae_core::uri::SpaceRecordUri::parse(subject).ok().map(|u| u.author().to_string());
+    }
+    uri_author(subject).map(str::to_string)
+}
+
+/// The gate for hidden posts (umbrae-sync design §11.2): each `(uri,
+/// author)` with its author given, since a space URI's first segment is
+/// its authority, never its author. A `!takedown` on the URI or the author
+/// hides it; a `!hide` on the URI collapses it; the author's account
+/// status other than active hides it. No Refract view: a hidden post is no
+/// public record.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn gate_hidden(pool: &PgPool, items: &[(String, String)]) -> Result<HashMap<String, Gate>, sqlx::Error> {
+    let mut keys: Vec<String> = items.iter().flat_map(|(u, a)| [u.clone(), a.clone()]).collect();
+    keys.sort();
+    keys.dedup();
+    let authors: Vec<String> = items.iter().map(|(_, a)| a.clone()).collect();
+    let labels: Vec<(String, String)> = sqlx::query_as("SELECT subject, val FROM enforced_labels WHERE subject = ANY($1)").bind(&keys).fetch_all(pool).await?;
+    let statuses: HashMap<String, String> =
+        sqlx::query_as::<_, (String, String)>("SELECT d.did, a.account_status FROM dids d JOIN actors a ON a.id = d.id WHERE d.did = ANY($1) AND a.account_status <> 'active'")
+            .bind(&authors)
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect();
+    let mut out = HashMap::new();
+    for (uri, author) in items {
+        let down = labels.iter().any(|(s, v)| v == "!takedown" && (s == uri || s == author));
+        let gate = if down {
+            Gate::Hidden(HiddenReason::Takedown)
+        } else if let Some(status) = statuses.get(author) {
+            Gate::Hidden(match status.as_str() {
+                "deleted" => HiddenReason::Deleted,
+                "suspended" => HiddenReason::Suspended,
+                "takendown" => HiddenReason::Takedown,
+                _ => HiddenReason::Deactivated,
+            })
+        } else if labels.iter().any(|(s, v)| v == "!hide" && s == uri) {
+            Gate::Collapsed
+        } else {
+            Gate::Visible
+        };
+        out.insert(uri.clone(), gate);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod enforced_tests;
 #[cfg(test)]
