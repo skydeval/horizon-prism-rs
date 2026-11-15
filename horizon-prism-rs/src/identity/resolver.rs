@@ -443,11 +443,21 @@ impl IdentityResolver {
     /// statuses as `Upstream`, and documents that are not JSON or describe
     /// another DID.
     pub async fn fetch_document(&self, did: &str) -> Result<FetchedDoc, IdentityError> {
+        self.fetch_document_within(did, crate::net::client::DEFAULT_TIMEOUT).await
+    }
+
+    /// [`IdentityResolver::fetch_document`] with the request allowed
+    /// `timeout` instead of the default.
+    ///
+    /// # Errors
+    ///
+    /// As [`IdentityResolver::fetch_document`].
+    pub async fn fetch_document_within(&self, did: &str, timeout: std::time::Duration) -> Result<FetchedDoc, IdentityError> {
         let target = parse_did(did)?;
         let url = document_url(did, &target, &self.inner.settings.plc_url);
         let response = self
             .document_client(&target)
-            .get(&url, &RequestOptions::new(BodyCap::DID_DOCUMENT))
+            .get(&url, &RequestOptions::new(BodyCap::DID_DOCUMENT).timeout(timeout))
             .await?;
         match response.status {
             s if s.is_success() => {}
@@ -636,6 +646,17 @@ impl IdentityResolver {
     /// As [`IdentityResolver::refresh_now`].
     pub async fn resolve_fresh(&self, did: &str) -> Result<DidDocInfo, IdentityError> {
         let fetched = self.refresh_now(did, ResolveIntent::Lookup).await?;
+        Ok(extract_info(&fetched.doc, did))
+    }
+
+    /// [`IdentityResolver::resolve_fresh`] with the fetch allowed `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// As [`IdentityResolver::refresh_now`].
+    pub async fn resolve_fresh_within(&self, did: &str, timeout: std::time::Duration) -> Result<DidDocInfo, IdentityError> {
+        let fetched = self.fetch_document_within(did, timeout).await?;
+        self.store(did, &fetched, ResolveIntent::Lookup).await?;
         Ok(extract_info(&fetched.doc, did))
     }
 

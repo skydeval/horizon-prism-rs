@@ -38,6 +38,9 @@ pub const PRESESSION_COOKIE: &str = "__Host-prism_presession";
 pub const PRESESSION_SECS: u64 = 600;
 /// A session's DID is resolved afresh at least this often.
 pub const RECHECK: Duration = Duration::from_secs(300);
+/// A routine check whose fresh resolution fails still passes while the
+/// last good one is younger than this; a change never does.
+pub const RECHECK_GRACE: Duration = Duration::from_secs(3600);
 /// Unfinished sign-ins are forgotten after this long.
 pub const STATE_LIFETIME: Duration = Duration::from_secs(600);
 /// Wrong setup codes past this many per minute from one address are delayed.
@@ -521,7 +524,8 @@ pub async fn load_session(state: &AdminState, id_hash: &[u8; 32]) -> Result<Sess
 /// The DID is an operator, its recorded host allowed, and, when `fresh`
 /// or the last check is older than [`RECHECK`], a fresh resolution finds
 /// the same endpoint on an allowed host (§5.4). A cut-off deletes the row
-/// and logs it.
+/// and logs it. A resolution that fails when not `fresh` passes inside
+/// [`RECHECK_GRACE`] of the last good one.
 async fn verify(state: &AdminState, id_hash: &[u8; 32], session: &Session, fresh: bool, ip: Option<IpAddr>) -> Result<(), Refusal> {
     let did = &session.did;
     if !is_operator(&state.pool, did).await.map_err(Refusal::Db)? {
@@ -542,7 +546,13 @@ async fn verify(state: &AdminState, id_hash: &[u8; 32], session: &Session, fresh
         let resolved = match state.identity.resolve_fresh(did).await {
             Ok(info) => info.pds_endpoint.as_deref().and_then(normalize_endpoint),
             Err(error) => {
-                tracing::info!(event = "admin_recheck_failed", did = %did, %error, "resolving an operator afresh failed");
+                // A routine check (not a change) passes while the last good
+                // one is recent; `checked_at` stays, so the next one retries.
+                let grace = !fresh && Utc::now() - session.checked < chrono::Duration::from_std(RECHECK_GRACE).unwrap_or_default();
+                tracing::info!(event = "admin_recheck_failed", did = %did, %error, grace, "resolving an operator afresh failed");
+                if grace {
+                    return Ok(());
+                }
                 return Err(Refusal::CouldNotConfirm);
             }
         };

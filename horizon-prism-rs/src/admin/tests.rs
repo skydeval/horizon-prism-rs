@@ -842,6 +842,27 @@ async fn t_a4_host_recheck() {
     let calls = h.identity.calls();
     assert_eq!(alice.get(&format!("{}/admin/members", h.base)).await.status, 200);
     assert_eq!(h.identity.calls(), calls, "no fresh resolution for a page inside five minutes");
+    // A page past five minutes whose resolution fails: passes while the
+    // last good check is under an hour old, and leaves `checked_at`.
+    h.identity.fail.store(true, Ordering::SeqCst);
+    sqlx::query("UPDATE admin_sessions SET checked_at = now() - interval '6 minutes'").execute(p).await.expect("age");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let calls = h.identity.calls();
+    assert_eq!(alice.get(&format!("{}/admin/members", h.base)).await.status, 200, "inside the grace hour");
+    assert!(h.identity.calls() > calls, "the page tried a fresh resolution");
+    assert_eq!(count(p, "SELECT count(*) FROM admin_sessions WHERE checked_at < now() - interval '5 minutes'").await, 1, "checked_at kept");
+    // A POST in the grace hour still needs a good resolution.
+    let page = alice.post(&format!("{}/admin/members/add", h.base), &[("csrf", &csrf), ("input", BOB)]).await;
+    assert_eq!(page.status, 503);
+    assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, 0);
+    // Past the hour: refused, the session kept.
+    sqlx::query("UPDATE admin_sessions SET checked_at = now() - interval '61 minutes'").execute(p).await.expect("age");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(alice.get(&format!("{}/admin/members", h.base)).await.status, 503, "past the grace hour");
+    assert_eq!(count(p, "SELECT count(*) FROM admin_sessions").await, 1);
+    h.identity.fail.store(false, Ordering::SeqCst);
+    sqlx::query("UPDATE admin_sessions SET checked_at = now()").execute(p).await.expect("fresh");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     // The PDS changes, even to another allowed host: the next POST cuts.
     sqlx::query("INSERT INTO admin_operator_hosts (pattern, added_by) VALUES ('*.example.com', 'cli')").execute(p).await.expect("host");
     h.identity.set(ALICE, "https://pds2.example.com");
