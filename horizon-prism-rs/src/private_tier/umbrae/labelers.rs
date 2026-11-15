@@ -250,6 +250,11 @@ impl Umbrae {
         for entry in &self.cfg.labelers {
             let Ok(space) = umbrae::labeler::labeler_space(&entry.did) else { continue };
             let Some(local) = self.all_held().values().find(|h| h.space == space).map(|h| h.id) else { continue };
+            // Only moderation labelers have moderators; cairn answers 404 for the others.
+            if entry.kind != crate::config::UmbraeLabelerKind::Moderation {
+                l.reveal.set_extra(local, None);
+                continue;
+            }
             let Some(cairn_id) = ids.get(&entry.did) else {
                 // Not known to cairn: no Umbrae holders from it.
                 l.reveal.set_extra(local, None);
