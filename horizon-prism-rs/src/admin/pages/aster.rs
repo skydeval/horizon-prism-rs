@@ -160,20 +160,6 @@ pub fn source_words(holders: &crate::aster::holders::RevealHolders, name: &str, 
     (source, problem, format!("No moderators: nobody on {name}'s team holds the Reveal permission."))
 }
 
-/// The moderators box written by stored handle, one per line, with the DID
-/// where Prism stores no handle. The save maps those handles back to the
-/// same accounts.
-async fn handles_in_box(pool: &PgPool, settings: &mut SettingsBlock) -> Result<(), sqlx::Error> {
-    for section in settings.everyday.iter_mut().chain(settings.advanced.iter_mut()) {
-        for f in section.fields.iter_mut().filter(|f| f.key == "aster.moderators") {
-            let dids: Vec<String> = f.value.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-            let rows = moderators(pool, &dids).await?;
-            f.value = rows.into_iter().map(|m| if m.handle.is_empty() { m.did } else { m.handle }).collect::<Vec<_>>().join("\n");
-        }
-    }
-    Ok(())
-}
-
 /// `GET /admin/modules/aster`.
 pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<OpenQuery>) -> Response {
     let op = match require(&state, &headers, peer, Need::Page, None).await {
@@ -185,9 +171,6 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
-    if let Err(e) = handles_in_box(&state.pool, &mut settings).await {
-        return super::internal_error(&state, &e);
-    }
     let reveals = match recent_reveals(&state.pool, None, None, RECENT).await {
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),

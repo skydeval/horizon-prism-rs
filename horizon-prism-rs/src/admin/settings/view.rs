@@ -360,7 +360,76 @@ pub async fn settings_block(state: &AdminState, op: &Operator, sections: &[Secti
             apply_draft(f, draft);
         }
     }
+    let accounts: Vec<&str> = sections.iter().flat_map(|s| &s.fields).filter(|f| matches!(f.kind, Kind::Accounts)).map(|f| f.key.as_str()).collect();
+    by_handle(&state.pool, everyday.iter_mut().chain(advanced.iter_mut()).flat_map(|s| s.fields.iter_mut()), &accounts).await?;
     Ok(SettingsBlock { csrf: op.csrf.clone(), everyday, advanced, open, layout: Layout::Cards })
+}
+
+/// The DIDs in `text`: its words that are DIDs, trailing punctuation off.
+fn dids_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || c == ';' || c == ',')
+        .map(|w| w.trim_end_matches(['.', ':', ')']))
+        .filter(|w| w.starts_with("did:") && proto_blue::syntax::Did::is_valid(w))
+}
+
+/// Accounts by stored handle: in an account field's box and its saved,
+/// running and default values, and in every field's "saved by". A DID
+/// Prism stores no handle for stays a DID; the save maps handles back.
+async fn by_handle<'a>(pool: &sqlx::PgPool, fields: impl Iterator<Item = &'a mut FieldView>, accounts: &[&str]) -> Result<(), sqlx::Error> {
+    let mut fields: Vec<&mut FieldView> = fields.collect();
+    let mut dids: Vec<String> = Vec::new();
+    for f in &fields {
+        let mut texts: Vec<&str> = f.saved.as_deref().into_iter().collect();
+        if accounts.contains(&f.key.as_str()) {
+            texts.extend([f.value.as_str(), f.current.as_str(), f.default.as_str()]);
+            texts.extend(f.running.as_deref());
+        }
+        for d in texts.into_iter().flat_map(dids_in) {
+            if !dids.iter().any(|x| x == d) {
+                dids.push(d.to_string());
+            }
+        }
+    }
+    if dids.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT d.did, a.handle FROM dids d JOIN actors a ON a.id = d.id WHERE d.did = ANY($1)").bind(&dids).fetch_all(pool).await?;
+    let mut handles: Vec<(String, String)> = rows.into_iter().filter_map(|(d, h)| h.filter(|h| !h.is_empty() && h != "handle.invalid").map(|h| (d, h))).collect();
+    // Longest first, so a did:web never replaces part of a longer one.
+    handles.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    let swap = |s: &str| handles.iter().fold(s.to_string(), |acc, (d, h)| replace_word(&acc, d, h));
+    for f in &mut fields {
+        f.saved = f.saved.as_deref().map(swap);
+        if accounts.contains(&f.key.as_str()) {
+            f.value = swap(&f.value);
+            f.current = swap(&f.current);
+            f.default = swap(&f.default);
+            f.running = f.running.as_deref().map(swap);
+        }
+    }
+    Ok(())
+}
+
+/// `text` with every whole-word `did` replaced by `handle`.
+fn replace_word(text: &str, did: &str, handle: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(did) {
+        let end = i + did.len();
+        let tail = &rest[end..];
+        let continues = match tail.chars().next() {
+            None => false,
+            Some('.') => tail[1..].starts_with(char::is_alphanumeric),
+            Some(c) => c.is_alphanumeric() || matches!(c, ':' | '-' | '_' | '%'),
+        };
+        let whole = !continues;
+        out.push_str(&rest[..i]);
+        out.push_str(if whole { handle } else { did });
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The section a settings block's forms are in.
@@ -411,5 +480,16 @@ mod tests {
         assert_eq!((plain.state(), plain.pills()), ("default".to_string(), Vec::new()));
         let saved = row(vec![field(Some("saved by cli, today"), Some("10")), field(Some("saved by cli, today"), None)]);
         assert_eq!((saved.state(), saved.pills()), ("saved by cli, today".to_string(), vec!["Waits for a restart"]));
+    }
+
+    /// Only whole DIDs are swapped for handles, and DIDs are found in
+    /// lists and "saved by" lines.
+    #[test]
+    fn dids_become_handles_as_whole_words() {
+        assert_eq!(replace_word("did:web:a.example; did:web:a.example:x", "did:web:a.example", "a.example"), "a.example; did:web:a.example:x");
+        assert_eq!(replace_word("saved by did:plc:aaaaaaaaaaaaaaaaaaaaaaaa, 2026-11-16", "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "alice.test"), "saved by alice.test, 2026-11-16");
+        assert_eq!(replace_word("did:web:a.example.org", "did:web:a.example", "a.example"), "did:web:a.example.org");
+        let found: Vec<&str> = dids_in("saved by did:web:a.example, now\ndid:plc:aaaaaaaaaaaaaaaaaaaaaaaa; nope").collect();
+        assert_eq!(found, vec!["did:web:a.example", "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"]);
     }
 }
