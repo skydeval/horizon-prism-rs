@@ -318,9 +318,9 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         section(
             PageId::Umbrae,
             "Who may read any hidden post",
-            "Accounts, by DID, one per line, that may open any hidden post Prism holds, for moderation; every opening is logged. Used only when nothing is chosen under Send labels to on the Labels page; with a service chosen, that service decides. Changes apply after a restart.",
+            "Accounts, one per line, each a handle or a DID, that may open any hidden post Prism holds, for moderation; every opening is logged. Used only when nothing is chosen under Send labels to on the Labels page; with a service chosen, that service decides. Changes apply after a restart.",
             false,
-            vec![Field { typed: Typed::Growing("HIDDEN"), ..field("umbrae.hidden_post_readers", "Who may read any hidden post", Kind::Dids { max: usize::MAX }) }],
+            vec![Field { typed: Typed::Growing("HIDDEN"), ..field("umbrae.hidden_post_readers", "Who may read any hidden post", Kind::Accounts) }],
         ),
         many(
             PageId::Umbrae,
@@ -1290,9 +1290,9 @@ mod tests {
         // What the form saves is what `[umbrae] labeler_service` reads.
         let cfg = overlay::build(&toml::Table::new(), &[("umbrae.labeler_service".to_string(), json!(b))], &FileConfig::default()).expect("build");
         assert_eq!(cfg.umbrae.labeler_service, b);
-        // The readers: DIDs, a word to grow.
+        // The readers: handles or DIDs, a word to grow.
         let (_, r) = lookup("umbrae.hidden_post_readers", &ctx.networks).expect("key");
-        assert_eq!(r.kind, Kind::Dids { max: usize::MAX });
+        assert_eq!(r.kind, Kind::Accounts);
         assert_eq!(typed_word(&r, &json!([]), &json!([a])), Some("HIDDEN"));
         assert_eq!(typed_word(&r, &json!([a]), &json!([])), None);
         // The tuning knobs are folded.

@@ -632,7 +632,7 @@ async fn umbrae_page_holds_its_settings() {
     let bad = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.hidden_post_readers", "nope"), ("version:umbrae.hidden_post_readers", "0")]).await;
     assert_eq!(returned_to(&bad), back);
     let shown = refused_page(&alice, &h.base, &bad).await;
-    assert!(shown.body.contains("nope is not a DID"), "{}", shown.body);
+    assert!(shown.body.contains("nope: Enter a handle or a DID"), "{}", shown.body);
     assert_eq!(queued(p).await.len(), before);
     h.db.drop_db().await;
 }
