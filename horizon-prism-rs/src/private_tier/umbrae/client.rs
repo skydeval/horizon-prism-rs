@@ -20,10 +20,11 @@ use crate::config::Secret32;
 
 /// The client metadata's path.
 pub(crate) const METADATA_PATH: &str = "/umbrae/client-metadata.json";
-/// The reader sign-in's callback path.
+/// The callback path the metadata names. Nothing signs in with this client
+/// (it names Prism in hidden-post attestations only), so no route serves it.
 pub(crate) const CALLBACK_PATH: &str = "/admin/umbrae/callback";
-/// The reader account's scope: read any authority's labeler space.
-pub(crate) const SCOPE: &str = "atproto space:tools.umbrae.labeler?authority=*&action=read";
+/// The client's scope: no space scope (no reader account).
+pub(crate) const SCOPE: &str = "atproto";
 
 /// One client key.
 #[derive(Clone)]
@@ -72,11 +73,6 @@ impl ClientKeys {
             previous: previous.and_then(ClientKey::from_secret),
             next: next.and_then(ClientKey::from_secret),
         })
-    }
-
-    /// The key whose `kid` is `kid`, current or previous.
-    pub(crate) fn by_kid(&self, kid: &str) -> Option<&ClientKey> {
-        std::iter::once(&self.current).chain(self.previous.as_ref()).find(|k| k.kid == kid)
     }
 
     /// An attestation for `authority`'s space host, by the current key.
@@ -137,8 +133,6 @@ mod tests {
         let kids: Vec<&str> = m["jwks"]["keys"].as_array().expect("keys").iter().filter_map(|k| k["kid"].as_str()).collect();
         assert_eq!(kids, [keys.current.kid.as_str(), keys.previous.as_ref().expect("p").kid.as_str(), keys.next.as_ref().expect("n").kid.as_str()]);
         assert_ne!(kids[0], kids[1]);
-        assert!(keys.by_kid(&keys.previous.as_ref().expect("p").kid).is_some());
-        assert!(keys.by_kid(&keys.next.as_ref().expect("n").kid).is_none(), "the next key signs nothing");
         let jwt = keys.attest("prism.example", "did:web:labels.example", 1_800_000_000);
         let parsed = tokens::parse(tokens::TokenKind::ClientAttestation, &jwt).expect("parses");
         assert_eq!(parsed.header.kid.as_deref(), Some(keys.current.kid.as_str()));

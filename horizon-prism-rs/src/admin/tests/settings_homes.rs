@@ -585,7 +585,7 @@ async fn kryphocron_page_holds_its_settings() {
 
 /// Hidden posts holds the `[umbrae]` settings below its status, also while
 /// Umbrae is off; the tuning knobs are folded, every card applies after a
-/// restart, and the labelers save from the page as `did kind` lines.
+/// restart, and the labeler service saves from the page.
 #[tokio::test]
 async fn umbrae_page_holds_its_settings() {
     let Some(h) = harness("admin_homes_umbrae").await else {
@@ -612,31 +612,27 @@ async fn umbrae_page_holds_its_settings() {
             keys += 1;
         }
     }
-    assert_eq!(keys, 11);
+    assert_eq!(keys, 10);
     assert!(!body.contains("APP_UMBRAE_STATE_KEY_HEX=") && !body.contains("name=\"APP_UMBRAE"), "keys are never settings");
     assert!(get(&alice, &url("/admin/private/umbrae?open=advanced")).await.body.contains("<details class=\"advanced\" id=\"advanced\" open>"));
     let csrf = csrf_of(&page);
 
-    // Saving from the page: nothing changed leads back to it; the labelers
-    // queue as their list.
+    // Saving from the page: nothing changed leads back to it; the labeler
+    // service queues as its DID.
     let save = url("/admin/settings/save");
     let back = "/admin/private/umbrae";
-    let same = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.labelers", "")]).await;
+    let same = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.labeler_service", "")]).await;
     assert_eq!(returned_to(&same), back);
-    let a = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
-    let lines = format!("{a} labels_only\n{a} labels_only");
-    let saved = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.labelers", &lines), ("version:umbrae.labelers", "0")]).await;
+    let a = "did:web:cairn.community-a.example";
+    let saved = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.labeler_service", a), ("version:umbrae.labeler_service", "0")]).await;
     assert_eq!(saved.status, 303, "{}", saved.body);
-    assert_eq!(
-        queued(p).await.last().map(|q| q.1.clone()),
-        Some(json!({"changes": [{"key": "umbrae.labelers", "value": [{"did": a, "kind": "labels_only"}], "base_version": 0}]}))
-    );
+    assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": "umbrae.labeler_service", "value": a, "base_version": 0}]})));
     // A bad line is refused in words, and nothing more is queued.
     let before = queued(p).await.len();
-    let bad = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.labelers", "nope moderation"), ("version:umbrae.labelers", "0")]).await;
+    let bad = post(&alice, &save, &[("csrf", &csrf), ("back", back), ("umbrae.hidden_post_readers", "nope"), ("version:umbrae.hidden_post_readers", "0")]).await;
     assert_eq!(returned_to(&bad), back);
     let shown = refused_page(&alice, &h.base, &bad).await;
-    assert!(shown.body.contains("Private labelers: nope is not a DID"), "{}", shown.body);
+    assert!(shown.body.contains("nope is not a DID"), "{}", shown.body);
     assert_eq!(queued(p).await.len(), before);
     h.db.drop_db().await;
 }

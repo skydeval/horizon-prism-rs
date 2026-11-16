@@ -390,6 +390,10 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .map_err(|e| StartupError::new(1, format!("loading the Reveal holders: {e}")))?;
     // The label service's connects ask for its Reveal holders.
     let (holders_tx, holders_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // Umbrae's labeler service (umbrae-sync): `[umbrae]
+    // labeler_service`, else the label service; its connects start a pull.
+    let umbrae_labeler_did = if cfg.file.umbrae.enabled { cfg.file.umbrae.labeler_service(label_service_did.as_deref()).map(str::to_string) } else { None };
+    let (umbrae_connect_tx, umbrae_connect_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mut moderation_docs: Option<Arc<dyn crate::moderation::subscriber::LabelerDocs>> = None;
     // A service that moved between the lists is read again from the start
     // under its new role; lost here, the move would be lost for good.
@@ -634,6 +638,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             } else {
                 subscriber
             };
+            let subscriber = if umbrae_labeler_did.as_deref() == Some(did.as_str()) { subscriber.with_connected(umbrae_connect_tx.clone()) } else { subscriber };
             tasks.push(subscriber.spawn());
         }
         moderation_docs = Some(docs);
@@ -641,6 +646,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
     drop(profile_tx);
     drop(check_tx);
     drop(holders_tx);
+    drop(umbrae_connect_tx);
 
     // Purges interrupted by a crash resume first (§6.11.7).
     {
@@ -998,6 +1004,20 @@ pub async fn run() -> Result<Stopped, StartupError> {
         }
         _ => None,
     };
+    // Umbrae's labeler service: the label service itself, or its own.
+    let umbrae_labeler_source = match (&umbrae_labeler_did, &moderation_docs) {
+        (Some(did), _) if label_service.as_ref().is_some_and(|s| s.did == *did) => label_service.clone(),
+        (Some(did), Some(docs)) => Some(Arc::new(crate::moderation::label_service::LabelService {
+            did: did.clone(),
+            key: glue.service_key.clone(),
+            docs: Arc::clone(docs),
+            calls: Arc::new(nets.internal().client().clone()),
+            records: Arc::clone(&pds_records),
+            kryphocron: cfg.file.moderation.kryphocron_services.clone(),
+            profiles: Some(moderation_profiles.clone()),
+        })),
+        _ => None,
+    };
     tasks.push(CountRefresher::new(pool.clone(), redis.clone(), constellation.clone(), &cfg.file.counts).spawn());
     let rebuild = Rebuild::new(pool.clone(), scope.clone(), Arc::clone(&private), cfg.file.scope.rebuild_grace_days)
         .with_sync_min_interval_secs(lists.sync_min_interval_secs)
@@ -1273,8 +1293,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     .with_search(&cfg.file.private_search)
     .with_plaintext_refused(cfg.file.private_any_pds.enabled)
     .with_activity_subscriptions_max(cfg.file.private_notify.activity_subscriptions_max);
-    // Umbrae (umbrae-sync design): only when on, with its state key.
-    let (umbrae, umbrae_routes, umbrae_marker, umbrae_health) = match crate::private_tier::umbrae::start(&cfg, &pool, &resolver, app.clone(), label_service.clone(), &mut tasks).await {
+    // Umbrae (umbrae-sync design): only when on; its hidden-post side with its state key.
+    let (umbrae, umbrae_routes, umbrae_marker, umbrae_health) = match crate::private_tier::umbrae::start(&cfg, &pool, &resolver, app.clone(), label_service.clone(), umbrae_labeler_source, Some(umbrae_connect_rx), &mut tasks).await {
         Ok(crate::private_tier::umbrae::Started::Running(u, routes, marker)) => {
             let _ = umbrae_cell.set(Arc::clone(&u));
             let health = crate::private_tier::umbrae::health::UmbraeHealth::Running(Arc::clone(&u));

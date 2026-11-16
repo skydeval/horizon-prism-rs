@@ -1,11 +1,14 @@
-//! Umbrae: hidden-post groups, only-me spaces and private labeler groups,
-//! synced from their hosts and served to the viewers `umbrae::access`
-//! admits (umbrae-sync design).
+//! Umbrae: hidden-post groups and only-me spaces, synced from their hosts
+//! and served to the viewers `umbrae::access` admits, and Umbrae labelers,
+//! pulled from cairn (umbrae-sync design).
 //!
 //! - Off by default (`[umbrae] enabled`): off, nothing here is mounted or
-//!   run, and Prism behaves as without it. On without
-//!   `APP_UMBRAE_STATE_KEY_HEX`, nothing runs either: a credential never
-//!   sits unsealed in the database.
+//!   run, and Prism behaves as without it.
+//! - On, the labelers run whenever a labeler service resolves: nothing of
+//!   theirs is sealed. The hidden-post side (sync, notify,
+//!   `putDelegations`, member reads) also needs `APP_UMBRAE_STATE_KEY_HEX`;
+//!   without it that side is not mounted or run: a credential never sits
+//!   unsealed in the database.
 //! - Every table it keeps is a private-tier table, named only here.
 //! - Logs carry a local space id, counts and content-free errors, never a
 //!   DID, URI, space key, label value or token.
@@ -22,7 +25,6 @@ pub(crate) mod json;
 pub(crate) mod labelers;
 pub(crate) mod labels;
 pub(crate) mod notify;
-pub(crate) mod reader;
 pub(crate) mod readers;
 pub(crate) mod retention;
 pub(crate) mod routes;
@@ -109,7 +111,6 @@ pub(crate) struct Held {
     pub space: SpaceRef,
     pub kind: Kind,
     pub state: SpaceState,
-    pub policy_ok: bool,
     /// The last sync that returned.
     pub synced_at: Option<DateTime<Utc>>,
 }
@@ -136,6 +137,8 @@ pub(crate) struct Umbrae {
     /// `APP_PUBLIC_HOSTNAME`: the notify endpoint and the client ID.
     pub(crate) hostname: String,
     pub(crate) key: StateKey,
+    /// `APP_UMBRAE_STATE_KEY_HEX` is set: the hidden-post side runs.
+    pub(crate) hidden: bool,
     pub(crate) wire: Wire,
     pub(crate) dir: Dir,
     pub(crate) client: Option<ClientKeys>,
@@ -145,9 +148,9 @@ pub(crate) struct Umbrae {
     pub(crate) writers: writers::Writers,
     /// Spaces whose sync is running now.
     pub(crate) running: std::sync::Mutex<HashSet<i64>>,
-    /// Each labeler group's audiences, by labeler DID: never served.
+    /// Each labeler's audiences, by its Umbrae id: never served.
     pub(crate) audiences: ArcSwap<HashMap<String, Arc<umbrae::labeler::Audiences>>>,
-    /// The labelers' reader and status, once started.
+    /// The labelers from cairn, once started.
     pub(crate) labelers: std::sync::OnceLock<Arc<labelers::Labelers>>,
     /// Who may read hidden posts, once started.
     pub(crate) readers: std::sync::OnceLock<readers::Readers>,
@@ -155,14 +158,18 @@ pub(crate) struct Umbrae {
 
 impl Umbrae {
     /// The subsystem over its parts; nothing runs until [`Self::start`].
+    /// Without `key` the hidden-post side is off, and a key of the moment
+    /// stands in that seals nothing.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(pool: PgPool, cfg: UmbraeConfig, hostname: &str, key: StateKey, wire: Wire, dir: Dir, client: Option<ClientKeys>, writers: writers::Writers) -> Arc<Self> {
+    pub(crate) fn new(pool: PgPool, cfg: UmbraeConfig, hostname: &str, key: Option<StateKey>, wire: Wire, dir: Dir, client: Option<ClientKeys>, writers: writers::Writers) -> Arc<Self> {
         let (queue, rx) = tokio::sync::mpsc::unbounded_channel();
+        let hidden = key.is_some();
         Arc::new(Self {
             pool,
             cfg,
             hostname: hostname.to_string(),
-            key,
+            key: key.unwrap_or_else(|| StateKey::new(&rand::random::<[u8; 32]>())),
+            hidden,
             wire,
             dir,
             client,
@@ -182,9 +189,11 @@ impl Umbrae {
         format!("https://{}", self.hostname)
     }
 
-    /// Queue a sync of `id`.
+    /// Queue a sync of `id` (nothing without the hidden-post side).
     pub(crate) fn queue_sync(&self, id: i64) {
-        let _ = self.queue.send(Job { id, full: false });
+        if self.hidden {
+            let _ = self.queue.send(Job { id, full: false });
+        }
     }
 
     /// One held space.
@@ -220,7 +229,6 @@ impl Umbrae {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NotRunning {
     Off,
-    NoStateKey,
 }
 
 /// What `serve` gets: the running subsystem and its routes, or why not.
@@ -230,59 +238,67 @@ pub(crate) enum Started {
     Not(NotRunning),
 }
 
-/// Build and start Umbrae for `serve` when it is on and its state key is
-/// set: the worker, the status checks and the sweeps spawned into `tasks`.
+/// Build and start Umbrae for `serve` when it is on: the labelers' rounds
+/// when `labeler_service` is given; with the state key, the hidden-post
+/// worker, status checks and sweeps; all spawned into `tasks`.
+/// `connected` carries the labeler service's label stream connects.
 ///
 /// # Errors
 ///
 /// The client could not be built, or the spaces could not be loaded.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start(
     cfg: &crate::config::AppConfig,
     pool: &PgPool,
     resolver: &crate::identity::IdentityResolver,
     app: crate::xrpc::AppState,
     label_service: Option<Arc<crate::moderation::label_service::LabelService>>,
+    labeler_service: Option<Arc<crate::moderation::label_service::LabelService>>,
+    connected: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
     tasks: &mut Vec<tokio::task::JoinHandle<()>>,
 ) -> Result<Started, String> {
     let u = &cfg.file.umbrae;
     if !u.enabled {
         return Ok(Started::Not(NotRunning::Off));
     }
-    let Some(state_key) = cfg.env.umbrae_state_key.as_ref() else {
-        tracing::error!(event = "umbrae_no_state_key", "Umbrae is on but APP_UMBRAE_STATE_KEY_HEX is not set: nothing of it runs");
-        return Ok(Started::Not(NotRunning::NoStateKey));
-    };
-    let (client, public) = crate::net::transport::umbrae_clients(&crate::net::NetConfig::from_app(cfg), &cfg.file.net).map_err(|e| e.to_string())?;
+    let state_key = cfg.env.umbrae_state_key.as_ref();
+    if state_key.is_none() {
+        tracing::warn!(event = "umbrae_no_state_key", "Umbrae is on without APP_UMBRAE_STATE_KEY_HEX: Umbrae posts are off; Umbrae labelers run");
+    }
+    let client = crate::net::transport::umbrae_client(&crate::net::NetConfig::from_app(cfg), &cfg.file.net).map_err(|e| e.to_string())?;
     let wire = Wire::new(Arc::new(transport::HttpNet { client: client.clone() }), usize::try_from(u.repo_max_bytes).unwrap_or(usize::MAX));
     let dir = Dir(Arc::new(directory::ResolverDir::new(resolver)));
     let keys = ClientKeys::from_secrets(cfg.env.umbrae_client_key.as_ref(), cfg.env.umbrae_client_key_previous.as_ref(), cfg.env.umbrae_client_key_next.as_ref());
     let writers = writers::Writers::new(Some(resolver), Some(client));
-    let umbrae = Umbrae::new(pool.clone(), u.clone(), &cfg.env.public_hostname, StateKey::new(state_key.expose()), wire, dir, keys, writers);
+    let umbrae = Umbrae::new(pool.clone(), u.clone(), &cfg.env.public_hostname, state_key.map(|k| StateKey::new(k.expose())), wire, dir, keys, writers);
+    let hidden = umbrae.hidden;
     let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
-    umbrae.load_audiences().await.map_err(|e| format!("loading the Umbrae audiences: {e}"))?;
     // Data kept from an earlier run never reaches a reader untaken-down.
     let withheld = umbrae.reconcile_withheld().await.map_err(|e| format!("reconciling Umbrae takedowns: {e}"))?;
     if withheld > 0 {
         tracing::info!(event = "umbrae_withheld_at_start", rows = withheld, "Umbrae rows taken down while off were withheld");
     }
-    // The reader account and the labeler groups.
-    let reader = Arc::new(reader::Reader::new(pool.clone(), StateKey::new(state_key.expose()), u.account().map(str::to_string), umbrae.client.clone(), &cfg.env.public_hostname, public));
-    reader.load().await.map_err(|e| format!("loading the Umbrae reader session: {e}"))?;
-    let labelers = Arc::new(labelers::Labelers::new(reader, label_service.clone(), app.membership.aster_holders.clone()));
+    // The labelers from cairn.
+    let labelers = Arc::new(labelers::Labelers::new(labeler_service, app.membership.aster_holders.clone()));
     let _ = umbrae.labelers.set(Arc::clone(&labelers));
-    umbrae.load_reveal(&labelers).await.map_err(|e| format!("loading the Umbrae Reveal holders: {e}"))?;
-    if !u.labelers.is_empty() {
-        tasks.push(tokio::spawn(Arc::clone(&umbrae).run_labelers(labelers)));
+    let held_labelers = umbrae.load_labelers(&labelers).await.map_err(|e| format!("loading the Umbrae labelers: {e}"))?;
+    if labelers.service.is_some() {
+        tasks.push(tokio::spawn(Arc::clone(&umbrae).run_labelers(Arc::clone(&labelers), connected)));
     }
-    tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
-    tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
-    tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
-    let readers = readers::Readers::load(pool, label_service.clone(), u.hidden_post_readers.clone()).await.map_err(|e| format!("loading the hidden-post readers: {e}"))?;
+    let readers = if hidden {
+        tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
+        tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
+        tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
+        let readers = readers::Readers::load(pool, label_service.clone(), u.hidden_post_readers.clone()).await.map_err(|e| format!("loading the hidden-post readers: {e}"))?;
+        if readers.has_service() {
+            tasks.push(tokio::spawn(readers.clone().run(pool.clone())));
+        }
+        readers
+    } else {
+        readers::Readers::new(None, Vec::new(), None)
+    };
     let _ = umbrae.readers.set(readers.clone());
     tasks.push(tokio::spawn(Arc::clone(&umbrae).run_gauges()));
-    if readers.has_service() {
-        tasks.push(tokio::spawn(readers.clone().run(pool.clone())));
-    }
     app.hydrator.set_extra_labels(Arc::new(routes::Attach(Arc::clone(&umbrae))));
     let state = routes::UmbraeState {
         app,
@@ -293,9 +309,12 @@ pub(crate) async fn start(
         blob_viewers: Arc::default(),
         readers,
     };
-    let router = routes::router(state.clone());
-    routes::set_notify_mounted();
-    tracing::info!(event = "umbrae_started", spaces = loaded, "Umbrae is running");
+    let router = routes::router(state.clone(), hidden);
+    routes::set_mounted();
+    if hidden {
+        routes::set_notify_mounted();
+    }
+    tracing::info!(event = "umbrae_started", spaces = loaded, labelers = held_labelers, hidden, "Umbrae is running");
     Ok(Started::Running(umbrae, router, Box::new(state)))
 }
 

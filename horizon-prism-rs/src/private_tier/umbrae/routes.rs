@@ -1,5 +1,6 @@
-//! Umbrae's HTTP surface, mounted only while it runs: the notify routes,
-//! `putDelegations`, and the member, moderation and labeler methods.
+//! Umbrae's HTTP surface, mounted only while it runs: the labeler methods,
+//! and with the state key the notify routes, `putDelegations`, and the
+//! member and moderation methods.
 //!
 //! - Every `app.nearhorizon.umbrae.*` method needs the header
 //!   `Atproto-Umbrae-Direct: 1` (a call made straight to Prism, never
@@ -47,6 +48,18 @@ pub const CONFIRM_PATH: &str = "/xrpc/com.atproto.space.confirmRegistration";
 pub const NOTIFY_PATH: &str = "/xrpc/com.atproto.space.notifySpaceUpdate";
 
 static NOTIFY_MOUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MOUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Umbrae's routes are mounted: its direct header is allowed.
+pub(crate) fn set_mounted() {
+    MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Umbrae's routes are mounted (it runs).
+#[must_use]
+pub fn mounted() -> bool {
+    MOUNTED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The notify routes are mounted: they leave the per-IP backstop.
 pub(crate) fn set_notify_mounted() {
@@ -88,9 +101,18 @@ pub(crate) fn private_json(status: StatusCode, body: &Value) -> Response {
     r
 }
 
-/// The routes.
-pub(crate) fn router(state: UmbraeState) -> Router {
-    Router::new()
+/// The routes: the labelers' always; the hidden-post side's (notify,
+/// `putDelegations`, the member and moderation reads, the client
+/// metadata) only with `hidden`, else they answer as off.
+pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
+    let labelers = Router::new()
+        .route(&crate::admin::usage::path("private", GET_LABELERS), axum::routing::get(get_labelers))
+        .route(&crate::admin::usage::path("private", GET_LABELS), post(get_labels))
+        .route(&crate::admin::usage::path("private", GET_LABELER_IMAGE), post(get_labeler_image));
+    if !hidden {
+        return labelers.with_state(state);
+    }
+    labelers
         .route(CONFIRM_PATH, post(confirm))
         .route(NOTIFY_PATH, post(notify))
         .route(&crate::admin::usage::path("private", PUT_DELEGATIONS), post(put_delegations))
@@ -101,9 +123,6 @@ pub(crate) fn router(state: UmbraeState) -> Router {
         .route(&crate::admin::usage::path("private", GET_BLOB), post(get_blob))
         .route(&crate::admin::usage::path("aster", GET_HIDDEN_POST), post(get_hidden_post))
         .route(&crate::admin::usage::path("private", GET_HIDDEN_BLOB), post(get_hidden_blob))
-        .route(&crate::admin::usage::path("private", GET_LABELERS), axum::routing::get(get_labelers))
-        .route(&crate::admin::usage::path("private", GET_LABELS), post(get_labels))
-        .route(&crate::admin::usage::path("private", GET_LABELER_IMAGE), axum::routing::get(get_labeler_image))
         .route(super::client::METADATA_PATH, axum::routing::get(client_metadata))
         .with_state(state)
 }
@@ -439,22 +458,31 @@ async fn get_labelers(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectIn
     Ok(private_json(StatusCode::OK, &body))
 }
 
-/// `getLabelerImage?labeler=<local id>&cid=<cid>`: a labeler profile's
-/// avatar or banner, to ready members only.
-async fn get_labeler_image(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::extract::RawQuery(raw): axum::extract::RawQuery) -> Result<Response, XrpcError> {
+#[derive(Deserialize)]
+struct LabelerImageIn {
+    labeler: String,
+    cid: String,
+}
+
+/// `getLabelerImage` (POST `{labeler, cid}`: no Umbrae value in a URL): a
+/// held labeler profile's avatar or banner, from cairn's `getImage`, to
+/// ready members only; CID-checked, never cached.
+async fn get_labeler_image(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let Some(_viewer) = labeler_viewer(&s, &headers, peer, GET_LABELER_IMAGE).await? else {
         return Err(not_found());
     };
-    let params = crate::xrpc::auth::Params::parse(raw.as_deref());
-    let id: i64 = params.required("labeler")?.parse().map_err(|_| XrpcError::invalid("Error: labeler must be an id"))?;
-    let cid = params.required("cid")?.to_string();
-    let Some((authority, mime)) = s.umbrae.labeler_image(id, &cid).await? else {
+    let input: LabelerImageIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: labeler and cid are required"))?;
+    let Some((lab, mime)) = s.umbrae.labeler_image(&input.labeler, &input.cid).await? else {
         return Err(not_found());
     };
     let _permit = s.blobs.acquire().await.map_err(|_| XrpcError::internal())?;
-    match s.umbrae.fetch_blob(id, &authority, &cid, "labeler").await? {
-        Ok(bytes) => Ok(super::blob::blob_response(bytes, mime.as_deref())),
+    match s.umbrae.labeler_image_bytes(&lab, &input.cid).await {
+        Ok(bytes) => {
+            super::reads(GET_LABELER_IMAGE, "ok");
+            Ok(super::blob::blob_response(bytes, mime.as_deref()))
+        }
         Err(super::blob::BlobError::NotFound) => Err(not_found()),
+        Err(super::blob::BlobError::Mismatch) => Err(XrpcError::new(StatusCode::BAD_GATEWAY, "UpstreamFailure", "The image did not match its CID")),
         Err(_) => Err(XrpcError::new(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", "Temporarily unavailable; try again")),
     }
 }

@@ -54,8 +54,8 @@ fn t16_the_image_check_covers_umbrae_tables() {
     assert!(files.len() > 100, "the walk found the tree");
 }
 
-/// The `[umbrae]` checks: labeler DIDs, repeats, moderation services, the
-/// account, readers and the bounds; the defaults pass and are off.
+/// The `[umbrae]` checks: the labeler service one of the moderation
+/// services, readers and the bounds; the defaults pass and are off.
 #[test]
 fn umbrae_config_is_checked() {
     let parse = |text: &str| crate::config::FileConfig::parse(text).expect("parses");
@@ -64,26 +64,26 @@ fn umbrae_config_is_checked() {
         crate::config::AppConfig { file: f, env: crate::admin::settings::tests::env(false, false) }.problems()
     };
     let defaults = crate::config::UmbraeConfig::default();
-    assert!(!defaults.enabled && defaults.stale_days == 30 && defaults.serve_stale_mins == 60);
+    assert!(!defaults.enabled && defaults.stale_days == 30 && defaults.serve_stale_mins == 60 && defaults.labeler_service.is_empty());
     assert!(problems("").iter().all(|p| !p.starts_with("umbrae")));
-    let text = "[moderation]\nservices = [\"did:plc:serviceaaaaaaaaaaaaaaaaa\"]\n[umbrae]\nenabled = true\naccount = \"nope\"\nhidden_post_readers = [\"x\"]\nsync_concurrency = 0\n\
-                [[umbrae.labelers]]\ndid = \"did:web:labels.example\"\nkind = \"moderation\"\n\
-                [[umbrae.labelers]]\ndid = \"did:web:labels.example\"\nkind = \"labels_only\"\n\
-                [[umbrae.labelers]]\ndid = \"bad\"\nkind = \"labels_only\"\n\
-                [[umbrae.labelers]]\ndid = \"did:plc:serviceaaaaaaaaaaaaaaaaa\"\nkind = \"moderation\"\n";
+    let text = "[moderation]\nservices = [\"did:plc:serviceaaaaaaaaaaaaaaaaa\"]\n[umbrae]\nenabled = true\nlabeler_service = \"did:web:cairn.example\"\nhidden_post_readers = [\"x\"]\nsync_concurrency = 0\n";
     let got: Vec<String> = problems(text).into_iter().filter(|p| p.starts_with("umbrae")).collect();
     for want in [
-        "umbrae.labelers[1] = \"did:web:labels.example\" is listed twice",
-        "umbrae.labelers[2] = \"bad\" is not a DID",
-        "umbrae.labelers[3] = \"did:plc:serviceaaaaaaaaaaaaaaaaa\" is also a moderation service",
-        "umbrae.account = \"nope\" is not a DID",
+        "umbrae.labeler_service = \"did:web:cairn.example\" is not one of moderation.services",
         "umbrae.hidden_post_readers[0] = \"x\" is not a DID",
         "umbrae.sync_concurrency must be at least 1",
     ] {
         assert!(got.iter().any(|p| p == want), "{want:?} not in {got:?}");
     }
-    assert_eq!(got.len(), 6, "{got:?}");
-    assert!(crate::config::FileConfig::parse("[[umbrae.labelers]]\ndid = \"did:web:x.example\"\nkind = \"other\"\n").is_err(), "an unknown kind is malformed");
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(problems("[moderation]\nservices = [\"did:web:cairn.example\"]\n[umbrae]\nlabeler_service = \"did:web:cairn.example\"\n").iter().all(|p| !p.starts_with("umbrae")));
+    assert!(crate::config::FileConfig::parse("[umbrae]\naccount = \"did:plc:x\"\n").is_err(), "[umbrae] account is gone");
+    // Empty means the label service; neither is no labelers.
+    let both = parse("[moderation]\nservices = [\"did:web:a.example\", \"did:web:b.example\"]\nlabel_service = \"did:web:a.example\"\n[umbrae]\nlabeler_service = \"did:web:b.example\"\n");
+    assert_eq!(both.umbrae.labeler_service(both.moderation.label_service()), Some("did:web:b.example"));
+    let fallback = parse("[moderation]\nservices = [\"did:web:a.example\"]\nlabel_service = \"did:web:a.example\"\n");
+    assert_eq!(fallback.umbrae.labeler_service(fallback.moderation.label_service()), Some("did:web:a.example"));
+    assert_eq!(parse("").umbrae.labeler_service(None), None);
 }
 
 mod engine {
@@ -116,7 +116,7 @@ mod engine {
     }
 
     pub(crate) fn umbrae_over(db: &TestDb, wire: Wire, dir: super::super::directory::Dir) -> Arc<Umbrae> {
-        Umbrae::new(db.pool.clone(), config(), "prism.example", StateKey::new(&[9; 32]), wire, dir, None, Writers::new(None, None))
+        Umbrae::new(db.pool.clone(), config(), "prism.example", Some(StateKey::new(&[9; 32])), wire, dir, None, Writers::new(None, None))
     }
 
     pub(crate) async fn setup(name: &str) -> Option<(TestDb, Host, Arc<Umbrae>, SpaceRef)> {
@@ -166,7 +166,8 @@ mod engine {
         let checked: Vec<&str> = r.iter().map(|x| x.3.as_str()).collect();
         assert_eq!(checked, ["other", "other", "other", "post", "post"], "{r:?}");
         let held = u.held(id).expect("held");
-        assert!(held.policy_ok && held.kind == Kind::Group);
+        let policy_ok: bool = sqlx::query_scalar("SELECT policy_ok FROM private_spaces WHERE id = $1").bind(id).fetch_one(&u.pool).await.expect("ok");
+        assert!(policy_ok && held.kind == Kind::Group);
         let members: Vec<(String, bool, bool)> = sqlx::query_as("SELECT did, can_read, can_write FROM private_space_members WHERE space_id = $1 ORDER BY did").bind(id).fetch_all(&u.pool).await.expect("m");
         assert_eq!(members, vec![(BOB.to_string(), true, true), (CAROL.to_string(), true, false)]);
         // Bob posts again: an op log replay, nothing else fetched.
@@ -404,8 +405,6 @@ mod engine {
 }
 
 mod serving {
-    use serde_json::json;
-    use umbrae_core::tokens::Signer;
 
     use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
     use super::super::fake::tid;
@@ -549,72 +548,6 @@ mod serving {
         assert_eq!(crate::moderation::log_subject(&fixtures[3]), "hidden");
         db.drop_db().await;
     }
-
-    /// §12.5a (getLabels' filter, the attach's): a ready member sees a
-    /// labeler's label on a public post and on a hidden post they may see;
-    /// a hidden post they cannot see, an audience label they are not in,
-    /// a lapsed labeler and a labels-only `!` value give nothing.
-    #[tokio::test]
-    async fn labels_are_filtered_as_the_attach() {
-        let Some((db, host, u, space)) = setup("umbrae_labels_filtered").await else { return };
-        let labeler = "did:plc:umbraelabelerllllllllll";
-        let mut cfg = super::engine::config();
-        cfg.labelers = vec![crate::config::UmbraeLabeler { did: labeler.into(), kind: crate::config::UmbraeLabelerKind::LabelsOnly }];
-        let (wire, dir) = host.parts();
-        let u2 = super::super::Umbrae::new(u.pool.clone(), cfg, "prism.example", super::super::seal::StateKey::new(&[9; 32]), wire, dir, None, super::super::writers::Writers::new(None, None));
-        let u = u2;
-        host.put(&space, BOB, "tools.umbrae.post", &tid(101), &post("by bob"));
-        let (_, gid) = delegate(&host, &u, BOB, &space).await;
-        u.sync_one(gid.expect("id"), false).await.expect("sync");
-        people(&u.pool, &[ALICE, BOB, CAROL, DAVE]).await;
-        // The labeler group: its policy, a key, an audience and labels.
-        let lspace = umbrae::labeler::labeler_space(labeler).expect("space");
-        host.account(labeler);
-        host.group(&lspace, &umbrae::labeler::labeler_policy(vec!["https://prism.example/umbrae/client-metadata.json".into()]), &[]);
-        let key = Signer::K256(k256::ecdsa::SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng));
-        host.put(&lspace, labeler, "tools.umbrae.labelerPolicies", "self", &json!({"$type": "tools.umbrae.labelerPolicies", "labelKey": key.did_key(), "policies": {"labelValues": ["rude"]}, "createdAt": "2026-11-13T00:00:00Z"}));
-        host.put(&lspace, labeler, "tools.umbrae.labelerAudience", "3mbaaaaaaace2", &json!({"$type": "tools.umbrae.labelerAudience", "members": [CAROL], "createdAt": "2026-11-13T00:00:00Z"}));
-        let public = "at://did:plc:umbraebobbbbbbbbbbbbbbbbb/app.bsky.feed.post/3kpublic2222";
-        let hidden = space.record(BOB, "tools.umbrae.post", &tid(101)).expect("u").to_string();
-        let mut n = 0;
-        let mut label = |uri: &str, val: &str, audience: Option<&str>| {
-            n += 1;
-            let mut l = umbrae_lexicons::Label { ver: Some(1), src: labeler.into(), uri: uri.into(), cid: None, val: val.into(), neg: false, cts: "2026-11-13T11:00:00.000Z".into(), exp: None, sig: None, audience: audience.map(str::to_string) };
-            l.sig = Some(umbrae::labeler::sign_label(&l, &key));
-            let mut v = json!({"$type": "tools.umbrae.label", "ver": 1, "src": l.src, "uri": l.uri, "val": l.val, "cts": l.cts, "sig": {"$bytes": base64::Engine::encode(&base64::engine::general_purpose::STANDARD_NO_PAD, l.sig.as_ref().expect("s"))}});
-            if let Some(a) = &l.audience {
-                v["audience"] = json!(a);
-            }
-            host.put(&lspace, labeler, "tools.umbrae.label", &tid(200 + n), &v);
-        };
-        label(public, "rude", None);
-        label(&hidden, "rude", None);
-        label(public, "spoiler", Some("3mbaaaaaaace2"));
-        label(public, "!hide", None);
-        let lid: i64 = sqlx::query_scalar("INSERT INTO private_spaces (uri, authority, kind) VALUES ($1, $2, 'labeler') RETURNING id").bind(lspace.to_string()).bind(labeler).fetch_one(&u.pool).await.expect("row");
-        let cred = umbrae_sync::authorize(&u.wire, &u.dir, &lspace, umbrae_sync::Authorize { delegation: "x", attestation: None, notify: None }, super::super::unix_now()).await.expect("cred");
-        sqlx::query("UPDATE private_spaces SET sealed_cred = $2, cred_expires = now() + interval '10 minutes', cred_issued = now() WHERE id = $1").bind(lid).bind(u.seal_credential(lid, &cred)).execute(&u.pool).await.expect("cred");
-        assert_eq!(u.sync_one(lid, false).await.expect("sync"), super::super::engine::Synced::Done);
-        let vals = |m: std::collections::HashMap<String, Vec<serde_json::Value>>, uri: &str| -> Vec<String> {
-            let mut v: Vec<String> = m.get(uri).map(|l| l.iter().filter_map(|x| x["val"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-            v.sort();
-            v
-        };
-        let subjects = vec![public.to_string(), hidden.clone()];
-        let bob = u.labels_for(BOB, &subjects).await.expect("labels");
-        assert_eq!(vals(bob.clone(), public), ["rude"], "not in the audience; labels-only drops !hide");
-        assert_eq!(vals(bob, &hidden), ["rude"], "a hidden post Bob may see");
-        let carol = u.labels_for(CAROL, &subjects).await.expect("labels");
-        assert_eq!(vals(carol, public), ["rude", "spoiler"], "Carol is in the audience");
-        let dave = u.labels_for(DAVE, &subjects).await.expect("labels");
-        assert!(vals(dave, &hidden).is_empty(), "a hidden post Dave cannot see carries nothing for him");
-        // Lapsed: the labeler shows nothing until it syncs again.
-        sqlx::query("UPDATE private_spaces SET synced_at = now() - interval '2 hours' WHERE id = $1").bind(lid).execute(&u.pool).await.expect("age");
-        u.load().await.expect("reload");
-        assert!(u.labels_for(CAROL, &subjects).await.expect("labels").is_empty(), "a lapsed labeler");
-        let _ = u.labelers_view().await.expect("view");
-        db.drop_db().await;
-    }
 }
 
 /// T-11: no `tracing::` call in the Umbrae module takes a field naming a
@@ -664,4 +597,303 @@ async fn t21_direct_calls_and_the_marker() {
         .await;
     assert_eq!(inside, (Some("did:plc:viewer".to_string()), None));
     assert!(crate::hydration::EXTRA_LABELS_VIEWER.try_with(Clone::clone).is_err(), "nothing outside a marked request");
+}
+
+/// umbrae-sync §26.8: Umbrae labelers pulled from cairn.
+mod labelers {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use futures::future::BoxFuture;
+    use serde_json::{Value, json};
+    use umbrae_core::Cid;
+    use umbrae_sync::{Identity, ResolveError};
+
+    use super::super::blob::BlobError;
+    use super::super::directory::{Dir, Resolve};
+    use super::super::fake::Host;
+    use super::super::labelers::{CURSOR_KEY, GET_IMAGE, GET_REVEAL_HOLDERS, LIST_LABELERS, Labelers, PULL_RECORDS, holders_key};
+    use super::super::writers::Writers;
+    use super::super::{Umbrae, routes};
+    use super::engine::config;
+    use crate::aster::holders::RevealHolders;
+    use crate::hydration::ExtraLabels;
+    use crate::moderation::cairn::testing::{Stub, error, json as answer};
+    use crate::moderation::cairn::{Answer, CallError, Calls};
+    use crate::moderation::label_service::LabelService;
+    use crate::refract::labels::LabelerDoc;
+    use crate::test_support::{TestDb, fresh_db};
+
+    const SERVICE: &str = "did:web:cairn.example";
+    const A: &str = "did:web:cairn.example:labeler:aaa";
+    const B: &str = "did:web:cairn.example:labeler:bbb";
+    const CAROL: &str = "did:plc:umbraecarolccccccccccccc";
+    const HOLDER: &str = "did:plc:umbraeholderhhhhhhhhhhhh";
+    const POST: &str = "at://did:plc:umbraebobbbbbbbbbbbbbbbbb/app.bsky.feed.post/3kpublic2222";
+
+    /// T-33: nothing here may resolve anything.
+    struct NoResolve;
+
+    impl Resolve for NoResolve {
+        fn resolve(&self, _did: &str, _refresh: bool) -> BoxFuture<'_, Result<Identity, ResolveError>> {
+            panic!("an Umbrae labeler test reached the directory");
+        }
+    }
+
+    /// Only the service's own document is ever read.
+    struct OnlyService;
+
+    #[async_trait]
+    impl crate::moderation::subscriber::LabelerDocs for OnlyService {
+        async fn doc(&self, did: &str, _fresh: bool) -> Option<LabelerDoc> {
+            assert_eq!(did, SERVICE, "only the labeler service's document is read");
+            Some(LabelerDoc { key: None, endpoint: Some("https://cairn.example/ignored".into()) })
+        }
+    }
+
+    async fn setup(name: &str) -> Option<(TestDb, Arc<Umbrae>, Arc<Labelers>, Arc<Stub>)> {
+        let db = fresh_db(name).await?;
+        let stub = Arc::new(Stub::default());
+        let service = Arc::new(LabelService {
+            did: SERVICE.into(),
+            key: crate::moderation::profiles::tests::key(),
+            docs: Arc::new(OnlyService),
+            calls: Arc::clone(&stub) as Arc<dyn Calls>,
+            records: Arc::new(crate::moderation::profiles::tests::Records::default()),
+            kryphocron: Vec::new(),
+            profiles: None,
+        });
+        let (wire, _) = Host::new().parts();
+        let u = Umbrae::new(db.pool.clone(), config(), "prism.example", None, wire, Dir(Arc::new(NoResolve)), None, Writers::new(None, None));
+        let l = Arc::new(Labelers::new(Some(service), RevealHolders::new(None, None)));
+        let _ = u.labelers.set(Arc::clone(&l));
+        Some((db, u, l, stub))
+    }
+
+    fn listed(entries: &[(&str, &str, &str)]) -> Result<Answer, CallError> {
+        let l: Vec<Value> = entries.iter().map(|(id, kind, state)| json!({"id": id, "kind": kind, "state": state})).collect();
+        answer(200, &json!({"labelers": l}))
+    }
+
+    fn page(records: Vec<Value>, cursor: &str) -> Result<Answer, CallError> {
+        answer(200, &json!({"records": records, "cursor": cursor}))
+    }
+
+    fn label(labeler: &str, rkey: &str, val: &str, audience: Option<&str>) -> Value {
+        let mut v = json!({"$type": "tools.umbrae.label", "ver": 1, "src": labeler, "uri": POST, "val": val, "cts": "2026-11-13T11:00:00.000Z"});
+        if let Some(a) = audience {
+            v["audience"] = json!(a);
+        }
+        json!({"labeler": labeler, "collection": "tools.umbrae.label", "rkey": rkey, "value": v})
+    }
+
+    fn tombstone(labeler: &str, collection: &str, rkey: &str) -> Value {
+        json!({"labeler": labeler, "collection": collection, "rkey": rkey, "deleted": true})
+    }
+
+    fn image() -> Vec<u8> {
+        crate::moderation::profiles::tests::png(64)
+    }
+
+    fn profile(labeler: &str) -> Value {
+        let cid = Cid::for_raw(&image()).to_string();
+        json!({"labeler": labeler, "collection": "tools.umbrae.labelerProfile", "rkey": "self", "value": {
+            "$type": "tools.umbrae.labelerProfile", "displayName": "Labels A", "createdAt": "2026-11-13T00:00:00.000Z",
+            "avatar": {"$type": "blob", "ref": {"$link": cid}, "mimeType": "image/png", "size": 64}}})
+    }
+
+    fn audience(labeler: &str, rkey: &str, member: &str) -> Value {
+        json!({"labeler": labeler, "collection": "tools.umbrae.labelerAudience", "rkey": rkey, "value": {
+            "$type": "tools.umbrae.labelerAudience", "members": [member], "createdAt": "2026-11-13T00:00:00.000Z"}})
+    }
+
+    fn vals(m: &std::collections::HashMap<String, Vec<Value>>) -> Vec<String> {
+        let mut v: Vec<String> = m.get(POST).map(|l| l.iter().filter_map(|x| x["val"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    async fn record_count(u: &Umbrae) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM private_space_records").fetch_one(&u.pool).await.expect("n")
+    }
+
+    fn local(l: &Labelers, id: &str) -> i64 {
+        l.by_id(id).expect("held").local
+    }
+
+    fn pulls(stub: &Stub) -> Vec<Option<String>> {
+        stub.calls_of(PULL_RECORDS).iter().map(|c| c.body.as_ref().and_then(|b| b["cursor"].as_str().map(str::to_string))).collect()
+    }
+
+    /// T-33 with paging: a round lists, pulls every page (cursor stored
+    /// after each, the empty last page's too), and serves getLabelers, the
+    /// attach and getLabels, with nothing resolved; every call is a POST or
+    /// GET on the direct surface with `aud` the bare service DID; retired
+    /// labelers still serve; labels-only `!` values drop; rows of an
+    /// unlisted id are ignored; Reveal is read for active moderation
+    /// labelers only, by body.
+    #[tokio::test]
+    async fn t33_pull_pages_and_serves_without_resolving() {
+        let Some((db, u, l, stub)) = setup("umbrae_labelers_t33").await else { return };
+        stub.answer(LIST_LABELERS, listed(&[(A, "moderation", "active"), (B, "labels_only", "retired")]));
+        stub.answer(PULL_RECORDS, page(vec![profile(A), label(A, "3mbaaaaaaacc2", "rude", None)], "5"));
+        stub.answer(PULL_RECORDS, page(vec![label(B, "3mbaaaaaaacc3", "!hide", None), label(B, "3mbaaaaaaacc4", "spoiler", Some("3mbaaaaaaace2")), audience(B, "3mbaaaaaaace2", CAROL), label("did:web:cairn.example:labeler:zzz", "3mbaaaaaaacc5", "rude", None)], "9"));
+        stub.answer(PULL_RECORDS, page(vec![], "12"));
+        stub.answer(GET_REVEAL_HOLDERS, answer(200, &json!({"labeler": A, "holders": [HOLDER], "updatedAt": "2026-11-15T00:00:00.000Z"})));
+        u.labeler_round(&l).await;
+        assert_eq!(pulls(&stub), [None, Some("5".to_string()), Some("9".to_string())], "a full pull first, paged to an empty page");
+        let kept: Value = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(CURSOR_KEY).fetch_one(&u.pool).await.expect("kept");
+        assert_eq!(kept["cursor"], "12", "the empty page's cursor is stored");
+        for c in stub.calls() {
+            assert!(c.url.starts_with("https://cairn.example/direct/xrpc/tools.cairn.umbrae."), "{}", c.url);
+            assert_eq!(c.claims["aud"], SERVICE, "aud is the bare service DID");
+            assert_eq!(c.claims["iss"], "did:web:prism.example");
+            assert!(c.url.ends_with(c.claims["lxm"].as_str().expect("lxm")));
+            assert!(!c.url.contains(A) && !c.url.contains("labeler:"), "no Umbrae value in a URL: {}", c.url);
+        }
+        assert_eq!(record_count(&u).await, 5, "the unlisted id's row is ignored");
+        // Served: B is retired and still serves; its !hide is dropped; the
+        // audience label reaches Carol only.
+        let carol = u.labels_for(CAROL, &[POST.to_string()]).await.expect("labels");
+        assert_eq!(vals(&carol), ["rude", "spoiler"]);
+        let other = routes::Attach(Arc::clone(&u)).labels("did:plc:umbraeotherdddddddddddd", &[POST.to_string()]).await;
+        assert_eq!(vals(&other), ["rude"], "the attach filters the same");
+        assert!(carol[POST].iter().all(|x| x.get("sig").is_none() && x.get("cid").is_none()));
+        assert!(carol[POST].iter().any(|x| x["src"] == A));
+        let view = u.labelers_view().await.expect("view");
+        let ls = view["labelers"].as_array().expect("list");
+        assert_eq!(ls.len(), 2);
+        assert_eq!((ls[0]["did"].as_str(), ls[0]["kind"].as_str(), ls[0]["state"].as_str()), (Some(A), Some("moderation"), Some("active")));
+        assert_eq!(ls[1]["state"], "retired");
+        assert_eq!(ls[0]["profile"]["avatar"], Cid::for_raw(&image()).to_string(), "a bare CID");
+        // Reveal: A only, by body.
+        let reveals = stub.calls_of(GET_REVEAL_HOLDERS);
+        assert_eq!(reveals.len(), 1);
+        assert!(reveals[0].post && reveals[0].body == Some(json!({"labeler": A})));
+        assert_eq!(l.reveal.granted_by(HOLDER, &[]), Some(Some(local(&l, A))));
+        // The next round goes on from the stored cursor.
+        u.labeler_round(&l).await;
+        assert_eq!(pulls(&stub).last().cloned().flatten().as_deref(), Some("12"));
+        // Stale: nothing is shown until a pull succeeds.
+        let mut p = l.pull_state();
+        p.complete_at = Some(chrono::Utc::now() - chrono::TimeDelta::hours(2));
+        l.set_pull(p);
+        assert!(u.labels_for(CAROL, &[POST.to_string()]).await.expect("labels").is_empty());
+        assert!(u.labelers_view().await.expect("view")["labelers"].as_array().expect("a").is_empty());
+        // The source never resolves an id: the module names no resolver.
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/private_tier/umbrae");
+        for f in ["labelers.rs", "labels.rs"] {
+            let text = std::fs::read_to_string(src.join(f)).expect("read");
+            for word in ["IdentityResolver", "did_cache", "self.dir", "Directory::resolve", "resolver", "load_labels", "actors"] {
+                assert!(!text.contains(word), "{f} names {word}");
+            }
+        }
+        db.drop_db().await;
+    }
+
+    /// `CursorAhead` restarts as a full pull; the daily full pull omits the
+    /// cursor; a full pull's end deletes what it never named; a tombstone
+    /// deletes its record.
+    #[tokio::test]
+    async fn cursor_ahead_daily_full_tombstones_and_unnamed() {
+        let Some((db, u, l, stub)) = setup("umbrae_labelers_full").await else { return };
+        stub.answer(LIST_LABELERS, listed(&[(A, "labels_only", "active")]));
+        stub.answer(PULL_RECORDS, page(vec![label(A, "3mbaaaaaaacc2", "rude", None), label(A, "3mbaaaaaaacc3", "spoiler", None), label(A, "3mbaaaaaaacc4", "nsfw", None)], "3"));
+        stub.answer(PULL_RECORDS, page(vec![], "3"));
+        u.labeler_round(&l).await;
+        assert_eq!(record_count(&u).await, 3);
+        // A tombstone.
+        stub.answer(PULL_RECORDS, page(vec![tombstone(A, "tools.umbrae.label", "3mbaaaaaaacc2")], "4"));
+        stub.answer(PULL_RECORDS, page(vec![], "4"));
+        u.labeler_round(&l).await;
+        assert_eq!(pulls(&stub)[2], Some("3".to_string()), "not full");
+        assert_eq!(record_count(&u).await, 2);
+        assert_eq!(vals(&u.labels_for(CAROL, &[POST.to_string()]).await.expect("l")), ["nsfw", "spoiler"]);
+        // CursorAhead: a full pull at once, which drops what it never names.
+        stub.answer(PULL_RECORDS, error(400, "CursorAhead", "ahead"));
+        stub.answer(PULL_RECORDS, page(vec![label(A, "3mbaaaaaaacc4", "nsfw", None)], "1"));
+        stub.answer(PULL_RECORDS, page(vec![], "1"));
+        let before = pulls(&stub).len();
+        u.labeler_round(&l).await;
+        assert_eq!(pulls(&stub)[before..], [Some("4".to_string()), None, Some("1".to_string())]);
+        assert_eq!(record_count(&u).await, 1, "the full pull's end deleted the unnamed record");
+        assert_eq!(vals(&u.labels_for(CAROL, &[POST.to_string()]).await.expect("l")), ["nsfw"]);
+        // The daily full pull: a new day omits the cursor.
+        let mut p = l.pull_state();
+        p.full_on = Some(chrono::Utc::now().date_naive() - chrono::TimeDelta::days(1));
+        l.set_pull(p);
+        let before = pulls(&stub).len();
+        u.labeler_round(&l).await;
+        assert_eq!(pulls(&stub)[before], None, "the day's full pull");
+        u.labeler_round(&l).await;
+        assert_eq!(pulls(&stub).last().cloned().flatten().as_deref(), Some("1"), "once a day");
+        db.drop_db().await;
+    }
+
+    /// A listLabelers failure keeps the set; an id gone from the answer
+    /// drops its row, records, labels, audiences and Reveal list; a retired
+    /// labeler's Reveal list is cleared; getRevealHolders `400` is none.
+    #[tokio::test]
+    async fn list_failure_keeps_and_gone_drops() {
+        let Some((db, u, l, stub)) = setup("umbrae_labelers_gone").await else { return };
+        stub.answer(LIST_LABELERS, listed(&[(A, "moderation", "active"), (B, "moderation", "active")]));
+        stub.answer(PULL_RECORDS, page(vec![label(A, "3mbaaaaaaacc2", "rude", None), label(B, "3mbaaaaaaacc3", "spoiler", None), audience(A, "3mbaaaaaaace2", CAROL)], "2"));
+        stub.answer(PULL_RECORDS, page(vec![], "2"));
+        stub.answer(GET_REVEAL_HOLDERS, answer(200, &json!({"labeler": A, "holders": [HOLDER], "updatedAt": "2026-11-15T00:00:00.000Z"})));
+        stub.answer(GET_REVEAL_HOLDERS, error(400, "InvalidRequest", "labeler not available"));
+        u.labeler_round(&l).await;
+        let (a, b) = (local(&l, A), local(&l, B));
+        assert!(l.reveal.extra(a).is_some() && l.reveal.extra(b).is_none(), "a 400 is no holders");
+        // A failed list keeps everything.
+        stub.answer(LIST_LABELERS, error(500, "InternalServerError", "x"));
+        stub.answer(GET_REVEAL_HOLDERS, answer(200, &json!({"labeler": A, "holders": [HOLDER], "updatedAt": "2026-11-15T00:00:00.000Z"})));
+        stub.answer(GET_REVEAL_HOLDERS, error(400, "InvalidRequest", "labeler not available"));
+        u.labeler_round(&l).await;
+        assert_eq!(l.all().len(), 2);
+        assert_eq!(record_count(&u).await, 3);
+        assert!(l.status().list_error.is_some());
+        assert_eq!(vals(&u.labels_for(CAROL, &[POST.to_string()]).await.expect("l")), ["rude", "spoiler"]);
+        // A gone: everything of it goes. B retired: its list is cleared.
+        stub.answer(LIST_LABELERS, listed(&[(B, "moderation", "retired")]));
+        u.labeler_round(&l).await;
+        assert!(l.get(a).is_none() && l.by_id(A).is_none());
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM private_spaces WHERE id = $1").bind(a).fetch_one(&u.pool).await.expect("n");
+        let labels: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_labels WHERE space_id = $1").bind(a).fetch_one(&u.pool).await.expect("n");
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM worker_state WHERE key = $1").bind(holders_key(a)).fetch_one(&u.pool).await.expect("n");
+        assert_eq!((rows, labels, kept), (0, 0, 0));
+        assert_eq!(record_count(&u).await, 1);
+        assert!(l.reveal.extra(a).is_none() && !l.reveal.allows(HOLDER, &[]));
+        assert!(!u.audiences.load().contains_key(A));
+        assert_eq!(vals(&u.labels_for(CAROL, &[POST.to_string()]).await.expect("l")), ["spoiler"], "the retired labeler still serves");
+        // The held set survives a restart.
+        let again = Labelers::new(None, RevealHolders::new(None, None));
+        assert_eq!(u.load_labelers(&again).await.expect("load"), 1);
+        assert_eq!(again.pull_state().cursor.as_deref(), Some("2"));
+        db.drop_db().await;
+    }
+
+    /// getLabelerImage: only a held profile's image CID; cairn's bytes are
+    /// checked against it; `400 ImageNotFound` is not found.
+    #[tokio::test]
+    async fn labeler_images_are_cid_checked() {
+        let Some((db, u, l, stub)) = setup("umbrae_labelers_image").await else { return };
+        stub.answer(LIST_LABELERS, listed(&[(A, "labels_only", "active")]));
+        stub.answer(PULL_RECORDS, page(vec![profile(A)], "1"));
+        stub.answer(PULL_RECORDS, page(vec![], "1"));
+        u.labeler_round(&l).await;
+        let cid = Cid::for_raw(&image()).to_string();
+        assert!(u.labeler_image(A, &Cid::for_raw(b"other").to_string()).await.expect("q").is_none(), "not its profile's");
+        assert!(u.labeler_image(B, &cid).await.expect("q").is_none(), "not held");
+        let (lab, mime) = u.labeler_image(A, &cid).await.expect("q").expect("found");
+        assert_eq!(mime.as_deref(), Some("image/png"));
+        stub.answer(GET_IMAGE, Ok(Answer { status: 200, body: b"not the image".to_vec() }));
+        assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Err(BlobError::Mismatch));
+        stub.answer(GET_IMAGE, Ok(Answer { status: 200, body: image() }));
+        assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Ok(image()));
+        stub.answer(GET_IMAGE, error(400, "ImageNotFound", "x"));
+        assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Err(BlobError::NotFound));
+        let asked = stub.calls_of(GET_IMAGE);
+        assert!(asked.iter().all(|c| c.post && c.body == Some(json!({"labeler": A, "cid": cid}))));
+        db.drop_db().await;
+    }
 }

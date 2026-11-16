@@ -122,7 +122,7 @@ pub fn problems(cfg: &FileConfig, public_hostname: &str) -> Vec<String> {
     thread_outline(cfg, &mut out);
     moderation(cfg, public_hostname, &mut out);
     aster(cfg, &mut out);
-    umbrae(cfg, &mut out);
+    umbrae(cfg, public_hostname, &mut out);
     crate::public_page::config_problems(&cfg.public_page, &mut out);
     lookup(cfg, &mut out);
     #[cfg(feature = "standin-hosts")]
@@ -335,26 +335,19 @@ fn aster(cfg: &FileConfig, out: &mut Vec<String>) {
     }
 }
 
-/// `[umbrae]`: each `labelers[].did` a DID, not listed twice, and not
-/// also a moderation service; `account` a DID or empty; each
-/// `hidden_post_readers` entry a DID; the bounds at least 1. Each bad
-/// labeler entry is its own problem naming its index, from the last back,
-/// so a lenient start sets aside that entry alone.
-fn umbrae(cfg: &FileConfig, out: &mut Vec<String>) {
+/// `[umbrae]`: `labeler_service` empty or one of `moderation.services`
+/// (checked as `moderation.label_service` is, so a lenient start sets it
+/// aside alone); each `hidden_post_readers` entry a DID; the bounds at
+/// least 1.
+fn umbrae(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
     let u = &cfg.umbrae;
     let m = &cfg.moderation;
-    for (i, l) in u.labelers.iter().enumerate().rev() {
-        let did = &l.did;
-        if !proto_blue::syntax::Did::is_valid(did) {
-            out.push(format!("umbrae.labelers[{i}] = {did:?} is not a DID"));
-        } else if u.labelers[..i].iter().any(|e| e.did == *did) {
-            out.push(format!("umbrae.labelers[{i}] = {did:?} is listed twice"));
-        } else if m.services.contains(did) || m.kryphocron_services.contains(did) {
-            out.push(format!("umbrae.labelers[{i}] = {did:?} is also a moderation service"));
+    if !u.labeler_service.is_empty() {
+        let own = format!("did:web:{public_hostname}");
+        let usable = m.services.iter().enumerate().any(|(i, d)| *d == u.labeler_service && proto_blue::syntax::Did::is_valid(d) && *d != own && !m.services[..i].contains(d));
+        if !proto_blue::syntax::Did::is_valid(&u.labeler_service) || !usable {
+            out.push(format!("umbrae.labeler_service = {:?} is not one of moderation.services", u.labeler_service));
         }
-    }
-    if !u.account.is_empty() && !proto_blue::syntax::Did::is_valid(&u.account) {
-        out.push(format!("umbrae.account = {:?} is not a DID", u.account));
     }
     for (i, did) in u.hidden_post_readers.iter().enumerate().rev() {
         if !proto_blue::syntax::Did::is_valid(did) {

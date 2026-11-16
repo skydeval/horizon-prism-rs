@@ -27,7 +27,7 @@ pub(crate) enum BlobError {
 }
 
 impl BlobError {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Unavailable => "unavailable",
             Self::TooLarge => "too_large",

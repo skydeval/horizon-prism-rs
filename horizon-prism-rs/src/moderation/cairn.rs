@@ -41,14 +41,6 @@ pub fn direct_base(origin: &str) -> String {
     format!("{origin}{DIRECT_PREFIX}")
 }
 
-/// The base of one cairn labeler's direct surface at `origin`, by cairn's
-/// numeric labeler id: `…/direct/l/<id>`, so a call's URL is
-/// `…/direct/l/<id>/xrpc/<nsid>`.
-#[must_use]
-pub fn labeler_base(origin: &str, id: i64) -> String {
-    format!("{origin}{DIRECT_PREFIX}/l/{id}")
-}
-
 /// One call.
 #[derive(Debug, Clone)]
 pub struct Call {

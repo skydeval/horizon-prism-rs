@@ -201,18 +201,15 @@ impl Transports {
     }
 }
 
-/// Umbrae's two clients: the internal intent's, never following a
-/// redirect and logging refusals without the host (space hosts, whose
-/// requests carry replayable signatures), and a public one for the reader
-/// account's OAuth.
+/// Umbrae's client: the internal intent's, never following a redirect and
+/// logging refusals without the host (space hosts, whose requests carry
+/// replayable signatures).
 ///
 /// # Errors
 ///
-/// [`NetError::Build`] when a resolver or a client cannot be built.
-pub fn umbrae_clients(config: &NetConfig, nameservers: &NetSectionConfig) -> Result<(NetClient, NetClient), NetError> {
-    let hosts = NetClient::without_redirects(config, Intent::Internal, lookup_for(Intent::Internal, nameservers)?)?;
-    let public = NetClient::with_lookup(config, Intent::Public, lookup_for(Intent::Public, nameservers)?)?;
-    Ok((hosts, public))
+/// [`NetError::Build`] when a resolver or the client cannot be built.
+pub fn umbrae_client(config: &NetConfig, nameservers: &NetSectionConfig) -> Result<NetClient, NetError> {
+    NetClient::without_redirects(config, Intent::Internal, lookup_for(Intent::Internal, nameservers)?)
 }
 
 /// `[net]` values `serve` refuses (design-v4 §13): an address no query can

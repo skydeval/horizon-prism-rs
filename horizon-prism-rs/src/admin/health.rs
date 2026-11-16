@@ -1366,12 +1366,11 @@ pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
     out
 }
 
-/// The Umbrae lines (design §18): off says so; on without its state key
-/// is a problem; on, a summary, with warnings for spaces waiting over an
-/// hour for a delegation, a disconnected reader while labelers are
-/// configured, a labeler cairn has not added or does not list, a reader on
-/// the previous client key, and blocks a non-member's posts depend on.
-/// Never a refusal.
+/// The Umbrae lines (design §18, §26.8): off says so; on,
+/// a summary of the hidden-post side (amber without its state key), with
+/// warnings for spaces waiting over an hour for a delegation and blocks a
+/// non-member's posts depend on; the labelers' line, amber when cairn's
+/// list or the pull fails or the pull is stale. Never a refusal.
 pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health::UmbraeHealth>) -> Vec<Check> {
     use crate::private_tier::umbrae::NotRunning;
     use crate::private_tier::umbrae::health::{UmbraeHealth, due_warning};
@@ -1383,9 +1382,6 @@ pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health
     };
     let umbrae = match u {
         UmbraeHealth::NotRunning(NotRunning::Off) => return Vec::new(),
-        UmbraeHealth::NotRunning(NotRunning::NoStateKey) => {
-            return vec![link(Check::new(NAME, Level::Red, "Umbrae is on but needs APP_UMBRAE_STATE_KEY_HEX: nothing of it runs."))];
-        }
         UmbraeHealth::Running(umbrae) => umbrae,
     };
     let f = match umbrae.facts().await {
@@ -1393,34 +1389,34 @@ pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health
         Err(error) => return vec![Check::no_data(NAME, &format!("the Umbrae counts could not be read ({error})"))],
     };
     let mut out = Vec::new();
-    let g = &f.groups;
-    let summary = format!("{} group{} live, {} due, {} failing, {} stale.", g.live, if g.live == 1 { "" } else { "s" }, g.due, g.failing, g.stale);
-    out.push(link(match due_warning(g) {
-        Some(w) => Check::new(NAME, Level::Amber, format!("{summary} {w}")),
-        None => Check::new(NAME, Level::Ok, summary),
-    }));
-    out.push(Check::new("Umbrae blocks", Level::Amber, "Blocks by accounts that are not members are not known to Prism: their hidden posts, and groups they author, are shown to nobody but their authors."));
-    if !f.labelers.is_empty() {
-        const LABELERS: &str = "Umbrae labelers";
-        let failing: Vec<String> = f.labelers.iter().filter(|l| !l.ok).map(|l| format!("labeler {} ({}): {}", l.index, l.did, l.status)).collect();
-        let unknown: Vec<String> = f.labelers.iter().filter(|l| l.unknown_to_cairn).map(|l| format!("labeler {} is not known to cairn", l.index)).collect();
+    if f.hidden {
+        let g = &f.groups;
+        let summary = format!("{} group{} live, {} due, {} failing, {} stale.", g.live, if g.live == 1 { "" } else { "s" }, g.due, g.failing, g.stale);
+        out.push(link(match due_warning(g) {
+            Some(w) => Check::new(NAME, Level::Amber, format!("{summary} {w}")),
+            None => Check::new(NAME, Level::Ok, summary),
+        }));
+        out.push(Check::new("Umbrae blocks", Level::Amber, "Blocks by accounts that are not members are not known to Prism: their hidden posts, and groups they author, are shown to nobody but their authors."));
+    } else {
+        out.push(link(Check::new(NAME, Level::Amber, "Hidden posts need APP_UMBRAE_STATE_KEY_HEX; Umbrae labelers run without it.")));
+    }
+    const LABELERS: &str = "Umbrae labelers";
+    if f.labeler_service.is_none() {
+        out.push(link(Check::new(LABELERS, Level::Info, "No label service and no umbrae.labeler_service: no Umbrae labelers.")));
+    } else {
         let mut amber = Vec::new();
-        if !f.client_key {
-            amber.push("Labeler groups need APP_UMBRAE_CLIENT_KEY_HEX.".to_string());
+        if let Some(e) = &f.list_error {
+            amber.push(format!("cairn's labeler list could not be read ({e}); the held labelers are kept."));
         }
-        if !f.reader_connected {
-            amber.push(format!("The reader account is {}.", f.reader));
+        if let Some(e) = &f.pull_error {
+            amber.push(format!("Pulling the labelers' records failed ({e})."));
         }
-        if f.reader_previous_key {
-            amber.push("The reader session is on the previous client key: connect it again.".to_string());
+        if !f.pull_live {
+            amber.push("The last complete pull is older than umbrae.serve_stale_mins: no Umbrae label is shown until a pull succeeds.".to_string());
         }
-        if f.list_failed {
-            amber.push("cairn's labeler list could not be read: no Umbrae Reveal holders.".to_string());
-        }
-        amber.extend(failing);
-        amber.extend(unknown);
+        let n = f.labelers.len();
         out.push(link(if amber.is_empty() {
-            Check::new(LABELERS, Level::Ok, format!("{} labeler{} live.", f.labelers.len(), if f.labelers.len() == 1 { "" } else { "s" }))
+            Check::new(LABELERS, Level::Ok, format!("{n} labeler{} held, pulled within umbrae.serve_stale_mins.", if n == 1 { "" } else { "s" }))
         } else {
             Check::new(LABELERS, Level::Amber, amber.join(" "))
         }));

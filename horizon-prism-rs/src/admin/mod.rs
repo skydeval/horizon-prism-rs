@@ -502,8 +502,6 @@ fn moved(to: &'static str, fragment: &'static str) -> MethodRouter<AdminState> {
 
 /// The admin router, nested at `/admin`. Merge it before `finalize`.
 pub fn router(state: AdminState) -> Router {
-    // Umbrae's page, only while it is on.
-    let umbrae_on = state.health.umbrae.as_ref().is_some_and(|u| !matches!(u, crate::private_tier::umbrae::health::UmbraeHealth::NotRunning(crate::private_tier::umbrae::NotRunning::Off)));
     let mut admin = Router::new()
         .route("/", route(get(pages::home::page)))
         .route("/tiles", route(get(pages::home::tiles)))
@@ -598,11 +596,6 @@ pub fn router(state: AdminState) -> Router {
         .route("/refract/{did}", route(get(pages::refract::moved)))
         // Shown whether or not Umbrae is on: the page says which.
         .route("/private/umbrae", route(get(pages::umbrae::page)));
-    if umbrae_on {
-        admin = admin
-            .route("/umbrae/connect", route(post(pages::umbrae::connect)))
-            .route("/umbrae/callback", route(get(pages::umbrae::callback)));
-    }
     // Old addresses with no POST of their own answer 308 (Appearance's old
     // path, which also takes the POST, is routed above).
     for (old, new, fragment) in menu::REDIRECTS {

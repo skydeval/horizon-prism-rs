@@ -210,7 +210,7 @@ fn cors() -> CorsLayer {
         HeaderName::from_static("atproto-accept-labelers"),
     ];
     // Umbrae's direct calls, while it runs.
-    if crate::private_tier::umbrae::routes::notify_exempt(crate::private_tier::umbrae::routes::NOTIFY_PATH) {
+    if crate::private_tier::umbrae::routes::mounted() {
         allowed.push(HeaderName::from_static(crate::private_tier::umbrae::routes::DIRECT_HEADER));
     }
     CorsLayer::new()

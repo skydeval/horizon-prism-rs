@@ -74,15 +74,20 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         Checked::Hidden(Record::Post(_)) => "post",
         Checked::Hidden(Record::Like(_)) => "like",
         Checked::Hidden(Record::Group(_)) => "group",
-        Checked::Labeler(l) => match l.as_ref() {
-            LabelerRecord::Label(_) => "label",
-            LabelerRecord::Profile(_) => "labeler_profile",
-            LabelerRecord::Policies(_) => "labeler_policies",
-            LabelerRecord::Reasons(_) => "labeler_reasons",
-            LabelerRecord::Audience(_) => "labeler_audience",
-        },
+        Checked::Labeler(l) => labeler_word(l),
         Checked::Other => "other",
         Checked::UnknownSpace | Checked::Invalid(_) => "invalid",
+    }
+}
+
+/// A stored row's `checked` word for a labeler record.
+pub(crate) fn labeler_word(r: &LabelerRecord) -> &'static str {
+    match r {
+        LabelerRecord::Label(_) => "label",
+        LabelerRecord::Profile(_) => "labeler_profile",
+        LabelerRecord::Policies(_) => "labeler_policies",
+        LabelerRecord::Reasons(_) => "labeler_reasons",
+        LabelerRecord::Audience(_) => "labeler_audience",
     }
 }
 
@@ -247,13 +252,11 @@ async fn authority_records(conn: &mut PgConnection, space_id: i64, authority: &s
         .collect())
 }
 
-/// The derived state of a space from its authority's rows.
+/// The derived state of a space from its authority's rows. A labeler is
+/// never synced as a space (its records come from cairn): never `ok`.
 pub(crate) fn derive_state(space: &SpaceRef, kind: Kind, records: &[(String, String, BTreeMap<String, D>)]) -> (SpaceState, bool) {
     let state = SpaceState::from_authority_records(space.clone(), records.iter().map(|(c, k, m)| (c.as_str(), k.as_str(), m)));
-    let ok = state.policy.as_ref().is_some_and(|p| match kind {
-        Kind::Labeler => umbrae::labeler::check_labeler_policy(space, p).is_ok(),
-        Kind::Group | Kind::OnlyMe => umbrae::space::check_policy(space, p).is_ok(),
-    });
+    let ok = kind != Kind::Labeler && state.policy.as_ref().is_some_and(|p| umbrae::space::check_policy(space, p).is_ok());
     (state, ok)
 }
 
@@ -269,7 +272,8 @@ impl Umbrae {
         self.key.seal(&seal::credential_aad(space_id), &serde_json::to_vec(cred).unwrap_or_default())
     }
 
-    /// Load every held space's state at the start, and reset `in_flight`.
+    /// Load every held space's state at the start (labelers apart: they
+    /// are held by [`super::labelers::Labelers`]), and reset `in_flight`.
     ///
     /// # Errors
     ///
@@ -277,14 +281,14 @@ impl Umbrae {
     pub(crate) async fn load(&self) -> Result<usize, sqlx::Error> {
         sqlx::query("UPDATE private_spaces SET in_flight = 0 WHERE in_flight <> 0").execute(&self.pool).await?;
         let rows: Vec<(i64, String, String, Option<DateTime<Utc>>)> =
-            sqlx::query_as("SELECT id, uri, kind, synced_at FROM private_spaces WHERE NOT deleted AND NOT pending").fetch_all(&self.pool).await?;
+            sqlx::query_as("SELECT id, uri, kind, synced_at FROM private_spaces WHERE NOT deleted AND NOT pending AND kind <> 'labeler'").fetch_all(&self.pool).await?;
         let mut conn = self.pool.acquire().await?;
         let mut n = 0;
         for (id, uri, kind, synced_at) in rows {
             let (Ok(space), Some(kind)) = (SpaceRef::parse(&uri), Kind::parse(&kind)) else { continue };
             let records = authority_records(&mut conn, id, space.authority()).await?;
-            let (state, policy_ok) = derive_state(&space, kind, &records);
-            self.set_held(Held { id, space, kind, state, policy_ok, synced_at });
+            let (state, _) = derive_state(&space, kind, &records);
+            self.set_held(Held { id, space, kind, state, synced_at });
             n += 1;
         }
         Ok(n)
@@ -302,7 +306,7 @@ impl Umbrae {
         let Some(row) = row.filter(|r| !r.deleted) else {
             return Ok(Synced::Unknown);
         };
-        let (Ok(space), Some(kind)) = (SpaceRef::parse(&row.uri), Kind::parse(&row.kind)) else {
+        let (Ok(space), Some(kind)) = (SpaceRef::parse(&row.uri), Kind::parse(&row.kind).filter(|k| *k != Kind::Labeler)) else {
             return Ok(Synced::Unknown);
         };
         let now = unix_now();
@@ -487,7 +491,7 @@ impl Umbrae {
     }
 
     /// Re-derive a space's state inside the apply's transaction: the
-    /// policy, `policy_ok`, the member list, and for a labeler its labels.
+    /// policy, `policy_ok` and the member list.
     async fn derive(&self, tx: &mut PgConnection, id: i64, space: &SpaceRef, kind: Kind) -> Result<Held, sqlx::Error> {
         let records = authority_records(tx, id, space.authority()).await?;
         let (state, policy_ok) = derive_state(space, kind, &records);
@@ -510,11 +514,8 @@ impl Umbrae {
                     .await?;
             }
         }
-        if kind == Kind::Labeler {
-            self.derive_labels(tx, id, space).await?;
-        }
         let synced_at: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT synced_at FROM private_spaces WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
-        Ok(Held { id, space: space.clone(), kind, state, policy_ok, synced_at })
+        Ok(Held { id, space: space.clone(), kind, state, synced_at })
     }
 
     /// Run the worker until aborted: the queue, the 10-minute timer and the

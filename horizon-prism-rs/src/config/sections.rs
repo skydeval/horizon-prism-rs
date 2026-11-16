@@ -2908,43 +2908,15 @@ impl Default for AsterConfig {
     }
 }
 
-/// One private labeler group Prism reads with its own account.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct UmbraeLabeler {
-    pub did: String,
-    /// `moderation` (its values apply for members) or `labels_only`.
-    pub kind: UmbraeLabelerKind,
-}
-
-/// What an Umbrae labeler's labels may do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UmbraeLabelerKind {
-    Moderation,
-    LabelsOnly,
-}
-
-impl UmbraeLabelerKind {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Moderation => "moderation",
-            Self::LabelsOnly => "labels_only",
-        }
-    }
-}
-
 /// `[umbrae]`: hidden-post groups and private labelers. Off by default;
 /// off, nothing of it is mounted or run. A restart applies it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UmbraeConfig {
     pub enabled: bool,
-    /// Prism's own account, the read member of every private labeler
-    /// group: a DID, or empty.
-    pub account: String,
-    pub labelers: Vec<UmbraeLabeler>,
+    /// The cairn whose Umbrae labelers Prism reads, by DID; empty means
+    /// `moderation.label_service`. When set, one of `moderation.services`.
+    pub labeler_service: String,
     /// Who may read hidden posts when no label service is set: DIDs.
     pub hidden_post_readers: Vec<String>,
     /// Days a space may go without a successful sync before it is dropped
@@ -2963,8 +2935,7 @@ impl Default for UmbraeConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            account: String::new(),
-            labelers: Vec::new(),
+            labeler_service: String::new(),
             hidden_post_readers: Vec::new(),
             stale_days: 30,
             serve_stale_mins: 60,
@@ -2978,10 +2949,12 @@ impl Default for UmbraeConfig {
 }
 
 impl UmbraeConfig {
-    /// `account`, when set.
+    /// The cairn whose Umbrae labelers Prism reads: `labeler_service`,
+    /// else `label_service` (`moderation.label_service`); `None` when both
+    /// are empty.
     #[must_use]
-    pub fn account(&self) -> Option<&str> {
-        Some(self.account.as_str()).filter(|s| !s.is_empty())
+    pub fn labeler_service<'a>(&'a self, label_service: Option<&'a str>) -> Option<&'a str> {
+        Some(self.labeler_service.as_str()).filter(|s| !s.is_empty()).or(label_service)
     }
 }
 

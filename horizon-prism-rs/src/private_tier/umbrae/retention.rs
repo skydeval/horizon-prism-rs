@@ -48,7 +48,7 @@ impl Umbrae {
         let days = TimeDelta::days(i64::from(self.cfg.stale_days));
         let stale: Vec<(i64, String, Option<DateTime<Utc>>)> = sqlx::query_as(
             "SELECT id, authority, refresh_failing_since FROM private_spaces \
-             WHERE NOT pending AND COALESCE(synced_at, first_seen) < now() - make_interval(days => $1)",
+             WHERE NOT pending AND kind <> 'labeler' AND COALESCE(synced_at, first_seen) < now() - make_interval(days => $1)",
         )
         .bind(i32::try_from(self.cfg.stale_days).unwrap_or(i32::MAX))
         .fetch_all(&self.pool)

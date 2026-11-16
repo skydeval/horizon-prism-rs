@@ -30,8 +30,6 @@ pub(crate) fn notify_aad(space_id: i64) -> String {
     format!("umbrae-notify:{space_id}")
 }
 
-pub(crate) const READER_AAD: &str = "umbrae-reader";
-
 impl StateKey {
     pub(crate) fn new(key: &[u8; 32]) -> Self {
         Self { cipher: XChaCha20Poly1305::new(Key::from_slice(key)) }
@@ -84,8 +82,8 @@ mod tests {
         assert_eq!(key.open_str(&credential_aad(4), &sealed), None, "another space's row");
         assert_eq!(key.open_str(&notify_aad(3), &sealed), None, "another kind of value");
         assert_eq!(StateKey::new(&[8; 32]).open_str(&credential_aad(3), &sealed), None, "another key");
-        assert_eq!(key.open(READER_AAD, &[0; 10]), None);
-        assert_ne!(key.seal_str(READER_AAD, "x"), key.seal_str(READER_AAD, "x"), "a fresh nonce each time");
+        assert_eq!(key.open(&notify_aad(3), &[0; 10]), None);
+        assert_ne!(key.seal_str(&notify_aad(3), "x"), key.seal_str(&notify_aad(3), "x"), "a fresh nonce each time");
         assert!(!format!("{key:?}").contains('7'));
     }
 }
