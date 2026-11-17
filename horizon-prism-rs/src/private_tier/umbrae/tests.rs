@@ -35,7 +35,7 @@ fn t16_the_image_check_covers_umbrae_tables() {
     let Some(pattern) = dockerfile_pattern() else {
         return;
     };
-    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone"] {
+    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen"] {
         assert!(pattern.is_match(table), "{table} is not in the pattern");
     }
     let fixture = "async fn leak(pool: &PgPool) { sqlx::query(\"DELETE FROM private_space_records\").execute(pool).await; }";
@@ -460,7 +460,7 @@ mod serving {
         let missing = space.record(ALICE, "tools.umbrae.post", &tid(999)).expect("u").to_string();
         assert_eq!(u.posts(DAVE, std::slice::from_ref(&alice_post)).await.expect("p"), u.posts(DAVE, std::slice::from_ref(&missing)).await.expect("p"), "unreadable and missing alike");
         let feed = u.feed(BOB, None, 50, None).await.expect("feed");
-        assert_eq!(feed["feed"].as_array().map(Vec::len), Some(2));
+        assert_eq!(feed.items.len(), 2);
         // Bob blocks Alice: the space is gone for him.
         crate::test_support::graph::block(&u.pool, BOB, ALICE, "3kblockaaaa22").await;
         assert!(seen(BOB).await.is_empty(), "a block between viewer and authority");
@@ -942,6 +942,10 @@ fn umbrae_is_pinned_at_v0_3_0() {
     assert_eq!(lines, ["tag v0.3.0", "commit 33d7f85448f379098474ec7418b25212844fc985"]);
 }
 
+/// umbrae-sync §28.
+#[path = "author_feeds_tests.rs"]
+mod author_feeds;
+
 /// umbrae-sync §27.4: bookmarks of hidden posts.
 mod bookmarks {
     use std::net::SocketAddr;
@@ -963,6 +967,15 @@ mod bookmarks {
 
     fn bookmark(subject: &str, cid: &umbrae_core::Cid) -> Value {
         json!({"$type": BOOKMARK, "subject": {"uri": subject, "cid": cid.to_string()}, "createdAt": "2026-11-17T10:00:00.000Z"})
+    }
+
+    /// A page as its answer's body, the cursor unsealed.
+    fn body(p: super::super::serve::Page<String>) -> Value {
+        let mut v = json!({"bookmarks": p.items});
+        if let Some(c) = p.next {
+            v["cursor"] = json!(c);
+        }
+        v
     }
 
     /// The URIs of a page's bookmarks' posts, in order.
@@ -1032,7 +1045,7 @@ mod bookmarks {
         let stray: Vec<String> = rows(u, w.group_id).await.into_iter().filter(|r| r.1 == BOOKMARK).map(|r| r.3).collect();
         assert_eq!(stray, ["invalid"]);
         // Bob sees his own, newest first.
-        let all = u.bookmarks(BOB, 30, None).await.expect("bookmarks");
+        let all = body(u.bookmarks(BOB, 30, None).await.expect("bookmarks"));
         assert_eq!(subjects(&all), [w.m.clone(), w.a2.clone(), w.a1.clone()]);
         assert!(all.get("cursor").is_none());
         let first = &all["bookmarks"][0];
@@ -1045,7 +1058,7 @@ mod bookmarks {
         assert!(!subjects(&all).contains(&w.c), "a post the owner cannot see");
         // Anyone else: nothing, a group member included.
         for other in [ALICE, CAROL, DAVE] {
-            assert!(subjects(&u.bookmarks(other, 30, None).await.expect("b")).is_empty(), "{other}");
+            assert!(subjects(&body(u.bookmarks(other, 30, None).await.expect("b"))).is_empty(), "{other}");
         }
         // Bob writes a bookmark into Alice's only-me space: invalid, never shown.
         let alice_me = only_me_space(ALICE).expect("only-me");
@@ -1058,20 +1071,20 @@ mod bookmarks {
         u.sync_one(alice_me_id, false).await.expect("sync");
         let checked: Vec<(String, String)> = rows(u, alice_me_id).await.into_iter().filter(|r| r.1 == BOOKMARK).map(|r| (r.0, r.3)).collect();
         assert!(checked.iter().filter(|(repo, _)| repo == BOB).all(|(_, c)| c == "invalid"), "{checked:?}");
-        assert_eq!(subjects(&u.bookmarks(ALICE, 30, None).await.expect("b")), vec![w.a1.clone()], "Alice's own only");
-        assert_eq!(subjects(&u.bookmarks(BOB, 30, None).await.expect("b")).len(), 3, "Bob's unchanged");
+        assert_eq!(subjects(&body(u.bookmarks(ALICE, 30, None).await.expect("b"))), vec![w.a1.clone()], "Alice's own only");
+        assert_eq!(subjects(&body(u.bookmarks(BOB, 30, None).await.expect("b"))).len(), 3, "Bob's unchanged");
         // A1 taken down: omitted.
         sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&w.a1).execute(&u.pool).await.expect("takedown");
         super::super::takedown::withhold(&u.pool, super::super::takedown::Removal::for_lane(), &w.a1).await.expect("withhold");
-        assert_eq!(subjects(&u.bookmarks(BOB, 30, None).await.expect("b")), [w.m.clone(), w.a2.clone()]);
+        assert_eq!(subjects(&body(u.bookmarks(BOB, 30, None).await.expect("b"))), [w.m.clone(), w.a2.clone()]);
         // M deleted: omitted.
         w.host.delete(&w.bob_me, BOB, "tools.umbrae.post", &tid(103));
         u.sync_one(w.bob_me_id, false).await.expect("sync");
-        assert_eq!(subjects(&u.bookmarks(BOB, 30, None).await.expect("b")), vec![w.a2.clone()]);
+        assert_eq!(subjects(&body(u.bookmarks(BOB, 30, None).await.expect("b"))), vec![w.a2.clone()]);
         // Bob leaves the group: A2 is omitted too.
         w.host.delete(&w.group, ALICE, MEMBER_RECORD, &did_to_record_key(BOB));
         u.sync_one(w.group_id, true).await.expect("sync");
-        assert!(subjects(&u.bookmarks(BOB, 30, None).await.expect("b")).is_empty());
+        assert!(subjects(&body(u.bookmarks(BOB, 30, None).await.expect("b"))).is_empty());
         w.db.drop_db().await;
     }
 
@@ -1083,13 +1096,13 @@ mod bookmarks {
         let u = &w.u;
         // Two at a time: the newest two (unheld space, Carol's) are left out,
         // the refill reads the unknown one and M.
-        let one = u.bookmarks(BOB, 2, None).await.expect("page");
+        let one = body(u.bookmarks(BOB, 2, None).await.expect("page"));
         assert_eq!(subjects(&one), vec![w.m.clone()]);
         assert_eq!(one["cursor"], tid(202));
-        let two = u.bookmarks(BOB, 2, Some(tid(202))).await.expect("page");
+        let two = body(u.bookmarks(BOB, 2, Some(tid(202))).await.expect("page"));
         assert_eq!(subjects(&two), [w.a2.clone(), w.a1.clone()]);
         assert_eq!(two["cursor"], tid(200));
-        let three = u.bookmarks(BOB, 2, Some(tid(200))).await.expect("page");
+        let three = body(u.bookmarks(BOB, 2, Some(tid(200))).await.expect("page"));
         assert!(subjects(&three).is_empty() && three.get("cursor").is_none());
         w.db.drop_db().await;
     }
@@ -1147,16 +1160,22 @@ mod bookmarks {
         let (status, headers, body) = call(on.clone(), BOB, 3, true, json!({"limit": 2})).await;
         assert_eq!(status, 200, "{body}");
         assert_eq!(subjects(&body), vec![w.m.clone()]);
-        assert_eq!(body["cursor"], tid(202));
+        let sealed = body["cursor"].as_str().expect("cursor").to_string();
+        assert!(!sealed.contains(&tid(202)), "the cursor is sealed");
+        assert_eq!(w.u.open_cursor(routes::GET_BOOKMARKS, BOB, "", &sealed), Ok(tid(202)));
         assert_eq!(headers.get("cache-control").and_then(|v| v.to_str().ok()), Some("private, no-store"));
         assert_eq!(headers.get("vary").and_then(|v| v.to_str().ok()), Some("Authorization"));
-        let (status, _, body) = call(on.clone(), BOB, 3, true, json!({"limit": 2, "cursor": tid(202)})).await;
+        let (status, _, body) = call(on.clone(), BOB, 3, true, json!({"limit": 2, "cursor": sealed})).await;
         assert_eq!((status, subjects(&body)), (200, vec![w.a2.clone(), w.a1.clone()]));
         let (status, _, body) = call(on.clone(), BOB, 3, true, json!({})).await;
         assert_eq!((status, subjects(&body).len()), (200, 3), "the default limit");
-        for bad in [json!({"limit": 0}), json!({"limit": 101}), json!({"cursor": "not/a/key"})] {
+        for bad in [json!({"limit": 0}), json!({"limit": 101})] {
             let (status, _, body) = call(on.clone(), BOB, 3, true, bad.clone()).await;
             assert_eq!((status, body["error"].as_str()), (400, Some("InvalidRequest")), "{bad}");
+        }
+        for bad in [json!({"cursor": "not/a/key"}), json!({"cursor": tid(202)})] {
+            let (status, _, body) = call(on.clone(), BOB, 3, true, bad.clone()).await;
+            assert_eq!((status, body["error"].as_str()), (400, Some("InvalidCursor")), "{bad}");
         }
         // Not direct: the non-member answer. Not a member: the same.
         let (refused, _, not_direct) = call(on.clone(), BOB, 3, false, json!({})).await;
