@@ -75,14 +75,31 @@ pub(super) async fn blocks_between(pool: &PgPool, a: &str, b: &str) -> Result<(b
 
 /// [`blocks_between`]'s statement: `$1` and `$2` the two DIDs.
 pub(super) fn blocks_between_statement() -> String {
-    let one_way = |x: &str, y: &str| {
-        format!(
-            "{direct} OR {list}",
-            direct = block_edge(x, y),
-            list = list_blocks(x, y),
-        )
-    };
-    format!("SELECT {}, {}", one_way("$1", "$2"), one_way("$2", "$1"))
+    format!("SELECT {}, {}", block_one_way("$1", "$2"), block_one_way("$2", "$1"))
+}
+
+/// `x` blocks `y`, directly or by a member's list block that applies.
+fn block_one_way(x: &str, y: &str) -> String {
+    format!(
+        "{direct} OR {list}",
+        direct = block_edge(x, y),
+        list = list_blocks(x, y),
+    )
+}
+
+/// [`blocks_between`] for `a` and each of `others` in one statement:
+/// `(other, a blocks other, other blocks a)`, the same sources per pair
+/// (umbrae-sync's batched load).
+///
+/// # Errors
+///
+/// Database errors.
+pub(super) async fn blocks_with(pool: &PgPool, a: &str, others: &[String]) -> Result<Vec<(String, bool, bool)>, sqlx::Error> {
+    if others.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!("SELECT u.d, {}, {} FROM unnest($2::text[]) AS u (d)", block_one_way("$1", "u.d"), block_one_way("u.d", "$1"));
+    sqlx::query_as(&sql).bind(a).bind(others).fetch_all(pool).await
 }
 
 /// Authors of private rows (retention inputs, §4.4: their `actors` rows are

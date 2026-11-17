@@ -36,6 +36,8 @@ impl Umbrae {
         let pending = sqlx::query("DELETE FROM private_spaces WHERE pending AND first_seen < now() - interval '1 day'").execute(&self.pool).await?.rows_affected();
         let mut out = Swept { pending, ..Swept::default() };
         sqlx::query("DELETE FROM private_space_asks WHERE until_at < now()").execute(&self.pool).await?;
+        // Mentions of deleted accounts a purge raced.
+        self.drop_gone_mentions().await?;
         sqlx::query(
             "DELETE FROM private_space_writers w WHERE NOT EXISTS (SELECT 1 FROM private_space_records r WHERE r.repo = w.did) \
              AND NOT EXISTS (SELECT 1 FROM private_spaces s WHERE s.authority = w.did)",

@@ -183,6 +183,14 @@ async fn t_pb6_counts_reposts_and_notifications() {
         w.check(after == (0, 0, 0, 0), format!("{member}'s list names {subject}: {after:?}"));
         let between = schema::blocks_between(&pool, DAVE, BOB).await.expect("between");
         w.check(between == (member == DAVE, member == BOB), format!("blocks_between with {member}'s list: {between:?}"));
+        // The batched form agrees with each pair, list blocks included.
+        let others = vec![BOB.to_string(), CAROL.to_string()];
+        let batched = schema::blocks_with(&pool, DAVE, &others).await.expect("batched");
+        w.check(batched.len() == 2, format!("one row per other: {batched:?}"));
+        for (other, ab, ba) in batched {
+            let one = schema::blocks_between(&pool, DAVE, &other).await.expect("pair");
+            w.check(one == (ab, ba), format!("batched equals per-pair for {other}: {one:?} vs {:?}", (ab, ba)));
+        }
         exec(&pool, UNBLOCK_LISTS).await;
     }
     let after = state(pool.clone(), t.clone()).await;

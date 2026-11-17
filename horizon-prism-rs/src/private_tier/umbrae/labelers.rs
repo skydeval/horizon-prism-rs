@@ -332,6 +332,7 @@ pub(crate) fn row_for(l: &Labeler, p: &Pulled) -> Option<RowOut> {
         created_at: None,
         reply_root: None,
         reply_parent: None,
+        record_created_at: None,
     })
 }
 
@@ -451,7 +452,7 @@ impl Umbrae {
                     .execute(&mut *tx)
                     .await?;
             } else if let Some(row) = row_for(lab, p) {
-                upsert(&mut tx, lab.local, &row).await?;
+                upsert(&mut tx, lab.local, &row, super::engine::Seen::Live).await?;
             }
         }
         let mut state = l.pull_state();

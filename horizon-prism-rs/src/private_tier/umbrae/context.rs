@@ -64,10 +64,11 @@ impl Ctx {
             let status: Option<String> =
                 sqlx::query_scalar("SELECT account_status FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1)").bind(v).fetch_optional(pool).await?;
             ctx.viewer_active = status.as_deref() == Some("active");
-            for did in all.iter().filter(|d| d.as_str() != v) {
-                let (a, b) = super::super::schema::blocks_between(pool, v, did).await?;
+            // One statement for every DID, the same sources per pair.
+            let others: Vec<String> = all.iter().filter(|d| d.as_str() != v).cloned().collect();
+            for (did, a, b) in super::super::schema::blocks_with(pool, v, &others).await? {
                 ctx.blocks.insert((v.to_string(), did.clone()), a);
-                ctx.blocks.insert((did.clone(), v.to_string()), b);
+                ctx.blocks.insert((did, v.to_string()), b);
             }
         }
         Ok(ctx)

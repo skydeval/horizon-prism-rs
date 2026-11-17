@@ -192,6 +192,8 @@ mod tests {
             "0079_umbrae_labeler_kinds",
             // Umbrae v0.3.0: bookmarks held.
             "0080_umbrae_bookmarks",
+            // Umbrae hidden notifications: first-seen times, mentions, seen.
+            "0081_umbrae_notify_index",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

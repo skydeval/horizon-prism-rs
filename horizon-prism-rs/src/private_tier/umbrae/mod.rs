@@ -16,6 +16,7 @@
 pub(crate) mod blob;
 pub(crate) mod client;
 pub(crate) mod context;
+pub(crate) mod cursor;
 pub(crate) mod delegations;
 pub(crate) mod directory;
 pub(crate) mod duty;
@@ -24,6 +25,7 @@ pub(crate) mod health;
 pub(crate) mod json;
 pub(crate) mod labelers;
 pub(crate) mod labels;
+pub(crate) mod notifications;
 pub(crate) mod notify;
 pub(crate) mod readers;
 pub(crate) mod retention;
@@ -154,6 +156,8 @@ pub(crate) struct Umbrae {
     pub(crate) labelers: std::sync::OnceLock<Arc<labelers::Labelers>>,
     /// Who may read hidden posts, once started.
     pub(crate) readers: std::sync::OnceLock<readers::Readers>,
+    /// The mention backfill has run: the mention source is read.
+    pub(crate) mentions_ready: std::sync::atomic::AtomicBool,
 }
 
 impl Umbrae {
@@ -181,6 +185,7 @@ impl Umbrae {
             audiences: ArcSwap::from_pointee(HashMap::new()),
             labelers: std::sync::OnceLock::new(),
             readers: std::sync::OnceLock::new(),
+            mentions_ready: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -292,6 +297,15 @@ pub(crate) async fn start(
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
+        // Mentions of posts held before this backfill, once; until then the
+        // notifications' mention source is skipped.
+        let backfill = Arc::clone(&umbrae);
+        tasks.push(tokio::spawn(async move {
+            match backfill.backfill_mentions().await {
+                Ok(rows) => tracing::info!(event = "umbrae_mentions_backfilled", rows, "Umbrae mentions are derived"),
+                Err(error) => tracing::warn!(event = "umbrae_mentions_backfill_failed", %error, "the Umbrae mention backfill failed; hidden mention notifications are off until the next start"),
+            }
+        }));
         let readers = readers::Readers::load(pool, readers_service, u.hidden_post_readers.clone()).await.map_err(|e| format!("loading the hidden-post readers: {e}"))?;
         if readers.has_service() {
             tasks.push(tokio::spawn(readers.clone().run(pool.clone())));

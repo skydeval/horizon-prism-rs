@@ -105,6 +105,48 @@ pub(crate) struct RowOut {
     pub created_at: Option<DateTime<Utc>>,
     pub reply_root: Option<String>,
     pub reply_parent: Option<String>,
+    /// The record's own `createdAt`, parsed before withholding: a bulk
+    /// insert's first-seen time.
+    pub record_created_at: Option<DateTime<Utc>>,
+}
+
+/// A stored URI longer than this is held `invalid`: never listed, so a
+/// cursor always fits.
+pub(crate) const MAX_URI: usize = 1024;
+/// Mentions derived from one post at most.
+pub(crate) const MAX_MENTIONS: usize = 50;
+
+/// The DIDs a post value's facets mention, distinct, in order, at most
+/// [`MAX_MENTIONS`], the author's own skipped.
+pub(crate) fn mentions_of(value: &serde_json::Value, author: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let facets = value.get("facets").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    for f in facets {
+        let features = f.get("features").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        for feat in features {
+            if feat.get("$type").and_then(serde_json::Value::as_str) != Some("app.bsky.richtext.facet#mention") {
+                continue;
+            }
+            let Some(did) = feat.get("did").and_then(serde_json::Value::as_str) else { continue };
+            if did == author || !umbrae_core::uri::is_valid_did(did) || out.iter().any(|d| d == did) {
+                continue;
+            }
+            out.push(did.to_string());
+            if out.len() >= MAX_MENTIONS {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// How a row's first-seen time is set on insert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seen {
+    /// A live op, or a labeler row: now.
+    Live,
+    /// A full fetch: the record's own time, never in the future.
+    Bulk,
 }
 
 fn datetime(s: &str) -> Option<DateTime<Utc>> {
@@ -164,6 +206,12 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
         _ => {}
     }
     let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();
+    let record_created_at = created_at;
+    // Too long to page by: held, never listed.
+    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark") {
+        checked = "invalid";
+        (created_at, reply_root, reply_parent) = (None, None, None);
+    }
     if matches!(checked, "post" | "like") && refused.refuses(&uri, &author) {
         checked = "withheld";
         value = Vec::new();
@@ -180,20 +228,28 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
         created_at,
         reply_root,
         reply_parent,
+        record_created_at,
     }
 }
 
-/// Upsert one row. An unchanged CID keeps `stored_at` and `cid_at`.
-pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO private_space_records (space_id, repo, collection, rkey, uri, cid, value, checked, created_at, reply_root, reply_parent) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+/// Upsert one row. An unchanged CID keeps `stored_at` and `cid_at`; a row
+/// identical to the stored one is not rewritten. `first_at` is set on
+/// insert only, by `seen`. Returns the row's `first_at` when it was
+/// inserted or changed, `None` when nothing changed.
+pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut, seen: Seen) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO private_space_records (space_id, repo, collection, rkey, uri, cid, value, checked, created_at, reply_root, reply_parent, first_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $12 THEN now() ELSE LEAST(now(), COALESCE($13, now())) END) \
          ON CONFLICT (space_id, repo, collection, rkey) DO UPDATE SET \
            uri = EXCLUDED.uri, value = EXCLUDED.value, checked = EXCLUDED.checked, created_at = EXCLUDED.created_at, \
            reply_root = EXCLUDED.reply_root, reply_parent = EXCLUDED.reply_parent, \
            cid_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.cid_at ELSE now() END, \
            stored_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.stored_at ELSE now() END, \
-           cid = EXCLUDED.cid",
+           cid = EXCLUDED.cid \
+         WHERE (private_space_records.cid, private_space_records.checked, private_space_records.value, private_space_records.created_at, \
+                private_space_records.reply_root, private_space_records.reply_parent) \
+           IS DISTINCT FROM (EXCLUDED.cid, EXCLUDED.checked, EXCLUDED.value, EXCLUDED.created_at, EXCLUDED.reply_root, EXCLUDED.reply_parent) \
+         RETURNING first_at",
     )
     .bind(space_id)
     .bind(&r.repo)
@@ -206,6 +262,56 @@ pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut) -
     .bind(r.created_at)
     .bind(&r.reply_root)
     .bind(&r.reply_parent)
+    .bind(seen == Seen::Live)
+    .bind(r.record_created_at)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Upsert a synced row and, when it was inserted or changed, replace its
+/// mentions: always deleted, re-derived only from a `post` as written, a
+/// deleted account's DID never among them.
+pub(crate) async fn apply_row(conn: &mut PgConnection, space_id: i64, r: &RowOut, seen: Seen, gone: &HashSet<String>) -> Result<(), sqlx::Error> {
+    let Some(first_at) = upsert(conn, space_id, r, seen).await? else { return Ok(()) };
+    sqlx::query("DELETE FROM private_space_mentions WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")
+        .bind(space_id)
+        .bind(&r.repo)
+        .bind(&r.collection)
+        .bind(&r.rkey)
+        .execute(&mut *conn)
+        .await?;
+    if r.checked != "post" {
+        return Ok(());
+    }
+    let dids: Vec<String> = row_mentions(r).into_iter().filter(|d| !gone.contains(d)).collect();
+    insert_mentions(conn, space_id, &r.repo, &r.collection, &r.rkey, &r.uri, first_at, &dids).await
+}
+
+/// The DIDs a `post` row's stored value mentions.
+pub(crate) fn row_mentions(r: &RowOut) -> Vec<String> {
+    if r.checked != "post" {
+        return Vec::new();
+    }
+    super::json::block_to_json(&r.value).map(|v| mentions_of(&v, &r.repo)).unwrap_or_default()
+}
+
+/// Insert one record's mention rows (existing ones kept).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_mentions(conn: &mut PgConnection, space_id: i64, repo: &str, collection: &str, rkey: &str, uri: &str, first_at: DateTime<Utc>, dids: &[String]) -> Result<(), sqlx::Error> {
+    if dids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO private_space_mentions (space_id, repo, collection, rkey, mentioned_did, first_at, uri) \
+         SELECT $1, $2, $3, $4, d, $5, $6 FROM unnest($7::text[]) AS u (d) ON CONFLICT DO NOTHING",
+    )
+    .bind(space_id)
+    .bind(repo)
+    .bind(collection)
+    .bind(rkey)
+    .bind(first_at)
+    .bind(uri)
+    .bind(dids)
     .execute(conn)
     .await?;
     Ok(())
@@ -406,7 +512,20 @@ impl Umbrae {
         }
         let subjects: Vec<String> = subjects.into_iter().collect();
         let refused = standing(&mut tx, &subjects).await?;
-        let gone = gone(&mut tx, &repos.iter().cloned().collect::<Vec<_>>()).await?;
+        // The deleted-account lookup covers the repos and every DID a post
+        // in hand mentions.
+        let mut lookup: BTreeSet<String> = repos.clone();
+        for c in &changes {
+            let records: Vec<&SyncedRecord> = match c {
+                RepoChange::Replaced { records, .. } => records.iter().collect(),
+                RepoChange::Ops { ops, .. } => ops.iter().filter_map(|o| o.record.as_ref()).collect(),
+                _ => Vec::new(),
+            };
+            for r in records.into_iter().filter(|r| matches!(r.checked, Checked::Hidden(Record::Post(_)))) {
+                lookup.extend(mentions_of(&super::json::to_json(&D::Map(r.value.clone())), r.uri.author()));
+            }
+        }
+        let gone = gone(&mut tx, &lookup.into_iter().collect::<Vec<_>>()).await?;
         let mut failed: HashSet<String> = HashSet::new();
         for change in &changes {
             match change {
@@ -419,7 +538,7 @@ impl Umbrae {
                     let mut keep_k = Vec::with_capacity(records.len());
                     for r in records {
                         let out = row_of(r, &refused);
-                        upsert(&mut tx, id, &out).await?;
+                        apply_row(&mut tx, id, &out, Seen::Bulk, &gone).await?;
                         keep_c.push(out.collection);
                         keep_k.push(out.rkey);
                     }
@@ -449,7 +568,7 @@ impl Umbrae {
                                     .execute(&mut *tx)
                                     .await?;
                             }
-                            (Some(_), Some(record)) => upsert(&mut tx, id, &row_of(record, &refused)).await?,
+                            (Some(_), Some(record)) => apply_row(&mut tx, id, &row_of(record, &refused), Seen::Live, &gone).await?,
                             // A later op of the path carries its record.
                             (Some(_), None) => {}
                         }

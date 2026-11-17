@@ -35,6 +35,10 @@ pub const GET_POSTS: &str = "app.nearhorizon.umbrae.getPosts";
 pub const GET_POST_THREAD: &str = "app.nearhorizon.umbrae.getPostThread";
 pub const GET_BLOB: &str = "app.nearhorizon.umbrae.getBlob";
 pub const GET_BOOKMARKS: &str = "app.nearhorizon.umbrae.getBookmarks";
+pub const GET_AUTHOR_FEED: &str = "app.nearhorizon.umbrae.getAuthorFeed";
+pub const LIST_NOTIFICATIONS: &str = "app.nearhorizon.umbrae.listNotifications";
+pub const GET_UNREAD_COUNT: &str = "app.nearhorizon.umbrae.getUnreadCount";
+pub const UPDATE_SEEN: &str = "app.nearhorizon.umbrae.updateSeen";
 pub const GET_HIDDEN_POST: &str = "app.nearhorizon.umbrae.getHiddenPost";
 pub const GET_LABELERS: &str = "app.nearhorizon.umbrae.getLabelers";
 pub const GET_LABELER_IMAGE: &str = "app.nearhorizon.umbrae.getLabelerImage";
@@ -123,6 +127,10 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_POST_THREAD), post(get_post_thread))
         .route(&crate::admin::usage::path("private", GET_BLOB), post(get_blob))
         .route(&crate::admin::usage::path("private", GET_BOOKMARKS), post(get_bookmarks))
+        .route(&crate::admin::usage::path("private", GET_AUTHOR_FEED), post(get_author_feed))
+        .route(&crate::admin::usage::path("private", LIST_NOTIFICATIONS), post(list_notifications))
+        .route(&crate::admin::usage::path("private", GET_UNREAD_COUNT), post(get_unread_count))
+        .route(&crate::admin::usage::path("private", UPDATE_SEEN), post(update_seen))
         .route(&crate::admin::usage::path("aster", GET_HIDDEN_POST), post(get_hidden_post))
         .route(&crate::admin::usage::path("private", GET_HIDDEN_BLOB), post(get_hidden_blob))
         .route(super::client::METADATA_PATH, axum::routing::get(client_metadata))
@@ -197,6 +205,56 @@ async fn floor(start: std::time::Instant, ms: u64) {
     kryphocron::equalize_timing(start, std::time::Duration::from_millis(ms)).await;
 }
 
+/// A hidden list's cursor that does not open: Horizon reloads
+/// from the top.
+fn invalid_cursor() -> XrpcError {
+    XrpcError::new(StatusCode::BAD_REQUEST, "InvalidCursor", "The cursor is not valid; load the list from the top")
+}
+
+/// A JSON answer with `private, no-store` and `Vary: Authorization`.
+fn private_vary(body: &Value) -> Response {
+    let mut r = private_json(StatusCode::OK, body);
+    r.headers_mut().insert(axum::http::header::VARY, HeaderValue::from_static("Authorization"));
+    r
+}
+
+/// A request body, `{}` when empty.
+fn input<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Result<T, XrpcError> {
+    if body.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(body).map_err(|_| XrpcError::invalid("Error: malformed input"))
+}
+
+/// A limit in 1 to 100, `default` when absent.
+fn limit_of(limit: Option<u32>, default: u32) -> Result<u32, XrpcError> {
+    let limit = limit.unwrap_or(default);
+    if !(1..=super::serve::MAX_LIMIT).contains(&limit) {
+        return Err(XrpcError::invalid(format!("Error: limit must be 1 to {}", super::serve::MAX_LIMIT)));
+    }
+    Ok(limit)
+}
+
+/// A non-empty cursor string.
+fn given(cursor: Option<&String>) -> Option<&str> {
+    cursor.map(String::as_str).filter(|c| !c.is_empty())
+}
+
+/// A keyset cursor of `nsid` for this viewer and scope.
+fn keyset_of(s: &UmbraeState, nsid: &str, viewer: &str, scope: &str, cursor: Option<&String>) -> Result<Option<super::cursor::Keyset>, XrpcError> {
+    given(cursor).map(|c| s.umbrae.open_keyset(nsid, viewer, scope, c).map_err(|_| invalid_cursor())).transpose()
+}
+
+/// A page's body: its items under `key`, and the sealed next cursor.
+fn page_body(s: &UmbraeState, nsid: &str, viewer: &str, scope: &str, key: &str, page: super::serve::Page<super::cursor::Keyset>) -> Value {
+    let mut body = json!({});
+    body[key] = Value::Array(page.items);
+    if let Some(c) = page.next.as_ref().and_then(|k| s.umbrae.seal_keyset(nsid, viewer, scope, k)) {
+        body["cursor"] = json!(c);
+    }
+    body
+}
+
 /// The not-found answer, the same bytes for unreadable and missing.
 fn not_found() -> XrpcError {
     XrpcError::new(StatusCode::BAD_REQUEST, "NotFound", "Post not found")
@@ -218,19 +276,100 @@ struct FeedIn {
 
 async fn feed_for(s: &UmbraeState, viewer: &str, input: FeedIn) -> Result<Response, XrpcError> {
     let start = std::time::Instant::now();
-    let cursor = match input.cursor.as_deref().filter(|c| !c.is_empty()) {
-        None => None,
-        Some(c) => Some(super::serve::decode_cursor(c).ok_or_else(|| XrpcError::invalid("Error: malformed cursor"))?),
-    };
-    let body = s.umbrae.feed(viewer, input.space.as_deref(), input.limit.unwrap_or(super::serve::DEFAULT_LIMIT), cursor).await?;
+    let scope = input.space.clone().unwrap_or_default();
+    let cursor = keyset_of(s, GET_FEED, viewer, &scope, input.cursor.as_ref())?;
+    let page = s.umbrae.feed(viewer, input.space.as_deref(), input.limit.unwrap_or(super::serve::DEFAULT_LIMIT), cursor).await?;
+    let body = page_body(s, GET_FEED, viewer, &scope, "feed", page);
     floor(start, s.floors.get_timeline).await;
     super::reads(GET_FEED, "ok");
-    Ok(private_json(StatusCode::OK, &body))
+    Ok(private_vary(&body))
+}
+
+#[derive(Deserialize, Default)]
+struct AuthorFeedIn {
+    actor: String,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// `getAuthorFeed`'s actor: a DID, or a handle Prism holds locally (no
+/// network resolution from a private method).
+async fn actor_did(s: &UmbraeState, actor: &str) -> Result<String, XrpcError> {
+    if actor.starts_with("did:") {
+        return crate::identity::parse_did(actor).map(|_| actor.to_string()).map_err(|_| XrpcError::invalid("Error: actor must be a DID or a known handle"));
+    }
+    let did: Option<String> = sqlx::query_scalar("SELECT d.did FROM actors a JOIN dids d ON d.id = a.id WHERE a.handle = $1 LIMIT 1")
+        .bind(actor.to_ascii_lowercase())
+        .fetch_optional(&s.umbrae.pool)
+        .await?;
+    did.ok_or_else(|| XrpcError::invalid("Error: actor must be a DID or a known handle"))
+}
+
+/// `getAuthorFeed`: an actor's hidden posts the caller may see.
+async fn get_author_feed(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_AUTHOR_FEED).await?;
+    let start = std::time::Instant::now();
+    let input: AuthorFeedIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: actor is required"))?;
+    let limit = limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
+    let actor = actor_did(&s, &input.actor).await?;
+    let cursor = keyset_of(&s, GET_AUTHOR_FEED, &viewer, &actor, input.cursor.as_ref())?;
+    let page = s.umbrae.author_feed(&viewer, &actor, limit, cursor).await?;
+    let body = page_body(&s, GET_AUTHOR_FEED, &viewer, &actor, "feed", page);
+    floor(start, s.floors.get_author_feed).await;
+    super::reads(GET_AUTHOR_FEED, "ok");
+    Ok(private_vary(&body))
+}
+
+#[derive(Deserialize, Default)]
+struct NotificationsIn {
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// `listNotifications`: hidden replies, likes and mentions.
+async fn list_notifications(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, LIST_NOTIFICATIONS).await?;
+    let start = std::time::Instant::now();
+    let input: NotificationsIn = input(&body)?;
+    let limit = limit_of(input.limit, super::notifications::DEFAULT_LIMIT)?;
+    let cursor = keyset_of(&s, LIST_NOTIFICATIONS, &viewer, "", input.cursor.as_ref())?;
+    let (page, seen) = s.umbrae.notifications(&viewer, limit, cursor).await?;
+    let mut body = page_body(&s, LIST_NOTIFICATIONS, &viewer, "", "notifications", page);
+    body["seenAt"] = json!(crate::hydration::ts(seen));
+    floor(start, s.floors.list_notifications).await;
+    super::reads(LIST_NOTIFICATIONS, "ok");
+    Ok(private_vary(&body))
+}
+
+/// `getUnreadCount`: unread hidden notifications, at most 100.
+async fn get_unread_count(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_UNREAD_COUNT).await?;
+    let start = std::time::Instant::now();
+    let count = s.umbrae.unread_count(&viewer).await?;
+    floor(start, s.floors.get_unread_count).await;
+    super::reads(GET_UNREAD_COUNT, "ok");
+    Ok(private_vary(&json!({"count": count})))
+}
+
+#[derive(Deserialize)]
+struct SeenIn {
+    #[serde(rename = "seenAt")]
+    seen_at: String,
+}
+
+/// `updateSeen`: the seen time moves forward only, never past now.
+async fn update_seen(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, UPDATE_SEEN).await?;
+    let input: SeenIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: seenAt is required"))?;
+    let at = chrono::DateTime::parse_from_rfc3339(&input.seen_at).map_err(|_| XrpcError::invalid("Error: seenAt must be a datetime"))?.with_timezone(&chrono::Utc);
+    s.umbrae.update_seen(&viewer, at).await?;
+    super::reads(UPDATE_SEEN, "ok");
+    Ok(private_vary(&json!({})))
 }
 
 async fn get_feed(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_FEED).await?;
-    let input: FeedIn = if body.is_empty() { FeedIn::default() } else { serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: malformed input"))? };
+    let input: FeedIn = input(&body)?;
     feed_for(&s, &viewer, input).await
 }
 
@@ -263,21 +402,17 @@ struct BookmarksIn {
 async fn get_bookmarks(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_BOOKMARKS).await?;
     let start = std::time::Instant::now();
-    let input: BookmarksIn = if body.is_empty() { BookmarksIn::default() } else { serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: malformed input"))? };
-    let limit = input.limit.unwrap_or(super::serve::DEFAULT_LIMIT);
-    if !(1..=super::serve::MAX_LIMIT).contains(&limit) {
-        return Err(XrpcError::invalid(format!("Error: limit must be 1 to {}", super::serve::MAX_LIMIT)));
+    let input: BookmarksIn = input(&body)?;
+    let limit = limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
+    let cursor = given(input.cursor.as_ref()).map(|c| s.umbrae.open_cursor(GET_BOOKMARKS, &viewer, "", c).map_err(|_| invalid_cursor())).transpose()?;
+    let page = s.umbrae.bookmarks(&viewer, limit, cursor).await?;
+    let mut body = json!({"bookmarks": page.items});
+    if let Some(c) = page.next.as_deref().and_then(|k| s.umbrae.seal_cursor(GET_BOOKMARKS, &viewer, "", k)) {
+        body["cursor"] = json!(c);
     }
-    let cursor = input.cursor.filter(|c| !c.is_empty());
-    if cursor.as_deref().is_some_and(|c| c.len() > 64 || !c.bytes().all(|b| b.is_ascii_alphanumeric())) {
-        return Err(XrpcError::invalid("Error: malformed cursor"));
-    }
-    let body = s.umbrae.bookmarks(&viewer, limit, cursor).await?;
     floor(start, s.floors.get_bookmarks).await;
     super::reads(GET_BOOKMARKS, "ok");
-    let mut r = private_json(StatusCode::OK, &body);
-    r.headers_mut().insert(axum::http::header::VARY, HeaderValue::from_static("Authorization"));
-    Ok(r)
+    Ok(private_vary(&body))
 }
 
 #[derive(Deserialize)]

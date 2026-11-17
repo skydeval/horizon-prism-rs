@@ -14,14 +14,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use umbrae::access::{can_view_bookmark, can_view_record, can_view_space, can_write, visible_members};
+use umbrae::access::{can_view_bookmark, can_view_record, can_view_space, can_write, is_writer, visible_members};
+use umbrae::{Tri, ViewContext};
 use umbrae_core::uri::SpaceRecordUri;
 
 use super::context::Ctx;
+use super::cursor::Keyset;
 use super::{Held, Kind, Umbrae};
 use crate::hydration::ts;
 use crate::moderation::Gate;
@@ -52,21 +52,162 @@ pub(crate) struct PostRow {
 
 const POST_COLUMNS: &str = "space_id, repo, uri, cid, created_at, cid_at";
 
-/// A feed cursor: base64url of `<created_at µs>:<uri>`.
-pub(crate) fn encode_cursor(at: DateTime<Utc>, uri: &str) -> String {
-    URL_SAFE_NO_PAD.encode(format!("{}:{uri}", at.timestamp_micros()))
+/// One page of a hidden list: its items and where the next page starts
+/// (unsealed; the route seals it). An empty page never has a next.
+#[derive(Debug, Clone)]
+pub(crate) struct Page<K> {
+    pub items: Vec<Value>,
+    pub next: Option<K>,
 }
 
-pub(crate) fn decode_cursor(text: &str) -> Option<(DateTime<Utc>, String)> {
-    let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    let (micros, uri) = text.split_once(':')?;
-    let at = DateTime::from_timestamp_micros(micros.parse().ok()?)?;
-    SpaceRecordUri::parse(uri).ok()?;
-    Some((at, uri.to_string()))
+impl<K> Default for Page<K> {
+    fn default() -> Self {
+        Self { items: Vec::new(), next: None }
+    }
+}
+
+/// The viewer's readable spaces (`$visible`: held, `may_see`) and the
+/// allow-list of `(space_id, repo)` pairs whose records the viewer may see
+/// by `can_view_record`'s author half (§28.7).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Visible {
+    pub spaces: Vec<i64>,
+    pub pair_s: Vec<i64>,
+    pub pair_r: Vec<String>,
+}
+
+impl Visible {
+    /// No pair allowed: every list is empty.
+    pub(crate) fn none_allowed(&self) -> bool {
+        self.pair_s.is_empty()
+    }
+
+    /// Whether `(space_id, repo)` is allowed.
+    pub(crate) fn allows(&self, space_id: i64, repo: &str) -> bool {
+        self.pair_s.iter().zip(&self.pair_r).any(|(s, r)| *s == space_id && r == repo)
+    }
+}
+
+/// The SQL restriction every hidden list takes: `$visible` and the pairs,
+/// with the placeholders given.
+pub(crate) fn restricted(alias: &str, spaces: &str, s: &str, r: &str) -> String {
+    format!("{alias}space_id = ANY({spaces}) AND ({alias}space_id, {alias}repo) IN (SELECT * FROM unnest({s}::bigint[], {r}::text[]))")
 }
 
 impl Umbrae {
+    /// `$visible` and its allow-list for `viewer`: the spaces of
+    /// `candidate_spaces` passing `may_see` (one space when `space` is
+    /// given), and in each the authority and the members with write access
+    /// (only `actor` when given) that are writers, known active and, unless
+    /// the viewer, known unblocked either way. One batched `Ctx` load.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn visible(&self, viewer: &str, space: Option<&str>, actor: Option<&str>) -> Result<Visible, sqlx::Error> {
+        let readable = self.member_of(viewer).await?;
+        let cands: Vec<Arc<Held>> = self.candidate_spaces(viewer, &readable).into_iter().filter(|h| space.is_none_or(|s| h.space.to_string() == s)).collect();
+        let mut out = Visible::default();
+        if cands.is_empty() {
+            return Ok(out);
+        }
+        let mut dids: Vec<String> = cands.iter().map(|h| h.space.authority().to_string()).collect();
+        match actor {
+            Some(a) => dids.push(a.to_string()),
+            None => {
+                for h in &cands {
+                    dids.extend(h.state.members.iter().filter(|(_, a)| a.write).map(|(d, _)| d.to_string()));
+                }
+            }
+        }
+        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let now = Utc::now();
+        for h in cands.iter().filter(|h| self.may_see(viewer, h, &ctx, now)) {
+            out.spaces.push(h.id);
+            let mut repos: Vec<&str> = std::iter::once(h.space.authority()).chain(h.state.members.iter().filter(|(_, a)| a.write).map(|(d, _)| d)).collect();
+            repos.sort_unstable();
+            repos.dedup();
+            for repo in repos {
+                if actor.is_some_and(|a| a != repo) {
+                    continue;
+                }
+                if is_writer(repo, &h.state) && ctx.is_active(repo) == Tri::Yes && (repo == viewer || ctx.blocked(viewer, repo) == Tri::No) {
+                    out.pair_s.push(h.id);
+                    out.pair_r.push(repo.to_string());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A page of posts newest first by `(created_at, uri)`, restricted to
+    /// `vis` (and to `actor`'s repo when given), older than `at`.
+    async fn keyset_posts(&self, vis: &Visible, actor: Option<&str>, at: Option<&Keyset>, limit: u32) -> Result<Vec<PostRow>, sqlx::Error> {
+        let (t, u) = at.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
+        let by_actor = if actor.is_some() { " AND repo = $7" } else { "" };
+        let sql = format!(
+            "SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'post' AND {}{by_actor} \
+               AND (created_at, uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
+             ORDER BY created_at DESC, uri COLLATE \"C\" DESC LIMIT $4",
+            restricted("", "$1", "$5", "$6")
+        );
+        let mut q = sqlx::query_as::<_, PostRow>(&sql).bind(&vis.spaces).bind(t).bind(u).bind(i64::from(limit)).bind(&vis.pair_s).bind(&vis.pair_r);
+        if let Some(a) = actor {
+            q = q.bind(a);
+        }
+        q.fetch_all(&self.pool).await
+    }
+
+    /// A post list paged with refills: up to 3 more reads when gating
+    /// empties a page; no next on an empty answer.
+    async fn post_list(&self, viewer: &str, vis: &Visible, actor: Option<&str>, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
+        let limit = limit.clamp(1, MAX_LIMIT);
+        let mut page = Page::default();
+        if vis.none_allowed() {
+            return Ok(page);
+        }
+        let mut at = cursor;
+        for _ in 0..=REFILLS {
+            let rows = self.keyset_posts(vis, actor, at.as_ref(), limit).await?;
+            let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);
+            let last = rows.last().and_then(|r| Some(Keyset { at: r.created_at?, uri: r.uri.clone() }));
+            let views = self.views(viewer, rows, true).await?;
+            page.items.extend(views.into_iter().map(|v| json!({"post": v})));
+            page.next = if full { last.clone() } else { None };
+            if !page.items.is_empty() || !full {
+                break;
+            }
+            at = last;
+        }
+        if page.items.is_empty() {
+            page.next = None;
+        }
+        Ok(page)
+    }
+
+    /// `getAuthorFeed` (§28.1): `actor`'s posts in the spaces the
+    /// viewer can read, newest first. An actor sharing no readable space,
+    /// unknown, held or blocked either way gets the empty answer before any
+    /// record is read.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn author_feed(&self, viewer: &str, actor: &str, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
+        let vis = self.visible(viewer, None, Some(actor)).await?;
+        self.post_list(viewer, &vis, Some(actor), limit, cursor).await
+    }
+
+    /// The witnessed value of an admitted like (a notification's record).
+    pub(in crate::private_tier) async fn like_value(&self, admitted: &Admitted) -> Result<Option<Value>, sqlx::Error> {
+        let bytes: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM private_space_records WHERE space_id = $1 AND uri = $2 AND checked = 'like'")
+            .bind(admitted.space_id)
+            .bind(&admitted.uri)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(bytes.and_then(|b| super::json::block_to_json(&b)))
+    }
+
     /// Whether `viewer` may see `held` now: a hidden-post space, live (or
     /// the viewer is its authority), and `can_view_space`.
     pub(crate) fn may_see(&self, viewer: &str, held: &Held, ctx: &Ctx, now: DateTime<Utc>) -> bool {
@@ -191,7 +332,7 @@ impl Umbrae {
     }
 
     /// Stored handles of `dids`.
-    async fn handles(&self, dids: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
+    pub(crate) async fn handles(&self, dids: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
         let rows: Vec<(String, Option<String>)> =
             sqlx::query_as("SELECT d.did, a.handle FROM dids d JOIN actors a ON a.id = d.id WHERE d.did = ANY($1)").bind(dids).fetch_all(&self.pool).await?;
         Ok(rows.into_iter().filter_map(|(d, h)| Some((d, h?))).collect())
@@ -224,51 +365,17 @@ impl Umbrae {
         Ok(out)
     }
 
-    /// `getFeed`: one space's posts, or every space the viewer can see.
+
+    /// `getFeed`: one space's posts, or every space the viewer can see,
+    /// each item `{post}`, restricted in SQL to `$visible` and the
+    /// allow-list.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn feed(&self, viewer: &str, space: Option<&str>, limit: u32, cursor: Option<(DateTime<Utc>, String)>) -> Result<Value, sqlx::Error> {
-        let readable = self.member_of(viewer).await?;
-        let spaces: Vec<i64> = self
-            .candidate_spaces(viewer, &readable)
-            .into_iter()
-            .filter(|h| space.is_none_or(|s| h.space.to_string() == s))
-            .map(|h| h.id)
-            .collect();
-        let limit = limit.clamp(1, MAX_LIMIT);
-        let mut at = cursor;
-        let mut posts = Vec::new();
-        let mut next = None;
-        for _ in 0..=REFILLS {
-            let (t, u) = at.clone().map_or_else(|| ("infinity".to_string(), String::new()), |(t, u)| (t.to_rfc3339_opts(SecondsFormat::Micros, true), u));
-            let rows: Vec<PostRow> = sqlx::query_as(&format!(
-                "SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'post' AND space_id = ANY($1) \
-                   AND (created_at, uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
-                 ORDER BY created_at DESC, uri COLLATE \"C\" DESC LIMIT $4"
-            ))
-            .bind(&spaces)
-            .bind(t)
-            .bind(u)
-            .bind(i64::from(limit))
-            .fetch_all(&self.pool)
-            .await?;
-            let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);
-            let last = rows.last().and_then(|r| Some((r.created_at?, r.uri.clone())));
-            let views = self.views(viewer, rows, true).await?;
-            posts.extend(views);
-            next = if full { last.clone() } else { None };
-            if !posts.is_empty() || !full {
-                break;
-            }
-            at = last;
-        }
-        let mut body = json!({"feed": posts});
-        if let Some((t, u)) = next {
-            body["cursor"] = json!(encode_cursor(t, &u));
-        }
-        Ok(body)
+    pub(crate) async fn feed(&self, viewer: &str, space: Option<&str>, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
+        let vis = self.visible(viewer, space, None).await?;
+        self.post_list(viewer, &vis, None, limit, cursor).await
     }
 
     /// The stored posts of `uris`.
@@ -379,47 +486,57 @@ impl Umbrae {
     /// `getBookmarks`: the viewer's own only-me space's bookmarks,
     /// newest first by rkey, each kept only while `can_view_bookmark`
     /// holds with its subject's held space state and the subject is the
-    /// same post view `getPosts` gives. The cursor is the last rkey read.
+    /// same post view `getPosts` gives. The rows are restricted in SQL to
+    /// the viewer's own space while the allow-list holds it; the
+    /// next page starts after the last rkey read; none on an empty answer.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn bookmarks(&self, viewer: &str, limit: u32, cursor: Option<String>) -> Result<Value, sqlx::Error> {
-        let Ok(only_me) = umbrae::space::only_me_space(viewer) else { return Ok(json!({"bookmarks": []})) };
-        let Some(own) = self.held_space(&only_me.to_string()).filter(|h| h.kind == Kind::OnlyMe) else {
-            return Ok(json!({"bookmarks": []}));
+    pub(crate) async fn bookmarks(&self, viewer: &str, limit: u32, cursor: Option<String>) -> Result<Page<String>, sqlx::Error> {
+        let mut page = Page::default();
+        let Ok(only_me) = umbrae::space::only_me_space(viewer) else { return Ok(page) };
+        let only_me = only_me.to_string();
+        let Some(own) = self.held_space(&only_me).filter(|h| h.kind == Kind::OnlyMe) else {
+            return Ok(page);
         };
+        let vis = self.visible(viewer, Some(&only_me), Some(viewer)).await?;
+        if !vis.allows(own.id, viewer) {
+            return Ok(page);
+        }
         let limit = limit.clamp(1, MAX_LIMIT);
         let mut after = cursor;
-        let mut out = Vec::new();
-        let mut next = None;
         for _ in 0..=REFILLS {
-            let rows: Vec<BookmarkRow> = sqlx::query_as(
-                "SELECT rkey, uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'bookmark' \
+            let rows: Vec<BookmarkRow> = sqlx::query_as(&format!(
+                "SELECT rkey, uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'bookmark' AND {} \
                    AND ($3::text IS NULL OR rkey COLLATE \"C\" < $3 COLLATE \"C\") \
                  ORDER BY rkey COLLATE \"C\" DESC LIMIT $4",
-            )
+                restricted("", "$5", "$6", "$7")
+            ))
             .bind(own.id)
             .bind(viewer)
             .bind(after.as_deref())
             .bind(i64::from(limit))
+            .bind(&vis.spaces)
+            .bind(&vis.pair_s)
+            .bind(&vis.pair_r)
             .fetch_all(&self.pool)
             .await?;
             let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);
             let last = rows.last().map(|r| r.rkey.clone());
-            out.extend(self.bookmark_views(viewer, &own, rows).await?);
-            next = if full { last.clone() } else { None };
-            if !out.is_empty() || !full {
+            page.items.extend(self.bookmark_views(viewer, &own, rows).await?);
+            page.next = if full { last.clone() } else { None };
+            if !page.items.is_empty() || !full {
                 break;
             }
             after = last;
         }
-        let mut body = json!({"bookmarks": out});
-        if let Some(c) = next {
-            body["cursor"] = json!(c);
+        if page.items.is_empty() {
+            page.next = None;
         }
-        Ok(body)
+        Ok(page)
     }
+
 
     /// The views of `rows` the viewer may see, in order.
     async fn bookmark_views(&self, viewer: &str, own: &Held, rows: Vec<BookmarkRow>) -> Result<Vec<Value>, sqlx::Error> {

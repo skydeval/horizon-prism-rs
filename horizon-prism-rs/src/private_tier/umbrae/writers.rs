@@ -221,6 +221,10 @@ impl Umbrae {
         sqlx::query("INSERT INTO private_space_gone (did) VALUES ($1) ON CONFLICT DO NOTHING").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_writers WHERE did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_asks WHERE asked = $1").bind(did).execute(&mut *tx).await?;
+        // Its seen row, and every mention of it (its own posts'
+        // mentions went with the records).
+        sqlx::query("DELETE FROM private_umbrae_seen WHERE did = $1").bind(did).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM private_space_mentions WHERE mentioned_did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("UPDATE private_spaces SET pending_by = NULL WHERE pending_by = $1").bind(did).execute(&mut *tx).await?;
         // Labels on its account or its hidden posts: told apart here, not in SQL.
         let labels: Vec<(i64, String, String)> = sqlx::query_as("SELECT space_id, rkey, uri FROM private_space_labels").fetch_all(&mut *tx).await?;

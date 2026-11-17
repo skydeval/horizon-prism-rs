@@ -31,6 +31,18 @@ impl Removal {
     }
 }
 
+/// Withhold the posts and likes of space `$1` matching `filter`, deleting
+/// their mentions (content) in the same statement; counts the rows.
+fn withhold_statement(filter: &str) -> String {
+    format!(
+        "WITH w AS (UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL \
+                    WHERE space_id = $1 AND {filter} AND checked IN ('post', 'like') RETURNING space_id, repo, collection, rkey), \
+              d AS (DELETE FROM private_space_mentions m USING w \
+                    WHERE (m.space_id, m.repo, m.collection, m.rkey) = (w.space_id, w.repo, w.collection, w.rkey)) \
+         SELECT count(*) FROM w"
+    )
+}
+
 /// Withhold a hidden post's row(s) by URI, whatever space holds it. Works
 /// whether or not Umbrae runs: one statement, no sync.
 ///
@@ -43,15 +55,12 @@ pub async fn withhold(pool: &PgPool, _removal: Removal, uri: &str) -> Result<u64
     for id in spaces {
         let mut tx = pool.begin().await?;
         lock_space(&mut tx, id).await?;
-        n += sqlx::query(
-            "UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL \
-             WHERE space_id = $1 AND uri = $2 AND checked IN ('post', 'like')",
-        )
+        let w: i64 = sqlx::query_scalar(&withhold_statement("uri = $2"))
         .bind(id)
         .bind(uri)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        .fetch_one(&mut *tx)
+        .await?;
+        n += u64::try_from(w).unwrap_or(0);
         tx.commit().await?;
     }
     Ok(n)
@@ -68,15 +77,12 @@ pub async fn withhold_author(pool: &PgPool, _removal: Removal, did: &str) -> Res
     for id in spaces {
         let mut tx = pool.begin().await?;
         lock_space(&mut tx, id).await?;
-        n += sqlx::query(
-            "UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL \
-             WHERE space_id = $1 AND repo = $2 AND checked IN ('post', 'like')",
-        )
+        let w: i64 = sqlx::query_scalar(&withhold_statement("repo = $2"))
         .bind(id)
         .bind(did)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        .fetch_one(&mut *tx)
+        .await?;
+        n += u64::try_from(w).unwrap_or(0);
         tx.commit().await?;
     }
     Ok(n)
