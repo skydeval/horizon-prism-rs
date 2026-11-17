@@ -1,5 +1,6 @@
-//! Hidden notifications (umbrae-sync §28.2–§28.8): replies to and
-//! likes of the viewer's hidden posts, and hidden posts mentioning them.
+//! Hidden notifications (umbrae-sync §28.2–§28.8, §29.5):
+//! replies to, quotes, likes and reposts of the viewer's hidden posts, and
+//! hidden posts mentioning them.
 //!
 //! - Each source is restricted in SQL to `$visible` and the allow-list, so
 //!   no page reads a row in a space the viewer cannot read.
@@ -9,8 +10,9 @@
 //!   item is emitted only when no full source could still hold a newer one.
 //! - Every source record passes the post gates (`can_view_record`, the
 //!   moderation gate, `!hide`), and a reply's or like's subject must be the
-//!   viewer's post they may still see. A reply that also mentions the
-//!   viewer is one `reply`; a mention shows when its reply was dropped.
+//!   viewer's post they may still see (so for a quote and a repost). One
+//!   post is one notification: `reply`, else `quote`, else `mention`; a
+//!   mention shows when its reply was dropped.
 //! - Mentions come from a backfill until it has run once; until then the
 //!   mention source is skipped.
 
@@ -45,18 +47,33 @@ type HeldPost = (String, String, String, String, Vec<u8>, DateTime<Utc>);
 
 /// A notification's source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// The order is the tie-break at one key, and reply, then quote, then
+/// mention is the dedupe preference for one post (§29.7).
 pub(crate) enum Reason {
     Reply,
-    Like,
+    Quote,
     Mention,
+    Like,
+    Repost,
 }
 
 impl Reason {
     fn word(self) -> &'static str {
         match self {
             Self::Reply => "reply",
-            Self::Like => "like",
+            Self::Quote => "quote",
             Self::Mention => "mention",
+            Self::Like => "like",
+            Self::Repost => "repost",
+        }
+    }
+
+    /// The stored `checked` word of this source's rows.
+    fn checked(self) -> &'static str {
+        match self {
+            Self::Reply | Self::Quote | Self::Mention => "post",
+            Self::Like => "like",
+            Self::Repost => "repost",
         }
     }
 }
@@ -68,7 +85,6 @@ struct NoteRow {
     repo: String,
     uri: String,
     cid: String,
-    created_at: Option<DateTime<Utc>>,
     cid_at: DateTime<Utc>,
     first_at: DateTime<Utc>,
     subject: Option<String>,
@@ -86,7 +102,7 @@ impl Note {
     }
 
     fn post_row(&self) -> PostRow {
-        PostRow { space_id: self.row.space_id, repo: self.row.repo.clone(), uri: self.row.uri.clone(), cid: self.row.cid.clone(), created_at: self.row.created_at, cid_at: self.row.cid_at }
+        PostRow { space_id: self.row.space_id, repo: self.row.repo.clone(), uri: self.row.uri.clone(), cid: self.row.cid.clone(), cid_at: self.row.cid_at }
     }
 }
 
@@ -133,16 +149,23 @@ impl Umbrae {
         let (t, u) = before.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
         let lo = after.map_or_else(|| "-infinity".to_string(), |a| a.to_rfc3339_opts(SecondsFormat::Micros, true));
         let sql = match reason {
-            Reason::Reply | Reason::Like => format!(
-                "SELECT space_id, repo, uri, cid, created_at, cid_at, first_at, reply_parent AS subject FROM private_space_records \
+            Reason::Reply | Reason::Like | Reason::Repost => format!(
+                "SELECT space_id, repo, uri, cid, cid_at, first_at, reply_parent AS subject FROM private_space_records \
                  WHERE split_part(reply_parent, '/', 7) = $1 AND checked = '{}' AND repo <> $1 AND {} \
                    AND (first_at, uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND first_at > $7::text::timestamptz \
                  ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT $8",
-                if reason == Reason::Reply { "post" } else { "like" },
+                reason.checked(),
+                restricted("", "$2", "$3", "$4")
+            ),
+            Reason::Quote => format!(
+                "SELECT space_id, repo, uri, cid, cid_at, first_at, quote AS subject FROM private_space_records \
+                 WHERE split_part(quote, '/', 7) = $1 AND checked = 'post' AND quote IS NOT NULL AND repo <> $1 AND {} \
+                   AND (first_at, uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND first_at > $7::text::timestamptz \
+                 ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT $8",
                 restricted("", "$2", "$3", "$4")
             ),
             Reason::Mention => format!(
-                "SELECT r.space_id, r.repo, r.uri, r.cid, r.created_at, r.cid_at, m.first_at, NULL::text AS subject \
+                "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, m.first_at, NULL::text AS subject \
                  FROM private_space_mentions m JOIN private_space_records r \
                    ON (r.space_id, r.repo, r.collection, r.rkey) = (m.space_id, m.repo, m.collection, m.rkey) \
                  WHERE m.mentioned_did = $1 AND r.checked = 'post' AND m.repo <> $1 AND {} \
@@ -166,7 +189,7 @@ impl Umbrae {
     }
 
     fn reasons(&self) -> Vec<Reason> {
-        let mut r = vec![Reason::Reply, Reason::Like];
+        let mut r = vec![Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost];
         if self.mentions_ready() {
             r.push(Reason::Mention);
         }
@@ -216,17 +239,24 @@ impl Umbrae {
                 continue;
             }
             let record = match n.reason {
-                Reason::Like => self.like_value(&adm).await?,
-                Reason::Reply | Reason::Mention => self.value(&adm).await?,
+                Reason::Like | Reason::Repost => self.record_value(&adm, n.reason.checked()).await?,
+                Reason::Reply | Reason::Quote | Reason::Mention => self.value(&adm).await?,
             };
             let Some(record) = record else { continue };
             kept.push((n, record));
         }
-        // A reply that also mentions the viewer is one reply.
-        let replies: HashSet<String> = kept.iter().filter(|(n, _)| n.reason == Reason::Reply).map(|(n, _)| n.row.uri.clone()).collect();
+        // One post is one notification: a reply, else a quote, else a
+        // mention (after gating, so a dropped reply leaves its quote).
+        let of = |r: Reason| -> HashSet<String> { kept.iter().filter(|(n, _)| n.reason == r).map(|(n, _)| n.row.uri.clone()).collect() };
+        let (replies, quotes) = (of(Reason::Reply), of(Reason::Quote));
         let mut out = Vec::new();
         for (n, record) in kept {
-            if n.reason == Reason::Mention && replies.contains(&n.row.uri) {
+            let shadowed = match n.reason {
+                Reason::Quote => replies.contains(&n.row.uri),
+                Reason::Mention => replies.contains(&n.row.uri) || quotes.contains(&n.row.uri),
+                _ => false,
+            };
+            if shadowed {
                 continue;
             }
             let mut v = json!({

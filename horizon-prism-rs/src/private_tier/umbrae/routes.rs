@@ -255,6 +255,97 @@ fn page_body(s: &UmbraeState, nsid: &str, viewer: &str, scope: &str, key: &str, 
     body
 }
 
+/// Each post view in a hidden-post answer: `feed[].post`, `posts[]`,
+/// `bookmarks[].post`, and a thread's `post`s through `parent` and
+/// `replies`. Never a record value.
+fn each_post_view(v: &mut Value, f: &mut impl FnMut(&mut Value)) {
+    let Some(m) = v.as_object_mut() else { return };
+    for (key, child) in m.iter_mut() {
+        match key.as_str() {
+            "post" => f(child),
+            "posts" => child.as_array_mut().into_iter().flatten().for_each(&mut *f),
+            "thread" | "parent" => each_post_view(child, f),
+            "feed" | "bookmarks" | "replies" => child.as_array_mut().into_iter().flatten().for_each(|c| each_post_view(c, f)),
+            _ => {}
+        }
+    }
+}
+
+/// A post view's quoted record slot, when its quote is a public post the
+/// views left `viewNotFound` (§29.7).
+fn public_quote_slot(view: &mut Value) -> Option<&mut Value> {
+    let embed = view.get_mut("embed")?;
+    let slot = match embed.get("$type").and_then(Value::as_str)? {
+        "app.bsky.embed.record#view" => embed.get_mut("record")?,
+        "app.bsky.embed.recordWithMedia#view" => embed.get_mut("record")?.get_mut("record")?,
+        _ => return None,
+    };
+    let uri = slot.get("uri").and_then(Value::as_str)?;
+    let post = !umbrae_core::uri::is_space_uri(uri) && uri.split('/').nth(3) == Some("app.bsky.feed.post");
+    (post && slot.get("$type").and_then(Value::as_str) == Some("app.bsky.embed.record#viewNotFound")).then_some(slot)
+}
+
+/// A public post view as `app.bsky.embed.record#viewRecord`, as the
+/// private tier's quotes are.
+fn public_view_record(v: &Value) -> Value {
+    let mut record = json!({
+        "$type": "app.bsky.embed.record#viewRecord",
+        "uri": v["uri"],
+        "cid": v["cid"],
+        "author": v["author"],
+        "value": v["record"],
+        "labels": v.get("labels").cloned().unwrap_or_else(|| json!([])),
+        "indexedAt": v["indexedAt"],
+    });
+    for key in ["replyCount", "repostCount", "likeCount", "quoteCount"] {
+        if let Some(n) = v.get(key) {
+            record[key] = n.clone();
+        }
+    }
+    if let Some(e) = v.get("embed") {
+        record["embeds"] = json!([e]);
+    }
+    record
+}
+
+/// Hydrate the public posts quoted by hidden posts in `body` through the
+/// public views, gated as usual, batched (as the thread's public parent
+/// is); one that does not hydrate stays `viewNotFound`. A hidden URI never
+/// reaches the public views.
+async fn public_quotes(s: &UmbraeState, viewer: &str, headers: &HeaderMap, peer: SocketAddr, body: &mut Value) -> Result<(), XrpcError> {
+    let mut uris: Vec<String> = Vec::new();
+    each_post_view(body, &mut |p| {
+        if let Some(u) = public_quote_slot(p).and_then(|slot| slot["uri"].as_str().map(str::to_string))
+            && !uris.contains(&u)
+        {
+            uris.push(u);
+        }
+    });
+    if uris.is_empty() {
+        return Ok(());
+    }
+    let v = s.app.hydrator.viewer(Some(viewer)).await?;
+    let req = crate::xrpc::auth::request_handle(v.state_did(), crate::xrpc::auth::request_ip(&s.app, headers, peer));
+    let mut found: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for chunk in uris.chunks(25) {
+        if let Ok(Ok(emit)) = s.app.hydrator.get_posts(&v, &req, chunk).await {
+            for p in emit.inner().get("posts").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(u) = p.get("uri").and_then(Value::as_str) {
+                    found.insert(u.to_string(), public_view_record(p));
+                }
+            }
+        }
+    }
+    each_post_view(body, &mut |p| {
+        if let Some(slot) = public_quote_slot(p)
+            && let Some(r) = slot["uri"].as_str().and_then(|u| found.get(u))
+        {
+            *slot = r.clone();
+        }
+    });
+    Ok(())
+}
+
 /// The not-found answer, the same bytes for unreadable and missing.
 fn not_found() -> XrpcError {
     XrpcError::new(StatusCode::BAD_REQUEST, "NotFound", "Post not found")
@@ -274,12 +365,13 @@ struct FeedIn {
     cursor: Option<String>,
 }
 
-async fn feed_for(s: &UmbraeState, viewer: &str, input: FeedIn) -> Result<Response, XrpcError> {
+async fn feed_for(s: &UmbraeState, viewer: &str, headers: &HeaderMap, peer: SocketAddr, input: FeedIn) -> Result<Response, XrpcError> {
     let start = std::time::Instant::now();
     let scope = input.space.clone().unwrap_or_default();
     let cursor = keyset_of(s, GET_FEED, viewer, &scope, input.cursor.as_ref())?;
     let page = s.umbrae.feed(viewer, input.space.as_deref(), input.limit.unwrap_or(super::serve::DEFAULT_LIMIT), cursor).await?;
-    let body = page_body(s, GET_FEED, viewer, &scope, "feed", page);
+    let mut body = page_body(s, GET_FEED, viewer, &scope, "feed", page);
+    public_quotes(s, viewer, headers, peer, &mut body).await?;
     floor(start, s.floors.get_timeline).await;
     super::reads(GET_FEED, "ok");
     Ok(private_vary(&body))
@@ -314,7 +406,8 @@ async fn get_author_feed(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     let actor = actor_did(&s, &input.actor).await?;
     let cursor = keyset_of(&s, GET_AUTHOR_FEED, &viewer, &actor, input.cursor.as_ref())?;
     let page = s.umbrae.author_feed(&viewer, &actor, limit, cursor).await?;
-    let body = page_body(&s, GET_AUTHOR_FEED, &viewer, &actor, "feed", page);
+    let mut body = page_body(&s, GET_AUTHOR_FEED, &viewer, &actor, "feed", page);
+    public_quotes(&s, &viewer, &headers, peer, &mut body).await?;
     floor(start, s.floors.get_author_feed).await;
     super::reads(GET_AUTHOR_FEED, "ok");
     Ok(private_vary(&body))
@@ -370,7 +463,7 @@ async fn update_seen(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInf
 async fn get_feed(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_FEED).await?;
     let input: FeedIn = input(&body)?;
-    feed_for(&s, &viewer, input).await
+    feed_for(&s, &viewer, &headers, peer, input).await
 }
 
 #[derive(Deserialize)]
@@ -385,7 +478,8 @@ async fn get_posts(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<
     if input.uris.len() > 25 {
         return Err(XrpcError::invalid("Error: at most 25 uris"));
     }
-    let body = s.umbrae.posts(&viewer, &input.uris).await?;
+    let mut body = s.umbrae.posts(&viewer, &input.uris).await?;
+    public_quotes(&s, &viewer, &headers, peer, &mut body).await?;
     floor(start, s.floors.get_posts).await;
     super::reads(GET_POSTS, "ok");
     Ok(private_json(StatusCode::OK, &body))
@@ -410,6 +504,7 @@ async fn get_bookmarks(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectI
     if let Some(c) = page.next.as_deref().and_then(|k| s.umbrae.seal_cursor(GET_BOOKMARKS, &viewer, "", k)) {
         body["cursor"] = json!(c);
     }
+    public_quotes(&s, &viewer, &headers, peer, &mut body).await?;
     floor(start, s.floors.get_bookmarks).await;
     super::reads(GET_BOOKMARKS, "ok");
     Ok(private_vary(&body))
@@ -428,12 +523,16 @@ async fn get_post_thread(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     let start = std::time::Instant::now();
     let input: ThreadIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uri is required"))?;
     let found = s.umbrae.thread(&viewer, &input.uri, input.depth.unwrap_or(6).min(1000), input.parent_height.unwrap_or(80).min(1000)).await?;
-    let Some((mut thread, public_parent)) = found else {
+    let Some((thread, public_parent)) = found else {
         floor(start, s.floors.get_post_thread).await;
         super::reads(GET_POST_THREAD, "not_found");
         return Err(not_found());
     };
-    // A reply to a public post: its parent through the public views, gated as usual.
+    // Public quotes, then a reply to a public post: its parent, both
+    // through the public views, gated as usual.
+    let mut wrapped = json!({"thread": thread});
+    public_quotes(&s, &viewer, &headers, peer, &mut wrapped).await?;
+    let mut thread = wrapped["thread"].take();
     if let Some(parent) = public_parent {
         let v = s.app.hydrator.viewer(Some(&viewer)).await?;
         let req = crate::xrpc::auth::request_handle(v.state_did(), crate::xrpc::auth::request_ip(&s.app, &headers, peer));

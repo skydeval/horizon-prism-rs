@@ -46,11 +46,67 @@ pub(crate) struct PostRow {
     pub repo: String,
     pub uri: String,
     pub cid: String,
-    pub created_at: Option<DateTime<Utc>>,
     pub cid_at: DateTime<Utc>,
 }
 
-const POST_COLUMNS: &str = "space_id, repo, uri, cid, created_at, cid_at";
+const POST_COLUMNS: &str = "space_id, repo, uri, cid, cid_at";
+
+/// One stored post or repost of a feed: a repost's subject in
+/// `reply_parent`.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct FeedRow {
+    space_id: i64,
+    repo: String,
+    collection: String,
+    uri: String,
+    cid: String,
+    created_at: Option<DateTime<Utc>>,
+    cid_at: DateTime<Utc>,
+    reply_parent: Option<String>,
+}
+
+impl FeedRow {
+    fn post_row(&self) -> PostRow {
+        PostRow { space_id: self.space_id, repo: self.repo.clone(), uri: self.uri.clone(), cid: self.cid.clone(), cid_at: self.cid_at }
+    }
+}
+
+/// What the views count per post, and the viewer's own.
+#[derive(Debug, Clone, Default)]
+struct Tally {
+    likes: i64,
+    like: Option<String>,
+    reposts: i64,
+    repost: Option<String>,
+    quotes: i64,
+}
+
+/// `app.bsky.embed.record#viewNotFound`, the same for missing and unseeable.
+pub(crate) fn quote_not_found(uri: &str) -> Value {
+    json!({"$type": "app.bsky.embed.record#viewNotFound", "uri": uri, "notFound": true})
+}
+
+/// A post record's quote: the quoted URI, and the media of a
+/// `recordWithMedia` as stored.
+fn quote_of(record: &Value) -> Option<(String, Option<Value>)> {
+    let embed = record.get("embed")?;
+    match embed.get("$type").and_then(Value::as_str)? {
+        "app.bsky.embed.record" => Some((embed.pointer("/record/uri")?.as_str()?.to_string(), None)),
+        "app.bsky.embed.recordWithMedia" => Some((embed.pointer("/record/record/uri")?.as_str()?.to_string(), embed.get("media").cloned())),
+        _ => None,
+    }
+}
+
+/// A post view's quote embed: the quoted record (as `viewRecord`, or
+/// `viewNotFound`) in `app.bsky.embed.record#view`, inside
+/// `recordWithMedia#view` with its media as stored when it has media.
+fn quote_embed(inner: Value, media: Option<Value>) -> Value {
+    let record = json!({"$type": "app.bsky.embed.record#view", "record": inner});
+    match media {
+        Some(media) => json!({"$type": "app.bsky.embed.recordWithMedia#view", "record": record, "media": media}),
+        None => record,
+    }
+}
 
 /// One page of a hidden list: its items and where the next page starts
 /// (unsealed; the route seals it). An empty page never has a next.
@@ -140,18 +196,20 @@ impl Umbrae {
         Ok(out)
     }
 
-    /// A page of posts newest first by `(created_at, uri)`, restricted to
-    /// `vis` (and to `actor`'s repo when given), older than `at`.
-    async fn keyset_posts(&self, vis: &Visible, actor: Option<&str>, at: Option<&Keyset>, limit: u32) -> Result<Vec<PostRow>, sqlx::Error> {
+    /// A page of posts and reposts newest first by `(created_at, uri)`,
+    /// restricted to `vis` (and to `actor`'s repo when given), older than
+    /// `at`: one query over both (§29.7).
+    async fn keyset_posts(&self, vis: &Visible, actor: Option<&str>, at: Option<&Keyset>, limit: u32) -> Result<Vec<FeedRow>, sqlx::Error> {
         let (t, u) = at.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
         let by_actor = if actor.is_some() { " AND repo = $7" } else { "" };
         let sql = format!(
-            "SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'post' AND {}{by_actor} \
+            "SELECT space_id, repo, collection, uri, cid, created_at, cid_at, reply_parent FROM private_space_records \
+             WHERE checked IN ('post', 'repost') AND {}{by_actor} \
                AND (created_at, uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
              ORDER BY created_at DESC, uri COLLATE \"C\" DESC LIMIT $4",
             restricted("", "$1", "$5", "$6")
         );
-        let mut q = sqlx::query_as::<_, PostRow>(&sql).bind(&vis.spaces).bind(t).bind(u).bind(i64::from(limit)).bind(&vis.pair_s).bind(&vis.pair_r);
+        let mut q = sqlx::query_as::<_, FeedRow>(&sql).bind(&vis.spaces).bind(t).bind(u).bind(i64::from(limit)).bind(&vis.pair_s).bind(&vis.pair_r);
         if let Some(a) = actor {
             q = q.bind(a);
         }
@@ -171,8 +229,7 @@ impl Umbrae {
             let rows = self.keyset_posts(vis, actor, at.as_ref(), limit).await?;
             let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);
             let last = rows.last().and_then(|r| Some(Keyset { at: r.created_at?, uri: r.uri.clone() }));
-            let views = self.views(viewer, rows, true).await?;
-            page.items.extend(views.into_iter().map(|v| json!({"post": v})));
+            page.items.extend(self.feed_items(viewer, rows).await?);
             page.next = if full { last.clone() } else { None };
             if !page.items.is_empty() || !full {
                 break;
@@ -198,11 +255,84 @@ impl Umbrae {
         self.post_list(viewer, &vis, Some(actor), limit, cursor).await
     }
 
-    /// The witnessed value of an admitted like (a notification's record).
-    pub(in crate::private_tier) async fn like_value(&self, admitted: &Admitted) -> Result<Option<Value>, sqlx::Error> {
-        let bytes: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM private_space_records WHERE space_id = $1 AND uri = $2 AND checked = 'like'")
+    /// A feed page's items, in row order (§29.4): a post as
+    /// `{post}`; a repost as `{post: <its subject's view>, reason}` when the
+    /// viewer may see the repost (admitted, not gated) and its subject has
+    /// a list view in the repost's own space (so `can_view_repost`), else
+    /// dropped.
+    async fn feed_items(&self, viewer: &str, rows: Vec<FeedRow>) -> Result<Vec<Value>, sqlx::Error> {
+        let is_repost = |r: &FeedRow| r.collection == umbrae_lexicons::REPOST;
+        // The reposts the viewer may see.
+        let reposts: Vec<&FeedRow> = rows.iter().filter(|r| is_repost(r)).collect();
+        let mut seen_reposts: HashSet<String> = HashSet::new();
+        if !reposts.is_empty() {
+            let mut dids: Vec<String> = reposts.iter().map(|r| r.repo.clone()).collect();
+            dids.extend(reposts.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
+            let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+            let now = Utc::now();
+            let admitted: Vec<&FeedRow> = reposts.into_iter().filter(|r| self.admit(viewer, &r.post_row(), &ctx, now).is_some()).collect();
+            let items: Vec<(String, String)> = admitted.iter().map(|r| (r.uri.clone(), r.repo.clone())).collect();
+            let gates = crate::moderation::gate_hidden(&self.pool, &items).await?;
+            seen_reposts = admitted.into_iter().filter(|r| matches!(gates.get(&r.uri).copied().unwrap_or(Gate::Visible), Gate::Visible)).map(|r| r.uri.clone()).collect();
+        }
+        // Every post and every shown repost's subject, viewed once.
+        let mut wanted: Vec<String> = Vec::new();
+        let mut post_rows: Vec<PostRow> = Vec::new();
+        for r in &rows {
+            if !is_repost(r) {
+                if !wanted.contains(&r.uri) {
+                    wanted.push(r.uri.clone());
+                    post_rows.push(r.post_row());
+                }
+            } else if seen_reposts.contains(&r.uri)
+                && let Some(s) = &r.reply_parent
+                && !wanted.contains(s)
+            {
+                wanted.push(s.clone());
+            }
+        }
+        let have: HashSet<String> = post_rows.iter().map(|r| r.uri.clone()).collect();
+        let missing: Vec<String> = wanted.iter().filter(|u| !have.contains(*u)).cloned().collect();
+        if !missing.is_empty() {
+            post_rows.extend(self.post_rows(&missing).await?);
+        }
+        let views: HashMap<String, Value> = self.views(viewer, post_rows, true).await?.into_iter().filter_map(|v| Some((v["uri"].as_str()?.to_string(), v))).collect();
+        let reposters: Vec<String> = rows.iter().filter(|r| seen_reposts.contains(&r.uri)).map(|r| r.repo.clone()).collect();
+        let handles = if reposters.is_empty() { HashMap::new() } else { self.handles(&reposters).await? };
+        let mut out = Vec::new();
+        for r in rows {
+            if !is_repost(&r) {
+                if let Some(v) = views.get(&r.uri) {
+                    out.push(json!({"post": v}));
+                }
+                continue;
+            }
+            if !seen_reposts.contains(&r.uri) {
+                continue;
+            }
+            let space = self.held(r.space_id).map(|h| h.space.to_string());
+            let Some(post) = r.reply_parent.as_ref().and_then(|s| views.get(s)).filter(|v| space.as_deref().is_some_and(|sp| v["space"] == sp)) else { continue };
+            let Some(at) = r.created_at else { continue };
+            out.push(json!({
+                "post": post,
+                "reason": {
+                    "$type": "app.bsky.feed.defs#reasonRepost",
+                    "by": {"did": r.repo, "handle": handles.get(&r.repo).cloned().unwrap_or_else(|| "handle.invalid".to_string())},
+                    "uri": r.uri,
+                    "indexedAt": ts(at),
+                },
+            }));
+        }
+        Ok(out)
+    }
+
+    /// The witnessed value of an admitted like or repost (`checked`), for a
+    /// notification's record.
+    pub(in crate::private_tier) async fn record_value(&self, admitted: &Admitted, checked: &str) -> Result<Option<Value>, sqlx::Error> {
+        let bytes: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM private_space_records WHERE space_id = $1 AND uri = $2 AND checked = $3")
             .bind(admitted.space_id)
             .bind(&admitted.uri)
+            .bind(checked)
             .fetch_optional(&self.pool)
             .await?;
         Ok(bytes.and_then(|b| super::json::block_to_json(&b)))
@@ -282,6 +412,14 @@ impl Umbrae {
     /// The views of `rows` the viewer may see, in order; `lists` omits a
     /// collapsed post, a direct fetch keeps it.
     pub(crate) async fn views(&self, viewer: &str, rows: Vec<PostRow>, lists: bool) -> Result<Vec<Value>, sqlx::Error> {
+        self.views_at(viewer, rows, lists, true).await
+    }
+
+    /// [`Self::views`]; `quotes` builds each quote embed (§29.3): a
+    /// hidden quoted post by direct-fetch views (one level: its own quote
+    /// is not built), a public one as `viewNotFound` for the route to
+    /// hydrate through the public views.
+    async fn views_at(&self, viewer: &str, rows: Vec<PostRow>, lists: bool, quotes: bool) -> Result<Vec<Value>, sqlx::Error> {
         let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
         for r in &rows {
             if let Some(h) = self.held(r.space_id) {
@@ -294,10 +432,10 @@ impl Umbrae {
         let items: Vec<(String, String)> = admitted.iter().map(|(r, _)| (r.uri.clone(), r.repo.clone())).collect();
         let gates = crate::moderation::gate_hidden(&self.pool, &items).await?;
         let uris: Vec<String> = admitted.iter().map(|(r, _)| r.uri.clone()).collect();
-        let likes = self.likes(viewer, &uris, now).await?;
+        let tallies = self.tallies(viewer, &uris, now).await?;
         let handles = self.handles(&admitted.iter().map(|(r, _)| r.repo.clone()).collect::<Vec<_>>()).await?;
         let labels = self.hidden_post_labels(Some(viewer), &uris, &ctx).await?;
-        let mut out = Vec::new();
+        let mut shown = Vec::new();
         for (row, adm) in admitted {
             match gates.get(&row.uri).copied().unwrap_or(Gate::Visible) {
                 Gate::Hidden(_) => continue,
@@ -310,23 +448,76 @@ impl Umbrae {
                 continue;
             }
             let Some(record) = self.value(&adm).await? else { continue };
-            let (count, mine) = likes.get(&row.uri).cloned().unwrap_or_default();
+            shown.push((row, post_labels, record));
+        }
+        // The hidden posts quoted, as a direct fetch shows them.
+        let mut quoted: HashMap<String, Value> = HashMap::new();
+        if quotes {
+            let targets: Vec<String> = shown
+                .iter()
+                .filter_map(|(_, _, record)| quote_of(record).map(|q| q.0))
+                .filter(|u| umbrae_core::uri::is_space_uri(u))
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            if !targets.is_empty() {
+                let rows = self.post_rows(&targets).await?;
+                quoted = Box::pin(self.views_at(viewer, rows, false, false)).await?.into_iter().filter_map(|v| Some((v["uri"].as_str()?.to_string(), v))).collect();
+            }
+        }
+        let mut out = Vec::new();
+        for (row, post_labels, record) in shown {
+            let t = tallies.get(&row.uri).cloned().unwrap_or_default();
             let mut viewer_state = json!({});
-            if let Some(m) = mine {
+            if let Some(m) = t.like {
                 viewer_state["like"] = json!(m);
             }
+            if let Some(m) = t.repost {
+                viewer_state["repost"] = json!(m);
+            }
             let space = self.held(row.space_id).map(|h| h.space.to_string()).unwrap_or_default();
-            out.push(json!({
+            let embed = if quotes {
+                quote_of(&record).map(|(target, media)| {
+                    let inner = if !umbrae_core::uri::is_space_uri(&target) {
+                        // Public: hydrated by the route, this when it fails.
+                        quote_not_found(&target)
+                    } else {
+                        match quoted.get(&target).filter(|q| q["space"] == space.as_str()) {
+                            Some(q) => json!({
+                                "$type": "app.bsky.embed.record#viewRecord",
+                                "uri": q["uri"],
+                                "cid": q["cid"],
+                                "author": q["author"],
+                                "value": q["record"],
+                                "indexedAt": q["indexedAt"],
+                                "labels": q["labels"],
+                                "space": q["space"],
+                            }),
+                            None => quote_not_found(&target),
+                        }
+                    };
+                    quote_embed(inner, media)
+                })
+            } else {
+                None
+            };
+            let mut view = json!({
                 "uri": row.uri,
                 "cid": row.cid,
                 "author": {"did": row.repo, "handle": handles.get(&row.repo).cloned().unwrap_or_else(|| "handle.invalid".to_string())},
                 "record": record,
                 "indexedAt": ts(row.cid_at),
-                "likeCount": count,
+                "likeCount": t.likes,
+                "repostCount": t.reposts,
+                "quoteCount": t.quotes,
                 "viewer": viewer_state,
                 "labels": post_labels,
                 "space": space,
-            }));
+            });
+            if let Some(e) = embed {
+                view["embed"] = e;
+            }
+            out.push(view);
         }
         Ok(out)
     }
@@ -338,28 +529,56 @@ impl Umbrae {
         Ok(rows.into_iter().filter_map(|(d, h)| Some((d, h?))).collect())
     }
 
-    /// Per post: how many likes the viewer may see, and the viewer's own.
-    async fn likes(&self, viewer: &str, uris: &[String], now: DateTime<Utc>) -> Result<HashMap<String, (i64, Option<String>)>, sqlx::Error> {
-        let rows: Vec<(i64, String, String, String)> =
-            sqlx::query_as("SELECT space_id, repo, uri, reply_parent FROM private_space_records WHERE checked = 'like' AND reply_parent = ANY($1)").bind(uris).fetch_all(&self.pool).await?;
-        let mut dids: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
-        for (space_id, ..) in &rows {
+    /// Per post: the likes, reposts and quotes the viewer may see, and the
+    /// viewer's own like and repost. Each read is one query on its index,
+    /// then `can_view_record` per row; with the subject the post being
+    /// viewed, a repost counted is one `can_view_repost` holds for.
+    async fn tallies(&self, viewer: &str, uris: &[String], now: DateTime<Utc>) -> Result<HashMap<String, Tally>, sqlx::Error> {
+        let mut out: HashMap<String, Tally> = HashMap::new();
+        if uris.is_empty() {
+            return Ok(out);
+        }
+        // (kind, space_id, repo, uri, subject)
+        let mut rows: Vec<(u8, i64, String, String, String)> = Vec::new();
+        for (kind, sql) in [
+            (0u8, "SELECT space_id, repo, uri, reply_parent FROM private_space_records WHERE checked = 'like' AND reply_parent = ANY($1)"),
+            (1, "SELECT space_id, repo, uri, reply_parent FROM private_space_records WHERE checked = 'repost' AND reply_parent = ANY($1)"),
+            (2, "SELECT space_id, repo, uri, quote FROM private_space_records WHERE checked = 'post' AND quote IS NOT NULL AND quote = ANY($1)"),
+        ] {
+            let got: Vec<(i64, String, String, String)> = sqlx::query_as(sql).bind(uris).fetch_all(&self.pool).await?;
+            rows.extend(got.into_iter().map(|(s, r, u, t)| (kind, s, r, u, t)));
+        }
+        if rows.is_empty() {
+            return Ok(out);
+        }
+        let mut dids: Vec<String> = rows.iter().map(|r| r.2.clone()).collect();
+        for (_, space_id, ..) in &rows {
             if let Some(h) = self.held(*space_id) {
                 dids.push(h.space.authority().to_string());
             }
         }
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
-        let mut out: HashMap<String, (i64, Option<String>)> = HashMap::new();
-        for (space_id, repo, uri, subject) in rows {
+        for (kind, space_id, repo, uri, subject) in rows {
             let Some(held) = self.held(space_id) else { continue };
             let Ok(u) = SpaceRecordUri::parse(&uri) else { continue };
             if !(self.may_see(viewer, &held, &ctx, now) && can_view_record(Some(viewer), &u, &held.state, &ctx)) {
                 continue;
             }
             let e = out.entry(subject).or_default();
-            e.0 += 1;
-            if repo == viewer {
-                e.1 = Some(uri);
+            match kind {
+                0 => {
+                    e.likes += 1;
+                    if repo == viewer {
+                        e.like = Some(uri);
+                    }
+                }
+                1 => {
+                    e.reposts += 1;
+                    if repo == viewer {
+                        e.repost = Some(uri);
+                    }
+                }
+                _ => e.quotes += 1,
             }
         }
         Ok(out)
