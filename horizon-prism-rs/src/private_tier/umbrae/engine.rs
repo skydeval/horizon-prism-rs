@@ -33,6 +33,8 @@ use umbrae_sync::{Checked, Credential, RepoChange, SpaceCursor, SyncError, Synce
 
 use super::{Held, Job, Kind, Umbrae, metric, seal, unix_now};
 
+/// The one-time v0.4.0 re-sync's `worker_state` key.
+pub(crate) const V040_RESYNC_KEY: &str = "umbrae_v040_resync";
 /// A space synced with no notification at least this often.
 pub(crate) const TIMER: Duration = Duration::from_secs(600);
 /// The worker's backoff after a failed sync: 30 s doubling to 10 min.
@@ -75,9 +77,11 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         Checked::Hidden(Record::Like(_)) => "like",
         Checked::Hidden(Record::Group(_)) => "group",
         Checked::Hidden(Record::Bookmark(_)) => "bookmark",
+        Checked::Hidden(Record::Repost(_)) => "repost",
         Checked::Labeler(l) => labeler_word(l),
         Checked::Other => "other",
-        Checked::UnknownSpace | Checked::Invalid(_) => "invalid",
+        // A record type or outcome added later fails closed (§29.1).
+        _ => "invalid",
     }
 }
 
@@ -89,6 +93,8 @@ pub(crate) fn labeler_word(r: &LabelerRecord) -> &'static str {
         LabelerRecord::Policies(_) => "labeler_policies",
         LabelerRecord::Reasons(_) => "labeler_reasons",
         LabelerRecord::Audience(_) => "labeler_audience",
+        // A labeler record added later is dropped (§29.1).
+        _ => "invalid",
     }
 }
 
@@ -105,6 +111,8 @@ pub(crate) struct RowOut {
     pub created_at: Option<DateTime<Utc>>,
     pub reply_root: Option<String>,
     pub reply_parent: Option<String>,
+    /// A post's quoted URI, cleared with `reply_*`.
+    pub quote: Option<String>,
     /// The record's own `createdAt`, parsed before withholding: a bulk
     /// insert's first-seen time.
     pub record_created_at: Option<DateTime<Utc>>,
@@ -178,7 +186,7 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
     let uri = record.uri.to_string();
     let author = record.uri.author().to_string();
     let mut checked = checked_word(&record.checked);
-    let (mut created_at, mut reply_root, mut reply_parent) = (None, None, None);
+    let (mut created_at, mut reply_root, mut reply_parent, mut quote) = (None, None, None, None);
     match &record.checked {
         Checked::Hidden(Record::Post(p)) => {
             created_at = datetime(&p.created_at);
@@ -186,11 +194,33 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
                 reply_root = Some(target_text(&r.root.target));
                 reply_parent = Some(target_text(&r.parent.target));
             }
+            if let Some(q) = &p.quote {
+                // A hidden quote is of a post in the quoting post's own
+                // space; `validate_record` refuses any other, and
+                // this holds it again.
+                if umbrae::placement::quote_space(&q.target).is_some_and(|s| &s != record.uri.space()) {
+                    checked = "invalid";
+                    (created_at, reply_root, reply_parent) = (None, None, None);
+                } else {
+                    quote = Some(target_text(&q.target));
+                }
+            }
         }
         Checked::Hidden(Record::Like(l)) => {
             // A like keeps its subject where a post keeps its parent.
             created_at = datetime(&l.created_at);
             reply_parent = Some(target_text(&l.subject.target));
+        }
+        Checked::Hidden(Record::Repost(r)) => {
+            // A repost lives in its subject's space and keeps its subject
+            // where a like does.
+            match &r.subject.target {
+                umbrae_lexicons::Target::Hidden(s) if &umbrae::placement::repost_space(s) == record.uri.space() => {
+                    created_at = datetime(&r.created_at);
+                    reply_parent = Some(s.to_string());
+                }
+                _ => checked = "invalid",
+            }
         }
         Checked::Hidden(Record::Bookmark(b)) => {
             // Held only in its owner's only-me space, by the owner;
@@ -208,14 +238,14 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
     let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();
     let record_created_at = created_at;
     // Too long to page by: held, never listed.
-    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark") {
+    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark" | "repost") {
         checked = "invalid";
-        (created_at, reply_root, reply_parent) = (None, None, None);
+        (created_at, reply_root, reply_parent, quote) = (None, None, None, None);
     }
-    if matches!(checked, "post" | "like") && refused.refuses(&uri, &author) {
+    if matches!(checked, "post" | "like" | "repost") && refused.refuses(&uri, &author) {
         checked = "withheld";
         value = Vec::new();
-        (created_at, reply_root, reply_parent) = (None, None, None);
+        (created_at, reply_root, reply_parent, quote) = (None, None, None, None);
     }
     RowOut {
         repo: author,
@@ -228,6 +258,7 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
         created_at,
         reply_root,
         reply_parent,
+        quote,
         record_created_at,
     }
 }
@@ -238,17 +269,17 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
 /// inserted or changed, `None` when nothing changed.
 pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut, seen: Seen) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     sqlx::query_scalar(
-        "INSERT INTO private_space_records (space_id, repo, collection, rkey, uri, cid, value, checked, created_at, reply_root, reply_parent, first_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $12 THEN now() ELSE LEAST(now(), COALESCE($13, now())) END) \
+        "INSERT INTO private_space_records (space_id, repo, collection, rkey, uri, cid, value, checked, created_at, reply_root, reply_parent, first_at, quote) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $12 THEN now() ELSE LEAST(now(), COALESCE($13, now())) END, $14) \
          ON CONFLICT (space_id, repo, collection, rkey) DO UPDATE SET \
            uri = EXCLUDED.uri, value = EXCLUDED.value, checked = EXCLUDED.checked, created_at = EXCLUDED.created_at, \
-           reply_root = EXCLUDED.reply_root, reply_parent = EXCLUDED.reply_parent, \
+           reply_root = EXCLUDED.reply_root, reply_parent = EXCLUDED.reply_parent, quote = EXCLUDED.quote, \
            cid_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.cid_at ELSE now() END, \
            stored_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.stored_at ELSE now() END, \
            cid = EXCLUDED.cid \
          WHERE (private_space_records.cid, private_space_records.checked, private_space_records.value, private_space_records.created_at, \
-                private_space_records.reply_root, private_space_records.reply_parent) \
-           IS DISTINCT FROM (EXCLUDED.cid, EXCLUDED.checked, EXCLUDED.value, EXCLUDED.created_at, EXCLUDED.reply_root, EXCLUDED.reply_parent) \
+                private_space_records.reply_root, private_space_records.reply_parent, private_space_records.quote) \
+           IS DISTINCT FROM (EXCLUDED.cid, EXCLUDED.checked, EXCLUDED.value, EXCLUDED.created_at, EXCLUDED.reply_root, EXCLUDED.reply_parent, EXCLUDED.quote) \
          RETURNING first_at",
     )
     .bind(space_id)
@@ -264,6 +295,7 @@ pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut, s
     .bind(&r.reply_parent)
     .bind(seen == Seen::Live)
     .bind(r.record_created_at)
+    .bind(&r.quote)
     .fetch_optional(conn)
     .await
 }
@@ -315,6 +347,15 @@ pub(crate) async fn insert_mentions(conn: &mut PgConnection, space_id: i64, repo
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// The changes, or `None` when any is of a kind this build does not know
+/// (`RepoChange` is non-exhaustive at Umbrae v0.4.0).
+pub(crate) fn known_changes(changes: Vec<RepoChange>) -> Option<Vec<RepoChange>> {
+    changes
+        .iter()
+        .all(|c| matches!(c, RepoChange::Replaced { .. } | RepoChange::Ops { .. } | RepoChange::Removed { .. } | RepoChange::Failed { .. }))
+        .then_some(changes)
 }
 
 /// The space's advisory lock, for this transaction.
@@ -440,10 +481,7 @@ impl Umbrae {
         let lookup = |r: &str, c: &str, k: &str| held.get(&(r.to_string(), c.to_string(), k.to_string())).copied();
         let result = umbrae_sync::sync_space(&self.wire, &self.dir, &cred, &cursor, &lookup, now).await;
         let outcome = match result {
-            Ok((next, changes)) => {
-                self.apply(id, &space, kind, next, changes).await?;
-                Synced::Done
-            }
+            Ok((next, changes)) => self.settle(id, &space, kind, next, known_changes(changes)).await?,
             Err(SyncError::CredentialExpired) => {
                 self.clear_credential(id).await?;
                 Synced::CredentialCleared
@@ -457,7 +495,7 @@ impl Umbrae {
                 Synced::Deleted
             }
             Err(e) => {
-                sqlx::query("UPDATE private_spaces SET failing_since = COALESCE(failing_since, now()) WHERE id = $1").bind(id).execute(&self.pool).await?;
+                self.mark_failing(id).await?;
                 Synced::Failed(e.to_string())
             }
         };
@@ -467,6 +505,27 @@ impl Umbrae {
             tracing::warn!(event = "umbrae_sync_failed", space_id = id, error = %why, "an Umbrae space did not sync; retrying with backoff");
         }
         Ok(outcome)
+    }
+
+    async fn mark_failing(&self, id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE private_spaces SET failing_since = COALESCE(failing_since, now()) WHERE id = $1").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Apply a sync's changes, or, when one is of a kind this build does
+    /// not know (`None`), fail the whole sync: nothing written, the cursor
+    /// kept (§29.7).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn settle(&self, id: i64, space: &SpaceRef, kind: Kind, next: SpaceCursor, changes: Option<Vec<RepoChange>>) -> Result<Synced, sqlx::Error> {
+        let Some(changes) = changes else {
+            self.mark_failing(id).await?;
+            return Ok(Synced::Failed("a repo change of an unknown kind".to_string()));
+        };
+        self.apply(id, space, kind, next, changes).await?;
+        Ok(Synced::Done)
     }
 
     async fn clear_credential(&self, id: i64) -> Result<(), sqlx::Error> {
@@ -508,6 +567,8 @@ impl Umbrae {
                 RepoChange::Removed { repo } | RepoChange::Failed { repo, .. } => {
                     repos.insert(repo.clone());
                 }
+                // `settle` refuses an unknown change before any apply.
+                _ => {}
             }
         }
         let subjects: Vec<String> = subjects.into_iter().collect();
@@ -587,6 +648,8 @@ impl Umbrae {
                     };
                     metrics::counter!(metric::REPO_FAILURES, "reason" => reason).increment(1);
                 }
+                // `settle` refuses an unknown change before any apply.
+                _ => {}
             }
         }
         // Orphans: repos in neither the returned cursor nor a failed change.
@@ -647,6 +710,32 @@ impl Umbrae {
         }
         let synced_at: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT synced_at FROM private_spaces WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
         Ok(Held { id, space: space.clone(), kind, state, synced_at })
+    }
+
+    /// At the first start on Umbrae v0.4.0 (§29.7): one full sync of
+    /// every held space, so held `other` reposts become `repost`, quotes
+    /// are filled and rows the stricter rules refuse turn `invalid`.
+    /// Recorded once in `worker_state`; returns the spaces queued.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn resync_v040(&self) -> Result<Vec<i64>, sqlx::Error> {
+        let done: Option<serde_json::Value> = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(V040_RESYNC_KEY).fetch_optional(&self.pool).await?;
+        if done.is_some() || !self.hidden {
+            return Ok(Vec::new());
+        }
+        let mut ids: Vec<i64> = self.all_held().values().filter(|h| h.kind != Kind::Labeler).map(|h| h.id).collect();
+        ids.sort_unstable();
+        for id in &ids {
+            let _ = self.queue.send(Job { id: *id, full: true });
+        }
+        sqlx::query("INSERT INTO worker_state (key, value, updated_at) VALUES ($1, $2, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()")
+            .bind(V040_RESYNC_KEY)
+            .bind(serde_json::json!("done"))
+            .execute(&self.pool)
+            .await?;
+        Ok(ids)
     }
 
     /// Run the worker until aborted: the queue, the 10-minute timer and the

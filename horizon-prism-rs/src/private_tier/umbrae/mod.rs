@@ -294,6 +294,11 @@ pub(crate) async fn start(
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_labelers(Arc::clone(&labelers), connected)));
     }
     let readers = if hidden {
+        // Umbrae v0.4.0's records, once: every held space synced in full.
+        let resync = umbrae.resync_v040().await.map_err(|e| format!("queueing the Umbrae v0.4.0 re-sync: {e}"))?;
+        if !resync.is_empty() {
+            tracing::info!(event = "umbrae_v040_resync", spaces = resync.len(), "every held Umbrae space is synced in full once for v0.4.0");
+        }
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));

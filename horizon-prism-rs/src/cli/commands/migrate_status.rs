@@ -194,6 +194,8 @@ mod tests {
             "0080_umbrae_bookmarks",
             // Umbrae hidden notifications: first-seen times, mentions, seen.
             "0081_umbrae_notify_index",
+            // Umbrae v0.4.0: reposts held, quote targets.
+            "0082_umbrae_reposts_quotes",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

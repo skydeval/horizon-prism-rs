@@ -934,12 +934,12 @@ mod labelers {
     }
 }
 
-/// The pin (§27.1): the vendored export is Umbrae `v0.3.0`.
+/// The pin (§29.1): the vendored export is Umbrae `v0.4.0`.
 #[test]
-fn umbrae_is_pinned_at_v0_3_0() {
+fn umbrae_is_pinned_at_v0_4_0() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.3.0", "commit 33d7f85448f379098474ec7418b25212844fc985"]);
+    assert_eq!(lines, ["tag v0.4.0", "commit 5075356ecc484c57449df4e58511ff19c6f49ba0"]);
 }
 
 /// umbrae-sync §28.

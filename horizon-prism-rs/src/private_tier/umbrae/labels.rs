@@ -37,6 +37,8 @@ pub(crate) fn subject_of(uri: &str) -> Option<String> {
         LabelSubject::Account(did) => Some(did),
         LabelSubject::HiddenPost(u) => Some(u.author().to_string()),
         LabelSubject::Record(_) => None,
+        // A subject kind added later is dropped (§29.1).
+        _ => None,
     }
 }
 

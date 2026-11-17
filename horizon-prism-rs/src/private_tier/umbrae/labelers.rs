@@ -332,6 +332,7 @@ pub(crate) fn row_for(l: &Labeler, p: &Pulled) -> Option<RowOut> {
         created_at: None,
         reply_root: None,
         reply_parent: None,
+        quote: None,
         record_created_at: None,
     })
 }

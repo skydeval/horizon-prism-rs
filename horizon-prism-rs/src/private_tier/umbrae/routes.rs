@@ -716,8 +716,9 @@ async fn get_labels(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo
     for s in &input.subjects {
         let asked = match umbrae_lexicons::label_subject(s) {
             Some(umbrae_lexicons::LabelSubject::Account(did)) => did,
-            Some(_) => s.clone(),
-            None => return Err(XrpcError::invalid("Error: a subject is not a record, an account or a hidden post")),
+            Some(umbrae_lexicons::LabelSubject::Record(_) | umbrae_lexicons::LabelSubject::HiddenPost(_)) => s.clone(),
+            // None, or a subject kind added later (§29.7).
+            _ => return Err(XrpcError::invalid("Error: a subject is not a record, an account or a hidden post")),
         };
         if !subjects.contains(&asked) {
             subjects.push(asked);

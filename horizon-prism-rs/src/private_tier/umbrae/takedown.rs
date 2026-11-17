@@ -3,7 +3,7 @@
 //! - A twin's `!takedown` on a hidden post withholds its row: `checked =
 //!   'withheld'`, CID kept, value emptied, in one statement under the
 //!   space's lock. The row stays so `held` is exact and op logs reconcile.
-//! - On an author's DID: every post and like of theirs, in every space.
+//! - On an author's DID: every post, like and repost of theirs, in every space.
 //!   Policy, member, group and labeler records are never withheld.
 //! - A restore queues the space's sync; the apply leaves the repo out of
 //!   the cursor once nothing refuses its withheld rows, and the next sync
@@ -31,12 +31,12 @@ impl Removal {
     }
 }
 
-/// Withhold the posts and likes of space `$1` matching `filter`, deleting
+/// Withhold the posts, likes and reposts of space `$1` matching `filter`, deleting
 /// their mentions (content) in the same statement; counts the rows.
 fn withhold_statement(filter: &str) -> String {
     format!(
-        "WITH w AS (UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL \
-                    WHERE space_id = $1 AND {filter} AND checked IN ('post', 'like') RETURNING space_id, repo, collection, rkey), \
+        "WITH w AS (UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL, quote = NULL \
+                    WHERE space_id = $1 AND {filter} AND checked IN ('post', 'like', 'repost') RETURNING space_id, repo, collection, rkey), \
               d AS (DELETE FROM private_space_mentions m USING w \
                     WHERE (m.space_id, m.repo, m.collection, m.rkey) = (w.space_id, w.repo, w.collection, w.rkey)) \
          SELECT count(*) FROM w"
@@ -66,13 +66,13 @@ pub async fn withhold(pool: &PgPool, _removal: Removal, uri: &str) -> Result<u64
     Ok(n)
 }
 
-/// Withhold every post and like by `did`, in every space.
+/// Withhold every post, like and repost by `did`, in every space.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub async fn withhold_author(pool: &PgPool, _removal: Removal, did: &str) -> Result<u64, sqlx::Error> {
-    let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE repo = $1 AND checked IN ('post', 'like')").bind(did).fetch_all(pool).await?;
+    let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE repo = $1 AND checked IN ('post', 'like', 'repost')").bind(did).fetch_all(pool).await?;
     let mut n = 0;
     for id in spaces {
         let mut tx = pool.begin().await?;
@@ -148,7 +148,7 @@ pub async fn restore_author(pool: &PgPool, umbrae: Option<&Umbrae>, did: &str) -
 }
 
 impl Umbrae {
-    /// At the start: withhold every post and like the takedown set refuses
+    /// At the start: withhold every post, like and repost the takedown set refuses
     /// now (data kept from an earlier run never reaches a reader).
     ///
     /// # Errors

@@ -4288,7 +4288,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "umbrae"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "umbrae-core",
  "umbrae-lexicons",
@@ -4296,7 +4296,7 @@ dependencies = [
 
 [[package]]
 name = "umbrae-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4313,7 +4313,7 @@ dependencies = [
 
 [[package]]
 name = "umbrae-lexicons"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "umbrae-core",
  "unicode-segmentation",
@@ -4321,7 +4321,7 @@ dependencies = [
 
 [[package]]
 name = "umbrae-sync"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "p256",
