@@ -74,6 +74,7 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         Checked::Hidden(Record::Post(_)) => "post",
         Checked::Hidden(Record::Like(_)) => "like",
         Checked::Hidden(Record::Group(_)) => "group",
+        Checked::Hidden(Record::Bookmark(_)) => "bookmark",
         Checked::Labeler(l) => labeler_word(l),
         Checked::Other => "other",
         Checked::UnknownSpace | Checked::Invalid(_) => "invalid",
@@ -148,6 +149,17 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
             // A like keeps its subject where a post keeps its parent.
             created_at = datetime(&l.created_at);
             reply_parent = Some(target_text(&l.subject.target));
+        }
+        Checked::Hidden(Record::Bookmark(b)) => {
+            // Held only in its owner's only-me space, by the owner;
+            // `validate_record` refuses any other, and this holds it again.
+            let space = record.uri.space();
+            if umbrae::space::is_only_me(space) && author == space.authority() {
+                created_at = datetime(&b.created_at);
+                reply_parent = Some(target_text(&b.subject.target));
+            } else {
+                checked = "invalid";
+            }
         }
         _ => {}
     }

@@ -18,7 +18,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use umbrae::access::{can_view_record, can_view_space, can_write, visible_members};
+use umbrae::access::{can_view_bookmark, can_view_record, can_view_space, can_write, visible_members};
 use umbrae_core::uri::SpaceRecordUri;
 
 use super::context::Ctx;
@@ -359,6 +359,111 @@ impl Umbrae {
             out.push(json!({"$type": "app.nearhorizon.umbrae.defs#threadViewPost", "post": v, "replies": replies}));
         }
         Ok(out)
+    }
+}
+
+/// One stored bookmark.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct BookmarkRow {
+    rkey: String,
+    uri: String,
+    value: Vec<u8>,
+}
+
+impl Umbrae {
+    /// The held hidden-post space at `uri`, when held.
+    fn held_space(&self, uri: &str) -> Option<Arc<Held>> {
+        self.all_held().values().find(|h| h.kind != Kind::Labeler && h.space.to_string() == uri).cloned()
+    }
+
+    /// `getBookmarks`: the viewer's own only-me space's bookmarks,
+    /// newest first by rkey, each kept only while `can_view_bookmark`
+    /// holds with its subject's held space state and the subject is the
+    /// same post view `getPosts` gives. The cursor is the last rkey read.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn bookmarks(&self, viewer: &str, limit: u32, cursor: Option<String>) -> Result<Value, sqlx::Error> {
+        let Ok(only_me) = umbrae::space::only_me_space(viewer) else { return Ok(json!({"bookmarks": []})) };
+        let Some(own) = self.held_space(&only_me.to_string()).filter(|h| h.kind == Kind::OnlyMe) else {
+            return Ok(json!({"bookmarks": []}));
+        };
+        let limit = limit.clamp(1, MAX_LIMIT);
+        let mut after = cursor;
+        let mut out = Vec::new();
+        let mut next = None;
+        for _ in 0..=REFILLS {
+            let rows: Vec<BookmarkRow> = sqlx::query_as(
+                "SELECT rkey, uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'bookmark' \
+                   AND ($3::text IS NULL OR rkey COLLATE \"C\" < $3 COLLATE \"C\") \
+                 ORDER BY rkey COLLATE \"C\" DESC LIMIT $4",
+            )
+            .bind(own.id)
+            .bind(viewer)
+            .bind(after.as_deref())
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await?;
+            let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);
+            let last = rows.last().map(|r| r.rkey.clone());
+            out.extend(self.bookmark_views(viewer, &own, rows).await?);
+            next = if full { last.clone() } else { None };
+            if !out.is_empty() || !full {
+                break;
+            }
+            after = last;
+        }
+        let mut body = json!({"bookmarks": out});
+        if let Some(c) = next {
+            body["cursor"] = json!(c);
+        }
+        Ok(body)
+    }
+
+    /// The views of `rows` the viewer may see, in order.
+    async fn bookmark_views(&self, viewer: &str, own: &Held, rows: Vec<BookmarkRow>) -> Result<Vec<Value>, sqlx::Error> {
+        // Each bookmark parsed: its URI, its subject's URI and CID, createdAt.
+        let mut parsed = Vec::new();
+        for r in rows {
+            let Ok(uri) = SpaceRecordUri::parse(&r.uri) else { continue };
+            let Some(v) = super::json::block_to_json(&r.value) else { continue };
+            let (Some(s_uri), Some(s_cid), Some(at)) = (v.pointer("/subject/uri").and_then(Value::as_str), v.pointer("/subject/cid").and_then(Value::as_str), v.get("createdAt").and_then(Value::as_str)) else {
+                continue;
+            };
+            let Ok(subject) = SpaceRecordUri::parse(s_uri) else { continue };
+            if subject.space().space_type() != umbrae::SPACE_TYPE || subject.collection() != umbrae_lexicons::POST {
+                continue;
+            }
+            parsed.push((uri, subject, s_cid.to_string(), at.to_string()));
+        }
+        let mut dids: Vec<String> = vec![own.space.authority().to_string()];
+        for (_, s, ..) in &parsed {
+            dids.push(s.author().to_string());
+            dids.push(s.space().authority().to_string());
+        }
+        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let now = Utc::now();
+        let kept: Vec<_> = parsed
+            .into_iter()
+            .filter(|(uri, subject, ..)| {
+                // The subject's space state, from the held spaces; none, hidden.
+                let held = self.held_space(&subject.space().to_string()).filter(|h| self.may_see(viewer, h, &ctx, now));
+                self.may_see(viewer, own, &ctx, now) && can_view_bookmark(Some(viewer), uri, &own.state, subject, held.as_ref().map(|h| &h.state), &ctx)
+            })
+            .collect();
+        // The posts, as getPosts gives them (held, not withheld, gated).
+        let subjects: Vec<String> = kept.iter().map(|(_, s, ..)| s.to_string()).collect();
+        let rows = self.post_rows(&subjects).await?;
+        let posts: HashMap<String, Value> = self.views(viewer, rows, false).await?.into_iter().filter_map(|v| Some((v["uri"].as_str()?.to_string(), v))).collect();
+        Ok(kept
+            .into_iter()
+            .filter_map(|(uri, subject, cid, at)| {
+                let s = subject.to_string();
+                let post = posts.get(&s).cloned()?;
+                Some(json!({"uri": uri.to_string(), "createdAt": at, "subject": {"uri": s, "cid": cid}, "post": post}))
+            })
+            .collect())
     }
 }
 

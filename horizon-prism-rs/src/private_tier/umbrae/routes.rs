@@ -34,6 +34,7 @@ pub const GET_FEED: &str = "app.nearhorizon.umbrae.getFeed";
 pub const GET_POSTS: &str = "app.nearhorizon.umbrae.getPosts";
 pub const GET_POST_THREAD: &str = "app.nearhorizon.umbrae.getPostThread";
 pub const GET_BLOB: &str = "app.nearhorizon.umbrae.getBlob";
+pub const GET_BOOKMARKS: &str = "app.nearhorizon.umbrae.getBookmarks";
 pub const GET_HIDDEN_POST: &str = "app.nearhorizon.umbrae.getHiddenPost";
 pub const GET_LABELERS: &str = "app.nearhorizon.umbrae.getLabelers";
 pub const GET_LABELER_IMAGE: &str = "app.nearhorizon.umbrae.getLabelerImage";
@@ -121,6 +122,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_POSTS), post(get_posts))
         .route(&crate::admin::usage::path("private", GET_POST_THREAD), post(get_post_thread))
         .route(&crate::admin::usage::path("private", GET_BLOB), post(get_blob))
+        .route(&crate::admin::usage::path("private", GET_BOOKMARKS), post(get_bookmarks))
         .route(&crate::admin::usage::path("aster", GET_HIDDEN_POST), post(get_hidden_post))
         .route(&crate::admin::usage::path("private", GET_HIDDEN_BLOB), post(get_hidden_blob))
         .route(super::client::METADATA_PATH, axum::routing::get(client_metadata))
@@ -248,6 +250,34 @@ async fn get_posts(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<
     floor(start, s.floors.get_posts).await;
     super::reads(GET_POSTS, "ok");
     Ok(private_json(StatusCode::OK, &body))
+}
+
+#[derive(Deserialize, Default)]
+struct BookmarksIn {
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// `getBookmarks`: the caller's own bookmarks of hidden posts they
+/// may still see, newest first.
+async fn get_bookmarks(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_BOOKMARKS).await?;
+    let start = std::time::Instant::now();
+    let input: BookmarksIn = if body.is_empty() { BookmarksIn::default() } else { serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: malformed input"))? };
+    let limit = input.limit.unwrap_or(super::serve::DEFAULT_LIMIT);
+    if !(1..=super::serve::MAX_LIMIT).contains(&limit) {
+        return Err(XrpcError::invalid(format!("Error: limit must be 1 to {}", super::serve::MAX_LIMIT)));
+    }
+    let cursor = input.cursor.filter(|c| !c.is_empty());
+    if cursor.as_deref().is_some_and(|c| c.len() > 64 || !c.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        return Err(XrpcError::invalid("Error: malformed cursor"));
+    }
+    let body = s.umbrae.bookmarks(&viewer, limit, cursor).await?;
+    floor(start, s.floors.get_bookmarks).await;
+    super::reads(GET_BOOKMARKS, "ok");
+    let mut r = private_json(StatusCode::OK, &body);
+    r.headers_mut().insert(axum::http::header::VARY, HeaderValue::from_static("Authorization"));
+    Ok(r)
 }
 
 #[derive(Deserialize)]

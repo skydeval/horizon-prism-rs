@@ -413,7 +413,7 @@ mod serving {
     const DAVE: &str = "did:plc:umbraedaveddddddddddddddd";
 
     /// Mark DIDs as members (ready) with active, freshly checked statuses.
-    async fn people(pool: &sqlx::PgPool, dids: &[&str]) {
+    pub(super) async fn people(pool: &sqlx::PgPool, dids: &[&str]) {
         for d in dids {
             actors::put(pool, d, &[("account_status", "'active'"), ("status_checked_at", "now()")]).await;
             sqlx::query("INSERT INTO members (did, source, ready_at) VALUES ($1, 'admin', now()) ON CONFLICT DO NOTHING").bind(d).execute(pool).await.expect("member");
@@ -895,5 +895,243 @@ mod labelers {
         let asked = stub.calls_of(GET_IMAGE);
         assert!(asked.iter().all(|c| c.post && c.body == Some(json!({"labeler": A, "cid": cid}))));
         db.drop_db().await;
+    }
+}
+
+/// The pin (§27.1): the vendored export is Umbrae `v0.3.0`.
+#[test]
+fn umbrae_is_pinned_at_v0_3_0() {
+    let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
+    let lines: Vec<&str> = pinned.lines().collect();
+    assert_eq!(lines, ["tag v0.3.0", "commit 33d7f85448f379098474ec7418b25212844fc985"]);
+}
+
+/// umbrae-sync §27.4: bookmarks of hidden posts.
+mod bookmarks {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+
+    use serde_json::{Value, json};
+    use umbrae::space::{group_space, only_me_policy, only_me_space};
+    use umbrae_core::policy::{MEMBER_RECORD, did_to_record_key};
+    use umbrae_core::uri::SpaceRef;
+
+    use super::super::fake::{Host, tid};
+    use super::super::{Umbrae, readers, routes};
+    use super::engine::{ALICE, BOB, CAROL, delegate, post, rows, setup};
+    use super::serving::people;
+    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+
+    const DAVE: &str = "did:plc:umbraedaveddddddddddddddd";
+    const BOOKMARK: &str = "tools.umbrae.bookmark";
+
+    fn bookmark(subject: &str, cid: &umbrae_core::Cid) -> Value {
+        json!({"$type": BOOKMARK, "subject": {"uri": subject, "cid": cid.to_string()}, "createdAt": "2026-11-17T10:00:00.000Z"})
+    }
+
+    /// The URIs of a page's bookmarks' posts, in order.
+    fn subjects(v: &Value) -> Vec<String> {
+        v["bookmarks"].as_array().expect("bookmarks").iter().map(|b| b["post"]["uri"].as_str().expect("post uri").to_string()).collect()
+    }
+
+    /// Everything a bookmark test needs: the group (Alice's; Bob writes,
+    /// Carol reads), Bob's only-me space, both synced.
+    struct World {
+        db: crate::test_support::TestDb,
+        host: Host,
+        u: Arc<Umbrae>,
+        group: SpaceRef,
+        group_id: i64,
+        bob_me: SpaceRef,
+        bob_me_id: i64,
+        /// Alice's two group posts, Carol's read-only one, Bob's only-me one.
+        a1: String,
+        a2: String,
+        c: String,
+        m: String,
+    }
+
+    async fn world(name: &str) -> Option<World> {
+        let (db, host, u, group) = setup(name).await?;
+        let a1c = host.put(&group, ALICE, "tools.umbrae.post", &tid(100), &post("alice one"));
+        let a2c = host.put(&group, ALICE, "tools.umbrae.post", &tid(101), &post("alice two"));
+        let cc = host.put(&group, CAROL, "tools.umbrae.post", &tid(102), &post("carol, read-only"));
+        let bob_me = only_me_space(BOB).expect("only-me");
+        host.group(&bob_me, &only_me_policy(), &[]);
+        let mc = host.put(&bob_me, BOB, "tools.umbrae.post", &tid(103), &post("bob, only me"));
+        let a1 = group.record(ALICE, "tools.umbrae.post", &tid(100)).expect("u").to_string();
+        let a2 = group.record(ALICE, "tools.umbrae.post", &tid(101)).expect("u").to_string();
+        let c = group.record(CAROL, "tools.umbrae.post", &tid(102)).expect("u").to_string();
+        let m = bob_me.record(BOB, "tools.umbrae.post", &tid(103)).expect("u").to_string();
+        let unknown = group.record(ALICE, "tools.umbrae.post", &tid(999)).expect("u").to_string();
+        let elsewhere = group_space(CAROL, "3mbbbbbbbbbz2").expect("s").record(CAROL, "tools.umbrae.post", &tid(1)).expect("u").to_string();
+        // Bob's bookmarks, oldest first: A1, A2, M, an unknown post, Carol's
+        // post he cannot see, a post in a space nobody delegated.
+        for (n, subject, cid) in [(200, &a1, a1c), (201, &a2, a2c), (202, &m, mc), (203, &unknown, a1c), (204, &c, cc), (205, &elsewhere, a1c)] {
+            host.put(&bob_me, BOB, BOOKMARK, &tid(n), &bookmark(subject, &cid));
+        }
+        // A "bookmark" in the group itself, by Bob.
+        host.put(&group, BOB, BOOKMARK, &tid(300), &bookmark(&a1, &a1c));
+        let (_, group_id) = delegate(&host, &u, BOB, &group).await;
+        let (_, bob_me_id) = delegate(&host, &u, BOB, &bob_me).await;
+        let (group_id, bob_me_id) = (group_id.expect("group"), bob_me_id.expect("only-me"));
+        u.sync_one(group_id, false).await.expect("sync");
+        u.sync_one(bob_me_id, false).await.expect("sync");
+        people(&u.pool, &[ALICE, BOB, CAROL, DAVE]).await;
+        Some(World { db, host, u, group, group_id, bob_me, bob_me_id, a1, a2, c, m })
+    }
+
+    /// The matrix: the owner sees their own; another member sees nothing; a
+    /// bookmark in a group, or in someone else's `self` space, is held
+    /// `invalid` and never returned; an unknown, unreadable or unheld
+    /// subject is omitted; a subject taken down, deleted, or in a space the
+    /// owner left is omitted.
+    #[tokio::test]
+    async fn the_bookmark_matrix() {
+        let Some(w) = world("umbrae_bookmark_matrix").await else { return };
+        let u = &w.u;
+        // Held as bookmarks in Bob's only-me space; invalid in the group.
+        let held: Vec<String> = rows(u, w.bob_me_id).await.into_iter().filter(|r| r.1 == BOOKMARK).map(|r| r.3).collect();
+        assert_eq!(held, vec!["bookmark"; 6]);
+        let stray: Vec<String> = rows(u, w.group_id).await.into_iter().filter(|r| r.1 == BOOKMARK).map(|r| r.3).collect();
+        assert_eq!(stray, ["invalid"]);
+        // Bob sees his own, newest first.
+        let all = u.bookmarks(BOB, 30, None).await.expect("bookmarks");
+        assert_eq!(subjects(&all), [w.m.clone(), w.a2.clone(), w.a1.clone()]);
+        assert!(all.get("cursor").is_none());
+        let first = &all["bookmarks"][0];
+        assert_eq!(first["uri"], w.bob_me.record(BOB, BOOKMARK, &tid(202)).expect("u").to_string());
+        assert_eq!(first["subject"]["uri"], w.m);
+        assert_eq!(first["subject"]["cid"], first["post"]["cid"]);
+        assert_eq!(first["createdAt"], "2026-11-17T10:00:00.000Z");
+        assert_eq!(first["post"]["record"]["text"], "bob, only me");
+        assert_eq!(first["post"]["space"], w.bob_me.to_string());
+        assert!(!subjects(&all).contains(&w.c), "a post the owner cannot see");
+        // Anyone else: nothing, a group member included.
+        for other in [ALICE, CAROL, DAVE] {
+            assert!(subjects(&u.bookmarks(other, 30, None).await.expect("b")).is_empty(), "{other}");
+        }
+        // Bob writes a bookmark into Alice's only-me space: invalid, never shown.
+        let alice_me = only_me_space(ALICE).expect("only-me");
+        w.host.group(&alice_me, &only_me_policy(), &[]);
+        let a1c = umbrae_core::Cid::parse(all["bookmarks"][2]["subject"]["cid"].as_str().expect("cid")).expect("cid");
+        w.host.put(&alice_me, BOB, BOOKMARK, &tid(400), &bookmark(&w.a1, &a1c));
+        w.host.put(&alice_me, ALICE, BOOKMARK, &tid(401), &bookmark(&w.a1, &a1c));
+        let (_, alice_me_id) = delegate(&w.host, u, ALICE, &alice_me).await;
+        let alice_me_id = alice_me_id.expect("id");
+        u.sync_one(alice_me_id, false).await.expect("sync");
+        let checked: Vec<(String, String)> = rows(u, alice_me_id).await.into_iter().filter(|r| r.1 == BOOKMARK).map(|r| (r.0, r.3)).collect();
+        assert!(checked.iter().filter(|(repo, _)| repo == BOB).all(|(_, c)| c == "invalid"), "{checked:?}");
+        assert_eq!(subjects(&u.bookmarks(ALICE, 30, None).await.expect("b")), vec![w.a1.clone()], "Alice's own only");
+        assert_eq!(subjects(&u.bookmarks(BOB, 30, None).await.expect("b")).len(), 3, "Bob's unchanged");
+        // A1 taken down: omitted.
+        sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&w.a1).execute(&u.pool).await.expect("takedown");
+        super::super::takedown::withhold(&u.pool, super::super::takedown::Removal::for_lane(), &w.a1).await.expect("withhold");
+        assert_eq!(subjects(&u.bookmarks(BOB, 30, None).await.expect("b")), [w.m.clone(), w.a2.clone()]);
+        // M deleted: omitted.
+        w.host.delete(&w.bob_me, BOB, "tools.umbrae.post", &tid(103));
+        u.sync_one(w.bob_me_id, false).await.expect("sync");
+        assert_eq!(subjects(&u.bookmarks(BOB, 30, None).await.expect("b")), vec![w.a2.clone()]);
+        // Bob leaves the group: A2 is omitted too.
+        w.host.delete(&w.group, ALICE, MEMBER_RECORD, &did_to_record_key(BOB));
+        u.sync_one(w.group_id, true).await.expect("sync");
+        assert!(subjects(&u.bookmarks(BOB, 30, None).await.expect("b")).is_empty());
+        w.db.drop_db().await;
+    }
+
+    /// Paging: newest first by rkey; a page filtering leaves empty is
+    /// refilled; the cursor is the last rkey read.
+    #[tokio::test]
+    async fn bookmarks_page_by_rkey() {
+        let Some(w) = world("umbrae_bookmark_paging").await else { return };
+        let u = &w.u;
+        // Two at a time: the newest two (unheld space, Carol's) are left out,
+        // the refill reads the unknown one and M.
+        let one = u.bookmarks(BOB, 2, None).await.expect("page");
+        assert_eq!(subjects(&one), vec![w.m.clone()]);
+        assert_eq!(one["cursor"], tid(202));
+        let two = u.bookmarks(BOB, 2, Some(tid(202))).await.expect("page");
+        assert_eq!(subjects(&two), [w.a2.clone(), w.a1.clone()]);
+        assert_eq!(two["cursor"], tid(200));
+        let three = u.bookmarks(BOB, 2, Some(tid(200))).await.expect("page");
+        assert!(subjects(&three).is_empty() && three.get("cursor").is_none());
+        w.db.drop_db().await;
+    }
+
+    /// Over HTTP: `POST {cursor?, limit?}`, direct only, member only,
+    /// `private, no-store` and `Vary: Authorization`; limits outside 1–100
+    /// refused; `501 MethodNotImplemented` while hidden posts are off.
+    #[tokio::test]
+    async fn get_bookmarks_over_http() {
+        let Some(w) = world("umbrae_bookmark_http").await else { return };
+        let fetcher = StubFetcher::default();
+        fetcher.set_key(BOB, signing_key(3));
+        fetcher.set_key(DAVE, signing_key(4));
+        let (auth, _drainer) = verifier(fetcher, 10, 4);
+        let app = crate::xrpc::AppState {
+            hydrator: crate::hydration::testing::hydrator(&w.u.pool, crate::aggregations::ScopeSets::default()),
+            auth: Arc::new(auth),
+            limits: crate::xrpc::RateLimits::new(),
+            enroller: None,
+            trusted_proxy: "172.30.0.10".parse().expect("ip"),
+            did_document: Arc::new(json!({})),
+            membership: Default::default(),
+        };
+        let state = routes::UmbraeState {
+            app: app.clone(),
+            umbrae: Arc::clone(&w.u),
+            window: Arc::default(),
+            floors: crate::config::PrivateReadFloors::default(),
+            blobs: Arc::new(tokio::sync::Semaphore::new(1)),
+            blob_viewers: Arc::default(),
+            readers: readers::Readers::new(None, Vec::new(), None),
+        };
+        let serve = |hidden: bool| {
+            let (state, app) = (state.clone(), app.clone());
+            async move {
+                let cfg = crate::xrpc::router::FinalConfig { not_ready_retry_secs: 7, public: crate::honest_501::PublicMessages::default() };
+                let router = crate::xrpc::router::finalize(routes::router(state, hidden), app, cfg);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+                let addr = listener.local_addr().expect("addr");
+                tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve") });
+                format!("http://{addr}")
+            }
+        };
+        let call = |base: String, who: &'static str, key: u8, direct: bool, body: Value| async move {
+            let token = mint(&signing_key(key), who, &format!("did:web:{AUDIENCE_HOST}"), Some(routes::GET_BOOKMARKS));
+            let mut r = reqwest::Client::new().post(format!("{base}/xrpc/{}", routes::GET_BOOKMARKS)).header("authorization", format!("Bearer {token}")).json(&body);
+            if direct {
+                r = r.header(routes::DIRECT_HEADER, "1");
+            }
+            let r = r.send().await.expect("request");
+            let headers = r.headers().clone();
+            (r.status().as_u16(), headers, r.json::<Value>().await.unwrap_or(Value::Null))
+        };
+        let on = serve(true).await;
+        let (status, headers, body) = call(on.clone(), BOB, 3, true, json!({"limit": 2})).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(subjects(&body), vec![w.m.clone()]);
+        assert_eq!(body["cursor"], tid(202));
+        assert_eq!(headers.get("cache-control").and_then(|v| v.to_str().ok()), Some("private, no-store"));
+        assert_eq!(headers.get("vary").and_then(|v| v.to_str().ok()), Some("Authorization"));
+        let (status, _, body) = call(on.clone(), BOB, 3, true, json!({"limit": 2, "cursor": tid(202)})).await;
+        assert_eq!((status, subjects(&body)), (200, vec![w.a2.clone(), w.a1.clone()]));
+        let (status, _, body) = call(on.clone(), BOB, 3, true, json!({})).await;
+        assert_eq!((status, subjects(&body).len()), (200, 3), "the default limit");
+        for bad in [json!({"limit": 0}), json!({"limit": 101}), json!({"cursor": "not/a/key"})] {
+            let (status, _, body) = call(on.clone(), BOB, 3, true, bad.clone()).await;
+            assert_eq!((status, body["error"].as_str()), (400, Some("InvalidRequest")), "{bad}");
+        }
+        // Not direct: the non-member answer. Not a member: the same.
+        let (refused, _, not_direct) = call(on.clone(), BOB, 3, false, json!({})).await;
+        assert!(refused >= 400 && not_direct.get("bookmarks").is_none(), "{refused} {not_direct}");
+        sqlx::query("DELETE FROM members WHERE did = $1").bind(DAVE).execute(&w.u.pool).await.expect("unmember");
+        let (status, _, stranger) = call(on, DAVE, 4, true, json!({})).await;
+        assert_eq!((status, &stranger["error"]), (refused, &not_direct["error"]), "a non-member gets the same answer");
+        // Hidden posts off: not implemented.
+        let off = serve(false).await;
+        let (status, _, body) = call(off, BOB, 3, true, json!({})).await;
+        assert_eq!((status, body["error"].as_str()), (501, Some("MethodNotImplemented")));
+        w.db.drop_db().await;
     }
 }

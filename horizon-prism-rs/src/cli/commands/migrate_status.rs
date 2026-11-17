@@ -190,6 +190,8 @@ mod tests {
             "0078_umbrae_twin_subjects",
             // Umbrae labelers from cairn: their kinds and states.
             "0079_umbrae_labeler_kinds",
+            // Umbrae v0.3.0: bookmarks held.
+            "0080_umbrae_bookmarks",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
