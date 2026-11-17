@@ -1,7 +1,8 @@
-//! Who may read hidden posts (design §14): with a label service,
-//! its holders of the hidden-post read permission, read from
-//! `tools.cairn.team.getHiddenPostReaders` on its direct surface; without
-//! one, `[umbrae] hidden_post_readers`.
+//! Who may read hidden posts (design §14): from the cairn Prism
+//! reads (the label service, else the Umbrae labeler service), its holders
+//! of the hidden-post read permission, read from
+//! `tools.cairn.team.getHiddenPostReaders` on its direct surface with
+//! `aud` the bare service DID; with neither, `[umbrae] hidden_post_readers`.
 //!
 //! - Read at the start and every 5 minutes, with Prism's service token.
 //!   An answer is checked: at most 1000 holders, each a DID, `updatedAt` a
@@ -54,6 +55,14 @@ pub fn read_answer(answer: Result<Answer, CallError>) -> Read {
         return Read::Invalid("no updatedAt".into());
     };
     Read::Answer { holders, twin: None, updated_at: updated_at.to_string() }
+}
+
+/// The cairn whose hidden-post readers Prism reads: the label service,
+/// else the Umbrae labeler service; with neither, none (the listed
+/// accounts decide).
+#[must_use]
+pub(crate) fn source(label_service: Option<&Arc<LabelService>>, labeler_service: Option<&Arc<LabelService>>) -> Option<Arc<LabelService>> {
+    label_service.or(labeler_service).cloned()
 }
 
 /// The readers, shared by `getHiddenPost`, the admin pages and the reader.

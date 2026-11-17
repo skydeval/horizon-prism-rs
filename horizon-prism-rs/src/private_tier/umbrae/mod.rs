@@ -279,6 +279,9 @@ pub(crate) async fn start(
         tracing::info!(event = "umbrae_withheld_at_start", rows = withheld, "Umbrae rows taken down while off were withheld");
     }
     // The labelers from cairn.
+    // Who may read hidden posts comes from the same cairn: the label
+    // service, else the Umbrae labeler service.
+    let readers_service = readers::source(label_service.as_ref(), labeler_service.as_ref());
     let labelers = Arc::new(labelers::Labelers::new(labeler_service, app.membership.aster_holders.clone()));
     let _ = umbrae.labelers.set(Arc::clone(&labelers));
     let held_labelers = umbrae.load_labelers(&labelers).await.map_err(|e| format!("loading the Umbrae labelers: {e}"))?;
@@ -289,7 +292,7 @@ pub(crate) async fn start(
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
-        let readers = readers::Readers::load(pool, label_service.clone(), u.hidden_post_readers.clone()).await.map_err(|e| format!("loading the hidden-post readers: {e}"))?;
+        let readers = readers::Readers::load(pool, readers_service, u.hidden_post_readers.clone()).await.map_err(|e| format!("loading the hidden-post readers: {e}"))?;
         if readers.has_service() {
             tasks.push(tokio::spawn(readers.clone().run(pool.clone())));
         }

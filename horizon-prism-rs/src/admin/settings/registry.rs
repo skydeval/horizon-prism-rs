@@ -318,7 +318,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         section(
             PageId::Umbrae,
             "Who may read any hidden post",
-            "Accounts, one per line, each a handle or a DID, that may open any hidden post Prism holds, for moderation; every opening is logged. Used only when nothing is chosen under Send labels to on the Labels page; with a service chosen, that service decides. Changes apply after a restart.",
+            "Accounts, one per line, each a handle or a DID, that may open any hidden post Prism holds, for moderation; every opening is logged. Used only when Prism reads no cairn: neither Send labels to on the Labels page nor the Umbrae labeler service is set. With either set, that cairn decides. Changes apply after a restart.",
             false,
             vec![Field { typed: Typed::Growing("HIDDEN"), ..field("umbrae.hidden_post_readers", "Who may read any hidden post", Kind::Accounts) }],
         ),

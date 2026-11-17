@@ -896,6 +896,42 @@ mod labelers {
         assert!(asked.iter().all(|c| c.post && c.body == Some(json!({"labeler": A, "cid": cid}))));
         db.drop_db().await;
     }
+    /// Hidden-post readers come from the same cairn as the labelers: with
+    /// only the Umbrae labeler service set, `getHiddenPostReaders` goes to
+    /// its direct surface with `aud` the bare service DID, and the listed
+    /// accounts no longer decide; the label service wins when both are set;
+    /// with neither, the listed accounts decide.
+    #[tokio::test]
+    async fn readers_follow_the_labeler_service() {
+        use super::super::readers::{GET_HIDDEN_POST_READERS, Readers, source};
+        let Some((db, u, l, stub)) = setup("umbrae_readers_labeler_service").await else { return };
+        let labeler = l.service.clone().expect("the labeler service");
+        assert!(source(None, None).is_none());
+        let other = Arc::new(LabelService {
+            did: "did:web:other.example".into(),
+            key: crate::moderation::profiles::tests::key(),
+            docs: Arc::new(OnlyService),
+            calls: Arc::clone(&labeler.calls),
+            records: Arc::new(crate::moderation::profiles::tests::Records::default()),
+            kryphocron: Vec::new(),
+            profiles: None,
+        });
+        assert_eq!(source(Some(&other), Some(&labeler)).map(|s| s.did.clone()).as_deref(), Some("did:web:other.example"), "the label service first");
+        let listed = vec![CAROL.to_string()];
+        let none = Readers::load(&u.pool, source(None, None), listed.clone()).await.expect("load");
+        assert!(!none.has_service() && none.allows(CAROL), "with no cairn the listed accounts decide");
+        let readers = Readers::load(&u.pool, source(None, Some(&labeler)), listed).await.expect("load");
+        assert!(readers.has_service() && !readers.allows(CAROL) && !readers.allows(HOLDER), "nobody before the first answer");
+        stub.answer(GET_HIDDEN_POST_READERS, answer(200, &json!({"holders": [HOLDER], "updatedAt": "2026-11-17T00:00:00.000Z"})));
+        readers.read(&u.pool).await.expect("read");
+        assert!(readers.allows(HOLDER) && !readers.allows(CAROL));
+        let calls = stub.calls_of(GET_HIDDEN_POST_READERS);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].url, "https://cairn.example/direct/xrpc/tools.cairn.team.getHiddenPostReaders");
+        assert_eq!(calls[0].claims["aud"], SERVICE, "aud is the bare service DID");
+        assert_eq!(calls[0].claims["lxm"], GET_HIDDEN_POST_READERS);
+        db.drop_db().await;
+    }
 }
 
 /// The pin (§27.1): the vendored export is Umbrae `v0.3.0`.
