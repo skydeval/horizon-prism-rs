@@ -39,6 +39,10 @@ pub const GET_AUTHOR_FEED: &str = "app.nearhorizon.umbrae.getAuthorFeed";
 pub const LIST_NOTIFICATIONS: &str = "app.nearhorizon.umbrae.listNotifications";
 pub const GET_UNREAD_COUNT: &str = "app.nearhorizon.umbrae.getUnreadCount";
 pub const UPDATE_SEEN: &str = "app.nearhorizon.umbrae.updateSeen";
+pub const GET_REPLIES: &str = "app.nearhorizon.umbrae.getReplies";
+pub const GET_REPLY_COUNTS: &str = "app.nearhorizon.umbrae.getReplyCounts";
+/// `getReplyCounts`' URIs at most.
+pub const MAX_REPLY_COUNT_URIS: usize = 50;
 pub const GET_HIDDEN_POST: &str = "app.nearhorizon.umbrae.getHiddenPost";
 pub const GET_LABELERS: &str = "app.nearhorizon.umbrae.getLabelers";
 pub const GET_LABELER_IMAGE: &str = "app.nearhorizon.umbrae.getLabelerImage";
@@ -125,6 +129,8 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_FEED), post(get_feed))
         .route(&crate::admin::usage::path("private", GET_POSTS), post(get_posts))
         .route(&crate::admin::usage::path("private", GET_POST_THREAD), post(get_post_thread))
+        .route(&crate::admin::usage::path("private", GET_REPLIES), post(get_replies))
+        .route(&crate::admin::usage::path("private", GET_REPLY_COUNTS), post(get_reply_counts))
         .route(&crate::admin::usage::path("private", GET_BLOB), post(get_blob))
         .route(&crate::admin::usage::path("private", GET_BOOKMARKS), post(get_bookmarks))
         .route(&crate::admin::usage::path("private", GET_AUTHOR_FEED), post(get_author_feed))
@@ -549,6 +555,71 @@ async fn get_post_thread(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     floor(start, s.floors.get_post_thread).await;
     super::reads(GET_POST_THREAD, "ok");
     Ok(private_json(StatusCode::OK, &json!({"thread": thread})))
+}
+
+/// A parent URI given to `getReplies` / `getReplyCounts`: a public
+/// or kryphocron record by DID, or a hidden record, as its target's text
+/// (the form `reply_parent` holds).
+fn parent_target(uri: &str) -> Result<String, XrpcError> {
+    match umbrae_lexicons::Target::parse(uri) {
+        Ok(umbrae_lexicons::Target::Hidden(u)) => Ok(u.to_string()),
+        Ok(umbrae_lexicons::Target::Public(p)) => Ok(p.to_string()),
+        _ => Err(XrpcError::invalid("Error: uri must be an at-uri of a record")),
+    }
+}
+
+#[derive(Deserialize)]
+struct RepliesIn {
+    uri: String,
+    depth: Option<u32>,
+}
+
+/// `getReplies` (§30.1): the hidden replies the caller may see to
+/// any post, nested as `getPostThread`'s `replies`.
+async fn get_replies(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_REPLIES).await?;
+    let start = std::time::Instant::now();
+    let input: RepliesIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uri is required"))?;
+    let depth = input.depth.unwrap_or(6);
+    if !(1..=20).contains(&depth) {
+        return Err(XrpcError::invalid("Error: depth must be 1 to 20"));
+    }
+    let parent = parent_target(&input.uri)?;
+    let replies = s.umbrae.get_replies(&viewer, &parent, depth).await?;
+    let mut body = json!({"replies": replies});
+    public_quotes(&s, &viewer, &headers, peer, &mut body).await?;
+    floor(start, s.floors.get_replies).await;
+    super::reads(GET_REPLIES, "ok");
+    Ok(private_vary(&body))
+}
+
+#[derive(Deserialize)]
+struct ReplyCountsIn {
+    uris: Vec<String>,
+}
+
+/// `getReplyCounts` (§30.2): per URI, the direct hidden replies the
+/// caller may see (at most 100); zeros omitted.
+async fn get_reply_counts(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_REPLY_COUNTS).await?;
+    let start = std::time::Instant::now();
+    let input: ReplyCountsIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uris is required"))?;
+    if !(1..=MAX_REPLY_COUNT_URIS).contains(&input.uris.len()) {
+        return Err(XrpcError::invalid(format!("Error: uris must hold 1 to {MAX_REPLY_COUNT_URIS} at-uris")));
+    }
+    // (as given, as held)
+    let parents: Vec<(String, String)> = input.uris.iter().map(|u| parent_target(u).map(|t| (u.clone(), t))).collect::<Result<_, _>>()?;
+    let held: Vec<String> = parents.iter().map(|(_, t)| t.clone()).collect();
+    let counts = s.umbrae.reply_counts(&viewer, &held).await?;
+    let mut out = serde_json::Map::new();
+    for (given, t) in parents {
+        if let Some(n) = counts.get(&t).filter(|n| **n > 0) {
+            out.insert(given, json!(n));
+        }
+    }
+    floor(start, s.floors.get_replies).await;
+    super::reads(GET_REPLY_COUNTS, "ok");
+    Ok(private_vary(&json!({"counts": out})))
 }
 
 #[derive(Deserialize)]

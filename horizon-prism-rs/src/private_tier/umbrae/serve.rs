@@ -420,33 +420,13 @@ impl Umbrae {
     /// is not built), a public one as `viewNotFound` for the route to
     /// hydrate through the public views.
     async fn views_at(&self, viewer: &str, rows: Vec<PostRow>, lists: bool, quotes: bool) -> Result<Vec<Value>, sqlx::Error> {
-        let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
-        for r in &rows {
-            if let Some(h) = self.held(r.space_id) {
-                dids.push(h.space.authority().to_string());
-            }
-        }
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
         let now = Utc::now();
-        let admitted: Vec<(PostRow, Admitted)> = rows.into_iter().filter_map(|r| self.admit(viewer, &r, &ctx, now).map(|a| (r, a))).collect();
-        let items: Vec<(String, String)> = admitted.iter().map(|(r, _)| (r.uri.clone(), r.repo.clone())).collect();
-        let gates = crate::moderation::gate_hidden(&self.pool, &items).await?;
-        let uris: Vec<String> = admitted.iter().map(|(r, _)| r.uri.clone()).collect();
+        let passed = self.gated(viewer, rows, lists, now).await?;
+        let uris: Vec<String> = passed.iter().map(|(r, ..)| r.uri.clone()).collect();
         let tallies = self.tallies(viewer, &uris, now).await?;
-        let handles = self.handles(&admitted.iter().map(|(r, _)| r.repo.clone()).collect::<Vec<_>>()).await?;
-        let labels = self.hidden_post_labels(Some(viewer), &uris, &ctx).await?;
+        let handles = self.handles(&passed.iter().map(|(r, ..)| r.repo.clone()).collect::<Vec<_>>()).await?;
         let mut shown = Vec::new();
-        for (row, adm) in admitted {
-            match gates.get(&row.uri).copied().unwrap_or(Gate::Visible) {
-                Gate::Hidden(_) => continue,
-                Gate::Collapsed if lists => continue,
-                _ => {}
-            }
-            let post_labels = labels.get(&row.uri).cloned().unwrap_or_default();
-            // A moderation labeler's !hide the viewer sees: omitted from lists.
-            if lists && post_labels.iter().any(|l| l["val"] == "!hide") {
-                continue;
-            }
+        for (row, adm, post_labels) in passed {
             let Some(record) = self.value(&adm).await? else { continue };
             shown.push((row, post_labels, record));
         }
@@ -518,6 +498,43 @@ impl Umbrae {
                 view["embed"] = e;
             }
             out.push(view);
+        }
+        Ok(out)
+    }
+
+    /// The rows of `rows` the viewer may see, in order, each with its
+    /// witness and labels: admitted, not `Gate::Hidden`, and in `lists`
+    /// neither collapsed nor under a `!hide` the viewer sees. The one
+    /// filter of every post view and of `getReplyCounts`.
+    async fn gated(&self, viewer: &str, rows: Vec<PostRow>, lists: bool, now: DateTime<Utc>) -> Result<Vec<(PostRow, Admitted, Vec<Value>)>, sqlx::Error> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
+        for r in &rows {
+            if let Some(h) = self.held(r.space_id) {
+                dids.push(h.space.authority().to_string());
+            }
+        }
+        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let admitted: Vec<(PostRow, Admitted)> = rows.into_iter().filter_map(|r| self.admit(viewer, &r, &ctx, now).map(|a| (r, a))).collect();
+        let items: Vec<(String, String)> = admitted.iter().map(|(r, _)| (r.uri.clone(), r.repo.clone())).collect();
+        let gates = crate::moderation::gate_hidden(&self.pool, &items).await?;
+        let uris: Vec<String> = admitted.iter().map(|(r, _)| r.uri.clone()).collect();
+        let labels = self.hidden_post_labels(Some(viewer), &uris, &ctx).await?;
+        let mut out = Vec::new();
+        for (row, adm) in admitted {
+            match gates.get(&row.uri).copied().unwrap_or(Gate::Visible) {
+                Gate::Hidden(_) => continue,
+                Gate::Collapsed if lists => continue,
+                _ => {}
+            }
+            let post_labels = labels.get(&row.uri).cloned().unwrap_or_default();
+            // A moderation labeler's !hide the viewer sees: omitted from lists.
+            if lists && post_labels.iter().any(|l| l["val"] == "!hide") {
+                continue;
+            }
+            out.push((row, adm, post_labels));
         }
         Ok(out)
     }
@@ -663,30 +680,120 @@ impl Umbrae {
         if let Some(p) = parent {
             node["parent"] = p;
         }
-        node["replies"] = Value::Array(self.replies(viewer, uri, depth).await?);
+        // A hidden post's replies live in its own space (`reply_space`).
+        let vis = self.visible(viewer, node["post"]["space"].as_str(), None).await?;
+        node["replies"] = Value::Array(self.replies(viewer, &vis, uri, depth).await?);
         Ok(Some((node, public_parent)))
     }
 
-    /// Replies to `uri` the viewer may see, to `depth`.
-    async fn replies(&self, viewer: &str, uri: &str, depth: u32) -> Result<Vec<Value>, sqlx::Error> {
-        if depth == 0 {
+    /// Replies to `uri` the viewer may see, to `depth`, oldest first: each
+    /// level at most 100 rows of the allow-list `vis` (§30.1), then
+    /// the list views' gate as the backstop.
+    async fn replies(&self, viewer: &str, vis: &Visible, uri: &str, depth: u32) -> Result<Vec<Value>, sqlx::Error> {
+        if depth == 0 || vis.none_allowed() {
             return Ok(Vec::new());
         }
         let rows: Vec<PostRow> = sqlx::query_as(&format!(
-            "SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'post' AND reply_parent = $1 ORDER BY created_at, uri COLLATE \"C\" LIMIT 100"
+            "SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'post' AND reply_parent = $1 AND {} \
+             ORDER BY created_at, uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}",
+            restricted("", "$2", "$3", "$4")
         ))
         .bind(uri)
+        .bind(&vis.spaces)
+        .bind(&vis.pair_s)
+        .bind(&vis.pair_r)
         .fetch_all(&self.pool)
         .await?;
         let mut out = Vec::new();
         for v in self.views(viewer, rows, true).await? {
             let child = v["uri"].as_str().unwrap_or_default().to_string();
-            let replies = Box::pin(self.replies(viewer, &child, depth - 1)).await?;
+            let replies = Box::pin(self.replies(viewer, vis, &child, depth - 1)).await?;
             out.push(json!({"$type": "app.nearhorizon.umbrae.defs#threadViewPost", "post": v, "replies": replies}));
         }
         Ok(out)
     }
+
+    /// Whether the viewer may see the hidden post `uri` as a direct fetch
+    /// does (`views(.., lists = false)`): admitted and not `Gate::Hidden`.
+    async fn sees_hidden(&self, viewer: &str, uri: &str) -> Result<bool, sqlx::Error> {
+        let rows = self.post_rows(&[uri.to_string()]).await?;
+        Ok(!self.gated(viewer, rows, false, Utc::now()).await?.is_empty())
+    }
+
+    /// `getReplies` (§30.1): the hidden replies to `parent` the
+    /// viewer may see, nested to `depth`. `parent` is a parsed target's
+    /// text. A hidden parent the viewer can't see gives `[]`, as none does;
+    /// a public or kryphocron parent is not checked here (Horizon has it).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn get_replies(&self, viewer: &str, parent: &str, depth: u32) -> Result<Vec<Value>, sqlx::Error> {
+        let vis = if umbrae_core::uri::is_space_uri(parent) {
+            if !self.sees_hidden(viewer, parent).await? {
+                return Ok(Vec::new());
+            }
+            let Ok(p) = SpaceRecordUri::parse(parent) else { return Ok(Vec::new()) };
+            self.visible(viewer, Some(&p.space().to_string()), None).await?
+        } else {
+            // A hidden reply to a public post follows its group's rules, not
+            // the public parent's threadgate or its author's blocks.
+            self.visible(viewer, None, None).await?
+        };
+        self.replies(viewer, &vis, parent, depth).await
+    }
+
+    /// `getReplyCounts` (§30.2): per parent (a parsed target's
+    /// text), the direct hidden replies the viewer may see, by the same
+    /// rows and filter as `getReplies`' top level (at most 100); a hidden
+    /// parent the viewer can't see, and a zero, are left out. One statement
+    /// over every parent.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn reply_counts(&self, viewer: &str, parents: &[String]) -> Result<HashMap<String, usize>, sqlx::Error> {
+        let mut out = HashMap::new();
+        let mut asked: Vec<String> = Vec::new();
+        for p in parents {
+            if asked.contains(p) {
+                continue;
+            }
+            if umbrae_core::uri::is_space_uri(p) && !self.sees_hidden(viewer, p).await? {
+                continue;
+            }
+            asked.push(p.clone());
+        }
+        let vis = self.visible(viewer, None, None).await?;
+        if asked.is_empty() || vis.none_allowed() {
+            return Ok(out);
+        }
+        let rows: Vec<(String, i64, String, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
+            "SELECT p.parent, r.space_id, r.repo, r.uri, r.cid, r.cid_at FROM unnest($1::text[]) AS p(parent) \
+             CROSS JOIN LATERAL (SELECT {POST_COLUMNS} FROM private_space_records \
+               WHERE checked = 'post' AND reply_parent = p.parent AND {} \
+               ORDER BY created_at, uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}) AS r",
+            restricted("", "$2", "$3", "$4")
+        ))
+        .bind(&asked)
+        .bind(&vis.spaces)
+        .bind(&vis.pair_s)
+        .bind(&vis.pair_r)
+        .fetch_all(&self.pool)
+        .await?;
+        let parent_of: HashMap<String, String> = rows.iter().map(|(p, _, _, u, ..)| (u.clone(), p.clone())).collect();
+        let post_rows: Vec<PostRow> = rows.into_iter().map(|(_, space_id, repo, uri, cid, cid_at)| PostRow { space_id, repo, uri, cid, cid_at }).collect();
+        for (row, ..) in self.gated(viewer, post_rows, true, Utc::now()).await? {
+            if let Some(p) = parent_of.get(&row.uri) {
+                *out.entry(p.clone()).or_insert(0) += 1;
+            }
+        }
+        Ok(out)
+    }
 }
+
+/// Replies read per thread node, at most.
+pub(crate) const REPLIES_PER_NODE: u32 = 100;
 
 /// One stored bookmark.
 #[derive(Debug, Clone, sqlx::FromRow)]
