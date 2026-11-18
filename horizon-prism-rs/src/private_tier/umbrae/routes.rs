@@ -273,7 +273,7 @@ fn each_post_view(v: &mut Value, f: &mut impl FnMut(&mut Value)) {
 
 /// A post view's quoted record slot, when its quote is a public post the
 /// views left `viewNotFound` (§29.7).
-fn public_quote_slot(view: &mut Value) -> Option<&mut Value> {
+pub(super) fn public_quote_slot(view: &mut Value) -> Option<&mut Value> {
     let embed = view.get_mut("embed")?;
     let slot = match embed.get("$type").and_then(Value::as_str)? {
         "app.bsky.embed.record#view" => embed.get_mut("record")?,

@@ -942,6 +942,10 @@ fn umbrae_is_pinned_at_v0_4_0() {
     assert_eq!(lines, ["tag v0.4.0", "commit 5075356ecc484c57449df4e58511ff19c6f49ba0"]);
 }
 
+/// umbrae-sync §29.
+#[path = "reposts_quotes_tests.rs"]
+mod reposts_quotes;
+
 /// umbrae-sync §28.
 #[path = "author_feeds_tests.rs"]
 mod author_feeds;
