@@ -35,6 +35,8 @@ use super::{Held, Job, Kind, Umbrae, metric, seal, unix_now};
 
 /// The one-time v0.4.0 re-sync's `worker_state` key.
 pub(crate) const V040_RESYNC_KEY: &str = "umbrae_v040_resync";
+/// The one-time v0.4.1 only-me re-sync's `worker_state` key.
+pub(crate) const V041_RESYNC_KEY: &str = "umbrae_v041_resync";
 /// A space synced with no notification at least this often.
 pub(crate) const TIMER: Duration = Duration::from_secs(600);
 /// The worker's backoff after a failed sync: 30 s doubling to 10 min.
@@ -78,6 +80,10 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         Checked::Hidden(Record::Group(_)) => "group",
         Checked::Hidden(Record::Bookmark(_)) => "bookmark",
         Checked::Hidden(Record::Repost(_)) => "repost",
+        // An owner's hidden lists, from their only-me space only.
+        Checked::Hidden(Record::List(_)) => "list",
+        Checked::Hidden(Record::ListItem(_)) => "listitem",
+        Checked::Hidden(Record::Exemption(_)) => "exemption",
         Checked::Labeler(l) => labeler_word(l),
         Checked::Other => "other",
         // A record type or outcome added later fails closed (§29.1).
@@ -230,6 +236,14 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
                 created_at = datetime(&b.created_at);
                 reply_parent = Some(target_text(&b.subject.target));
             } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::List(_) | Record::ListItem(_) | Record::Exemption(_)) => {
+            // Held only in the owner's only-me space, by the owner;
+            // `validate_record` refuses any other, and this holds it again.
+            let space = record.uri.space();
+            if !(umbrae::space::is_only_me(space) && author == space.authority()) {
                 checked = "invalid";
             }
         }
@@ -708,6 +722,11 @@ impl Umbrae {
                     .await?;
             }
         }
+        // The owner's hidden block lists, on every apply: a delete carries
+        // no `checked` word to tell a list row by (§31.5).
+        if kind == Kind::OnlyMe {
+            super::blocklists::recompute(tx, id, space).await?;
+        }
         let synced_at: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT synced_at FROM private_spaces WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
         Ok(Held { id, space: space.clone(), kind, state, synced_at })
     }
@@ -721,17 +740,36 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn resync_v040(&self) -> Result<Vec<i64>, sqlx::Error> {
-        let done: Option<serde_json::Value> = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(V040_RESYNC_KEY).fetch_optional(&self.pool).await?;
+        self.resync_once(V040_RESYNC_KEY, |k| k != Kind::Labeler).await
+    }
+
+    /// At the first start on Umbrae v0.4.1 (§31.5): one full
+    /// sync of every held only-me space, so lists, list items and
+    /// exemptions held `other` at v0.4.0 are held as themselves and their
+    /// blocks derived. Recorded once in `worker_state`; returns the spaces
+    /// queued.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn resync_v041(&self) -> Result<Vec<i64>, sqlx::Error> {
+        self.resync_once(V041_RESYNC_KEY, |k| k == Kind::OnlyMe).await
+    }
+
+    /// Queue one full sync of every held space of a kind `of` accepts,
+    /// once per `key`.
+    async fn resync_once(&self, key: &str, of: impl Fn(Kind) -> bool) -> Result<Vec<i64>, sqlx::Error> {
+        let done: Option<serde_json::Value> = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(key).fetch_optional(&self.pool).await?;
         if done.is_some() || !self.hidden {
             return Ok(Vec::new());
         }
-        let mut ids: Vec<i64> = self.all_held().values().filter(|h| h.kind != Kind::Labeler).map(|h| h.id).collect();
+        let mut ids: Vec<i64> = self.all_held().values().filter(|h| of(h.kind)).map(|h| h.id).collect();
         ids.sort_unstable();
         for id in &ids {
             let _ = self.queue.send(Job { id: *id, full: true });
         }
         sqlx::query("INSERT INTO worker_state (key, value, updated_at) VALUES ($1, $2, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()")
-            .bind(V040_RESYNC_KEY)
+            .bind(key)
             .bind(serde_json::json!("done"))
             .execute(&self.pool)
             .await?;

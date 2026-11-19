@@ -14,6 +14,7 @@
 //!   DID, URI, space key, label value or token.
 
 pub(crate) mod blob;
+pub(crate) mod blocklists;
 pub(crate) mod client;
 pub(crate) mod context;
 pub(crate) mod cursor;
@@ -298,6 +299,11 @@ pub(crate) async fn start(
         let resync = umbrae.resync_v040().await.map_err(|e| format!("queueing the Umbrae v0.4.0 re-sync: {e}"))?;
         if !resync.is_empty() {
             tracing::info!(event = "umbrae_v040_resync", spaces = resync.len(), "every held Umbrae space is synced in full once for v0.4.0");
+        }
+        // Umbrae v0.4.1's hidden lists, once: every held only-me space.
+        let resync = umbrae.resync_v041().await.map_err(|e| format!("queueing the Umbrae v0.4.1 re-sync: {e}"))?;
+        if !resync.is_empty() {
+            tracing::info!(event = "umbrae_v041_resync", spaces = resync.len(), "every held only-me space is synced in full once for v0.4.1");
         }
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));

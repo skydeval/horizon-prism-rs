@@ -24,6 +24,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 
 use super::Umbrae;
+use super::blocklists;
 use super::context::Ctx;
 use super::cursor::Keyset;
 use super::engine::{insert_mentions, lock_space, mentions_of};
@@ -148,10 +149,14 @@ impl Umbrae {
     async fn source(&self, reason: Reason, viewer: &str, vis: &Visible, before: Option<&Keyset>, after: Option<DateTime<Utc>>, n: i64) -> Result<Vec<Note>, sqlx::Error> {
         let (t, u) = before.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
         let lo = after.map_or_else(|| "-infinity".to_string(), |a| a.to_rfc3339_opts(SecondsFormat::Micros, true));
+        // A reply the root's author lists its author for is dropped from
+        // the thread, so it notifies no one; the parent's author is
+        // the viewer, whose lists the allow-list already applies.
+        let listed = if reason == Reason::Reply { format!(" AND {}", blocklists::not_listed_by("repo", &["reply_root"])) } else { String::new() };
         let sql = match reason {
             Reason::Reply | Reason::Like | Reason::Repost => format!(
                 "SELECT space_id, repo, uri, cid, cid_at, first_at, reply_parent AS subject FROM private_space_records \
-                 WHERE split_part(reply_parent, '/', 7) = $1 AND checked = '{}' AND repo <> $1 AND {} \
+                 WHERE split_part(reply_parent, '/', 7) = $1 AND checked = '{}' AND repo <> $1 AND {}{listed} \
                    AND (first_at, uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND first_at > $7::text::timestamptz \
                  ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT $8",
                 reason.checked(),

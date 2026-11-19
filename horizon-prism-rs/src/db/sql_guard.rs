@@ -29,6 +29,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("split_part", "moderation/sources.rs", 8, "labels and takedowns keep their subject as text, as labelled; hidden posts are told by their path"),
     ("split_part", "private_tier/ingest.rs", 10, "the private tier keeps text URIs on its own rows"),
     ("split_part", "private_tier/schema.rs", 21, "the private tier keeps text URIs on its own rows"),
+    ("split_part", "private_tier/umbrae/blocklists.rs", 3, "a hidden interaction's subject author, hidden or public, against its hidden block lists"),
     ("split_part", "private_tier/umbrae/notifications.rs", 2, "a hidden reply's, like's, repost's or quote's subject author, by the expressions their indexes are on"),
     ("split_part", "private_tier/umbrae/reposts_quotes_tests.rs", 2, "the tests that the parent-author and quote-author indexes serve those expressions"),
     ("split_part", "private_tier/umbrae/author_feeds_tests.rs", 1, "the test that the parent-author index serves that expression"),

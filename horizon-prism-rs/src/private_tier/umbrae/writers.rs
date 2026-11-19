@@ -225,6 +225,9 @@ impl Umbrae {
         // mentions went with the records).
         sqlx::query("DELETE FROM private_umbrae_seen WHERE did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_mentions WHERE mentioned_did = $1").bind(did).execute(&mut *tx).await?;
+        // Its hidden block lists' pairs (its only-me space went
+        // above), and every pair listing it.
+        sqlx::query("DELETE FROM private_umbrae_blocks WHERE owner = $1 OR blocked = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("UPDATE private_spaces SET pending_by = NULL WHERE pending_by = $1").bind(did).execute(&mut *tx).await?;
         // Labels on its account or its hidden posts: told apart here, not in SQL.
         let labels: Vec<(i64, String, String)> = sqlx::query_as("SELECT space_id, rkey, uri FROM private_space_labels").fetch_all(&mut *tx).await?;

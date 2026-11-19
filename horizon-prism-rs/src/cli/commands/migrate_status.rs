@@ -196,6 +196,8 @@ mod tests {
             "0081_umbrae_notify_index",
             // Umbrae v0.4.0: reposts held, quote targets.
             "0082_umbrae_reposts_quotes",
+            // Umbrae v0.4.1: hidden lists held, block lists enforced.
+            "0083_umbrae_block_lists",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

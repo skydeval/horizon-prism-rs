@@ -1,0 +1,171 @@
+//! Hidden block lists, enforced (umbrae-sync §31).
+//!
+//! - An owner's `tools.umbrae.list` (purpose block), its
+//!   `tools.umbrae.listitem`s and `#list` exemptions live in the owner's
+//!   only-me space. Each apply of that space recomputes the owner's
+//!   blocked set into `private_umbrae_blocks`; the set goes with the space.
+//! - **Both ways** ([`super::context::Ctx`]): a listed pair is a block for
+//!   every access check, ORed in as `true` only.
+//! - **Interactions**: a reply by B under a post whose parent or root
+//!   author lists B is dropped with its subtree; a like or repost of, and a
+//!   quote embed of, such an author's post by B is dropped (the quote post
+//!   stays, its embed `#viewBlocked`). In SQL before any page limit where
+//!   a list is paged; batched by pair where it is counted.
+//! - Mute and curate lists, label and labeler exemptions and exemptions
+//!   naming public or shared lists are left to Horizon. Shared list spaces
+//!   are never synced. The lists themselves are never served.
+
+use std::collections::{BTreeSet, HashSet};
+
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use umbrae_core::drisl::{self, Value as D};
+use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
+use umbrae_lexicons::{ExemptionKind, ListRef, Purpose, Record};
+
+/// SQL: the author DID of the record URI in `col`: a hidden record's
+/// author segment, a public record's authority.
+pub(crate) fn author_sql(col: &str) -> String {
+    format!("(CASE WHEN split_part({col}, '/', 4) = 'space' THEN split_part({col}, '/', 7) ELSE split_part({col}, '/', 3) END)")
+}
+
+/// SQL: the row by `repo` is on no hidden block list of the author of any
+/// of the URIs in `subjects`.
+pub(crate) fn not_listed_by(repo: &str, subjects: &[&str]) -> String {
+    let owners: Vec<String> = subjects.iter().map(|s| author_sql(s)).collect();
+    format!("NOT EXISTS (SELECT 1 FROM private_umbrae_blocks ub WHERE ub.blocked = {repo} AND ub.owner IN ({}))", owners.join(", "))
+}
+
+/// The author DID of a record URI, as [`author_sql`] reads it.
+pub(crate) fn uri_author(uri: &str) -> Option<String> {
+    if umbrae_core::uri::is_space_uri(uri) {
+        return SpaceRecordUri::parse(uri).ok().map(|u| u.author().to_string());
+    }
+    uri.strip_prefix("at://")?.split('/').next().filter(|d| !d.is_empty()).map(str::to_string)
+}
+
+/// `app.bsky.embed.record#viewBlocked` for a quote of `uri` by an account
+/// its author lists.
+pub(crate) fn view_blocked(uri: &str, author: &str) -> Value {
+    json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": uri, "blocked": true, "author": {"did": author}})
+}
+
+/// Of `pairs` (`owner`, `actor`), the ones where `owner` lists `actor`:
+/// one statement.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn listed(pool: &PgPool, pairs: &[(String, String)]) -> Result<HashSet<(String, String)>, sqlx::Error> {
+    if pairs.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let (owners, actors): (Vec<String>, Vec<String>) = pairs.iter().cloned().unzip();
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT owner, blocked FROM private_umbrae_blocks WHERE (owner, blocked) IN (SELECT * FROM unnest($1::text[], $2::text[]))")
+            .bind(&owners)
+            .bind(&actors)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The listed pairs `(owner, blocked)` between `viewer` and any of
+/// `others`, either way: one statement.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn involving(pool: &PgPool, viewer: &str, others: &[String]) -> Result<Vec<(String, String)>, sqlx::Error> {
+    if others.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as("SELECT owner, blocked FROM private_umbrae_blocks WHERE (owner = $1 AND blocked = ANY($2)) OR (blocked = $1 AND owner = ANY($2))")
+        .bind(viewer)
+        .bind(others)
+        .fetch_all(pool)
+        .await
+}
+
+/// The accounts the owner of only-me `space` blocks by its held rows:
+/// every item of a held block list, less those with a `#list` exemption
+/// naming that same list, never the owner.
+pub(crate) fn blocked_by(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeSet<String> {
+    let owner = space.authority();
+    let mut block_lists: HashSet<String> = HashSet::new();
+    let mut items: Vec<(String, String)> = Vec::new();
+    let mut exempt: HashSet<(String, String)> = HashSet::new();
+    for (uri, value) in rows {
+        let Ok(u) = SpaceRecordUri::parse(uri) else { continue };
+        if u.space() != space || u.author() != owner {
+            continue;
+        }
+        let Ok(D::Map(m)) = drisl::decode(value) else { continue };
+        match umbrae_lexicons::validate_record(&u, &m) {
+            Ok(Some(Record::List(l))) if l.purpose == Purpose::Block => {
+                block_lists.insert(u.rkey().to_string());
+            }
+            Ok(Some(Record::ListItem(i))) => {
+                if let Some(list) = i.list {
+                    items.push((list, i.subject));
+                }
+            }
+            Ok(Some(Record::Exemption(e))) => {
+                if let ExemptionKind::List(ListRef::Hidden(l)) = &e.kind
+                    && l.space() == space
+                    && l.author() == owner
+                    && l.collection() == umbrae_lexicons::LIST
+                {
+                    exempt.insert((l.rkey().to_string(), e.subject.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    items
+        .into_iter()
+        .filter(|(list, subject)| block_lists.contains(list) && subject != owner && !exempt.contains(&(list.clone(), subject.clone())))
+        .map(|(_, subject)| subject)
+        .collect()
+}
+
+/// Recompute the owner's blocked set from only-me space `space_id`'s held
+/// rows, inside its apply. Returns the accounts blocked.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn recompute(conn: &mut PgConnection, space_id: i64, space: &SpaceRef) -> Result<usize, sqlx::Error> {
+    let owner = space.authority();
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked IN ('list', 'listitem', 'exemption')")
+            .bind(space_id)
+            .bind(owner)
+            .fetch_all(&mut *conn)
+            .await?;
+    let blocked: Vec<String> = blocked_by(space, &rows).into_iter().collect();
+    sqlx::query("DELETE FROM private_umbrae_blocks WHERE space_id = $1 OR owner = $2").bind(space_id).bind(owner).execute(&mut *conn).await?;
+    if !blocked.is_empty() {
+        sqlx::query("INSERT INTO private_umbrae_blocks (space_id, owner, blocked) SELECT $1, $2, b FROM unnest($3::text[]) AS u (b) ON CONFLICT DO NOTHING")
+            .bind(space_id)
+            .bind(owner)
+            .bind(&blocked)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(blocked.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uri_authors() {
+        let hidden = "at://did:plc:aliceaaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/self/did:plc:bobbbbbbbbbbbbbbbbbbbbbb/tools.umbrae.post/3mbaaaaaaaaa2";
+        assert_eq!(uri_author(hidden).as_deref(), Some("did:plc:bobbbbbbbbbbbbbbbbbbbbbb"));
+        assert_eq!(uri_author("at://did:plc:c/app.bsky.feed.post/3k").as_deref(), Some("did:plc:c"));
+        assert_eq!(uri_author("https://x"), None);
+        assert!(author_sql("x").contains("'/', 7") && not_listed_by("r", &["p", "q"]).contains("ub.blocked = r"));
+    }
+}

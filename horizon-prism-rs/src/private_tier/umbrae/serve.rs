@@ -20,6 +20,7 @@ use umbrae::access::{can_view_bookmark, can_view_record, can_view_space, can_wri
 use umbrae::{Tri, ViewContext};
 use umbrae_core::uri::SpaceRecordUri;
 
+use super::blocklists;
 use super::context::Ctx;
 use super::cursor::Keyset;
 use super::{Held, Kind, Umbrae};
@@ -202,12 +203,16 @@ impl Umbrae {
     async fn keyset_posts(&self, vis: &Visible, actor: Option<&str>, at: Option<&Keyset>, limit: u32) -> Result<Vec<FeedRow>, sqlx::Error> {
         let (t, u) = at.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
         let by_actor = if actor.is_some() { " AND repo = $7" } else { "" };
+        // A repost by an account its subject's author lists is no item
+        // here, left out before the limit.
         let sql = format!(
             "SELECT space_id, repo, collection, uri, cid, created_at, cid_at, reply_parent FROM private_space_records \
              WHERE checked IN ('post', 'repost') AND {}{by_actor} \
+               AND (checked <> 'repost' OR {}) \
                AND (created_at, uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
              ORDER BY created_at DESC, uri COLLATE \"C\" DESC LIMIT $4",
-            restricted("", "$1", "$5", "$6")
+            restricted("", "$1", "$5", "$6"),
+            blocklists::not_listed_by("repo", &["reply_parent"])
         );
         let mut q = sqlx::query_as::<_, FeedRow>(&sql).bind(&vis.spaces).bind(t).bind(u).bind(i64::from(limit)).bind(&vis.pair_s).bind(&vis.pair_r);
         if let Some(a) = actor {
@@ -430,6 +435,15 @@ impl Umbrae {
             let Some(record) = self.value(&adm).await? else { continue };
             shown.push((row, post_labels, record));
         }
+        // Quotes by an account the quoted post's author lists: blocked
+        // embeds, for every viewer, by one lookup.
+        let mut listed: HashSet<(String, String)> = HashSet::new();
+        if quotes {
+            let pairs: Vec<(String, String)> =
+                shown.iter().filter_map(|(row, _, record)| Some((blocklists::uri_author(&quote_of(record)?.0)?, row.repo.clone()))).collect();
+            listed = blocklists::listed(&self.pool, &pairs).await?;
+        }
+        let blocked_quote = |row: &PostRow, target: &str| blocklists::uri_author(target).filter(|a| listed.contains(&(a.clone(), row.repo.clone())));
         // The hidden posts quoted, as a direct fetch shows them.
         let mut quoted: HashMap<String, Value> = HashMap::new();
         if quotes {
@@ -458,7 +472,9 @@ impl Umbrae {
             let space = self.held(row.space_id).map(|h| h.space.to_string()).unwrap_or_default();
             let embed = if quotes {
                 quote_of(&record).map(|(target, media)| {
-                    let inner = if !umbrae_core::uri::is_space_uri(&target) {
+                    let inner = if let Some(author) = blocked_quote(&row, &target) {
+                        blocklists::view_blocked(&target, &author)
+                    } else if !umbrae_core::uri::is_space_uri(&target) {
                         // Public: hydrated by the route, this when it fails.
                         quote_not_found(&target)
                     } else {
@@ -568,6 +584,11 @@ impl Umbrae {
         if rows.is_empty() {
             return Ok(out);
         }
+        // A like, repost or quote by an account the post's author lists
+        // is not counted: one lookup for every pair.
+        let pairs: Vec<(String, String)> = rows.iter().filter_map(|(_, _, repo, _, subject)| Some((blocklists::uri_author(subject)?, repo.clone()))).collect();
+        let listed = blocklists::listed(&self.pool, &pairs).await?;
+        rows.retain(|(_, _, repo, _, subject)| blocklists::uri_author(subject).is_none_or(|a| !listed.contains(&(a, repo.clone()))));
         let mut dids: Vec<String> = rows.iter().map(|r| r.2.clone()).collect();
         for (_, space_id, ..) in &rows {
             if let Some(h) = self.held(*space_id) {
@@ -693,10 +714,13 @@ impl Umbrae {
         if depth == 0 || vis.none_allowed() {
             return Ok(Vec::new());
         }
+        // A reply by an account its parent's or root's author lists is
+        // dropped with its subtree, before the limit.
         let rows: Vec<PostRow> = sqlx::query_as(&format!(
-            "SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'post' AND reply_parent = $1 AND {} \
+            "SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'post' AND reply_parent = $1 AND {} AND {} \
              ORDER BY created_at, uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}",
-            restricted("", "$2", "$3", "$4")
+            restricted("", "$2", "$3", "$4"),
+            blocklists::not_listed_by("repo", &["reply_parent", "reply_root"])
         ))
         .bind(uri)
         .bind(&vis.spaces)
@@ -771,9 +795,10 @@ impl Umbrae {
         let rows: Vec<(String, i64, String, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
             "SELECT p.parent, r.space_id, r.repo, r.uri, r.cid, r.cid_at FROM unnest($1::text[]) AS p(parent) \
              CROSS JOIN LATERAL (SELECT {POST_COLUMNS} FROM private_space_records \
-               WHERE checked = 'post' AND reply_parent = p.parent AND {} \
+               WHERE checked = 'post' AND reply_parent = p.parent AND {} AND {} \
                ORDER BY created_at, uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}) AS r",
-            restricted("", "$2", "$3", "$4")
+            restricted("", "$2", "$3", "$4"),
+            blocklists::not_listed_by("repo", &["reply_parent", "reply_root"])
         ))
         .bind(&asked)
         .bind(&vis.spaces)

@@ -8,7 +8,8 @@
 //! - `blocked(a, b)`: yes when a block either way is stored; no only when
 //!   both directions are known, a direction `x → y` being known when `x`
 //!   is a member (Prism indexes members' blocks and list blocks);
-//!   otherwise unknown, which denies.
+//!   otherwise unknown, which denies. A pair on an owner's hidden block
+//!   list is a block too.
 
 use std::collections::{HashMap, HashSet};
 
@@ -69,6 +70,11 @@ impl Ctx {
             for (did, a, b) in super::super::schema::blocks_with(pool, v, &others).await? {
                 ctx.blocks.insert((v.to_string(), did.clone()), a);
                 ctx.blocks.insert((did, v.to_string()), b);
+            }
+            // Hidden block lists (§31.5): ORed in, only ever `true`,
+            // so an unknown direction never becomes a known `false`.
+            for pair in super::blocklists::involving(pool, v, &others).await? {
+                ctx.blocks.insert(pair, true);
             }
         }
         Ok(ctx)
