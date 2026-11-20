@@ -182,6 +182,7 @@ impl PrivateState {
     ) -> Self {
         let pool = app.hydrator.pool().clone();
         let scope = app.hydrator.scope().clone();
+        let farsight = app.hydrator.farsight().map(|f| f.checks().clone());
         let bookmarks_max = app.hydrator.bookmarks_max();
         Self {
             app,
@@ -198,6 +199,7 @@ impl PrivateState {
                 retry_min_secs: cfg.degraded_retry_min_secs,
                 retry_max_secs: cfg.degraded_retry_max_secs,
                 scope: Some(scope),
+                farsight,
             },
             floors: Floors {
                 get_posts: Duration::from_millis(cfg.floor_ms.get_posts),
@@ -334,7 +336,9 @@ async fn read_post(
 
 /// The private-context hydration of a request by `caller` (design-v4 §8.1
 /// "Private-context hydration"): the only way these handlers reach the
-/// `Hydrator`, so no shared cache, upstream or Farsight is touched.
+/// `Hydrator`, so no shared cache, upstream or Farsight lookup is touched.
+/// (The pipeline's own block check asks Farsight on its separate budget,
+/// `farsight_gate`.)
 async fn private_hydration(s: &PrivateState, caller: &VerifiedCaller, ip: IpAddr) -> Result<HydrationContext, XrpcError> {
     let viewer = s.app.hydrator.viewer(Some(&caller.did)).await?;
     let req = request_handle(viewer.state_did(), ip);
@@ -366,6 +370,8 @@ async fn read_many(
     // Degraded with the head fallback on: the set's climbs in one statement
     // before any read (degraded-mode design §2.6).
     stages::reading(pipeline::prefill_climbs(&s.env, rs, uris)).await;
+    // With Farsight configured: the set's non-member pairs in one batch.
+    stages::reading(pipeline::prefill_farsight(&s.env, rs, &caller.did, uris)).await;
     // Futures are lazy: building them all first only fixes their borrows.
     let reads: Vec<_> = uris.iter().map(|u| read_post(s, rs, caller, u, authors, start)).collect();
     futures::stream::iter(reads)

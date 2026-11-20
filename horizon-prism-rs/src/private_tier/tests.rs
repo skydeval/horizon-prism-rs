@@ -61,6 +61,8 @@ mod values;
 mod moderation_reads;
 // Kryphocron moderation services' labels on a post's own view.
 mod shown_labels;
+// Farsight's word on pairs with a non-member side (blocks-check plan).
+mod farsight_gate;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

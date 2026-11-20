@@ -34,6 +34,7 @@ mod content;
 mod cursor;
 mod emit;
 pub(crate) mod fanout;
+mod farsight_gate;
 pub(crate) mod gauges;
 pub(crate) mod handlers;
 pub(crate) mod ingest;
