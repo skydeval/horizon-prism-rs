@@ -43,6 +43,9 @@ pub const GET_REPLIES: &str = "app.nearhorizon.umbrae.getReplies";
 pub const GET_REPLY_COUNTS: &str = "app.nearhorizon.umbrae.getReplyCounts";
 /// `getReplyCounts`' URIs at most.
 pub const MAX_REPLY_COUNT_URIS: usize = 50;
+pub const GET_PROFILES: &str = "app.nearhorizon.umbrae.getProfiles";
+pub const GET_PROFILE_IMAGE: &str = "app.nearhorizon.umbrae.getProfileImage";
+pub const GET_FOLLOWS: &str = "app.nearhorizon.umbrae.getFollows";
 pub const GET_HIDDEN_POST: &str = "app.nearhorizon.umbrae.getHiddenPost";
 pub const GET_LABELERS: &str = "app.nearhorizon.umbrae.getLabelers";
 pub const GET_LABELER_IMAGE: &str = "app.nearhorizon.umbrae.getLabelerImage";
@@ -132,6 +135,9 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_REPLIES), post(get_replies))
         .route(&crate::admin::usage::path("private", GET_REPLY_COUNTS), post(get_reply_counts))
         .route(&crate::admin::usage::path("private", GET_BLOB), post(get_blob))
+        .route(&crate::admin::usage::path("private", GET_PROFILES), post(get_profiles))
+        .route(&crate::admin::usage::path("private", GET_PROFILE_IMAGE), post(get_profile_image))
+        .route(&crate::admin::usage::path("private", GET_FOLLOWS), post(get_follows))
         .route(&crate::admin::usage::path("private", GET_BOOKMARKS), post(get_bookmarks))
         .route(&crate::admin::usage::path("private", GET_AUTHOR_FEED), post(get_author_feed))
         .route(&crate::admin::usage::path("private", LIST_NOTIFICATIONS), post(list_notifications))
@@ -674,6 +680,107 @@ async fn get_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<S
         Err(super::blob::BlobError::NotFound) => Err(not_found()),
         Err(_) => Err(XrpcError::new(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", "Temporarily unavailable; try again")),
     }
+}
+
+#[derive(Deserialize)]
+struct ProfilesIn {
+    actors: Vec<String>,
+}
+
+/// `getProfiles` (§32.5): the hidden profiles of 1 to 25 actors
+/// (DIDs, or handles held locally) the caller may see, in request order;
+/// every other actor is left out, alike.
+async fn get_profiles(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_PROFILES).await?;
+    let start = std::time::Instant::now();
+    let input: ProfilesIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: actors is required"))?;
+    let max = super::profiles::MAX_ACTORS;
+    if !(1..=max).contains(&input.actors.len()) {
+        return Err(XrpcError::invalid(format!("Error: actors must hold 1 to {max} entries")));
+    }
+    let mut dids: Vec<String> = Vec::new();
+    for a in &input.actors {
+        let did = actor_did(&s, a).await?;
+        if !dids.contains(&did) {
+            dids.push(did);
+        }
+    }
+    let mut views = s.umbrae.profiles(&viewer, &dids).await?;
+    let profiles: Vec<Value> = dids.iter().filter_map(|d| views.remove(d)).collect();
+    floor(start, s.floors.get_posts).await;
+    super::reads(GET_PROFILES, "ok");
+    Ok(private_vary(&json!({"profiles": profiles})))
+}
+
+#[derive(Deserialize)]
+struct ProfileImageIn {
+    actor: String,
+    cid: String,
+}
+
+/// The same 404 for a profile the caller can't see, an image it doesn't
+/// name, and no profile (§32.5).
+fn image_not_found() -> XrpcError {
+    XrpcError::new(StatusCode::NOT_FOUND, "NotFound", "Image not found")
+}
+
+/// `getProfileImage` (POST `{actor, cid}`: no Umbrae value in a URL): a
+/// hidden profile's avatar or banner, for whoever may see the profile;
+/// fetched with the followers space's credential, CID-checked, an image
+/// type only, never cached.
+async fn get_profile_image(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_PROFILE_IMAGE).await?;
+    let start = std::time::Instant::now();
+    let input: ProfileImageIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: actor and cid are required"))?;
+    let actor = actor_did(&s, &input.actor).await?;
+    let Some((space_id, mime)) = s.umbrae.profile_image(&viewer, &actor, &input.cid).await? else {
+        floor(start, s.floors.get_posts).await;
+        super::reads(GET_PROFILE_IMAGE, "not_found");
+        return Err(image_not_found());
+    };
+    let _slot = {
+        let mut v = s.blob_viewers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = v.entry(viewer.clone()).or_insert(0);
+        if *n >= 2 {
+            return Err(XrpcError::new(StatusCode::TOO_MANY_REQUESTS, "RateLimitExceeded", "Too many blobs at once"));
+        }
+        *n += 1;
+        ViewerSlot { viewers: Arc::clone(&s.blob_viewers), did: viewer.clone() }
+    };
+    let _permit = s.blobs.acquire().await.map_err(|_| XrpcError::internal())?;
+    // Images only; anything else is a download.
+    let image = mime.as_deref().filter(|m| m.starts_with("image/"));
+    match s.umbrae.fetch_blob(space_id, &actor, &input.cid, "member").await? {
+        Ok(bytes) => {
+            super::reads(GET_PROFILE_IMAGE, "ok");
+            Ok(super::blob::blob_response(bytes, image))
+        }
+        Err(super::blob::BlobError::Mismatch) => Err(XrpcError::new(StatusCode::BAD_GATEWAY, "UpstreamFailure", "The image did not match its CID")),
+        Err(super::blob::BlobError::NotFound) => Err(image_not_found()),
+        Err(_) => Err(XrpcError::new(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", "Temporarily unavailable; try again")),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct FollowsIn {
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// `getFollows` (§32.6): the caller's own hidden follows, newest
+/// first, every record (Horizon dedupes by subject).
+async fn get_follows(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_FOLLOWS).await?;
+    let input: FollowsIn = input(&body)?;
+    let limit = limit_of(input.limit, super::profiles::DEFAULT_FOLLOWS)?;
+    let cursor = given(input.cursor.as_ref()).map(|c| s.umbrae.open_cursor(GET_FOLLOWS, &viewer, "", c).map_err(|_| invalid_cursor())).transpose()?;
+    let page = s.umbrae.follows(&viewer, limit, cursor).await?;
+    let mut body = json!({"follows": page.items});
+    if let Some(c) = page.next.as_deref().and_then(|k| s.umbrae.seal_cursor(GET_FOLLOWS, &viewer, "", k)) {
+        body["cursor"] = json!(c);
+    }
+    super::reads(GET_FOLLOWS, "ok");
+    Ok(private_vary(&body))
 }
 
 /// `tools.cairn.appview.getHiddenBlob` (a moderation service only): a

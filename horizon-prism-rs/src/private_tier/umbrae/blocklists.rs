@@ -129,8 +129,37 @@ pub(crate) fn blocked_by(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeS
         .collect()
 }
 
-/// Recompute the owner's blocked set from only-me space `space_id`'s held
-/// rows, inside its apply. Returns the accounts blocked.
+/// The `(list rkey, subject)` items of the owner's held lists of any
+/// purpose, for the threadgate's `#listRule` (§32.4): never the
+/// owner. Exemptions are block-only and don't apply.
+pub(crate) fn items_of(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeSet<(String, String)> {
+    let owner = space.authority();
+    let mut lists: HashSet<String> = HashSet::new();
+    let mut items: Vec<(String, String)> = Vec::new();
+    for (uri, value) in rows {
+        let Ok(u) = SpaceRecordUri::parse(uri) else { continue };
+        if u.space() != space || u.author() != owner {
+            continue;
+        }
+        let Ok(D::Map(m)) = drisl::decode(value) else { continue };
+        match umbrae_lexicons::validate_record(&u, &m) {
+            Ok(Some(Record::List(_))) => {
+                lists.insert(u.rkey().to_string());
+            }
+            Ok(Some(Record::ListItem(i))) => {
+                if let Some(list) = i.list {
+                    items.push((list, i.subject));
+                }
+            }
+            _ => {}
+        }
+    }
+    items.into_iter().filter(|(list, subject)| lists.contains(list) && subject != owner).collect()
+}
+
+/// Recompute the owner's blocked set and list items from only-me space
+/// `space_id`'s held rows, inside its apply; a deleted account is left
+/// out of both (§32.E). Returns the accounts blocked.
 ///
 /// # Errors
 ///
@@ -143,7 +172,29 @@ pub(crate) async fn recompute(conn: &mut PgConnection, space_id: i64, space: &Sp
             .bind(owner)
             .fetch_all(&mut *conn)
             .await?;
-    let blocked: Vec<String> = blocked_by(space, &rows).into_iter().collect();
+    let mut blocked: Vec<String> = blocked_by(space, &rows).into_iter().collect();
+    let mut items: Vec<(String, String)> = items_of(space, &rows).into_iter().collect();
+    let named: Vec<String> = blocked.iter().chain(items.iter().map(|(_, s)| s)).cloned().collect();
+    let gone: HashSet<String> = if named.is_empty() {
+        HashSet::new()
+    } else {
+        sqlx::query_scalar("SELECT did FROM private_space_gone WHERE did = ANY($1)").bind(&named).fetch_all(&mut *conn).await?.into_iter().collect()
+    };
+    blocked.retain(|b| !gone.contains(b));
+    items.retain(|(_, s)| !gone.contains(s));
+    sqlx::query("DELETE FROM private_umbrae_list_items WHERE space_id = $1 OR owner = $2").bind(space_id).bind(owner).execute(&mut *conn).await?;
+    if !items.is_empty() {
+        let (lists, subjects): (Vec<String>, Vec<String>) = items.into_iter().unzip();
+        sqlx::query(
+            "INSERT INTO private_umbrae_list_items (space_id, owner, list_rkey, subject) SELECT $1, $2, l, s FROM unnest($3::text[], $4::text[]) AS u (l, s) ON CONFLICT DO NOTHING",
+        )
+        .bind(space_id)
+        .bind(owner)
+        .bind(&lists)
+        .bind(&subjects)
+        .execute(&mut *conn)
+        .await?;
+    }
     sqlx::query("DELETE FROM private_umbrae_blocks WHERE space_id = $1 OR owner = $2").bind(space_id).bind(owner).execute(&mut *conn).await?;
     if !blocked.is_empty() {
         sqlx::query("INSERT INTO private_umbrae_blocks (space_id, owner, blocked) SELECT $1, $2, b FROM unnest($3::text[]) AS u (b) ON CONFLICT DO NOTHING")

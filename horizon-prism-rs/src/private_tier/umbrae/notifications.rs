@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::Umbrae;
 use super::blocklists;
+use super::gates;
 use super::context::Ctx;
 use super::cursor::Keyset;
 use super::engine::{insert_mentions, lock_space, mentions_of};
@@ -152,28 +153,35 @@ impl Umbrae {
         // A reply the root's author lists its author for is dropped from
         // the thread, so it notifies no one; the parent's author is
         // the viewer, whose lists the allow-list already applies.
-        let listed = if reason == Reason::Reply { format!(" AND {}", blocklists::not_listed_by("repo", &["reply_root"])) } else { String::new() };
+        let listed = if reason == Reason::Reply { format!(" AND {}", blocklists::not_listed_by("r.repo", &["r.reply_root"])) } else { String::new() };
+        // A reply its root's threadgate gates or hides notifies nobody, as a
+        // reply, a quote or a mention; a quote its quoted post's postgate
+        // detaches gives no quote notification.
+        let stale = self.cfg.serve_stale_mins;
+        let ungated = format!(" AND NOT {}", gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$1", stale));
         let sql = match reason {
             Reason::Reply | Reason::Like | Reason::Repost => format!(
-                "SELECT space_id, repo, uri, cid, cid_at, first_at, reply_parent AS subject FROM private_space_records \
-                 WHERE split_part(reply_parent, '/', 7) = $1 AND checked = '{}' AND repo <> $1 AND {}{listed} \
-                   AND (first_at, uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND first_at > $7::text::timestamptz \
-                 ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT $8",
+                "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, r.reply_parent AS subject FROM private_space_records r \
+                 WHERE split_part(r.reply_parent, '/', 7) = $1 AND r.checked = '{}' AND r.repo <> $1 AND {}{listed}{} \
+                   AND (r.first_at, r.uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND r.first_at > $7::text::timestamptz \
+                 ORDER BY r.first_at DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
                 reason.checked(),
-                restricted("", "$2", "$3", "$4")
+                restricted("r.", "$2", "$3", "$4"),
+                if reason == Reason::Reply { ungated.as_str() } else { "" }
             ),
             Reason::Quote => format!(
-                "SELECT space_id, repo, uri, cid, cid_at, first_at, quote AS subject FROM private_space_records \
-                 WHERE split_part(quote, '/', 7) = $1 AND checked = 'post' AND quote IS NOT NULL AND repo <> $1 AND {} \
-                   AND (first_at, uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND first_at > $7::text::timestamptz \
-                 ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT $8",
-                restricted("", "$2", "$3", "$4")
+                "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, r.quote AS subject FROM private_space_records r \
+                 WHERE split_part(r.quote, '/', 7) = $1 AND r.checked = 'post' AND r.quote IS NOT NULL AND r.repo <> $1 AND {}{ungated} AND NOT {} \
+                   AND (r.first_at, r.uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND r.first_at > $7::text::timestamptz \
+                 ORDER BY r.first_at DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
+                restricted("r.", "$2", "$3", "$4"),
+                gates::detached_sql("r.repo", "r.uri", "r.quote", "$1")
             ),
             Reason::Mention => format!(
                 "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, m.first_at, NULL::text AS subject \
                  FROM private_space_mentions m JOIN private_space_records r \
                    ON (r.space_id, r.repo, r.collection, r.rkey) = (m.space_id, m.repo, m.collection, m.rkey) \
-                 WHERE m.mentioned_did = $1 AND r.checked = 'post' AND m.repo <> $1 AND {} \
+                 WHERE m.mentioned_did = $1 AND r.checked = 'post' AND m.repo <> $1 AND {}{ungated} \
                    AND (m.first_at, m.uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND m.first_at > $7::text::timestamptz \
                  ORDER BY m.first_at DESC, m.uri COLLATE \"C\" DESC LIMIT $8",
                 restricted("m.", "$2", "$3", "$4")

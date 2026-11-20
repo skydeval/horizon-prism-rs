@@ -329,7 +329,7 @@ fn owner_follows(owner: &str, subject: &str) -> String {
 /// and the pair probed by key. Joined to `dids` instead, a check inside an
 /// `OR` can be planned as a hashed subplan over every follow. The aliases
 /// are this builder's own, so callers' expressions never name them.
-fn follow_edge(author: &str, subject: &str) -> String {
+pub(super) fn follow_edge(author: &str, subject: &str) -> String {
     format!(
         "EXISTS (SELECT 1 FROM follows fo \
            WHERE fo.author = (SELECT foa.id FROM dids foa WHERE foa.did = {author}) \

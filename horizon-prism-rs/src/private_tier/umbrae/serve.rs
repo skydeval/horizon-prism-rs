@@ -23,6 +23,7 @@ use umbrae_core::uri::SpaceRecordUri;
 use super::blocklists;
 use super::context::Ctx;
 use super::cursor::Keyset;
+use super::gates;
 use super::{Held, Kind, Umbrae};
 use crate::hydration::ts;
 use crate::moderation::Gate;
@@ -200,21 +201,27 @@ impl Umbrae {
     /// A page of posts and reposts newest first by `(created_at, uri)`,
     /// restricted to `vis` (and to `actor`'s repo when given), older than
     /// `at`: one query over both (§29.7).
-    async fn keyset_posts(&self, vis: &Visible, actor: Option<&str>, at: Option<&Keyset>, limit: u32) -> Result<Vec<FeedRow>, sqlx::Error> {
+    async fn keyset_posts(&self, viewer: &str, vis: &Visible, actor: Option<&str>, at: Option<&Keyset>, limit: u32) -> Result<Vec<FeedRow>, sqlx::Error> {
         let (t, u) = at.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
-        let by_actor = if actor.is_some() { " AND repo = $7" } else { "" };
+        let by_actor = if actor.is_some() { " AND r.repo = $8" } else { "" };
+        let stale = self.cfg.serve_stale_mins;
         // A repost by an account its subject's author lists is no item
-        // here, left out before the limit.
+        // here, nor is a reply its root's threadgate gates for the
+        // viewer, or a repost of one: left out before the limit.
         let sql = format!(
-            "SELECT space_id, repo, collection, uri, cid, created_at, cid_at, reply_parent FROM private_space_records \
-             WHERE checked IN ('post', 'repost') AND {}{by_actor} \
-               AND (checked <> 'repost' OR {}) \
-               AND (created_at, uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
-             ORDER BY created_at DESC, uri COLLATE \"C\" DESC LIMIT $4",
-            restricted("", "$1", "$5", "$6"),
-            blocklists::not_listed_by("repo", &["reply_parent"])
+            "SELECT r.space_id, r.repo, r.collection, r.uri, r.cid, r.created_at, r.cid_at, r.reply_parent FROM private_space_records r \
+             WHERE r.checked IN ('post', 'repost') AND {}{by_actor} \
+               AND (r.checked <> 'repost' OR {}) \
+               AND (r.checked <> 'post' OR NOT {}) \
+               AND (r.checked <> 'repost' OR NOT EXISTS (SELECT 1 FROM private_space_records rs WHERE rs.uri = r.reply_parent AND rs.checked = 'post' AND {})) \
+               AND (r.created_at, r.uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
+             ORDER BY r.created_at DESC, r.uri COLLATE \"C\" DESC LIMIT $4",
+            restricted("r.", "$1", "$5", "$6"),
+            blocklists::not_listed_by("r.repo", &["r.reply_parent"]),
+            gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$7", stale),
+            gates::gated_sql("rs.repo", "rs.uri", "rs.reply_root", "$7", stale),
         );
-        let mut q = sqlx::query_as::<_, FeedRow>(&sql).bind(&vis.spaces).bind(t).bind(u).bind(i64::from(limit)).bind(&vis.pair_s).bind(&vis.pair_r);
+        let mut q = sqlx::query_as::<_, FeedRow>(&sql).bind(&vis.spaces).bind(t).bind(u).bind(i64::from(limit)).bind(&vis.pair_s).bind(&vis.pair_r).bind(viewer);
         if let Some(a) = actor {
             q = q.bind(a);
         }
@@ -231,7 +238,7 @@ impl Umbrae {
         }
         let mut at = cursor;
         for _ in 0..=REFILLS {
-            let rows = self.keyset_posts(vis, actor, at.as_ref(), limit).await?;
+            let rows = self.keyset_posts(viewer, vis, actor, at.as_ref(), limit).await?;
             let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);
             let last = rows.last().and_then(|r| Some(Keyset { at: r.created_at?, uri: r.uri.clone() }));
             page.items.extend(self.feed_items(viewer, rows).await?);
@@ -433,34 +440,84 @@ impl Umbrae {
         let mut shown = Vec::new();
         for (row, adm, post_labels) in passed {
             let Some(record) = self.value(&adm).await? else { continue };
-            shown.push((row, post_labels, record));
+            shown.push((row, adm, post_labels, record));
+        }
+        // Threadgates on the roots shown (§32.7): in a list, a reply
+        // its root's gate gates for the viewer is dropped (the backstop of
+        // the SQL), and every post of a gated thread carries the viewer's
+        // `replyDisabled`. A direct fetch keeps a gated reply.
+        let stale = self.cfg.serve_stale_mins;
+        let root_of = |row: &PostRow, record: &Value| record.pointer("/reply/root/uri").and_then(Value::as_str).map_or_else(|| row.uri.clone(), str::to_string);
+        let mut tgates: HashMap<String, gates::Gate> = HashMap::new();
+        let mut inputs = gates::Inputs::default();
+        if quotes || lists {
+            let roots: Vec<String> =
+                shown.iter().map(|(row, _, _, record)| root_of(row, record)).filter(|u| umbrae_core::uri::is_space_uri(u)).collect::<HashSet<_>>().into_iter().collect();
+            tgates = gates::gates_for(&self.pool, &roots).await?;
+            if !tgates.is_empty() {
+                let mut actors = vec![viewer.to_string()];
+                if lists {
+                    actors.extend(shown.iter().filter(|(row, _, _, record)| tgates.contains_key(&root_of(row, record))).map(|(row, ..)| row.repo.clone()));
+                }
+                let refs: Vec<&gates::Gate> = tgates.values().collect();
+                inputs = gates::Inputs::load(&self.pool, &refs, &actors, stale).await?;
+            }
+            if lists {
+                shown.retain(|(row, _, _, record)| {
+                    record.get("reply").is_none() || tgates.get(&root_of(row, record)).is_none_or(|g| !gates::gated(&row.repo, &row.uri, g, viewer, &inputs))
+                });
+            }
         }
         // Quotes by an account the quoted post's author lists: blocked
         // embeds, for every viewer, by one lookup.
         let mut listed: HashSet<(String, String)> = HashSet::new();
         if quotes {
             let pairs: Vec<(String, String)> =
-                shown.iter().filter_map(|(row, _, record)| Some((blocklists::uri_author(&quote_of(record)?.0)?, row.repo.clone()))).collect();
+                shown.iter().filter_map(|(row, _, _, record)| Some((blocklists::uri_author(&quote_of(record)?.0)?, row.repo.clone()))).collect();
             listed = blocklists::listed(&self.pool, &pairs).await?;
         }
         let blocked_quote = |row: &PostRow, target: &str| blocklists::uri_author(target).filter(|a| listed.contains(&(a.clone(), row.repo.clone())));
-        // The hidden posts quoted, as a direct fetch shows them.
+        // The hidden posts quoted, as a direct fetch shows them; and those
+        // still held and not taken down, told apart from the ones the
+        // viewer can't see (§32.E).
         let mut quoted: HashMap<String, Value> = HashMap::new();
+        let mut alive: HashSet<String> = HashSet::new();
+        let mut targets: Vec<String> = Vec::new();
         if quotes {
-            let targets: Vec<String> = shown
+            targets = shown
                 .iter()
-                .filter_map(|(_, _, record)| quote_of(record).map(|q| q.0))
+                .filter_map(|(_, _, _, record)| quote_of(record).map(|q| q.0))
                 .filter(|u| umbrae_core::uri::is_space_uri(u))
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect();
             if !targets.is_empty() {
                 let rows = self.post_rows(&targets).await?;
+                let items: Vec<(String, String)> = rows.iter().map(|r| (r.uri.clone(), r.repo.clone())).collect();
+                let moderated = crate::moderation::gate_hidden(&self.pool, &items).await?;
+                alive = rows.iter().filter(|r| !moderated.get(&r.uri).is_some_and(|g| g.is_hidden())).map(|r| r.uri.clone()).collect();
                 quoted = Box::pin(self.views_at(viewer, rows, false, false)).await?.into_iter().filter_map(|v| Some((v["uri"].as_str()?.to_string(), v))).collect();
             }
         }
+        // Postgates on the posts shown and the posts they quote (§32.8).
+        let mut pgates: HashMap<String, gates::Postgate> = HashMap::new();
+        if quotes {
+            let mut posts: Vec<String> = shown.iter().map(|(row, ..)| row.uri.clone()).collect();
+            posts.extend(targets);
+            pgates = gates::postgates_for(&self.pool, &posts).await?;
+        }
+        // The hidden profile as the author of its owner's followers-space
+        // posts (§32.D), for viewers who may see that space.
+        let owners: Vec<String> = shown
+            .iter()
+            .filter(|(row, ..)| self.held(row.space_id).is_some_and(|h| h.space.skey() == umbrae_lexicons::FOLLOWERS_SKEY && h.space.authority() == row.repo))
+            .map(|(row, ..)| row.repo.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let profiles = if owners.is_empty() { HashMap::new() } else { self.profiles(viewer, &owners).await? };
         let mut out = Vec::new();
-        for (row, post_labels, record) in shown {
+        for (row, adm, post_labels, record) in shown {
             let t = tallies.get(&row.uri).cloned().unwrap_or_default();
             let mut viewer_state = json!({});
             if let Some(m) = t.like {
@@ -469,6 +526,15 @@ impl Umbrae {
             if let Some(m) = t.repost {
                 viewer_state["repost"] = json!(m);
             }
+            let root = root_of(&row, &record);
+            let gate = tgates.get(&root);
+            if let Some(g) = gate.filter(|g| g.has_allow) {
+                viewer_state["replyDisabled"] = json!(!gates::admits(viewer, g, &inputs));
+            }
+            if let Some(p) = pgates.get(&row.uri) {
+                viewer_state["embeddingDisabled"] = json!(p.disabled && viewer != row.repo);
+            }
+            let threadgate = if gate.is_some() && record.get("reply").is_none() { self.threadgate_view(&adm).await? } else { None };
             let space = self.held(row.space_id).map(|h| h.space.to_string()).unwrap_or_default();
             let embed = if quotes {
                 quote_of(&record).map(|(target, media)| {
@@ -477,6 +543,11 @@ impl Umbrae {
                     } else if !umbrae_core::uri::is_space_uri(&target) {
                         // Public: hydrated by the route, this when it fails.
                         quote_not_found(&target)
+                    } else if !alive.contains(&target) {
+                        // Withheld, taken down or gone: before any detach.
+                        quote_not_found(&target)
+                    } else if pgates.get(&target).is_some_and(|p| gates::detached(&row.repo, &row.uri, p, viewer)) {
+                        gates::view_detached(&target)
                     } else {
                         match quoted.get(&target).filter(|q| q["space"] == space.as_str()) {
                             Some(q) => json!({
@@ -513,9 +584,40 @@ impl Umbrae {
             if let Some(e) = embed {
                 view["embed"] = e;
             }
+            if let Some(tg) = threadgate {
+                view["threadgate"] = tg;
+            }
+            if let Some(p) = profiles.get(&row.repo).filter(|_| self.held(row.space_id).is_some_and(|h| h.space.skey() == umbrae_lexicons::FOLLOWERS_SKEY)) {
+                for key in ["displayName", "avatar"] {
+                    if let Some(v) = p.get(key) {
+                        view["author"][key] = v.clone();
+                    }
+                }
+            }
             out.push(view);
         }
         Ok(out)
+    }
+
+    /// A root post's `threadgate` view (§32.8): `{uri, cid, record,
+    /// lists: []}` from a witnessed read of its gate held `threadgate`
+    /// (same space, author and key), with every `#listRule` stripped to
+    /// its `$type`. A malformed gate has none.
+    async fn threadgate_view(&self, admitted: &Admitted) -> Result<Option<Value>, sqlx::Error> {
+        let Ok(post) = SpaceRecordUri::parse(&admitted.uri) else { return Ok(None) };
+        let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT uri, cid, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4 AND checked = 'threadgate'",
+        )
+        .bind(admitted.space_id)
+        .bind(post.author())
+        .bind(umbrae_lexicons::THREADGATE)
+        .bind(post.rkey())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|(uri, cid, value)| {
+            let record = gates::served_record(super::json::block_to_json(&value)?);
+            Some(json!({"uri": uri, "cid": cid, "record": record, "lists": []}))
+        }))
     }
 
     /// The rows of `rows` the viewer may see, in order, each with its
@@ -576,11 +678,21 @@ impl Umbrae {
         for (kind, sql) in [
             (0u8, "SELECT space_id, repo, uri, reply_parent FROM private_space_records WHERE checked = 'like' AND reply_parent = ANY($1)"),
             (1, "SELECT space_id, repo, uri, reply_parent FROM private_space_records WHERE checked = 'repost' AND reply_parent = ANY($1)"),
-            (2, "SELECT space_id, repo, uri, quote FROM private_space_records WHERE checked = 'post' AND quote IS NOT NULL AND quote = ANY($1)"),
         ] {
             let got: Vec<(i64, String, String, String)> = sqlx::query_as(sql).bind(uris).fetch_all(&self.pool).await?;
             rows.extend(got.into_iter().map(|(s, r, u, t)| (kind, s, r, u, t)));
         }
+        // A quote the quoted post's postgate detaches for the viewer is not
+        // counted, left out in SQL.
+        let quotes: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
+            "SELECT r.space_id, r.repo, r.uri, r.quote FROM private_space_records r WHERE r.checked = 'post' AND r.quote IS NOT NULL AND r.quote = ANY($1) AND NOT {}",
+            gates::detached_sql("r.repo", "r.uri", "r.quote", "$2")
+        ))
+        .bind(uris)
+        .bind(viewer)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.extend(quotes.into_iter().map(|(s, r, u, t)| (2, s, r, u, t)));
         if rows.is_empty() {
             return Ok(out);
         }
@@ -715,17 +827,20 @@ impl Umbrae {
             return Ok(Vec::new());
         }
         // A reply by an account its parent's or root's author lists is
-        // dropped with its subtree, before the limit.
+        // dropped with its subtree, and so is one its root's
+        // threadgate gates for the viewer, before the limit.
         let rows: Vec<PostRow> = sqlx::query_as(&format!(
-            "SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'post' AND reply_parent = $1 AND {} AND {} \
-             ORDER BY created_at, uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}",
-            restricted("", "$2", "$3", "$4"),
-            blocklists::not_listed_by("repo", &["reply_parent", "reply_root"])
+            "SELECT {POST_COLUMNS} FROM private_space_records r WHERE r.checked = 'post' AND r.reply_parent = $1 AND {} AND {} AND NOT {} \
+             ORDER BY r.created_at, r.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}",
+            restricted("r.", "$2", "$3", "$4"),
+            blocklists::not_listed_by("r.repo", &["r.reply_parent", "r.reply_root"]),
+            gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$5", self.cfg.serve_stale_mins)
         ))
         .bind(uri)
         .bind(&vis.spaces)
         .bind(&vis.pair_s)
         .bind(&vis.pair_r)
+        .bind(viewer)
         .fetch_all(&self.pool)
         .await?;
         let mut out = Vec::new();
@@ -794,16 +909,18 @@ impl Umbrae {
         }
         let rows: Vec<(String, i64, String, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
             "SELECT p.parent, r.space_id, r.repo, r.uri, r.cid, r.cid_at FROM unnest($1::text[]) AS p(parent) \
-             CROSS JOIN LATERAL (SELECT {POST_COLUMNS} FROM private_space_records \
-               WHERE checked = 'post' AND reply_parent = p.parent AND {} AND {} \
-               ORDER BY created_at, uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}) AS r",
-            restricted("", "$2", "$3", "$4"),
-            blocklists::not_listed_by("repo", &["reply_parent", "reply_root"])
+             CROSS JOIN LATERAL (SELECT {POST_COLUMNS} FROM private_space_records x \
+               WHERE x.checked = 'post' AND x.reply_parent = p.parent AND {} AND {} AND NOT {} \
+               ORDER BY x.created_at, x.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}) AS r",
+            restricted("x.", "$2", "$3", "$4"),
+            blocklists::not_listed_by("x.repo", &["x.reply_parent", "x.reply_root"]),
+            gates::gated_sql("x.repo", "x.uri", "x.reply_root", "$5", self.cfg.serve_stale_mins)
         ))
         .bind(&asked)
         .bind(&vis.spaces)
         .bind(&vis.pair_s)
         .bind(&vis.pair_r)
+        .bind(viewer)
         .fetch_all(&self.pool)
         .await?;
         let parent_of: HashMap<String, String> = rows.iter().map(|(p, _, _, u, ..)| (u.clone(), p.clone())).collect();
@@ -830,7 +947,7 @@ struct BookmarkRow {
 
 impl Umbrae {
     /// The held hidden-post space at `uri`, when held.
-    fn held_space(&self, uri: &str) -> Option<Arc<Held>> {
+    pub(crate) fn held_space(&self, uri: &str) -> Option<Arc<Held>> {
         self.all_held().values().find(|h| h.kind != Kind::Labeler && h.space.to_string() == uri).cloned()
     }
 
@@ -960,17 +1077,25 @@ impl Umbrae {
         if gate.get(&row.uri).is_some_and(|g| g.is_hidden()) {
             return Ok(None);
         }
-        Ok(self.referenced_blob(&admitted, cid).await?.map(|mime| (row.space_id, row.repo, mime)))
+        Ok(self.referenced_blob(&admitted, "post", cid).await?.map(|mime| (row.space_id, row.repo, mime)))
     }
 
-    /// The `mimeType` of blob `cid` when the admitted post references it.
-    pub(in crate::private_tier) async fn referenced_blob(&self, admitted: &Admitted, cid: &str) -> Result<Option<Option<String>>, sqlx::Error> {
-        let bytes: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM private_space_records WHERE space_id = $1 AND uri = $2 AND checked = 'post'")
+    /// The `mimeType` of blob `cid` when the admitted record, held as
+    /// `checked`, references it: anywhere in a post; only as `avatar` or
+    /// `banner` in a hidden profile (§32.5).
+    pub(in crate::private_tier) async fn referenced_blob(&self, admitted: &Admitted, checked: &str, cid: &str) -> Result<Option<Option<String>>, sqlx::Error> {
+        let bytes: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM private_space_records WHERE space_id = $1 AND uri = $2 AND checked = $3")
             .bind(admitted.space_id)
             .bind(&admitted.uri)
+            .bind(checked)
             .fetch_optional(&self.pool)
             .await?;
         let Some(value) = bytes.and_then(|b| umbrae_core::drisl::decode(&b).ok()) else { return Ok(None) };
-        Ok(super::json::blob_refs(&value).into_iter().find(|(c, _)| c == cid).map(|(_, m)| m))
+        let refs = match (checked, &value) {
+            ("profile", umbrae_core::drisl::Value::Map(m)) => ["avatar", "banner"].iter().filter_map(|k| m.get(*k)).flat_map(super::json::blob_refs).collect(),
+            ("profile", _) => Vec::new(),
+            _ => super::json::blob_refs(&value),
+        };
+        Ok(refs.into_iter().find(|(c, _)| c == cid).map(|(_, m)| m))
     }
 }

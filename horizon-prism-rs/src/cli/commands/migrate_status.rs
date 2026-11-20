@@ -198,6 +198,8 @@ mod tests {
             "0082_umbrae_reposts_quotes",
             // Umbrae v0.4.1: hidden lists held, block lists enforced.
             "0083_umbrae_block_lists",
+            // Umbrae v0.4.2: followers spaces, hidden profiles and follows, gates.
+            "0084_umbrae_followers_gates",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

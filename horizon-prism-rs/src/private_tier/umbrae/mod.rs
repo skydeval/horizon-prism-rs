@@ -22,12 +22,14 @@ pub(crate) mod delegations;
 pub(crate) mod directory;
 pub(crate) mod duty;
 pub(crate) mod engine;
+pub(crate) mod gates;
 pub(crate) mod health;
 pub(crate) mod json;
 pub(crate) mod labelers;
 pub(crate) mod labels;
 pub(crate) mod notifications;
 pub(crate) mod notify;
+pub(crate) mod profiles;
 pub(crate) mod readers;
 pub(crate) mod retention;
 pub(crate) mod routes;
@@ -304,6 +306,12 @@ pub(crate) async fn start(
         let resync = umbrae.resync_v041().await.map_err(|e| format!("queueing the Umbrae v0.4.1 re-sync: {e}"))?;
         if !resync.is_empty() {
             tracing::info!(event = "umbrae_v041_resync", spaces = resync.len(), "every held only-me space is synced in full once for v0.4.1");
+        }
+        // Umbrae v0.4.2's profiles, follows and gates, once: every held
+        // group and only-me space.
+        let resync = umbrae.resync_v042().await.map_err(|e| format!("queueing the Umbrae v0.4.2 re-sync: {e}"))?;
+        if !resync.is_empty() {
+            tracing::info!(event = "umbrae_v042_resync", spaces = resync.len(), "every held group and only-me space is synced in full once for v0.4.2");
         }
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));

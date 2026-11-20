@@ -37,6 +37,8 @@ use super::{Held, Job, Kind, Umbrae, metric, seal, unix_now};
 pub(crate) const V040_RESYNC_KEY: &str = "umbrae_v040_resync";
 /// The one-time v0.4.1 only-me re-sync's `worker_state` key.
 pub(crate) const V041_RESYNC_KEY: &str = "umbrae_v041_resync";
+/// The one-time v0.4.2 re-sync's `worker_state` key.
+pub(crate) const V042_RESYNC_KEY: &str = "umbrae_v042_resync";
 /// A space synced with no notification at least this often.
 pub(crate) const TIMER: Duration = Duration::from_secs(600);
 /// The worker's backoff after a failed sync: 30 s doubling to 10 min.
@@ -84,6 +86,11 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         Checked::Hidden(Record::List(_)) => "list",
         Checked::Hidden(Record::ListItem(_)) => "listitem",
         Checked::Hidden(Record::Exemption(_)) => "exemption",
+        // The hidden profile, hidden follows and the two gates.
+        Checked::Hidden(Record::Profile(_)) => "profile",
+        Checked::Hidden(Record::Follow(_)) => "follow",
+        Checked::Hidden(Record::Threadgate(_)) => "threadgate",
+        Checked::Hidden(Record::Postgate(_)) => "postgate",
         Checked::Labeler(l) => labeler_word(l),
         Checked::Other => "other",
         // A record type or outcome added later fails closed (§29.1).
@@ -247,16 +254,51 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
                 checked = "invalid";
             }
         }
+        Checked::Hidden(Record::Profile(p)) => {
+            // The authority's own, at `self`, in its followers space only
+            // (§32.3); `validate_record` refuses any other, and this
+            // holds it again.
+            let space = record.uri.space();
+            if space.skey() == umbrae_lexicons::FOLLOWERS_SKEY && author == space.authority() && record.uri.rkey() == umbrae_lexicons::SELF_RKEY {
+                created_at = datetime(&p.created_at);
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::Follow(f)) => {
+            // In its owner's only-me space, by the owner; the subject (a
+            // DID) where a like keeps its subject.
+            let space = record.uri.space();
+            if umbrae::space::is_only_me(space) && author == space.authority() {
+                created_at = datetime(&f.created_at);
+                reply_parent = Some(f.subject.clone());
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::Threadgate(g)) => {
+            created_at = datetime(&g.created_at);
+            if !super::gates::placed(&record.uri, &g.post) {
+                (checked, created_at) = ("invalid", None);
+            }
+        }
+        Checked::Hidden(Record::Postgate(g)) => {
+            created_at = datetime(&g.created_at);
+            if !super::gates::placed(&record.uri, &g.post) {
+                (checked, created_at) = ("invalid", None);
+            }
+        }
         _ => {}
     }
     let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();
     let record_created_at = created_at;
     // Too long to page by: held, never listed.
-    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark" | "repost") {
+    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark" | "repost" | "follow") {
         checked = "invalid";
         (created_at, reply_root, reply_parent, quote) = (None, None, None, None);
     }
-    if matches!(checked, "post" | "like" | "repost") && refused.refuses(&uri, &author) {
+    // The content words a takedown withholds (the hidden profile too).
+    if matches!(checked, "post" | "like" | "repost" | "profile") && refused.refuses(&uri, &author) {
         checked = "withheld";
         value = Vec::new();
         (created_at, reply_root, reply_parent, quote) = (None, None, None, None);
@@ -279,7 +321,9 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
 
 /// Upsert one row. An unchanged CID keeps `stored_at` and `cid_at`; a row
 /// identical to the stored one is not rewritten. `first_at` is set on
-/// insert only, by `seen`. Returns the row's `first_at` when it was
+/// insert, by `seen`; a row turning valid (`other` or `invalid` to a post,
+/// like or repost) keeps the earlier of its old and its record's time, so
+/// old history does not arrive unread (§32.9). Returns the row's `first_at` when it was
 /// inserted or changed, `None` when nothing changed.
 pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut, seen: Seen) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     sqlx::query_scalar(
@@ -288,6 +332,8 @@ pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut, s
          ON CONFLICT (space_id, repo, collection, rkey) DO UPDATE SET \
            uri = EXCLUDED.uri, value = EXCLUDED.value, checked = EXCLUDED.checked, created_at = EXCLUDED.created_at, \
            reply_root = EXCLUDED.reply_root, reply_parent = EXCLUDED.reply_parent, quote = EXCLUDED.quote, \
+           first_at = CASE WHEN private_space_records.checked IN ('other', 'invalid') AND EXCLUDED.checked IN ('post', 'like', 'repost') \
+                           THEN LEAST(private_space_records.first_at, EXCLUDED.first_at) ELSE private_space_records.first_at END, \
            cid_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.cid_at ELSE now() END, \
            stored_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.stored_at ELSE now() END, \
            cid = EXCLUDED.cid \
@@ -315,10 +361,20 @@ pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut, s
 }
 
 /// Upsert a synced row and, when it was inserted or changed, replace its
-/// mentions: always deleted, re-derived only from a `post` as written, a
-/// deleted account's DID never among them.
+/// mentions and its gate row: always deleted, re-derived only from a
+/// `post` (mentions) or a gate (§32.4) as written, a deleted
+/// account's DID never among them. A follow of a deleted account is held
+/// `invalid` (§32.E).
 pub(crate) async fn apply_row(conn: &mut PgConnection, space_id: i64, r: &RowOut, seen: Seen, gone: &HashSet<String>) -> Result<(), sqlx::Error> {
+    let skipped;
+    let r = if r.checked == "follow" && r.reply_parent.as_ref().is_some_and(|s| gone.contains(s)) {
+        skipped = RowOut { checked: "invalid", created_at: None, reply_parent: None, ..r.clone() };
+        &skipped
+    } else {
+        r
+    };
     let Some(first_at) = upsert(conn, space_id, r, seen).await? else { return Ok(()) };
+    super::gates::write_row(conn, space_id, r).await?;
     sqlx::query("DELETE FROM private_space_mentions WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")
         .bind(space_id)
         .bind(&r.repo)
@@ -596,8 +652,15 @@ impl Umbrae {
                 RepoChange::Ops { ops, .. } => ops.iter().filter_map(|o| o.record.as_ref()).collect(),
                 _ => Vec::new(),
             };
-            for r in records.into_iter().filter(|r| matches!(r.checked, Checked::Hidden(Record::Post(_)))) {
-                lookup.extend(mentions_of(&super::json::to_json(&D::Map(r.value.clone())), r.uri.author()));
+            for r in records {
+                match &r.checked {
+                    Checked::Hidden(Record::Post(_)) => lookup.extend(mentions_of(&super::json::to_json(&D::Map(r.value.clone())), r.uri.author())),
+                    // A follow of a deleted account is not held.
+                    Checked::Hidden(Record::Follow(f)) => {
+                        lookup.insert(f.subject.clone());
+                    }
+                    _ => {}
+                }
             }
         }
         let gone = gone(&mut tx, &lookup.into_iter().collect::<Vec<_>>()).await?;
@@ -754,6 +817,19 @@ impl Umbrae {
     /// Database errors.
     pub(crate) async fn resync_v041(&self) -> Result<Vec<i64>, sqlx::Error> {
         self.resync_once(V041_RESYNC_KEY, |k| k == Kind::OnlyMe).await
+    }
+
+    /// At the first start on Umbrae v0.4.2 (§32.9): one full sync of
+    /// every held group and only-me space, so profiles, follows and gates
+    /// held `other` at v0.4.1 are held as themselves with their gate rows,
+    /// followers-space rows v0.4.1 refused turn valid, and list items are
+    /// derived. Recorded once in `worker_state`; returns the spaces queued.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn resync_v042(&self) -> Result<Vec<i64>, sqlx::Error> {
+        self.resync_once(V042_RESYNC_KEY, |k| k != Kind::Labeler).await
     }
 
     /// Queue one full sync of every held space of a kind `of` accepts,
