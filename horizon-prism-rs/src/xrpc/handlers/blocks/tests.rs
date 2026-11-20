@@ -24,7 +24,7 @@ struct MapLists {
 
 #[async_trait]
 impl ListSource for MapLists {
-    async fn fetch(&self, uri: &str) -> Option<Value> {
+    async fn fetch(&self, _req: &Requester, uri: &str) -> Option<Value> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.views.lock().expect("views").get(uri).cloned()
     }
@@ -98,14 +98,14 @@ async fn list_views_are_kept_and_never_dropped() {
     let source = Arc::new(MapLists::default());
     source.views.lock().expect("views").insert(LIST.to_string(), named(LIST, "L"));
     let lists = ListViews::new(source.clone());
-    let got = lists.views(&[LIST.to_string(), OTHER_LIST.to_string(), LIST.to_string()]).await;
+    let got = lists.views(&Requester::test(), &[LIST.to_string(), OTHER_LIST.to_string(), LIST.to_string()]).await;
     assert_eq!((got[LIST].clone(), got[OTHER_LIST].clone()), (named(LIST, "L"), unread_list(OTHER_LIST)));
     assert_eq!(source.reads.load(Ordering::SeqCst), 2);
-    let again = lists.views(&[LIST.to_string(), OTHER_LIST.to_string()]).await;
+    let again = lists.views(&Requester::test(), &[LIST.to_string(), OTHER_LIST.to_string()]).await;
     assert_eq!(again, got);
     assert_eq!(source.reads.load(Ordering::SeqCst), 2, "kept, and the failure remembered");
     let many: Vec<String> = (0..30).map(|i| format!("at://did:plc:llllllllllllllllllllllll/app.bsky.graph.list/x{i}")).collect();
-    let got = lists.views(&many).await;
+    let got = lists.views(&Requester::test(), &many).await;
     assert_eq!(got.len(), 30);
     assert_eq!(source.reads.load(Ordering::SeqCst), 2 + LIST_FETCHES);
 }
