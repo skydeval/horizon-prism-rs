@@ -332,6 +332,16 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             ],
         )
         .advanced(),
+        many(
+            PageId::Blocks,
+            "Farsight block checks",
+            "How many Farsight calls per second Horizon's block checks and private posts' block checks may make, apart from the lookups above. Keep it high, at or below the key's limit on Farsight: it is only there so Prism cannot overload Farsight.",
+            vec![
+                field("farsight.blocks_check_rate_per_sec", "Per second", Kind::Decimal { max: 100_000.0, unit: "calls a second" }),
+                field("farsight.blocks_check_burst", "At once", whole(1, U32, "calls")),
+            ],
+        )
+        .advanced(),
         // What apps see.
         one(PageId::Apps, "unspecced.check_email_confirmed", "Ask users to confirm their email", "Tell apps to ask users to confirm their email.", Kind::Switch),
         one(PageId::Apps, "unspecced.live_now", "Who may show 'live now'", "Accounts allowed to show a 'live now' badge, and the sites their link may point to. One account per line: its DID, then its sites, separated by spaces.", Kind::LiveNow),
@@ -541,6 +551,7 @@ pub fn unit_of(key: &str) -> String {
     match key {
         "bookmarks.emit_count" | "bookmarks.count_floor" => "bookmarks".to_string(),
         "farsight.rate_per_sec" | "farsight.burst" => "farsight.rate".to_string(),
+        "farsight.blocks_check_rate_per_sec" | "farsight.blocks_check_burst" => "farsight.blocks_check_rate".to_string(),
         "identity.lodestar_request_rate_per_sec" | "identity.lodestar_request_burst" => "identity.lodestar_rate".to_string(),
         other => other.to_string(),
     }
@@ -936,7 +947,7 @@ mod tests {
                 "farsight.memory.max_total",
             ],
         );
-        add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst"]);
+        add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst", "farsight.blocks_check_rate_per_sec", "farsight.blocks_check_burst"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(

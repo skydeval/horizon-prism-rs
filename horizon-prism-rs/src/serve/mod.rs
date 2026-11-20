@@ -1364,6 +1364,12 @@ pub async fn run() -> Result<Stopped, StartupError> {
             app: app.clone(),
             state: system_accounts,
         }))
+        // `blocks.check` (blocks-check plan): Farsight's answers through the
+        // hydrator's engine, list views from their owners' PDSes.
+        .merge(crate::xrpc::handlers::blocks::router(crate::xrpc::handlers::blocks::BlocksState {
+            app: app.clone(),
+            lists: crate::xrpc::handlers::blocks::ListViews::new(Arc::new(crate::xrpc::handlers::blocks::PdsLists::new(&resolver))),
+        }))
         .merge(health::router(state));
     // Every router has registered its methods by now.
     usage.load_registry();

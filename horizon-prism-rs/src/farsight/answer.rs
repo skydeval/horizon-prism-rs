@@ -283,11 +283,111 @@ impl ChunkAnswer {
     }
 }
 
+/// Every block one account holds against the other, as Farsight listed it:
+/// a direct block, and each list carrying a list block, in Farsight's
+/// order. For `app.nearhorizon.blocks.check`, which shows them all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Blocks {
+    pub direct: bool,
+    pub lists: Vec<String>,
+}
+
+impl Blocks {
+    #[must_use]
+    pub fn is_block(&self) -> bool {
+        self.direct || !self.lists.is_empty()
+    }
+
+    fn parse(v: &Value) -> Option<Self> {
+        let direct = v.get("direct")?.as_bool()?;
+        let lists = v.get("lists")?.as_array()?.iter().map(|l| l.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()?;
+        Some(Self { direct, lists })
+    }
+}
+
+/// Farsight's whole answer for (actor, other), both directions and every
+/// list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FullPair {
+    /// The other account blocks the actor (`blocksActor`).
+    pub blocked_by: Blocks,
+    /// The actor blocks the other account (`blockedByActor`).
+    pub blocking: Blocks,
+    /// Named in `partialFor`: Farsight's knowledge of this pair is
+    /// incomplete. What it names is still a block; what it leaves out is
+    /// not known to be absent.
+    pub flagged: bool,
+}
+
+impl FullPair {
+    /// Either direction is a block.
+    #[must_use]
+    pub fn any_block(&self) -> bool {
+        self.blocked_by.is_block() || self.blocking.is_block()
+    }
+}
+
+/// Read a 200 `checkBlocks` body for a call that asked about `asked`
+/// (canonical DIDs), keeping every list. `None` when the body as a whole is
+/// not an answer. An asked account whose result is misshapen is absent: no
+/// answer for it alone. An asked account Farsight did not list has no
+/// block.
+#[must_use]
+pub fn read_full(body: &Value, asked: &[String]) -> Option<HashMap<String, FullPair>> {
+    let results = body.get("results")?.as_array()?;
+    let partial_for = body.get("partialFor")?.as_array()?;
+    let flagged: HashSet<&str> = partial_for.iter().filter_map(|e| e.get("did").and_then(Value::as_str)).collect();
+    let asked_set: HashSet<&str> = asked.iter().map(String::as_str).collect();
+    let mut found: HashMap<&str, Option<(Blocks, Blocks)>> = HashMap::new();
+    for result in results {
+        let Some(did) = result.get("did").and_then(Value::as_str).filter(|d| asked_set.contains(d)) else {
+            continue;
+        };
+        let pair = result.get("blocksActor").and_then(Blocks::parse).zip(result.get("blockedByActor").and_then(Blocks::parse));
+        found.insert(did, pair);
+    }
+    Some(
+        asked
+            .iter()
+            .filter_map(|did| {
+                let (blocked_by, blocking) = match found.remove(did.as_str()) {
+                    Some(Some(pair)) => pair,
+                    Some(None) => return None,
+                    None => (Blocks::default(), Blocks::default()),
+                };
+                Some((did.clone(), FullPair { blocked_by, blocking, flagged: flagged.contains(did.as_str()) }))
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// The full reading keeps every list, both directions, and flags; a
+    /// misshapen result is no answer for its account alone.
+    #[test]
+    fn the_full_reading_keeps_every_list() {
+        let body = json!({
+            "results": [
+                {"did": A, "blocksActor": rel(true, &[L1, L2]), "blockedByActor": rel(false, &[])},
+                {"did": B, "blocksActor": rel(false, &[]), "blockedByActor": rel(true, &[L2])},
+                {"did": C, "blocksActor": {"direct": false, "lists": [7]}, "blockedByActor": rel(false, &[])},
+            ],
+            "partialFor": [{"did": D, "reasons": ["list_pending"]}],
+            "freshness": {"coverage": {"level": "partial"}},
+        });
+        let read = read_full(&body, &asked()).expect("answer");
+        assert_eq!(read[A].blocked_by, Blocks { direct: true, lists: vec![L1.into(), L2.into()] });
+        assert!(!read[A].blocking.is_block() && !read[A].flagged);
+        assert_eq!(read[B].blocking, Blocks { direct: true, lists: vec![L2.into()] });
+        assert!(!read.contains_key(C), "misshapen");
+        assert!(read[D].flagged && !read[D].any_block());
+        assert!(read_full(&json!({"results": []}), &asked()).is_none());
+    }
 
     const A: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";

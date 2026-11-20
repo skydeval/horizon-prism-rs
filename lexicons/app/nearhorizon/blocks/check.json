@@ -1,0 +1,63 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.blocks.check",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "The block state between the requester and each of others, both ways, with every list, as Farsight reports it. One result per distinct DID, in the order given. A result marked partial asserts only what Farsight did report and the requester's own block record: Farsight gave no answer for the pair (not set up, busy, timed out) or reported its knowledge of it incomplete; ask Bluesky's AppView instead. Answers are kept for the requester for up to 60 seconds. Requires auth; a member of this AppView whose indexing is ready.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["others"],
+          "properties": {
+            "others": { "type": "array", "minLength": 1, "maxLength": 100, "items": { "type": "string", "format": "did" } }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["results"],
+          "properties": {
+            "results": { "type": "array", "items": { "type": "ref", "ref": "#result" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "The input is malformed, or others is empty, over 100 entries, or not DIDs." },
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" },
+        { "name": "NotEnrolled", "description": "The requester is not a member of this AppView." },
+        { "name": "NotReady", "description": "The requester is a member whose indexing is not ready yet." },
+        { "name": "RateLimitExceeded" }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "required": ["did"],
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "blocking": { "type": "ref", "ref": "#blocking", "description": "The requester blocks this account." },
+        "blockedBy": { "type": "ref", "ref": "#blockedBy", "description": "This account blocks the requester." },
+        "partial": { "type": "boolean", "description": "Present and true when this result may leave blocks out." }
+      }
+    },
+    "blocking": {
+      "type": "object",
+      "properties": {
+        "direct": { "type": "string", "format": "at-uri", "description": "The requester's block record." },
+        "lists": { "type": "array", "items": { "type": "ref", "ref": "app.bsky.graph.defs#listViewBasic" }, "description": "Lists the requester blocks that name this account." }
+      }
+    },
+    "blockedBy": {
+      "type": "object",
+      "required": ["direct"],
+      "properties": {
+        "direct": { "type": "boolean", "description": "This account blocks the requester with a block record." },
+        "lists": { "type": "array", "items": { "type": "ref", "ref": "app.bsky.graph.defs#listViewBasic" }, "description": "Lists this account blocks that name the requester. A list whose record could not be read has an empty name and cid and the purpose app.bsky.graph.defs#modlist." }
+      }
+    }
+  }
+}

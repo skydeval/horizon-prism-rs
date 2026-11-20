@@ -1962,6 +1962,12 @@ pub struct FarsightConfig {
     pub burst: u32,
     /// One requester's share of that bucket.
     pub requester_share: Float,
+    /// The budget of `app.nearhorizon.blocks.check` and of the private
+    /// tier's block check: calls a second to Farsight, apart from
+    /// `rate_per_sec`, with no shares. Only overload protection: Horizon
+    /// asks once per screen and must not be throttled.
+    pub blocks_check_rate_per_sec: Float,
+    pub blocks_check_burst: u32,
     /// Whether enrolling a member asks Farsight to read its repository.
     pub prime_on_enroll: bool,
     /// `[farsight.fallback]`: off by default.
@@ -2053,6 +2059,8 @@ impl Default for FarsightConfig {
             rate_per_sec: Float(50.0),
             burst: 100,
             requester_share: Float(0.25),
+            blocks_check_rate_per_sec: Float(500.0),
+            blocks_check_burst: 1000,
             prime_on_enroll: true,
             fallback: FarsightFallbackConfig::default(),
             memory: FarsightMemoryConfig::default(),
