@@ -17,6 +17,7 @@
 //! - [`client`]: the HTTP call and how its failures are classified.
 
 pub mod answer;
+pub mod check;
 pub mod chunks;
 pub mod client;
 pub mod did;
@@ -27,6 +28,7 @@ pub mod memory;
 pub mod retention;
 
 pub use answer::{ChunkAnswer, Coverage, PairAnswer, Relation};
+pub use check::{BlocksCheck, Checked};
 pub use client::{CallError, FarsightClient};
 pub use lookup::{Farsight, Loaded, Lookup, PairAnswers, PairBudget, PurgeHook};
 
@@ -54,6 +56,9 @@ pub fn config_problems(cfg: &FarsightConfig, token: bool, out: &mut Vec<String>)
     }
     if let Some(p) = class_problem(RateClassConfig::new(cfg.rate_per_sec.0, cfg.burst)) {
         out.push(format!("farsight.rate_per_sec: {p}"));
+    }
+    if let Some(p) = class_problem(RateClassConfig::new(cfg.blocks_check_rate_per_sec.0, cfg.blocks_check_burst)) {
+        out.push(format!("farsight.blocks_check_rate_per_sec: {p}"));
     }
     let share = cfg.requester_share.0;
     if !(share > 0.0 && share <= 1.0) {
@@ -235,6 +240,8 @@ mod tests {
         one("[farsight]\ncache_ttl_secs = 0\n", false, "farsight.cache_ttl_secs");
         one("[farsight]\nmax_calls_per_request = 0\n", false, "farsight.max_calls_per_request");
         one("[farsight]\nrate_per_sec = 0.0\n", false, "farsight.rate_per_sec");
+        one("[farsight]\nblocks_check_rate_per_sec = 0.0\n", false, "farsight.blocks_check_rate_per_sec");
+        one("[farsight]\nblocks_check_burst = 0\n", false, "farsight.blocks_check_rate_per_sec");
         one("[farsight]\nrequester_share = 1.5\n", false, "farsight.requester_share");
     }
 }

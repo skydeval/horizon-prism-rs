@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use futures::future::{BoxFuture, join_all};
 
 use super::answer::{Coverage, PairAnswer, Source};
+use super::check::BlocksCheck;
 use super::chunks::{chunks, halves};
 use super::client::{CallError, FarsightClient};
 use super::did::canonical;
@@ -344,6 +345,9 @@ struct Inner {
     prime_breaker: SharedBreaker,
     prime_on_enroll: bool,
     cache: Mutex<Cache>,
+    /// Whole answers for `blocks.check` and the private tier, on their
+    /// own budget (blocks-check plan).
+    checks: BlocksCheck,
 }
 
 /// The Farsight lookup engine. Cheap to clone.
@@ -365,16 +369,25 @@ impl Farsight {
         &self.inner.client
     }
 
+    /// Whole answers per pair on their own budget: `blocks.check` and the
+    /// private tier's block check (blocks-check plan).
+    #[must_use]
+    pub fn checks(&self) -> &BlocksCheck {
+        &self.inner.checks
+    }
+
     /// The engine for a validated `[farsight]`, with its request bucket
     /// split into pools and shares like every shared bucket.
     #[must_use]
     pub fn new(client: FarsightClient, cfg: &FarsightConfig, shares: &Shares) -> Self {
         let size = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        let checks = BlocksCheck::new(client.clone(), cfg.blocks_check_rate_per_sec.0, cfg.blocks_check_burst);
         Self {
             inner: Arc::new(Inner {
                 memory: OnceLock::new(),
                 fallback: OnceLock::new(),
                 purges: AtomicU64::new(0),
+                checks,
                 client,
                 settings: Settings {
                     timeout: Duration::from_millis(cfg.timeout_ms),
@@ -1822,6 +1835,13 @@ pub(crate) mod tests {
         pub asked: Mutex<Vec<Vec<String>>>,
         /// `(actor, other)` pairs where `other` list-blocks that actor only.
         pub pair_blocks: Mutex<HashSet<(String, String)>>,
+        /// Accounts that block the actor directly.
+        pub direct_in: Mutex<HashSet<String>>,
+        /// Accounts named in `partialFor`.
+        pub partial_for: Mutex<HashSet<String>>,
+        /// The error name sent with `status`, and its `Retry-After`.
+        pub error_name: Mutex<&'static str>,
+        pub retry_after: Mutex<Option<u64>>,
     }
 
     async fn answer(State(fake): State<Arc<Fake>>, RawQuery(q): RawQuery) -> axum::response::Response {
@@ -1841,7 +1861,13 @@ pub(crate) mod tests {
         }
         let status = *fake.status.lock().expect("status");
         if status != 0 && status != 200 {
-            return (StatusCode::from_u16(status).expect("status"), "{}").into_response();
+            let name = *fake.error_name.lock().expect("name");
+            let body = if name.is_empty() { "{}".to_string() } else { json!({"error": name, "message": "no"}).to_string() };
+            let mut response = (StatusCode::from_u16(status).expect("status"), body).into_response();
+            if let Some(secs) = *fake.retry_after.lock().expect("retry") {
+                response.headers_mut().insert(axum::http::header::RETRY_AFTER, secs.into());
+            }
+            return response;
         }
         let huge_over = *fake.huge_over.lock().expect("huge");
         if huge_over > 0 && others.len() > huge_over {
@@ -1849,18 +1875,31 @@ pub(crate) mod tests {
         }
         let blockers = fake.blockers.lock().expect("blockers");
         let through = fake.blocked_through.lock().expect("through");
+        let direct_in = fake.direct_in.lock().expect("direct");
         let results: Vec<Value> = others
             .iter()
-            .filter(|o| blockers.contains(*o) || through.contains_key(*o) || pairs.contains(*o))
+            .filter(|o| blockers.contains(*o) || through.contains_key(*o) || pairs.contains(*o) || direct_in.contains(*o))
             .map(|o| {
                 let inbound: Vec<&str> = if blockers.contains(o) || pairs.contains(o) { vec![LIST] } else { Vec::new() };
                 let outbound = through.get(o).cloned().unwrap_or_default();
-                json!({"did": o, "blocksActor": {"direct": false, "lists": inbound}, "blockedByActor": {"direct": false, "lists": outbound}})
+                json!({"did": o, "blocksActor": {"direct": direct_in.contains(o), "lists": inbound}, "blockedByActor": {"direct": false, "lists": outbound}})
             })
+            .collect();
+        let partial_for: Vec<Value> = others
+            .iter()
+            .filter(|o| fake.partial_for.lock().expect("partial").contains(*o))
+            .map(|o| json!({"did": o, "reasons": ["list_pending"]}))
             .collect();
         let level = *fake.level.lock().expect("level");
         let actor = if actor.is_empty() { V.to_string() } else { actor };
-        axum::Json(json!({"actor": actor, "results": results, "partialFor": [], "freshness": {"coverage": {"level": if level.is_empty() { "complete" } else { level }}}})).into_response()
+        axum::Json(json!({"actor": actor, "results": results, "partialFor": partial_for, "freshness": {"coverage": {"level": if level.is_empty() { "complete" } else { level }}}})).into_response()
+    }
+
+    /// A client over a fresh fake Farsight.
+    pub(crate) async fn fake_client() -> (FarsightClient, Arc<Fake>) {
+        let fake = Arc::new(Fake::default());
+        let base = serve_fake(Router::new().route(CHECK_BLOCKS_PATH, get(answer)).with_state(Arc::clone(&fake))).await;
+        (FarsightClient::new(&crate::net::Transports::loopback_for_tests(), &base, "fsk_test").expect("client"), fake)
     }
 
     /// An engine over a fake Farsight, with `toml` as its `[farsight]`.

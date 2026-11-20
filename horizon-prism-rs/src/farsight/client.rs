@@ -127,35 +127,60 @@ impl FarsightClient {
     ///
     /// [`CallError`] when there is no answer.
     pub async fn check_blocks(&self, actor: &str, others: &[String], timeout: Duration) -> Result<ChunkAnswer, CallError> {
+        let body = self.check_blocks_body(actor, others, timeout).await.map_err(|f| f.error)?;
+        ChunkAnswer::read(&body, others).ok_or(CallError::Parse)
+    }
+
+    /// `checkBlocks(actor, others)` as Farsight answered it: the 200 body,
+    /// parsed as JSON and not yet read. On a refusal, the `Retry-After`
+    /// Farsight sent with it, so a caller can wait it out
+    /// (`app.nearhorizon.blocks.check` and the private tier's check).
+    ///
+    /// # Errors
+    ///
+    /// [`Failed`] when there is no answer.
+    pub async fn check_blocks_body(&self, actor: &str, others: &[String], timeout: Duration) -> Result<Value, Failed> {
+        let failed = |error: CallError| Failed { error, retry_after: None };
         let mut params: Vec<(&str, &str)> = vec![("actor", actor)];
         params.extend(others.iter().map(|o| ("others", o.as_str())));
         let url = Url::parse_with_params(&format!("{}{CHECK_BLOCKS_PATH}", self.base), &params).map_err(|e| {
             self.refused(&NetError::InvalidUrl { url: String::new(), reason: e.to_string() }, "checkBlocks");
-            CallError::RefusedAddress
+            failed(CallError::RefusedAddress)
         })?;
         let options = RequestOptions::new(BodyCap::APPVIEW)
             .timeout(timeout)
             .header(AUTHORIZATION, self.authorization.clone());
-        let response = self.public.get(url.as_str(), &options).await.map_err(|e| match e {
-            NetError::Timeout => CallError::Timeout,
-            NetError::BodyTooLarge { .. } => CallError::TooLarge,
-            e if self.refused(&e, "checkBlocks") => CallError::RefusedAddress,
-            _ => CallError::Transport,
+        let response = self.public.get(url.as_str(), &options).await.map_err(|e| {
+            failed(match e {
+                NetError::Timeout => CallError::Timeout,
+                NetError::BodyTooLarge { .. } => CallError::TooLarge,
+                e if self.refused(&e, "checkBlocks") => CallError::RefusedAddress,
+                _ => CallError::Transport,
+            })
         })?;
         if response.status.as_u16() != 200 {
             // Farsight uses 429 and 503 for two conditions each, told apart
             // by the error's name, not by the status.
             let named = serde_json::from_slice::<Value>(&response.body).ok();
             let error = named.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str);
-            return Err(match (response.status.as_u16(), error) {
+            let error = match (response.status.as_u16(), error) {
                 (429, Some("RateLimitExceeded")) => CallError::RateLimited,
                 (503, Some("Overloaded")) => CallError::Overloaded,
                 (status, _) => CallError::Status(status),
-            });
+            };
+            let retry_after = matches!(response.status.as_u16(), 429 | 503).then_some(response.retry_after_secs).flatten().map(Duration::from_secs);
+            return Err(Failed { error, retry_after });
         }
-        let body: Value = serde_json::from_slice(&response.body).map_err(|_| CallError::Parse)?;
-        ChunkAnswer::read(&body, others).ok_or(CallError::Parse)
+        serde_json::from_slice(&response.body).map_err(|_| failed(CallError::Parse))
     }
+}
+
+/// A `checkBlocks` call with no answer, and the `Retry-After` of a 429 or
+/// 503 that carried one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Failed {
+    pub error: CallError,
+    pub retry_after: Option<Duration>,
 }
 
 /// How often [`FarsightClient::keep_warm`] touches Farsight: well inside the
@@ -287,6 +312,10 @@ mod tests {
                 return (status, axum::Json(json!({"error": error, "message": "no"}))).into_response();
             }
         }
+        if query.contains("waitout") {
+            let headers = [(axum::http::header::RETRY_AFTER, "3")];
+            return (StatusCode::SERVICE_UNAVAILABLE, headers, axum::Json(json!({"error": "Overloaded", "message": "no"}))).into_response();
+        }
         if query.contains("garbage") {
             return "not json".into_response();
         }
@@ -346,6 +375,22 @@ mod tests {
         let dead = FarsightClient::new(&Transports::loopback_for_tests(), "http://127.0.0.1:9", "fsk_test").expect("client");
         assert_eq!(dead.check_blocks(V, &[A.to_string()], Duration::from_secs(2)).await.err(), Some(CallError::Transport));
         assert!(FarsightClient::new(&Transports::loopback_for_tests(), "http://x", "bad\nkey").is_none());
+    }
+
+    /// The body form keeps a 429's or 503's `Retry-After`; a refusal
+    /// without one has none.
+    #[tokio::test]
+    async fn the_body_form_keeps_retry_after() {
+        let (c, _) = client().await;
+        let ask = |marker: &'static str| {
+            let c = c.clone();
+            async move { c.check_blocks_body(V, &[format!("did:web:{marker}.example.com")], Duration::from_secs(2)).await.err() }
+        };
+        assert_eq!(ask("waitout").await, Some(Failed { error: CallError::Overloaded, retry_after: Some(Duration::from_secs(3)) }));
+        assert_eq!(ask("overloaded").await, Some(Failed { error: CallError::Overloaded, retry_after: None }));
+        assert_eq!(ask("denied").await, Some(Failed { error: CallError::Status(403), retry_after: None }));
+        let body = c.check_blocks_body(V, &[A.to_string()], Duration::from_secs(2)).await.expect("body");
+        assert_eq!(body["results"][0]["did"], A);
     }
 
     /// design-v4 §II-8.5: `checkBlocks` goes through the public client,

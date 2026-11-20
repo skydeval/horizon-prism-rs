@@ -235,7 +235,7 @@ async fn moderation_pages_hold_their_settings() {
         (
             "/admin/blocks",
             &["farsight.fallback.enabled", "farsight.fallback.network", "farsight.memory.enabled", "farsight.memory.retention_hours", "farsight.memory.max_per_viewer", "farsight.memory.max_total"],
-            &["farsight.rate_per_sec", "farsight.burst"],
+            &["farsight.rate_per_sec", "farsight.burst", "farsight.blocks_check_rate_per_sec", "farsight.blocks_check_burst"],
         ),
         ("/admin/communities", &["refract.visitor_viewer_state"], &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]),
         ("/admin/thread-lens", &["threadlens.access"], &["rate_limits.thread_lens.per_sec", "rate_limits.thread_lens.burst"]),

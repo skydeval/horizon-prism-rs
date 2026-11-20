@@ -97,6 +97,7 @@ mod tests {
             content_type: Some("application/json".into()),
             final_url: "https://x".into(),
             body: serde_json::to_vec(body).expect("json"),
+            retry_after_secs: None,
         })
     }
 
@@ -131,6 +132,7 @@ mod tests {
             content_type: None,
             final_url: "https://x".into(),
             body: b"<html>".to_vec(),
+            retry_after_secs: None,
         });
         assert_eq!(classify(&not_json).0, Class::Transient);
         assert!(Class::AuthRefused.is_failure() && Class::Transient.is_failure());

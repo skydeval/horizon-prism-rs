@@ -241,6 +241,9 @@ pub struct NetResponse {
     /// The URL after redirects.
     pub final_url: String,
     pub body: Vec<u8>,
+    /// `Retry-After` in whole seconds, when the response carries one in
+    /// that form (an HTTP date is not read).
+    pub retry_after_secs: Option<u64>,
 }
 
 impl NetResponse {
@@ -674,6 +677,11 @@ async fn read_capped(mut response: reqwest::Response, cap: BodyCap) -> Result<Ne
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+    let retry_after_secs = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(NetError::from_reqwest)? {
         if body.len() + chunk.len() > limit {
@@ -686,6 +694,7 @@ async fn read_capped(mut response: reqwest::Response, cap: BodyCap) -> Result<Ne
         content_type,
         final_url,
         body,
+        retry_after_secs,
     })
 }
 
