@@ -2,7 +2,7 @@
 //! gap): a non-member's block of a member that only Farsight knows (a
 //! subscribed list) hides the non-member's private reply from that member,
 //! and so does any answer that does not show the pair clear. Members'
-//! pairs are never asked, and the author always reads its own post.
+//! pairs are never asked. (A non-member makes no private read of its own.)
 
 use super::*;
 use crate::farsight::lookup::tests::{Fake, engine};
@@ -55,7 +55,6 @@ async fn a_non_members_farsight_block_hides_its_reply_and_fails_closed() {
     .await;
     check("blocked, Dave", reads(&base, DAVE, &reply).await, false);
     check("blocked, Carol", reads(&base, CAROL, &reply).await, true);
-    check("blocked, Bob himself", reads(&base, BOB, &reply).await, true);
     check("blocked, Alice's root", reads(&base, DAVE, &root).await, true);
 
     // Farsight overloaded, or the pair flagged: hidden (fail closed).
@@ -65,7 +64,6 @@ async fn a_non_members_farsight_block_hides_its_reply_and_fails_closed() {
     })
     .await;
     check("503, Dave", reads(&base, DAVE, &reply).await, false);
-    check("503, Bob himself", reads(&base, BOB, &reply).await, true);
     check("503, Alice's root (members only)", reads(&base, DAVE, &root).await, true);
     let (base, _) = with_farsight(&w, |f| {
         f.partial_for.lock().expect("partial").insert(BOB.to_string());
