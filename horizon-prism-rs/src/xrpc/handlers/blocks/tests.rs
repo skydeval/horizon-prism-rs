@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::aggregations::ScopeSets;
-use crate::farsight::lookup::tests::{Fake, LIST, engine};
+use crate::farsight::lookup::tests::{LIST, engine};
 use crate::hydration::testing::{exec, hydrator, hydrator_with_farsight};
 use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
 use crate::test_support::fresh_db;
