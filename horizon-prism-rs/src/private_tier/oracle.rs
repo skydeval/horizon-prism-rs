@@ -189,6 +189,19 @@ impl OracleSnapshot {
         })
     }
 
+    /// Farsight did not show clear a pair the read rule tests a block on
+    /// (blocks-check plan; `farsight_gate`): the read is `NotInAudience`,
+    /// and when the pair is the requester and the post's owner, the block
+    /// oracle answers a block both ways. It only ever denies more than the
+    /// SQL rule, never less. Not for the owner's own read (rule 1).
+    pub(super) fn deny_by_farsight(&mut self, requester_owner: bool) {
+        self.audience = AudienceState::NotInAudience;
+        if requester_owner {
+            self.requester_blocks_owner = true;
+            self.owner_blocks_requester = true;
+        }
+    }
+
     /// Fact 8's O, when it found an anchor.
     pub(super) fn fact8_owner(&self) -> Option<&str> {
         self.fact8_owner.as_deref().filter(|o| !o.is_empty())

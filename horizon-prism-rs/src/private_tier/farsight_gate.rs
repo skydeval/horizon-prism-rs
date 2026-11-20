@@ -1,0 +1,215 @@
+//! Farsight in the private read rule (blocks-check plan, the kryphocron
+//! gap). The SQL rule's [`super::schema`] `blocked` sees `blocks` rows and
+//! members' own list blocks only, so a non-member who blocks a member
+//! through a subscribed list is missed. For every pair the read rule tests
+//! a block on with a **non-member** side, the pipeline asks Farsight (its
+//! `blocks.check` budget), and a pair that is not shown clear is a block:
+//! no answer (no budget, a hold, a 429, a 503, a timeout), a pair in
+//! `partialFor`, or a block either way. Fail closed.
+//!
+//! A pair of two members is never asked: both sides' blocks and list
+//! blocks are this AppView's own rows, which the SQL rule reads.
+//!
+//! The check only adds denials, after the SQL rule: the prefilter and fact
+//! 8 stay as they are, and a post they pass that Farsight blocks is denied
+//! by the oracle ([`super::oracle::OracleSnapshot::deny_by_farsight`]),
+//! so kryphocron's bind refuses it. Without Farsight configured nothing
+//! here runs.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
+
+use futures::future::join_all;
+use sqlx::PgPool;
+
+use crate::farsight::{BlocksCheck, Checked};
+
+/// `private_read_farsight_total{result}`: pairs asked, by what Farsight
+/// said: `clear`, `blocked` (a block, or a flagged pair) or `unknown`.
+pub(super) const METRIC: &str = "private_read_farsight_total";
+
+/// What one request has learned: who is a member, and each asked pair's
+/// verdict, by `(member side, other side)`.
+#[derive(Default)]
+pub(super) struct Memo {
+    members: Mutex<HashMap<String, bool>>,
+    clear: Mutex<HashMap<(String, String), bool>>,
+}
+
+impl Memo {
+    fn members(&self) -> std::sync::MutexGuard<'_, HashMap<String, bool>> {
+        self.members.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn clear(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), bool>> {
+        self.clear.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The pairs the read rule tests a block on for a read by `reader` of a
+/// post by `author` under an audience of `owner`, whose walk visits rows by
+/// `steps`: reader–author (rule 4), author–owner and reader–owner (rule 7),
+/// and reader–step and step–owner for every step (the walk). Each once, in
+/// either order, and never a DID with itself.
+#[must_use]
+pub(super) fn pairs(reader: &str, author: &str, owner: &str, steps: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut push = |x: &str, y: &str| {
+        if x != y && !out.iter().any(|(a, b)| (a == x && b == y) || (a == y && b == x)) {
+            out.push((x.to_string(), y.to_string()));
+        }
+    };
+    push(reader, author);
+    push(author, owner);
+    push(reader, owner);
+    for s in steps {
+        push(reader, s);
+        push(s, owner);
+    }
+    out
+}
+
+/// Of `pairs`, those Farsight does not show clear, as given. A pair with
+/// both sides members is never among them, and never asked.
+///
+/// # Errors
+///
+/// Database errors (the membership read).
+pub(super) async fn not_clear(pool: &PgPool, checks: &BlocksCheck, memo: &Memo, pairs: &[(String, String)]) -> Result<HashSet<(String, String)>, sqlx::Error> {
+    let unseen: Vec<String> = {
+        let members = memo.members();
+        let mut unseen: Vec<String> = pairs.iter().flat_map(|(x, y)| [x, y]).filter(|d| !members.contains_key(*d)).cloned().collect();
+        unseen.sort_unstable();
+        unseen.dedup();
+        unseen
+    };
+    if !unseen.is_empty() {
+        let found: HashSet<String> = sqlx::query_scalar::<_, String>("SELECT did FROM members WHERE did = ANY($1)")
+            .bind(&unseen)
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect();
+        let mut members = memo.members();
+        for did in unseen {
+            let member = found.contains(&did);
+            members.insert(did, member);
+        }
+    }
+    // Each pair keyed by its member side (the actor Farsight is asked
+    // about), when it has one.
+    let mut keyed: Vec<((String, String), (String, String))> = Vec::new();
+    let mut ask: HashMap<String, Vec<String>> = HashMap::new();
+    {
+        let members = memo.members();
+        let clear = memo.clear();
+        for (x, y) in pairs {
+            let (mx, my) = (members.get(x).copied().unwrap_or(false), members.get(y).copied().unwrap_or(false));
+            if x == y || (mx && my) {
+                continue;
+            }
+            let key = if !mx && my { (y.clone(), x.clone()) } else { (x.clone(), y.clone()) };
+            if !clear.contains_key(&key) {
+                let others = ask.entry(key.0.clone()).or_default();
+                if !others.contains(&key.1) {
+                    others.push(key.1.clone());
+                }
+            }
+            keyed.push(((x.clone(), y.clone()), key));
+        }
+    }
+    let answers = join_all(ask.into_iter().map(|(actor, others)| async move {
+        let got = checks.check(&actor, &others).await;
+        (actor, others, got)
+    }))
+    .await;
+    {
+        let mut clear = memo.clear();
+        for (actor, others, got) in answers {
+            for other in others {
+                let checked = got.get(&other);
+                let result = match checked {
+                    Some(c) if c.clear() => "clear",
+                    Some(Checked::Answered(_)) => "blocked",
+                    _ => "unknown",
+                };
+                metrics::counter!(METRIC, "result" => result).increment(1);
+                clear.insert((actor.clone(), other), checked.is_some_and(Checked::clear));
+            }
+        }
+    }
+    let clear = memo.clear();
+    Ok(keyed.into_iter().filter(|(_, key)| !clear.get(key).copied().unwrap_or(false)).map(|(pair, _)| pair).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::farsight::lookup::tests::{Fake, fake_client};
+    use crate::test_support::fresh_db;
+
+    const M: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
+    const O: &str = "did:plc:oooooooooooooooooooooooo";
+    const N: &str = "did:plc:nnnnnnnnnnnnnnnnnnnnnnnn";
+    const S: &str = "did:plc:ssssssssssssssssssssssss";
+
+    fn pair(x: &str, y: &str) -> (String, String) {
+        (x.to_string(), y.to_string())
+    }
+
+    #[test]
+    fn the_pairs_are_the_rules_each_once() {
+        assert_eq!(pairs(M, N, O, &[S.to_string(), N.to_string()]), [pair(M, N), pair(N, O), pair(M, O), pair(M, S), pair(S, O)]);
+        // The author is the owner: reader–owner is reader–author.
+        assert_eq!(pairs(M, O, O, &[]), [pair(M, O)]);
+    }
+
+    async fn setup(test: &str) -> Option<(crate::test_support::TestDb, BlocksCheck, Arc<Fake>)> {
+        let db = fresh_db(test).await?;
+        for did in [M, O] {
+            sqlx::query("INSERT INTO members (did, source, ready_at) VALUES ($1, 'admin', now())").bind(did).execute(&db.pool).await.expect("member");
+        }
+        let (client, fake) = fake_client().await;
+        Some((db, BlocksCheck::with_timeout(client, 100.0, 100, Duration::from_millis(300)), fake))
+    }
+
+    /// Members' pairs are never asked; a non-member's pair is asked with the
+    /// member as the actor, once per request; a block either way, a flagged
+    /// pair, and no answer each deny.
+    #[tokio::test]
+    async fn only_non_member_pairs_are_asked_and_they_fail_closed() {
+        let Some((db, checks, fake)) = setup("private_farsight_gate").await else {
+            return;
+        };
+        let memo = Memo::default();
+        let all = pairs(M, N, O, &[]);
+        assert!(not_clear(&db.pool, &checks, &memo, &all).await.expect("db").is_empty());
+        let asked = fake.asked.lock().expect("asked").clone();
+        assert_eq!(asked, [vec![N.to_string()], vec![N.to_string()]], "M and O each asked about N alone");
+        // The memo answers the same pairs again with no call.
+        not_clear(&db.pool, &checks, &memo, &all).await.expect("db");
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+
+        // Q list-blocks M: the reader–author pair is denied.
+        let q = "did:plc:qqqqqqqqqqqqqqqqqqqqqqqq";
+        fake.pair_blocks.lock().expect("pairs").insert((M.to_string(), q.to_string()));
+        let denied = not_clear(&db.pool, &checks, &Memo::default(), &[pair(M, q)]).await.expect("db");
+        assert_eq!(denied, [pair(M, q)].into_iter().collect());
+        // Flagged, and no answer: denied.
+        fake.partial_for.lock().expect("partial").insert(S.to_string());
+        assert_eq!(not_clear(&db.pool, &checks, &Memo::default(), &[pair(S, O)]).await.expect("db").len(), 1);
+        *fake.status.lock().expect("status") = 503;
+        *fake.error_name.lock().expect("name") = "Overloaded";
+        let other = "did:plc:pppppppppppppppppppppppp";
+        assert_eq!(not_clear(&db.pool, &checks, &Memo::default(), &[pair(O, other)]).await.expect("db").len(), 1);
+        // Two members: never asked, whatever Farsight would say.
+        let calls = fake.calls.load(Ordering::SeqCst);
+        assert!(not_clear(&db.pool, &checks, &Memo::default(), &[pair(M, O)]).await.expect("db").is_empty());
+        assert_eq!(fake.calls.load(Ordering::SeqCst), calls);
+        db.drop_db().await;
+    }
+}

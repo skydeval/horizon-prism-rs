@@ -208,6 +208,10 @@ pub(super) struct PipelineEnv {
     /// The scope state, for the takedown relays a read applies in full
     /// ([`Self::chain`]); none: no relay hides anyone.
     pub scope: Option<crate::aggregations::ScopeState>,
+    /// Farsight's whole answers, when configured: the read rule's blocks
+    /// on pairs with a non-member side (`farsight_gate`). None: the rule
+    /// reads this AppView's rows only.
+    pub farsight: Option<crate::farsight::BlocksCheck>,
 }
 
 /// `retryAfter` (degraded-mode design §3.7): a quarter of the private
@@ -291,6 +295,8 @@ pub(super) struct RequestState {
     /// The caller's own posts this request read through the pipeline that
     /// missed transiently, each once, in first-read order.
     unavailable: std::sync::Mutex<Vec<(String, &'static str)>>,
+    /// What Farsight has said in this request (`farsight_gate`).
+    gate: super::farsight_gate::Memo,
 }
 
 impl RequestState {
@@ -308,6 +314,7 @@ impl RequestState {
             lookups: Mutex::new(HashMap::new()),
             retry_after: retry_after_secs(watermark, SystemTime::now(), env.retry_min_secs, env.retry_max_secs),
             unavailable: std::sync::Mutex::new(Vec::new()),
+            gate: super::farsight_gate::Memo::default(),
         }
     }
 
@@ -496,7 +503,8 @@ pub(super) async fn ready(env: &PipelineEnv, author: &str, audience_owner: Optio
 /// statement. URIs already climbed are skipped. A database error leaves
 /// them unclimbed: each read then climbs its own.
 pub(super) async fn prefill_climbs(env: &PipelineEnv, rs: &RequestState, uris: &[String]) {
-    if !rs.fallback {
+    // The Farsight check reads the climbs' authors too (`farsight_gate`).
+    if !rs.fallback && env.farsight.is_none() {
         return;
     }
     let wanted: Vec<String> = {
@@ -515,6 +523,44 @@ pub(super) async fn prefill_climbs(env: &PipelineEnv, rs: &RequestState, uris: &
     match schema::climb_authors(&env.pool, &wanted, env.max_chain).await {
         Ok(found) => rs.climbs.lock().await.by_uri.extend(found),
         Err(e) => tracing::warn!(event = "private_read_db_error", error = %e, "a climb prefill failed on the database"),
+    }
+}
+
+/// The Farsight check of a set of rows in one batch (`farsight_gate`),
+/// after [`prefill_climbs`]: for each row not by `caller`, the pairs of its
+/// author, its audience's owner and its climb's authors, asked together so
+/// that each read finds its answers in the request's memo. Best effort: a
+/// database error leaves each read to ask its own.
+pub(super) async fn prefill_farsight(env: &PipelineEnv, rs: &RequestState, caller: &str, uris: &[String]) {
+    let Some(checks) = &env.farsight else {
+        return;
+    };
+    let rows: Vec<(String, String, Option<String>)> =
+        match sqlx::query_as("SELECT uri, author_did, audience_uri FROM private_posts WHERE uri = ANY($1)").bind(uris).fetch_all(&env.pool).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(event = "private_read_db_error", error = %e, "a Farsight prefill failed on the database");
+                return;
+            }
+        };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    {
+        let climbs = rs.climbs.lock().await;
+        for (uri, author, audience) in &rows {
+            if author == caller {
+                continue;
+            }
+            let owner = audience.as_deref().and_then(uri_author).unwrap_or(author);
+            let steps = climbs.by_uri.get(uri).filter(|c| c.walked).map(|c| c.authors.clone()).unwrap_or_default();
+            for p in super::farsight_gate::pairs(caller, author, owner, &steps) {
+                if !pairs.contains(&p) {
+                    pairs.push(p);
+                }
+            }
+        }
+    }
+    if let Err(e) = super::farsight_gate::not_clear(&env.pool, checks, &rs.gate, &pairs).await {
+        tracing::warn!(event = "private_read_db_error", error = %e, "a Farsight prefill failed on the database");
     }
 }
 
@@ -706,7 +752,7 @@ async fn read_inner(
     // 4. The oracle snapshot.
     let resource = ResourceId::new(owner.clone(), nsid.clone(), rkey.clone());
     let watermark = env.watermarks.private_watermark().map(SystemTime::from);
-    let snap = OracleSnapshot::load(
+    let mut snap = OracleSnapshot::load(
         &env.pool,
         SnapshotInputs {
             requester: &caller.did,
@@ -737,6 +783,28 @@ async fn read_inner(
         let fresh = watermark.is_some_and(|w| now.duration_since(w).unwrap_or(Duration::ZERO) <= env.freshness_bound);
         if !fresh {
             return Err(Miss::Stale);
+        }
+    }
+
+    // 5″. Farsight (blocks-check plan, `farsight_gate`): every pair the
+    // read rule tests a block on that has a non-member side, which this
+    // AppView's rows cannot see (a non-member's subscribed list naming a
+    // member). Fail closed: a pair Farsight does not show clear denies the
+    // read in the oracle, so the bind refuses it. Never on the author's own
+    // read (rule 1).
+    if let Some(checks) = &env.farsight
+        && caller.did != owner_s
+    {
+        let o = snap.fact8_owner().unwrap_or(owner_s).to_string();
+        let steps = match climb_of(env, rs, uri).await? {
+            Some(c) if c.walked => c.authors,
+            _ => Vec::new(),
+        };
+        let pairs = super::farsight_gate::pairs(&caller.did, owner_s, &o, &steps);
+        let denied = super::farsight_gate::not_clear(&env.pool, checks, &rs.gate, &pairs).await?;
+        if !denied.is_empty() {
+            let requester_owner = denied.iter().any(|(x, y)| (*x == caller.did && y == owner_s) || (x == owner_s && *y == caller.did));
+            snap.deny_by_farsight(requester_owner);
         }
     }
     let view_audience = snap.view_audience().map(str::to_string);

@@ -275,7 +275,8 @@ pub async fn prepare(
     let req = request_handle(viewer.state_did(), ip);
     // A ready member's public request gets its Farsight handle here
     // (design-v3 §5.14.5). The private-tier gate below attaches none, so
-    // private reads never reach Farsight.
+    // private reads never reach Farsight's lookup (the private pipeline's
+    // own block check uses its separate budget).
     if viewer.state_did().is_some()
         && let Some(farsight) = state.hydrator.farsight()
         && let Some(selected) = backstop::selected()
