@@ -35,7 +35,7 @@ fn t16_the_image_check_covers_umbrae_tables() {
     let Some(pattern) = dockerfile_pattern() else {
         return;
     };
-    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks"] {
+    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items"] {
         assert!(pattern.is_match(table), "{table} is not in the pattern");
     }
     let fixture = "async fn leak(pool: &PgPool) { sqlx::query(\"DELETE FROM private_space_records\").execute(pool).await; }";
@@ -934,13 +934,17 @@ mod labelers {
     }
 }
 
-/// The pin (§31.1): the vendored export is Umbrae `v0.4.1`.
+/// The pin (§32.1): the vendored export is Umbrae `v0.4.2`.
 #[test]
-fn umbrae_is_pinned_at_v0_4_1() {
+fn umbrae_is_pinned_at_v0_4_2() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.4.1", "commit 1c5ffc378b38ad7b00f9b424cb01a0974c9ac943"]);
+    assert_eq!(lines, ["tag v0.4.2", "commit 7f37066998e1c5a42c7ce4e6f2f16c10584ffe39"]);
 }
+
+/// umbrae-sync §32.
+#[path = "followers_gates_tests.rs"]
+mod followers_gates;
 
 /// umbrae-sync §31.
 #[path = "block_lists_tests.rs"]

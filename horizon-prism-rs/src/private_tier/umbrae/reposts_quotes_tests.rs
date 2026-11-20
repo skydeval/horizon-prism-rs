@@ -402,7 +402,7 @@ impl World {
 /// The v0.4.0 re-sync: queued once for every held space; it turns held
 /// `other` reposts into `repost`, fills `quote`, and a post the stricter
 /// rules refuse turns `invalid`, losing its mentions and notifications;
-/// `first_at` is kept.
+/// `first_at` is kept, but for a row turning valid.
 #[tokio::test]
 async fn v040_resync() {
     let Some(w) = world("umbrae_reposts_quotes_resync").await else { return };
@@ -447,7 +447,13 @@ async fn v040_resync() {
     let notes = w.notes(BOB).await;
     assert!(!notes.iter().any(|(_, u)| *u == h502), "and its notifications");
     assert!(notes.contains(&("repost".to_string(), r500.clone())) && notes.contains(&("quote".to_string(), q501.clone())), "{notes:?}");
-    assert_eq!(first(Arc::clone(&w.u)).await, before, "first_at is kept");
+    // first_at is kept, but a row turning valid takes the earlier of its
+    // own and its record's time (§32.9).
+    let after = first(Arc::clone(&w.u)).await;
+    let without = |rows: &[(String, DateTime<Utc>)]| rows.iter().filter(|(u, _)| *u != r500).cloned().collect::<Vec<_>>();
+    assert_eq!(without(&after), without(&before), "first_at is kept");
+    let at = |rows: &[(String, DateTime<Utc>)]| rows.iter().find(|(u, _)| *u == r500).map(|(_, t)| *t).expect("r500");
+    assert!(at(&after) < at(&before), "the repost turning valid keeps its record's earlier time");
     w.db.drop_db().await;
 }
 
