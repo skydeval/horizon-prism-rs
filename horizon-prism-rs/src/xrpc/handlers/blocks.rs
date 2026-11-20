@@ -46,9 +46,10 @@ use crate::farsight::Checked;
 use crate::farsight::answer::FullPair;
 use crate::identity::IdentityResolver;
 use crate::identity::resolver::extract_info;
-use crate::net::{BodyCap, Intent, RequestOptions};
+use crate::net::{BodyCap, RequestOptions};
 use crate::xrpc::AppState;
-use crate::xrpc::auth::prepare_private;
+use crate::xrpc::auth::{prepare_private, request_ip};
+use crate::xrpc::pools::Requester;
 use crate::xrpc::errors::XrpcError;
 
 pub const BLOCKS_CHECK: &str = "app.nearhorizon.blocks.check";
@@ -79,13 +80,15 @@ const LIST_CALL_TIMEOUT: Duration = Duration::from_millis(1200);
 /// Where a list's `listViewBasic` is read from.
 #[async_trait]
 pub trait ListSource: Send + Sync {
-    /// The view of the list `uri`, or `None` when it cannot be read.
-    async fn fetch(&self, uri: &str) -> Option<Value>;
+    /// The view of the list `uri`, or `None` when it cannot be read, for
+    /// the request `req`.
+    async fn fetch(&self, req: &Requester, uri: &str) -> Option<Value>;
 }
 
 /// The production source: the owner's DID document, fetched fresh and not
 /// cached, then `com.atproto.repo.getRecord` at the PDS it names, through
-/// the viewer-private transport (no reusable state per host).
+/// the transport of the request (the handler makes it viewer-private: no
+/// reusable state per host).
 pub struct PdsLists {
     resolver: IdentityResolver,
 }
@@ -93,22 +96,23 @@ pub struct PdsLists {
 impl PdsLists {
     #[must_use]
     pub fn new(resolver: &IdentityResolver) -> Self {
-        Self { resolver: resolver.with_intent(Intent::ViewerPrivate) }
+        Self { resolver: resolver.clone() }
     }
 }
 
 #[async_trait]
 impl ListSource for PdsLists {
-    async fn fetch(&self, uri: &str) -> Option<Value> {
+    async fn fetch(&self, req: &Requester, uri: &str) -> Option<Value> {
         let (owner, collection, rkey) = list_parts(uri)?;
-        let doc = self.resolver.fetch_document_within(owner, LIST_CALL_TIMEOUT).await.ok()?;
+        let resolver = self.resolver.for_request(req);
+        let doc = resolver.fetch_document_within(owner, LIST_CALL_TIMEOUT).await.ok()?;
         let pds = extract_info(&doc.doc, owner).pds_endpoint?;
         let url = url::Url::parse_with_params(
             &format!("{}/xrpc/com.atproto.repo.getRecord", pds.trim_end_matches('/')),
             &[("repo", owner), ("collection", collection), ("rkey", rkey)],
         )
         .ok()?;
-        let response = self.resolver.net().get(url.as_str(), &RequestOptions::new(BodyCap::GET_RECORD).timeout(LIST_CALL_TIMEOUT)).await.ok()?;
+        let response = resolver.net().get(url.as_str(), &RequestOptions::new(BodyCap::GET_RECORD).timeout(LIST_CALL_TIMEOUT)).await.ok()?;
         if !response.is_success() {
             return None;
         }
@@ -165,7 +169,7 @@ impl ListViews {
     }
 
     /// A view for every one of `uris`: kept, read now, or unread.
-    pub async fn views(&self, uris: &[String]) -> HashMap<String, Value> {
+    pub async fn views(&self, req: &Requester, uris: &[String]) -> HashMap<String, Value> {
         let mut out: HashMap<String, Value> = HashMap::new();
         let mut fetch: Vec<String> = Vec::new();
         for uri in uris {
@@ -185,8 +189,9 @@ impl ListViews {
         let mut reads = futures::stream::iter(fetch.clone())
             .map(|uri| {
                 let source = Arc::clone(&source);
+                let req = req.clone();
                 async move {
-                    let view = source.fetch(&uri).await;
+                    let view = source.fetch(&req, &uri).await;
                     (uri, view)
                 }
             })
@@ -313,7 +318,10 @@ pub async fn check(State(s): State<BlocksState>, ConnectInfo(peer): ConnectInfo<
             }
         }
     }
-    let views = s.lists.views(&uris).await;
+    // The lists' owners learn only that someone reads their list; their
+    // PDSes are reached as a viewer-private fetch.
+    let req = Requester::of(Some(me), request_ip(&s.app, &headers, peer)).viewer_private(me);
+    let views = s.lists.views(&req, &uris).await;
     let results: Vec<Value> = others.iter().map(|d| result(d, me, farsight.get(d), own.get(d), &views)).collect();
     for r in &results {
         let state = if r.get("partial").is_some() { "partial" } else { "whole" };
