@@ -15,6 +15,8 @@
 //!   rule.
 
 //! - [`client`]: the HTTP call and how its failures are classified.
+//! - [`standing`]: whether a list Farsight names still stands on Bluesky's
+//!   AppView; one taken down or deleted blocks no one.
 
 pub mod answer;
 pub mod check;
@@ -26,11 +28,13 @@ pub mod gate;
 pub mod lookup;
 pub mod memory;
 pub mod retention;
+pub mod standing;
 
 pub use answer::{ChunkAnswer, Coverage, PairAnswer, Relation};
 pub use check::{BlocksCheck, Checked};
 pub use client::{CallError, FarsightClient};
 pub use lookup::{Farsight, Loaded, Lookup, PairAnswers, PairBudget, PurgeHook};
+pub use standing::ListStanding;
 
 use crate::config::{FarsightConfig, LOCAL_APPVIEW, NetworkAuth, NetworkConfig, RateClassConfig};
 use crate::xrpc::rate_limit::class_problem;

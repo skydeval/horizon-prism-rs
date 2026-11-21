@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::{BoxFuture, join_all};
 
-use super::answer::{Coverage, PairAnswer, Source};
+use super::answer::{ChunkAnswer, Coverage, PairAnswer, Source, list_uris, taken_down};
 use super::check::BlocksCheck;
 use super::chunks::{chunks, halves};
 use super::client::{CallError, FarsightClient};
@@ -29,6 +29,7 @@ use super::did::canonical;
 use super::fallback::{self, Found, Ledger};
 use super::gate::{Effect, GateRead, ReadGate};
 use super::memory::{self, Caps};
+use super::standing::ListStanding;
 use crate::appview_clients::AppViewClient;
 use crate::config::{FarsightConfig, FarsightFallbackConfig, FarsightMemoryConfig};
 use crate::net::NetError;
@@ -348,6 +349,9 @@ struct Inner {
     /// Whole answers for `blocks.check` and the private tier, on their
     /// own budget (blocks-check plan).
     checks: BlocksCheck,
+    /// Whether the lists answers name still stand, shared with `checks`:
+    /// a list the AppView no longer shows blocks no one.
+    standing: ListStanding,
 }
 
 /// The Farsight lookup engine. Cheap to clone.
@@ -382,8 +386,10 @@ impl Farsight {
     pub fn new(client: FarsightClient, cfg: &FarsightConfig, shares: &Shares) -> Self {
         let size = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
         let checks = BlocksCheck::new(client.clone(), cfg.blocks_check_rate_per_sec.0, cfg.blocks_check_burst);
+        let standing = checks.standing().clone();
         Self {
             inner: Arc::new(Inner {
+                standing,
                 memory: OnceLock::new(),
                 fallback: OnceLock::new(),
                 purges: AtomicU64::new(0),
@@ -403,6 +409,20 @@ impl Farsight {
                 cache: Mutex::new(Cache::default()),
             }),
         }
+    }
+
+    /// Ask `client` (unauthenticated, Bluesky's AppView) whether the lists
+    /// Farsight and the fallback name still stand, for every reader and
+    /// for [`Self::checks`]. Without it every list stays. Called at most
+    /// once, at startup.
+    pub fn enable_list_standing(&self, client: AppViewClient) {
+        self.inner.standing.enable(client);
+    }
+
+    /// The list-standing check every reader shares.
+    #[must_use]
+    pub fn standing(&self) -> &ListStanding {
+        &self.inner.standing
     }
 
     /// Switch the fallback on for this engine (design-v3 §5.14.17), with
@@ -1168,6 +1188,10 @@ impl Lookup {
         let Some(list) = cache.remembered.get(actor, other, chrono::Utc::now(), m.caps) else {
             return false;
         };
+        // A remembered list already known to be gone blocks no one.
+        if self.farsight.inner.standing.known_gone(&list) {
+            return false;
+        }
         let mut answer = held.take().unwrap_or_default();
         answer.inbound.list = Some(list);
         answer.vouched = false;
@@ -1402,6 +1426,17 @@ impl Lookup {
         }
         let started = Instant::now();
         let answers = join_all(plan.into_iter().map(|call| self.fallback_call(fb, actor, call, allowance))).await;
+        // A list the AppView no longer shows blocks no one, whoever named
+        // it: asked before the apply step, in what the allowance has left.
+        let named: Vec<String> = answers
+            .iter()
+            .flat_map(|(_, results)| results.values())
+            .filter_map(|found| match found {
+                Found::Blocked(list) => Some(list.clone()),
+                Found::Nothing(_) => None,
+            })
+            .collect();
+        let gone = inner.standing.gone_within(&named, allowance.saturating_sub(started.elapsed())).await;
 
         // The apply step: one step under the cache's lock.
         let now = Instant::now();
@@ -1425,6 +1460,13 @@ impl Lookup {
             for (other, result) in results {
                 let pair = |label: &'static str| metrics::counter!(fallback::METRIC_PAIRS, "result" => label).increment(1);
                 match result {
+                    // A gone list: "nothing" for the pair.
+                    Found::Blocked(list) if gone.contains(&list) => {
+                        pair("list_gone");
+                        if !purged {
+                            cache.ledger.note(actor, &other, now, inner.settings.per_viewer, inner.settings.total);
+                        }
+                    }
                     Found::Blocked(list) => {
                         // Guard 2: a fallback result never changes an
                         // entry Farsight wrote.
@@ -1686,7 +1728,17 @@ impl Lookup {
             // A half asked again after an over-cap answer (`!split`) only
             // has what the first call left, so it is never the whole.
             let whole = split && allowance >= per_call;
-            match inner.client.check_blocks(actor, &chunk, remaining.min(per_call)).await {
+            // The lists the answer names are checked before it is read, in
+            // what the allowance has left: a gone list (one Farsight marks
+            // `takenDown`, or one the AppView shows gone) is never the
+            // block list, so a side naming only gone lists has none.
+            let asked = async {
+                let body = inner.client.check_blocks_body(actor, &chunk, remaining.min(per_call)).await.map_err(|f| f.error)?;
+                let limit = allowance.saturating_sub(started.elapsed());
+                let gone = inner.standing.gone_flagged_within(&list_uris(&body), &taken_down(&body), limit).await;
+                ChunkAnswer::read_standing(&body, &chunk, &gone).ok_or(CallError::Parse)
+            };
+            match asked.await {
                 Ok(mut answer) => {
                     // An answer, whoever asked: a new, clean run starts.
                     inner.gate.record(admission, Some(Class::Hit), Effect::Answer, Instant::now());
@@ -1842,6 +1894,8 @@ pub(crate) mod tests {
         /// The error name sent with `status`, and its `Retry-After`.
         pub error_name: Mutex<&'static str>,
         pub retry_after: Mutex<Option<u64>>,
+        /// Lists marked `takenDown` wherever they are named.
+        pub taken_down: Mutex<HashSet<String>>,
     }
 
     async fn answer(State(fake): State<Arc<Fake>>, RawQuery(q): RawQuery) -> axum::response::Response {
@@ -1882,7 +1936,16 @@ pub(crate) mod tests {
             .map(|o| {
                 let inbound: Vec<&str> = if blockers.contains(o) || pairs.contains(o) { vec![LIST] } else { Vec::new() };
                 let outbound = through.get(o).cloned().unwrap_or_default();
-                json!({"did": o, "blocksActor": {"direct": direct_in.contains(o), "lists": inbound}, "blockedByActor": {"direct": false, "lists": outbound}})
+                let mut relations = json!({"blocksActor": {"direct": direct_in.contains(o), "lists": inbound}, "blockedByActor": {"direct": false, "lists": outbound}});
+                let marked = fake.taken_down.lock().expect("taken down");
+                for side in ["blocksActor", "blockedByActor"] {
+                    let flagged: Vec<Value> = relations[side]["lists"].as_array().into_iter().flatten().filter(|l| l.as_str().is_some_and(|l| marked.contains(l))).cloned().collect();
+                    if !flagged.is_empty() {
+                        relations[side]["takenDown"] = Value::Array(flagged);
+                    }
+                }
+                relations["did"] = json!(o);
+                relations
             })
             .collect();
         let partial_for: Vec<Value> = others
@@ -2019,6 +2082,57 @@ pub(crate) mod tests {
         let before = farsight.cached();
         farsight.forget(V);
         assert_eq!(farsight.cached(), before - 3);
+    }
+
+    /// A list Bluesky's AppView shows gone is never a block: not for the
+    /// ordinary reader, the second reader or the fallback. The first list
+    /// still standing is the block list instead; a list of unknown standing
+    /// stays.
+    #[tokio::test]
+    async fn a_gone_list_is_no_block_for_any_reader() {
+        use crate::farsight::standing::tests::fake_appview;
+        let none = HashSet::new();
+        let (farsight, fake) = engine("").await;
+        let (appview, lists) = fake_appview().await;
+        farsight.enable_list_standing(appview);
+        lists.gone.lock().expect("gone").insert(LIST.to_string());
+        fake.blockers.lock().expect("blockers").insert(A.to_string());
+        let standing = "at://did:plc:llllllllllllllllllllllll/app.bsky.graph.list/2";
+        fake.blocked_through.lock().expect("through").insert(B.to_string(), vec![LIST.to_string(), standing.to_string()]);
+        assert!(farsight.request(&member()).inbound_list_blocks(V, &page(&[A]), &none).await.is_empty());
+        let budget = PairBudget { max_calls: 2, timeout: Duration::from_millis(500) };
+        let got = farsight.request(&member()).pair_answers(V, &page(&[A, B]), budget, None).await;
+        assert!(!got.answers[A].any_block() && got.answers[A].vouched, "held as a vouched clean answer");
+        assert_eq!(got.answers[B].outbound.list.as_deref(), Some(standing));
+        // Each distinct list asked once, then from the cache.
+        assert_eq!(lists.calls.load(Ordering::SeqCst), 2);
+
+        // Marked `takenDown` by Farsight: no block, and no call.
+        let (farsight, fake) = engine("").await;
+        let (appview, lists) = fake_appview().await;
+        farsight.enable_list_standing(appview);
+        fake.blockers.lock().expect("blockers").insert(A.to_string());
+        fake.taken_down.lock().expect("taken down").insert(LIST.to_string());
+        assert!(farsight.request(&member()).inbound_list_blocks(V, &page(&[A]), &none).await.is_empty());
+        assert_eq!(lists.calls.load(Ordering::SeqCst), 0);
+
+        // Not known: the block stays.
+        let (farsight, fake) = engine("").await;
+        let (appview, lists) = fake_appview().await;
+        farsight.enable_list_standing(appview);
+        *lists.status.lock().expect("status") = 503;
+        fake.blockers.lock().expect("blockers").insert(A.to_string());
+        let blocked = farsight.request(&member()).inbound_list_blocks(V, &page(&[A]), &none).await;
+        assert_eq!(blocked, HashMap::from([(A.to_string(), LIST.to_string())]));
+
+        // The fallback's gone list is "nothing": noted, never a block.
+        let (farsight, _fake, upstream) = down("").await;
+        let (appview, lists) = fake_appview().await;
+        farsight.enable_list_standing(appview);
+        lists.gone.lock().expect("gone").insert(LIST.to_string());
+        upstream.blockers.lock().expect("blockers").insert(B.to_string());
+        assert!(farsight.request(&member()).inbound_list_blocks(V, &page(&[B]), &none).await.is_empty());
+        assert_eq!(farsight.ledger_notes(), 2, "the fifth request's account, and B");
     }
 
     /// design-v3 §5.14.9: the second reader gets whole pair answers and

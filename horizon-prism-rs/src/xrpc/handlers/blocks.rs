@@ -14,6 +14,10 @@
 //!     `lists` (the caller's list blocks naming the account);
 //!   - `blockedBy`: `direct` (a bool: the record is the other account's)
 //!     and `lists`;
+//!   - a list Bluesky's AppView no longer shows (taken down or deleted)
+//!     is left out, and a side left with no direct block and no list is
+//!     no block (`farsight::standing`); a list whose standing is not known
+//!     stays;
 //!   - each list a `listViewBasic`, read from its owner's PDS and kept
 //!     for an hour; one that cannot be read is given with an empty name and
 //!     cid and the moderation-list purpose, never dropped;

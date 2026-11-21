@@ -65,8 +65,8 @@ fn each_answer_becomes_its_result() {
     let views: HashMap<String, Value> = [(LIST.to_string(), named(LIST, "L"))].into_iter().collect();
     let own = format!("at://{ALICE}/app.bsky.graph.block/3kblockaaaaa2");
     let pair = FullPair {
-        blocked_by: Blocks { direct: true, lists: vec![LIST.to_string(), OTHER_LIST.to_string()] },
-        blocking: Blocks { direct: true, lists: vec![LIST.to_string()] },
+        blocked_by: Blocks { direct: true, lists: vec![LIST.to_string(), OTHER_LIST.to_string()], taken_down: vec![] },
+        blocking: Blocks { direct: true, lists: vec![LIST.to_string()], taken_down: vec![] },
         flagged: false,
     };
     let r = result(BOB, ALICE, Some(&Checked::Answered(pair.clone())), Some(&own), &views);

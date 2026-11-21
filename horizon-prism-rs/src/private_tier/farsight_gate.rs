@@ -7,6 +7,11 @@
 //! no answer (no budget, a hold, a 429, a 503, a timeout), a pair in
 //! `partialFor`, or a block either way. Fail closed.
 //!
+//! A list Bluesky's AppView shows gone (taken down or deleted) blocks no
+//! one: Farsight's answers come with such lists taken out
+//! (`farsight::standing`). Only a gone answer removes a list; one whose
+//! standing is not known is still a block.
+//!
 //! A pair of two members is never asked: both sides' blocks and list
 //! blocks are this AppView's own rows, which the SQL rule reads.
 //!
@@ -210,6 +215,32 @@ mod tests {
         let calls = fake.calls.load(Ordering::SeqCst);
         assert!(not_clear(&db.pool, &checks, &Memo::default(), &[pair(M, O)]).await.expect("db").is_empty());
         assert_eq!(fake.calls.load(Ordering::SeqCst), calls);
+        db.drop_db().await;
+    }
+
+    /// A list block through a list the AppView shows gone denies nothing;
+    /// one whose standing is not known still denies.
+    #[tokio::test]
+    async fn a_gone_list_does_not_deny_and_an_unknown_one_does() {
+        use crate::farsight::lookup::tests::LIST;
+        use crate::farsight::standing::tests::fake_appview;
+        let Some((db, checks, fake)) = setup("private_farsight_gate_standing").await else {
+            return;
+        };
+        let (appview, lists) = fake_appview().await;
+        checks.standing().enable(appview);
+        lists.gone.lock().expect("gone").insert(LIST.to_string());
+        let q = "did:plc:qqqqqqqqqqqqqqqqqqqqqqqq";
+        fake.pair_blocks.lock().expect("pairs").insert((M.to_string(), q.to_string()));
+        assert!(not_clear(&db.pool, &checks, &Memo::default(), &[pair(M, q)]).await.expect("db").is_empty());
+
+        let (client, fake) = fake_client().await;
+        let unknown = BlocksCheck::with_timeout(client, 100.0, 100, Duration::from_millis(300));
+        let (appview, lists) = fake_appview().await;
+        unknown.standing().enable(appview);
+        *lists.status.lock().expect("status") = 503;
+        fake.pair_blocks.lock().expect("pairs").insert((M.to_string(), q.to_string()));
+        assert_eq!(not_clear(&db.pool, &unknown, &Memo::default(), &[pair(M, q)]).await.expect("db").len(), 1);
         db.drop_db().await;
     }
 }

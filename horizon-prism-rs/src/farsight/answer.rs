@@ -26,13 +26,18 @@ impl Relation {
         self.direct || self.list.is_some()
     }
 
-    fn parse(v: &Value) -> Option<Self> {
+    /// The first list not in `gone` is the block list: a list the AppView
+    /// no longer shows blocks no one ([`super::standing`]).
+    fn parse(v: &Value, gone: &HashSet<String>) -> Option<Self> {
         let direct = v.get("direct")?.as_bool()?;
-        let lists = v.get("lists")?.as_array()?;
-        let list = match lists.first() {
-            None => None,
-            Some(first) => Some(first.as_str()?.to_string()),
-        };
+        let mut list = None;
+        for entry in v.get("lists")?.as_array()? {
+            let uri = entry.as_str()?;
+            if !gone.contains(uri) {
+                list = Some(uri.to_string());
+                break;
+            }
+        }
         Some(Self { direct, list })
     }
 
@@ -220,6 +225,13 @@ impl ChunkAnswer {
     /// answer.
     #[must_use]
     pub fn read(body: &Value, asked: &[String]) -> Option<Self> {
+        Self::read_standing(body, asked, &HashSet::new())
+    }
+
+    /// [`Self::read`], with the lists in `gone` taken out: they block no
+    /// one.
+    #[must_use]
+    pub fn read_standing(body: &Value, asked: &[String], gone: &HashSet<String>) -> Option<Self> {
         let results = body.get("results")?.as_array()?;
         let partial_for = body.get("partialFor")?.as_array()?;
         let coverage = Coverage::parse(body.pointer("/freshness/coverage/level").and_then(Value::as_str));
@@ -253,8 +265,8 @@ impl ChunkAnswer {
             }
             let relations = result
                 .get("blocksActor")
-                .and_then(Relation::parse)
-                .zip(result.get("blockedByActor").and_then(Relation::parse));
+                .and_then(|v| Relation::parse(v, gone))
+                .zip(result.get("blockedByActor").and_then(|v| Relation::parse(v, gone)));
             match relations {
                 Some(pair) => {
                     blocks.insert(did.to_string(), pair);
@@ -283,6 +295,50 @@ impl ChunkAnswer {
     }
 }
 
+/// A relation's `takenDown`: the lists Farsight marks taken down, a subset
+/// of its `lists`; absent is empty. A value that is not an array of
+/// strings flags nothing.
+fn flagged_in(relation: &Value) -> Vec<String> {
+    relation
+        .get("takenDown")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every list a `checkBlocks` body marks `takenDown`, in either
+/// direction: [`super::standing`] takes each as gone.
+#[must_use]
+pub fn taken_down(body: &Value) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for result in body.get("results").and_then(Value::as_array).into_iter().flatten() {
+        for side in ["blocksActor", "blockedByActor"] {
+            out.extend(result.get(side).map(flagged_in).unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// Every list URI a `checkBlocks` body names, in either direction, once
+/// each: what [`super::standing`] is asked about.
+#[must_use]
+pub fn list_uris(body: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for result in body.get("results").and_then(Value::as_array).into_iter().flatten() {
+        for side in ["blocksActor", "blockedByActor"] {
+            for uri in result.pointer(&format!("/{side}/lists")).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                if !out.iter().any(|u| u == uri) {
+                    out.push(uri.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Every block one account holds against the other, as Farsight listed it:
 /// a direct block, and each list carrying a list block, in Farsight's
 /// order. For `app.nearhorizon.blocks.check`, which shows them all.
@@ -290,6 +346,8 @@ impl ChunkAnswer {
 pub struct Blocks {
     pub direct: bool,
     pub lists: Vec<String>,
+    /// Of `lists`, those Farsight marks `takenDown`.
+    pub taken_down: Vec<String>,
 }
 
 impl Blocks {
@@ -301,7 +359,7 @@ impl Blocks {
     fn parse(v: &Value) -> Option<Self> {
         let direct = v.get("direct")?.as_bool()?;
         let lists = v.get("lists")?.as_array()?.iter().map(|l| l.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()?;
-        Some(Self { direct, lists })
+        Some(Self { direct, lists, taken_down: flagged_in(v) })
     }
 }
 
@@ -381,12 +439,55 @@ mod tests {
             "freshness": {"coverage": {"level": "partial"}},
         });
         let read = read_full(&body, &asked()).expect("answer");
-        assert_eq!(read[A].blocked_by, Blocks { direct: true, lists: vec![L1.into(), L2.into()] });
+        assert_eq!(read[A].blocked_by, Blocks { direct: true, lists: vec![L1.into(), L2.into()], taken_down: vec![] });
         assert!(!read[A].blocking.is_block() && !read[A].flagged);
-        assert_eq!(read[B].blocking, Blocks { direct: true, lists: vec![L2.into()] });
+        assert_eq!(read[B].blocking, Blocks { direct: true, lists: vec![L2.into()], taken_down: vec![] });
         assert!(!read.contains_key(C), "misshapen");
         assert!(read[D].flagged && !read[D].any_block());
         assert!(read_full(&json!({"results": []}), &asked()).is_none());
+    }
+
+    /// A gone list is never the block list: the first standing one is, and
+    /// a side naming only gone lists has no list block.
+    #[test]
+    fn a_gone_list_is_passed_over() {
+        let body = json!({
+            "results": [
+                {"did": A, "blocksActor": rel(false, &[L1, L2]), "blockedByActor": rel(false, &[L1])},
+                {"did": B, "blocksActor": rel(true, &[L1]), "blockedByActor": rel(false, &[])},
+            ],
+            "partialFor": [],
+            "freshness": {"coverage": {"level": "complete"}},
+        });
+        assert_eq!(list_uris(&body), [L1, L2]);
+        assert!(taken_down(&body).is_empty(), "absent is empty");
+        let gone: HashSet<String> = [L1.to_string()].into_iter().collect();
+        let read = ChunkAnswer::read_standing(&body, &asked(), &gone).expect("answer");
+        assert_eq!(read.pairs[A].inbound.list.as_deref(), Some(L2));
+        assert!(!read.pairs[A].outbound.is_block() && read.pairs[A].vouched);
+        assert_eq!(read.pairs[B].inbound, Relation { direct: true, list: None });
+        assert_eq!(ChunkAnswer::read(&body, &asked()).expect("answer").pairs[A].inbound.list.as_deref(), Some(L1));
+    }
+
+    /// `takenDown` is read on each relation, absent as empty, in both the
+    /// pair reading and the full one.
+    #[test]
+    fn taken_down_is_read_from_each_relation() {
+        let body = json!({
+            "results": [
+                {"did": A, "blocksActor": {"direct": false, "lists": [L1, L2], "takenDown": [L1]}, "blockedByActor": rel(false, &[L2])},
+                {"did": B, "blocksActor": rel(false, &[]), "blockedByActor": {"direct": false, "lists": [L2], "takenDown": [L2]}},
+                {"did": C, "blocksActor": {"direct": false, "lists": [L1], "takenDown": "nope"}, "blockedByActor": rel(false, &[])},
+            ],
+            "partialFor": [],
+            "freshness": {"coverage": {"level": "complete"}},
+        });
+        assert_eq!(taken_down(&body), [L1.to_string(), L2.to_string()].into_iter().collect());
+        let full = read_full(&body, &asked()).expect("answer");
+        assert_eq!(full[A].blocked_by.taken_down, [L1]);
+        assert!(full[A].blocking.taken_down.is_empty());
+        assert_eq!(full[B].blocking.taken_down, [L2]);
+        assert!(full[C].blocked_by.taken_down.is_empty() && full[C].blocked_by.lists == [L1], "a misshapen flag flags nothing");
     }
 
     const A: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";

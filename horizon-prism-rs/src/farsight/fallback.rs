@@ -45,7 +45,9 @@ pub const METRIC_SKIPPED: &str = "farsight_fallback_skipped_total";
 /// (Farsight answered meanwhile).
 pub const METRIC_DISCARDED: &str = "farsight_fallback_discarded_total";
 /// `farsight_fallback_pairs_total{result}`: one per account sent in an `ok`
-/// call, by [`Found::label`], or `dropped` by guard 2.
+/// call, by [`Found::label`], or `dropped` by guard 2, or `list_gone` when
+/// the list it names is one Bluesky's AppView no longer shows
+/// ([`super::standing`]): "nothing", since such a list blocks no one.
 pub const METRIC_PAIRS: &str = "farsight_fallback_pairs_total";
 /// `farsight_fallback_blocks_applied_total`: inbound list blocks a fallback
 /// result applied to a response.

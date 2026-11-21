@@ -511,6 +511,23 @@ pub async fn run() -> Result<Stopped, StartupError> {
             // for opening one.
             tasks.push(client.clone().keep_warm());
             let farsight = crate::farsight::Farsight::new(client, &cfg.file.farsight, &shares);
+            // A list Bluesky's AppView no longer shows blocks no one: its
+            // standing is asked of the `bluesky` network's AppView, with no
+            // authentication. Without that network every list stays.
+            if let Some(network) = cfg
+                .file
+                .constellation
+                .networks
+                .iter()
+                .find(|n| n.name == crate::refract::net::BLUESKY && n.enabled && n.appview_url != crate::config::LOCAL_APPVIEW)
+            {
+                farsight.enable_list_standing(crate::appview_clients::AppViewClient::new(
+                    &network.name,
+                    &network.appview_url,
+                    crate::appview_clients::AppViewAuth::Unauth,
+                    nets.public().client().clone(),
+                ));
+            }
             // The fallback (§5.14.17), only when the operator switched it
             // on. Validation has checked the entry it names.
             let fallback = &cfg.file.farsight.fallback;

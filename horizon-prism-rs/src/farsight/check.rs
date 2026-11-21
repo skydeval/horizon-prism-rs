@@ -17,8 +17,14 @@
 //!
 //! Each call has about 1.5 s. Chunks of one lookup are asked at once.
 //! Nothing here is stored, and nothing is ever read by another viewer.
+//!
+//! A list Bluesky's AppView no longer shows (taken down or deleted) blocks
+//! no one: every answer given out has such lists taken out
+//! ([`super::standing`]), so a side left with no direct block and no list
+//! is no block. A list whose standing is not known stays. A flagged pair
+//! stays flagged.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -28,6 +34,7 @@ use super::answer::{FullPair, read_full};
 use super::chunks::chunks;
 use super::client::{CallError, FarsightClient};
 use super::did::canonical;
+use super::standing::ListStanding;
 
 /// One call's time limit.
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -90,6 +97,7 @@ struct Inner {
     hold_until: Mutex<Option<Instant>>,
     cache: moka::sync::Cache<(String, String), FullPair>,
     timeout: Duration,
+    standing: ListStanding,
 }
 
 /// The engine. Cheap to clone.
@@ -123,8 +131,16 @@ impl BlocksCheck {
                 hold_until: Mutex::new(None),
                 cache: moka::sync::Cache::builder().max_capacity(CACHE_ENTRIES).time_to_live(CACHE_TTL).build(),
                 timeout,
+                standing: ListStanding::new(),
             }),
         }
+    }
+
+    /// The list-standing check its answers go through. Not enabled until
+    /// [`ListStanding::enable`]: every list then stays.
+    #[must_use]
+    pub fn standing(&self) -> &ListStanding {
+        &self.inner.standing
     }
 
     /// Whether a hold is on now.
@@ -142,9 +158,48 @@ impl BlocksCheck {
     }
 
     /// What Farsight says about `actor` and each of `others`, keyed as
-    /// `others` spells them. Every entry of `others` but `actor` itself
-    /// has an entry. Never fails: what has no answer is [`Checked::Unknown`].
+    /// `others` spells them, with the lists that are gone taken out. Every
+    /// entry of `others` but `actor` itself has an entry. Never fails: what
+    /// has no answer is [`Checked::Unknown`].
     pub async fn check(&self, actor: &str, others: &[String]) -> HashMap<String, Checked> {
+        let mut out = self.answers(actor, others).await;
+        self.drop_gone(&mut out).await;
+        out
+    }
+
+    /// Take the lists that are gone out of every answer in `out`: those
+    /// Farsight marks `takenDown`, and those the AppView shows gone, each
+    /// distinct list asked about once and a marked one not at all.
+    async fn drop_gone(&self, out: &mut HashMap<String, Checked>) {
+        let mut uris: Vec<String> = Vec::new();
+        let mut flagged: HashSet<String> = HashSet::new();
+        for checked in out.values() {
+            if let Checked::Answered(p) = checked {
+                for uri in p.blocking.lists.iter().chain(&p.blocked_by.lists) {
+                    if !uris.contains(uri) {
+                        uris.push(uri.clone());
+                    }
+                }
+                flagged.extend(p.blocking.taken_down.iter().chain(&p.blocked_by.taken_down).cloned());
+            }
+        }
+        if uris.is_empty() {
+            return;
+        }
+        let gone = self.inner.standing.gone_flagged_within(&uris, &flagged, self.inner.timeout).await;
+        if gone.is_empty() {
+            return;
+        }
+        for checked in out.values_mut() {
+            if let Checked::Answered(p) = checked {
+                p.blocking.lists.retain(|l| !gone.contains(l));
+                p.blocked_by.lists.retain(|l| !gone.contains(l));
+            }
+        }
+    }
+
+    /// [`Self::check`] before the lists' standing is applied.
+    async fn answers(&self, actor: &str, others: &[String]) -> HashMap<String, Checked> {
         let mut out: HashMap<String, Checked> = HashMap::new();
         let Some(actor_c) = canonical(actor) else {
             out.extend(others.iter().filter(|o| *o != actor).map(|o| (o.clone(), Checked::Unknown)));
@@ -274,6 +329,57 @@ mod tests {
         // Another viewer's answers are its own.
         check.check(A, &dids(&[C])).await;
         assert_eq!(fake.calls.load(Ordering::SeqCst), calls + 1);
+    }
+
+    /// A gone list is taken out: a side left with nothing is no block, and
+    /// a pair left with no block is clear. A list of unknown standing
+    /// stays, and a flagged pair stays flagged.
+    #[tokio::test]
+    async fn a_gone_list_blocks_no_one() {
+        use crate::farsight::standing::tests::{GONE, fake_appview};
+        let (check, fake) = engine(100.0, 100).await;
+        let (appview, lists) = fake_appview().await;
+        check.standing().enable(appview);
+        lists.gone.lock().expect("gone").insert(GONE.to_string());
+        fake.blocked_through.lock().expect("through").insert(A.to_string(), vec![GONE.to_string()]);
+        fake.blocked_through.lock().expect("through").insert(B.to_string(), vec![GONE.to_string(), LIST.to_string()]);
+        fake.direct_in.lock().expect("direct").insert(C.to_string());
+        fake.blocked_through.lock().expect("through").insert(C.to_string(), vec![GONE.to_string()]);
+        let got = check.check(V, &dids(&[A, B, C])).await;
+        assert!(got[A].clear(), "{got:?}");
+        let Checked::Answered(b) = &got[B] else { panic!("{got:?}") };
+        assert_eq!(b.blocking.lists, [LIST]);
+        let Checked::Answered(c) = &got[C] else { panic!("{got:?}") };
+        assert!(c.blocked_by.direct && c.blocking.lists.is_empty());
+        assert_eq!(lists.calls.load(Ordering::SeqCst), 2, "each distinct list once");
+        // Asked again from the cache, the lists are still taken out.
+        assert!(check.check(V, &dids(&[A])).await[A].clear());
+        assert_eq!(lists.calls.load(Ordering::SeqCst), 2);
+
+        // Unknown standing keeps the block; a flagged pair stays flagged.
+        let (check, fake) = engine(100.0, 100).await;
+        let (appview, lists) = fake_appview().await;
+        check.standing().enable(appview);
+        *lists.status.lock().expect("status") = 503;
+        fake.blocked_through.lock().expect("through").insert(A.to_string(), vec![LIST.to_string()]);
+        fake.partial_for.lock().expect("partial").insert(A.to_string());
+        let got = check.check(V, &dids(&[A])).await;
+        assert!(matches!(&got[A], Checked::Answered(p) if p.flagged && p.blocking.lists == [LIST]));
+    }
+
+    /// A list Farsight marks `takenDown` blocks no one, with no `getList`
+    /// call.
+    #[tokio::test]
+    async fn a_taken_down_list_blocks_no_one_without_a_call() {
+        use crate::farsight::standing::tests::fake_appview;
+        let (check, fake) = engine(100.0, 100).await;
+        let (appview, lists) = fake_appview().await;
+        check.standing().enable(appview);
+        fake.blocked_through.lock().expect("through").insert(A.to_string(), vec![LIST.to_string()]);
+        fake.taken_down.lock().expect("taken down").insert(LIST.to_string());
+        let got = check.check(V, &dids(&[A])).await;
+        assert!(got[A].clear(), "{got:?}");
+        assert_eq!(lists.calls.load(Ordering::SeqCst), 0);
     }
 
     /// A pair in `partialFor` is answered but flagged, never clear, and not
