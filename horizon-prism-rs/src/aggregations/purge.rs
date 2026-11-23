@@ -414,6 +414,10 @@ impl Purger {
         if matches!(kind, PurgeKind::MemberRemoved | PurgeKind::AccountDeleted) {
             crate::xrpc::handlers::settings::forget(&mut tx, did).await?;
         }
+        // A deleted account's verification records, issued or received.
+        if kind == PurgeKind::AccountDeleted {
+            crate::verification::forget(&mut tx, did).await?;
+        }
         // A removed member's own settings kept for it, in the transaction
         // that deleted its `members` row, so no caller sees the row gone
         // with nothing kept (private-appearance amendment 1 §4.1). Account

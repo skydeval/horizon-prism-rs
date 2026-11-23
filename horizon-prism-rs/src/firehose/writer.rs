@@ -997,6 +997,9 @@ pub struct Writer {
     /// Quiet full-arm likes, reposts and follows of a transaction are
     /// written in multi-row statements.
     bulk_arm: bool,
+    /// Verification badges, while `[features] verification` is on: a
+    /// trusted verifier's verification records.
+    verification: Option<crate::verification::Verification>,
 }
 
 /// The live feed's view of one call's ops (admin-ui-live-feed design
@@ -1054,7 +1057,16 @@ impl Writer {
             outline: false,
             first_sight: None,
             bulk_arm: true,
+            verification: None,
         }
+    }
+
+    /// Keep trusted verifiers' verification records (verification design
+    /// §3).
+    #[must_use]
+    pub fn with_verification(mut self, verification: Option<crate::verification::Verification>) -> Self {
+        self.verification = verification;
+        self
     }
 
     /// Write quiet full-arm likes, reposts and follows in multi-row
@@ -1282,6 +1294,13 @@ impl Writer {
         };
         #[cfg(test)]
         self.test_hooks(first.repo).await?;
+        // Trusted verifiers' verification records, whatever the scope:
+        // idempotent, so a commit applied again writes them again.
+        if let Some(v) = &self.verification {
+            for item in items.iter().take(max.max(1)) {
+                v.apply_ops(item.repo, item.ops).await.map_err(|e| Transient::new(format!("verification records: {e}")))?;
+            }
+        }
         let now = Utc::now();
         // 1. The read guard, once, before any connection, held to commit:
         // a batch is wholly a trial batch or wholly not.

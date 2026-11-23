@@ -204,6 +204,8 @@ mod tests {
             "0085_umbrae_twin_reposts",
             // A member's client settings.
             "0086_client_settings",
+            // Verification records of trusted verifiers.
+            "0087_verifications",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

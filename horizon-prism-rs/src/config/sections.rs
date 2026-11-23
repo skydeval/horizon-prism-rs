@@ -2782,6 +2782,35 @@ pub struct LookupConfig {
     pub bluesky_rate_per_sec: Float,
 }
 
+/// `[verification]` (verification design §2, §2a): who this Prism trusts
+/// to verify accounts, and the badges their records give. Read only while
+/// `[features] verification` is on.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerificationConfig {
+    /// The default badge's verifiers besides cairn's, by DID.
+    pub trusted_verifiers: Vec<String>,
+    /// The badges, the default (`id = "verified"`) first; the default is
+    /// added when missing.
+    pub badges: Vec<BadgeConfig>,
+}
+
+/// One badge (verification design §2a).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BadgeConfig {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// `#RRGGBB`.
+    pub color: String,
+    /// A URL, or empty for none.
+    pub icon: String,
+    /// The badge's verifiers, by DID; empty for the default badge, whose
+    /// verifiers are cairn's and `trusted_verifiers`.
+    pub verifiers: Vec<String>,
+}
+
 /// Labelers `[lookup] labelers` may name.
 pub const LOOKUP_LABELERS_MAX: usize = 10;
 
@@ -3034,6 +3063,7 @@ pub struct FileConfig {
     pub aster: AsterConfig,
     pub lookup: LookupConfig,
     pub umbrae: UmbraeConfig,
+    pub verification: VerificationConfig,
     /// The B-5 bench's head source; only under `bench-heads`.
     #[cfg(feature = "bench-heads")]
     pub bench: BenchConfig,

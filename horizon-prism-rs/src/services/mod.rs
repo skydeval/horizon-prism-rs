@@ -51,7 +51,7 @@ pub const BUILTIN: &[Builtin] = &[
 /// Services this build can `serve`, and feature flags it can turn on
 /// (§6.6, R3-84). Both are empty in v0.1.
 pub const IMPLEMENTED_SERVICES: &[&str] = &[];
-pub const IMPLEMENTED_FEATURES: &[&str] = &[];
+pub const IMPLEMENTED_FEATURES: &[&str] = &["verification"];
 /// `aud_fragments` default for a custom service (§6.7.2.4).
 pub const CUSTOM_FRAGMENT: &str = "bsky_appview";
 /// A custom service may not claim an NSID in these namespaces (§6.7.2.4).
@@ -533,7 +533,7 @@ mod tests {
         one("[features]\ncontact = true\n", "services.contact.state");
         one("[features]\nage_assurance = true\n", "services.age_assurance.state");
         one("[features]\nfeed_generators = true\n", "does not implement");
-        one("[features]\nverification = true\n", "does not implement");
+        assert!(check("[features]\nverification = true\n").is_empty());
         assert!(check("[features]\nfeed_generators = false\nembed_external_view = false\nverification = false\n").is_empty());
         one(
             "[honest_501.messages]\n\"eu.example.region.getNotices\" = \"x\"\n",

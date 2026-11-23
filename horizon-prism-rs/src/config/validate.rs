@@ -125,6 +125,7 @@ pub fn problems(cfg: &FileConfig, public_hostname: &str) -> Vec<String> {
     umbrae(cfg, public_hostname, &mut out);
     crate::public_page::config_problems(&cfg.public_page, &mut out);
     lookup(cfg, &mut out);
+    crate::verification::config_problems(&cfg.verification, &mut out);
     #[cfg(feature = "standin-hosts")]
     crate::net::standin::problems(&cfg.standin, &mut out);
     out
