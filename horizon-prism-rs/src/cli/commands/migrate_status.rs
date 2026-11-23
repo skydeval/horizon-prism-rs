@@ -206,6 +206,8 @@ mod tests {
             "0086_client_settings",
             // Verification records of trusted verifiers.
             "0087_verifications",
+            // Horizon Amp's music modules.
+            "0088_music",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

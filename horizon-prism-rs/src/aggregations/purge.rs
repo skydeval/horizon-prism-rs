@@ -413,6 +413,7 @@ impl Purger {
         // A departed member's client settings go with its `members` row.
         if matches!(kind, PurgeKind::MemberRemoved | PurgeKind::AccountDeleted) {
             crate::xrpc::handlers::settings::forget(&mut tx, did).await?;
+            crate::xrpc::handlers::music::forget(&mut tx, did).await?;
         }
         // A deleted account's verification records, issued or received.
         if kind == PurgeKind::AccountDeleted {

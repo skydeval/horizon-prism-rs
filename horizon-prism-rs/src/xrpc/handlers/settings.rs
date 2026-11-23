@@ -75,17 +75,38 @@ pub struct Entry {
 /// `updatedAt` that is not a datetime or is too far ahead; `ValueTooLarge`
 /// for a value over [`MAX_VALUE_BYTES`].
 pub fn put_input(body: &[u8], now: DateTime<Utc>) -> Result<BTreeMap<String, Entry>, XrpcError> {
+    let rules = Rules { field: "settings", max_keys: MAX_PUT_KEYS, max_value: MAX_VALUE_BYTES, valid_key, bad_key: "a setting name must be 1 to 64 letters, digits, '.', '_' or '-'" };
+    entries_input(body, now, &rules)
+}
+
+/// What a put of one kind of synced map accepts.
+pub struct Rules {
+    /// The input's field holding the map.
+    pub field: &'static str,
+    pub max_keys: usize,
+    /// One value's serialized size at most.
+    pub max_value: usize,
+    pub valid_key: fn(&str) -> bool,
+    /// What a good key is, in words.
+    pub bad_key: &'static str,
+}
+
+/// A put's entries under `rules`: [`put_input`] for any synced map.
+///
+/// # Errors
+///
+/// As [`put_input`].
+pub fn entries_input(body: &[u8], now: DateTime<Utc>, rules: &Rules) -> Result<BTreeMap<String, Entry>, XrpcError> {
     let v: Value = serde_json::from_slice(body).map_err(|_| XrpcError::invalid("Error: the input must be a JSON object"))?;
-    let settings = v.get("settings").and_then(Value::as_object).ok_or_else(|| XrpcError::invalid("Error: settings must be an object"))?;
-    if settings.len() > MAX_PUT_KEYS {
-        return Err(XrpcError::invalid(format!("Error: settings must not have more than {MAX_PUT_KEYS} names")));
+    let field = rules.field;
+    let settings = v.get(field).and_then(Value::as_object).ok_or_else(|| XrpcError::invalid(format!("Error: {field} must be an object")))?;
+    if settings.len() > rules.max_keys {
+        return Err(XrpcError::invalid(format!("Error: {field} must not have more than {} names", rules.max_keys)));
     }
     let mut out = BTreeMap::new();
     for (key, entry) in settings {
-        if !valid_key(key) {
-            return Err(XrpcError::invalid(format!(
-                "Error: a setting name must be 1 to {MAX_KEY_CHARS} letters, digits, '.', '_' or '-'"
-            )));
+        if !(rules.valid_key)(key) {
+            return Err(XrpcError::invalid(format!("Error: {}", rules.bad_key)));
         }
         let entry = entry.as_object().ok_or_else(|| XrpcError::invalid("Error: each setting must be an object"))?;
         let value = entry.get("value").ok_or_else(|| XrpcError::invalid("Error: each setting needs a value"))?;
@@ -100,8 +121,8 @@ pub fn put_input(body: &[u8], now: DateTime<Utc>) -> Result<BTreeMap<String, Ent
             (None, 0)
         } else {
             let size = serde_json::to_vec(value).map_or(usize::MAX, |b| b.len());
-            if size > MAX_VALUE_BYTES {
-                return Err(XrpcError::new(StatusCode::BAD_REQUEST, "ValueTooLarge", format!("Error: a value is over {MAX_VALUE_BYTES} bytes")));
+            if size > rules.max_value {
+                return Err(XrpcError::new(StatusCode::BAD_REQUEST, "ValueTooLarge", format!("Error: a value is over {} bytes", rules.max_value)));
             }
             (Some(value.clone()), size)
         };
@@ -134,19 +155,45 @@ pub fn total(stored: &BTreeMap<String, Entry>) -> usize {
 /// The answer's `settings`: the live entries, tombstones left out.
 #[must_use]
 pub fn answer_map(stored: &BTreeMap<String, Entry>) -> Value {
+    json!({"settings": live_entries(stored)})
+}
+
+/// The live entries as `{name: {value, updatedAt}}`, tombstones left out.
+#[must_use]
+pub fn live_entries(stored: &BTreeMap<String, Entry>) -> Value {
     let mut m = Map::new();
     for (key, e) in stored {
         if let Some(v) = &e.value {
             m.insert(key.clone(), json!({"value": v, "updatedAt": e.updated_at.to_rfc3339_opts(SecondsFormat::AutoSi, true)}));
         }
     }
-    json!({"settings": Value::Object(m)})
+    Value::Object(m)
 }
 
 type Row = (String, Option<Value>, i32, DateTime<Utc>);
 
+/// Where a synced map is stored: its table (`did`, `key`, `value`, `size`,
+/// `updated_at`, `deleted`, as `client_settings`), the most its live
+/// values may take, and an optional check of the merged map.
+pub struct Store {
+    pub table: &'static str,
+    pub max_total: usize,
+}
+
+/// Client settings' store.
+pub const SETTINGS_STORE: Store = Store { table: "client_settings", max_total: MAX_TOTAL_BYTES };
+
 async fn load(conn: &mut PgConnection, did: &str) -> Result<BTreeMap<String, Entry>, sqlx::Error> {
-    let rows: Vec<Row> = sqlx::query_as("SELECT key, value, size, updated_at FROM client_settings WHERE did = $1").bind(did).fetch_all(conn).await?;
+    load_from(conn, &SETTINGS_STORE, did).await
+}
+
+/// `did`'s entries in `store`, tombstones too.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn load_from(conn: &mut PgConnection, store: &Store, did: &str) -> Result<BTreeMap<String, Entry>, sqlx::Error> {
+    let rows: Vec<Row> = sqlx::query_as(&format!("SELECT key, value, size, updated_at FROM {} WHERE did = $1", store.table)).bind(did).fetch_all(conn).await?;
     Ok(rows
         .into_iter()
         .map(|(k, value, size, updated_at)| (k, Entry { value, size: usize::try_from(size).unwrap_or(0), updated_at }))
@@ -182,25 +229,45 @@ pub enum Put {
 ///
 /// Database errors.
 pub async fn write(pool: &PgPool, did: &str, incoming: BTreeMap<String, Entry>) -> Result<Put, sqlx::Error> {
+    write_to(pool, &SETTINGS_STORE, did, incoming, |_| None).await.map(|(put, _)| put)
+}
+
+/// [`write`] for any `store`: `check` sees the merged map before anything
+/// is written, and a refusal (its words) writes nothing.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn write_to(
+    pool: &PgPool,
+    store: &Store,
+    did: &str,
+    incoming: BTreeMap<String, Entry>,
+    check: impl Fn(&BTreeMap<String, Entry>) -> Option<String>,
+) -> Result<(Put, Option<String>), sqlx::Error> {
     let mut tx = pool.begin().await?;
     crate::db::locks::lock_dids_shared(&mut tx, &[did.to_string()]).await?;
     let member: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE did = $1)").bind(did).fetch_one(&mut *tx).await?;
     if !member {
-        return Ok(Put::NotMember);
+        return Ok((Put::NotMember, None));
     }
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('client_settings:' || $1, 0))").bind(did).execute(&mut *tx).await?;
-    let mut stored = load(&mut tx, did).await?;
+    let table = store.table;
+    sqlx::query(&format!("SELECT pg_advisory_xact_lock(hashtextextended('{table}:' || $1, 0))")).bind(did).execute(&mut *tx).await?;
+    let mut stored = load_from(&mut tx, store, did).await?;
     let changed = merge(&mut stored, incoming);
-    if total(&stored) > MAX_TOTAL_BYTES {
-        return Ok(Put::TooLarge);
+    if total(&stored) > store.max_total {
+        return Ok((Put::TooLarge, None));
+    }
+    if let Some(why) = check(&stored) {
+        return Ok((Put::Stored(BTreeMap::new()), Some(why)));
     }
     for key in &changed {
         let Some(e) = stored.get(key) else { continue };
-        sqlx::query(
-            "INSERT INTO client_settings (did, key, value, size, updated_at, deleted) VALUES ($1, $2, $3, $4, $5, $6) \
+        sqlx::query(&format!(
+            "INSERT INTO {table} (did, key, value, size, updated_at, deleted) VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (did, key) DO UPDATE SET value = EXCLUDED.value, size = EXCLUDED.size, updated_at = EXCLUDED.updated_at, deleted = EXCLUDED.deleted \
-             WHERE client_settings.updated_at < EXCLUDED.updated_at",
-        )
+             WHERE {table}.updated_at < EXCLUDED.updated_at"
+        ))
         .bind(did)
         .bind(key)
         .bind(&e.value)
@@ -211,7 +278,7 @@ pub async fn write(pool: &PgPool, did: &str, incoming: BTreeMap<String, Entry>) 
         .await?;
     }
     tx.commit().await?;
-    Ok(Put::Stored(stored))
+    Ok((Put::Stored(stored), None))
 }
 
 /// Every client setting of `did`, for its purge.

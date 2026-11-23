@@ -2795,6 +2795,16 @@ pub struct VerificationConfig {
     pub badges: Vec<BadgeConfig>,
 }
 
+/// `[music]`: Horizon Amp's music modules, both off by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MusicConfig {
+    /// `music.sync`: a member's own playlists between its devices.
+    pub sync: bool,
+    /// `music.share`: songs a member ticked "plays for others".
+    pub share: bool,
+}
+
 /// One badge (verification design §2a).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -3064,6 +3074,7 @@ pub struct FileConfig {
     pub lookup: LookupConfig,
     pub umbrae: UmbraeConfig,
     pub verification: VerificationConfig,
+    pub music: MusicConfig,
     /// The B-5 bench's head source; only under `bench-heads`.
     #[cfg(feature = "bench-heads")]
     pub bench: BenchConfig,

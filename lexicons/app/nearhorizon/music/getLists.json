@@ -1,0 +1,27 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.music.getLists",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Get the requester's own music lists and '$prefs'. A deleted list is left out. Never cached. Requires auth by a member of this AppView, ready or not. Served while this AppView's music.sync module is on (getMembership lists 'music.sync').",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["lists"],
+          "properties": {
+            "lists": { "type": "ref", "ref": "app.nearhorizon.music.defs#lists" }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" },
+        { "name": "NotEnrolled", "description": "The requester is not a member of this AppView." },
+        { "name": "MethodNotImplemented", "description": "The music.sync module is off." },
+        { "name": "RateLimitExceeded" }
+      ]
+    }
+  }
+}

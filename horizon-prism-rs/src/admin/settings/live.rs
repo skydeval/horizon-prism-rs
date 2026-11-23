@@ -20,7 +20,7 @@ use crate::config::{FileConfig, RefractCommunity, SuggestedTopic, ThreadLensAcce
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 20] = [
+pub const LIVE_KEYS: [&str; 22] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -46,6 +46,9 @@ pub const LIVE_KEYS: [&str; 20] = [
     // Verification badges: who is trusted, and the badges.
     "verification.trusted_verifiers",
     "verification.badges",
+    // Horizon Amp's music modules.
+    "music.sync",
+    "music.share",
 ];
 
 /// Whether `key` applies at once.
@@ -92,6 +95,10 @@ pub struct LiveValues {
     pub verification_trusted: Vec<String>,
     /// `verification.badges`.
     pub verification_badges: Vec<crate::config::BadgeConfig>,
+    /// `music.sync`: `app.nearhorizon.music.getLists` and `putLists`.
+    pub music_sync: bool,
+    /// `music.share`: `app.nearhorizon.music.getSharedSongs`.
+    pub music_share: bool,
 }
 
 impl LiveValues {
@@ -118,6 +125,8 @@ impl LiveValues {
             lookup_bluesky_check: f.lookup.bluesky_check,
             verification_trusted: f.verification.trusted_verifiers.clone(),
             verification_badges: f.verification.badges.clone(),
+            music_sync: f.music.sync,
+            music_share: f.music.share,
         }
     }
 }

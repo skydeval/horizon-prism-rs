@@ -1619,6 +1619,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(crate::xrpc::handlers::settings::router(app.clone()))
         // The verification badges (`app.nearhorizon.verification.getBadges`).
         .merge(crate::verification::router(app.clone()))
+        // Horizon Amp's music modules (`app.nearhorizon.music.*`).
+        .merge(crate::xrpc::handlers::music::router(app.clone()))
         .merge(health::router(state));
     // Umbrae's marker layer, inside the global limit: authenticated
     // answers uncacheable, a ready member's direct call marked.

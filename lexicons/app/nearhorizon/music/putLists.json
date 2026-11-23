@@ -1,0 +1,41 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.music.putLists",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Merge lists into the requester's own: per key, a strictly later updatedAt wins, and null deletes (kept as a tombstone). Keys not given are kept. Answers the merged map. An invalid put writes nothing. Requires auth by a member of this AppView, ready or not. Served while music.sync is on.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["lists"],
+          "properties": {
+            "lists": { "type": "ref", "ref": "app.nearhorizon.music.defs#lists" }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["lists"],
+          "properties": {
+            "lists": { "type": "ref", "ref": "app.nearhorizon.music.defs#lists" }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" },
+        { "name": "NotEnrolled" },
+        { "name": "InvalidRequest", "description": "A key, list or song that does not check." },
+        { "name": "ValueTooLarge", "description": "One list is over 2 MiB serialized." },
+        { "name": "TooManyLists", "description": "The merged map would hold more than 50 lists." },
+        { "name": "ListsTooLarge", "description": "The merged lists would be over 32 MiB." },
+        { "name": "MethodNotImplemented", "description": "The music.sync module is off." },
+        { "name": "RateLimitExceeded" }
+      ]
+    }
+  }
+}

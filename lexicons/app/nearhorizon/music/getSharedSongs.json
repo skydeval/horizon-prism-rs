@@ -1,0 +1,37 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.music.getSharedSongs",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The songs an account ticked 'shared', in list order (lists by id, songs as listed), and its autoplay preference. A block either way, a takedown, the operator turning the account's sharing off, or no lists all answer the same: no songs and autoplay false. Songs the operator removed are left out. Requires auth by a member of this AppView. Served while music.share is on (getMembership lists 'music.share').",
+      "parameters": {
+        "type": "params",
+        "required": ["actor"],
+        "properties": {
+          "actor": { "type": "string", "format": "at-identifier", "description": "A DID, or a handle this AppView holds." }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["actor", "autoplay", "songs"],
+          "properties": {
+            "actor": { "type": "string", "format": "did" },
+            "autoplay": { "type": "boolean" },
+            "songs": { "type": "array", "items": { "type": "ref", "ref": "app.nearhorizon.music.defs#sharedSong" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" },
+        { "name": "NotEnrolled" },
+        { "name": "InvalidRequest", "description": "actor is missing, or is not a DID or a handle this AppView knows." },
+        { "name": "MethodNotImplemented", "description": "The music.share module is off." },
+        { "name": "RateLimitExceeded" }
+      ]
+    }
+  }
+}

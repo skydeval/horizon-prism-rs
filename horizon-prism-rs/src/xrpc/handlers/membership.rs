@@ -79,6 +79,12 @@ pub const FEATURE_BLOCKS_CHECK: &str = "blocks.check";
 /// `app.nearhorizon.settings.get` and `put` are served: a member's client
 /// settings, synced between its clients. Always listed, last.
 pub const FEATURE_CLIENT_SETTINGS: &str = "client.settings";
+/// `app.nearhorizon.music.getLists` and `putLists` are served: the
+/// `music.sync` module is on.
+pub const FEATURE_MUSIC_SYNC: &str = "music.sync";
+/// `app.nearhorizon.music.getSharedSongs` is served: the `music.share`
+/// module is on.
+pub const FEATURE_MUSIC_SHARE: &str = "music.share";
 /// `refract.search`: `app.nearhorizon.refract.searchActors` and
 /// `searchActorsTypeahead` are served; listed with [`FEATURE_REFRACT`].
 pub const FEATURE_REFRACT_SEARCH: &str = "refract.search";
@@ -341,8 +347,15 @@ impl MembershipSettings {
             out.push(FEATURE_BLOCKS_CHECK);
         }
         // A member's client settings (`app.nearhorizon.settings.*`):
-        // always served, so always listed, last.
+        // always served, so always listed.
         out.push(FEATURE_CLIENT_SETTINGS);
+        // Horizon Amp's music modules, each while it is on, last.
+        if live.music_sync {
+            out.push(FEATURE_MUSIC_SYNC);
+        }
+        if live.music_share {
+            out.push(FEATURE_MUSIC_SHARE);
+        }
         out
     }
 }
@@ -818,6 +831,18 @@ mod tests {
         assert_eq!(off.features().len(), FEATURES.len() + 9);
         let disabled = MembershipSettings::default().with_any_pds(true);
         assert_eq!(disabled.features(), [FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_CLIENT_SETTINGS]);
+    }
+
+    /// The music modules are listed last, each while its live switch is on.
+    #[test]
+    fn music_features_follow_their_switches() {
+        let s = MembershipSettings::default();
+        assert!(!s.features().iter().any(|f| f.starts_with("music.")));
+        s.live.update(|v| v.music_share = true);
+        assert_eq!(s.features().last(), Some(&FEATURE_MUSIC_SHARE));
+        s.live.update(|v| v.music_sync = true);
+        let f = s.features();
+        assert_eq!(&f[f.len() - 2..], [FEATURE_MUSIC_SYNC, FEATURE_MUSIC_SHARE]);
     }
 
     /// `private.push` is listed after `private.anyPds` exactly while

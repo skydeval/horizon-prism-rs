@@ -697,6 +697,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         "client_settings" => Class::ModeIndependent,
         // Trusted verifiers' records: a small set, whatever the breadth.
         "verifications" => Class::ModeIndependent,
+        // A member's music lists and the operator's marks on them.
+        "music_lists" | "music_share_off" | "music_songs_removed" => Class::ModeIndependent,
         // The moderation services' tables, likewise.
         _ if crate::moderation::TABLES.contains(&table) => Class::ModeIndependent,
         _ if prefixed.iter().any(|p| table.starts_with(p)) => Class::ModeIndependent,

@@ -1,0 +1,57 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.music.defs",
+  "defs": {
+    "lists": {
+      "type": "unknown",
+      "description": "A member's music lists: a JSON object whose keys are list ids (1 to 64 letters, digits, '.', '_' and '-') with #entry values holding a #list, plus the reserved key '$prefs', whose entry holds a #prefs. At most 50 lists."
+    },
+    "entry": {
+      "type": "object",
+      "required": ["value", "updatedAt"],
+      "properties": {
+        "value": { "type": "unknown", "description": "A #list (or, under '$prefs', a #prefs). In putLists, null deletes it." },
+        "updatedAt": { "type": "string", "format": "datetime", "description": "When the client changed it. Per key, the entry with the strictly later updatedAt is kept; a deletion is kept too, so an older put is ignored." }
+      }
+    },
+    "list": {
+      "type": "object",
+      "required": ["name", "songs"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100, "description": "1 to 100 characters." },
+        "songs": { "type": "array", "maxLength": 500, "items": { "type": "ref", "ref": "#song" } }
+      }
+    },
+    "song": {
+      "type": "object",
+      "required": ["id", "url", "kind", "ref", "shared"],
+      "properties": {
+        "id": { "type": "string", "description": "The client's id for the song, 1 to 2048 characters." },
+        "url": { "type": "string", "format": "uri", "description": "An http(s) URL of at most 2048 characters. A link only: this AppView never stores audio." },
+        "kind": { "type": "string", "description": "An open string naming where the song plays from, such as 'youtube'." },
+        "ref": { "type": "string", "description": "The song's id at its source, 1 to 2048 characters." },
+        "title": { "type": "string", "description": "At most 300 characters." },
+        "shared": { "type": "boolean", "description": "Ticked 'plays for others': listed by getSharedSongs while music.share is on." }
+      }
+    },
+    "prefs": {
+      "type": "object",
+      "required": ["autoplay"],
+      "properties": {
+        "autoplay": { "type": "boolean", "description": "Whether the member's shared songs start playing for others on their profile. Default false." }
+      }
+    },
+    "sharedSong": {
+      "type": "object",
+      "required": ["list", "id", "url", "kind", "ref"],
+      "properties": {
+        "list": { "type": "string", "description": "The id of the list it is in." },
+        "id": { "type": "string" },
+        "url": { "type": "string", "format": "uri" },
+        "kind": { "type": "string" },
+        "ref": { "type": "string" },
+        "title": { "type": "string" }
+      }
+    }
+  }
+}

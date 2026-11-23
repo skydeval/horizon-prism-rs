@@ -382,6 +382,11 @@ pub const KEPT_METHODS: &[&str] = &[
     // The verification badges for Horizon: always routed; none while the
     // feature is off.
     "app.nearhorizon.verification.getBadges",
+    // Horizon Amp's music modules: always routed; `MethodNotImplemented`
+    // while a module is off.
+    "app.nearhorizon.music.getLists",
+    "app.nearhorizon.music.putLists",
+    "app.nearhorizon.music.getSharedSongs",
 ];
 
 /// The methods private posting has added so far (§3.2), each with its
@@ -543,22 +548,23 @@ mod tests {
     /// S11's running totals, private notification preferences' two,
     /// private activity subscriptions' two, private appearance's two, its
     /// retention's one and private audiences' four): every served method is
-    /// in exactly one of the two sets, 56 public and 75 kept (Refract's
+    /// in exactly one of the two sets, 56 public and 78 kept (Refract's
     /// eleven, the two plural reads, the five system-accounts methods, the
     /// four moderation methods, the aster method, `blocks.check`, the
-    /// two settings methods and `getBadges` included), 131 served. Their verbs are checked against the routes in
+    /// two settings methods, `getBadges` and the three music methods
+    /// included), 134 served. Their verbs are checked against the routes in
     /// `xrpc::router`'s and `private_tier`'s tests.
     #[test]
     fn public_and_kept_methods_classify_every_served_method() {
         use crate::xrpc::rate_limit::SERVED;
 
-        assert_eq!((PUBLIC_METHODS.len(), KEPT_METHODS.len()), (56, 75));
+        assert_eq!((PUBLIC_METHODS.len(), KEPT_METHODS.len()), (56, 78));
         let public: BTreeSet<&str> = PUBLIC_METHODS.iter().map(|m| m.nsid).collect();
         let kept: BTreeSet<&str> = KEPT_METHODS.iter().copied().collect();
-        assert_eq!((public.len(), kept.len()), (56, 75), "no NSID twice");
+        assert_eq!((public.len(), kept.len()), (56, 78), "no NSID twice");
         assert!(public.is_disjoint(&kept));
         let served: BTreeSet<&str> = SERVED.iter().map(|s| s.nsid).collect();
-        assert_eq!(served.len(), 131);
+        assert_eq!(served.len(), 134);
         // Private posting's methods are kept, in the `private` family.
         for &(nsid, _) in PRIVATE_POSTING_METHODS {
             assert!(kept.contains(nsid), "{nsid}");
