@@ -782,6 +782,31 @@ fn page_link(q: &str, val: &str, page: i64) -> String {
     format!("/admin/labels?{query}")
 }
 
+/// The Verification card's facts: off, or cairn's verifier with its last
+/// read and how many accounts are verified.
+async fn verification_words(state: &AdminState) -> String {
+    let Some(v) = state.health.verification.as_ref() else {
+        return "Verification is off: set [features] verification = true in app.toml and restart.".to_string();
+    };
+    let cairn = match v.copy().await {
+        None => "cairn's trusted verifier: none read (no label service, or not read yet).".to_string(),
+        Some(k) => {
+            let who = match &k.verifier {
+                Some(did) => super::aster::moderators(&state.pool, std::slice::from_ref(did))
+                    .await
+                    .ok()
+                    .and_then(|m| m.into_iter().next())
+                    .map_or_else(|| did.clone(), |m| if m.handle.is_empty() { m.did } else { format!("{} ({})", m.handle, m.did) }),
+                None => "none".to_string(),
+            };
+            let read = k.checked_at.map_or_else(|| "never".to_string(), |t| format!("{} ({})", super::when(t), k.outcome));
+            format!("cairn's trusted verifier: {who}, last read {read}.")
+        }
+    };
+    let count = v.state.verified_accounts().await.map_or_else(|_| "unknown".to_string(), |n| n.to_string());
+    format!("{cairn} Verified accounts: {count}.")
+}
+
 /// `GET /admin/labels`.
 pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<LabelsQuery>) -> Response {
     let op = match require(&state, &headers, peer, Need::Page, None).await {
@@ -853,10 +878,14 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         None => None,
     };
     let sections = view::sections_at(Place::Page(PageId::Labels), &state.settings.networks());
-    let settings = match view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
+    let mut settings = match view::settings_block(&state, &op, &sections, q.open.as_deref() == Some("advanced")).await {
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
+    let verification = verification_words(&state).await;
+    for section in settings.everyday.iter_mut().filter(|s| s.fields.iter().any(|f| f.key == "verification.trusted_verifiers")) {
+        section.help = format!("{} {verification}", section.help);
+    }
     let prism = format!("did:web:{}", state.public_hostname);
     let (kryphocron_services, services): (Vec<ServiceRow>, Vec<ServiceRow>) = match service_rows(&state).await {
         Ok(mut s) => {
