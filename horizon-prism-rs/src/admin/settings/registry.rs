@@ -51,13 +51,17 @@ pub enum Kind {
     /// The Refract communities list, one JSON value:
     /// edited on the Communities page, which saves the whole list.
     Communities,
+    /// Verification badges, one per line: `id | name | #RRGGBB |
+    /// description | icon | verifiers`, the verifiers handles or DIDs
+    /// (resolved on save, kept as DIDs). The default badge is first.
+    Badges,
 }
 
 impl Kind {
     /// Whether the form shows a box of several lines.
     #[must_use]
     pub fn multiline(&self) -> bool {
-        matches!(self, Self::Hosts | Self::Dids { .. } | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities)
+        matches!(self, Self::Hosts | Self::Dids { .. } | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities | Self::Badges)
     }
 }
 
@@ -364,6 +368,21 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
                 Field { typed: Typed::Growing("moderation"), ..field("moderation.kryphocron_services", "Kryphocron moderation services", Kind::Dids { max: usize::MAX }) },
                 field("moderation.label_service", "Send labels to", Kind::Text),
             ],
+        ),
+        // Labels: verification badges.
+        section(
+            PageId::Labels,
+            "Verification",
+            "Accounts Prism trusts to verify others, by handle or DID, one per line; a handle is looked up when you save and kept as its account's DID. Their app.bsky.graph.verification records give the default badge (the stock verified check), with cairn's trusted verifier when a label service is set. Used only while [features] verification is on. Changes apply at once.",
+            true,
+            vec![Field { typed: Typed::Growing("VERIFY"), ..field("verification.trusted_verifiers", "Trusted verifiers", Kind::Accounts) }],
+        ),
+        one(
+            PageId::Labels,
+            "verification.badges",
+            "Badges",
+            "One badge per line: id | name | #RRGGBB | description | icon URL | verifiers (handles or DIDs, separated by spaces). The first line is the default badge (id verified): it can be renamed and recoloured, and its verifiers are the trusted verifiers above. A verifier gives one badge only. Changes apply at once.",
+            Kind::Badges,
         ),
         // Modules: Reveal.
         section(
@@ -750,6 +769,14 @@ pub fn form_text(kind: &Kind, v: &Value) -> String {
             })
             .unwrap_or_default(),
         Kind::Communities => serde_json::to_string_pretty(v).unwrap_or_default(),
+        Kind::Badges => {
+            let list: Vec<crate::config::BadgeConfig> = serde_json::from_value(v.clone()).unwrap_or_default();
+            crate::verification::badges(&list)
+                .iter()
+                .map(|b| format!("{} | {} | {} | {} | {} | {}", b.id, b.name, b.color, b.description, b.icon, b.verifiers.join(" ")).trim_end().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
         Kind::Topics => v
             .as_array()
             .map(|a| {
@@ -792,7 +819,7 @@ pub fn words(kind: &Kind, v: &Value, ctx: &Context) -> String {
         }
         Kind::TimeOfDay => format!("{text} UTC"),
         _ if text.is_empty() => "none".to_string(),
-        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics => text.lines().collect::<Vec<_>>().join("; "),
+        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics | Kind::Badges => text.lines().collect::<Vec<_>>().join("; "),
         _ => text,
     }
 }
@@ -916,6 +943,7 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
             let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("enter the list as JSON: {e}"))?;
             if v.is_array() { Ok(v) } else { Err("enter the list as a JSON array".to_string()) }
         }
+        Kind::Badges => parse_badges(text),
         Kind::Topics => {
             let mut out = Vec::new();
             for line in lines() {
@@ -937,6 +965,32 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
             Ok(Value::Array(out))
         }
     }
+}
+
+/// Badge lines as the stored list, the default first (added as shipped
+/// when no line names it).
+fn parse_badges(text: &str) -> Result<Value, String> {
+    let mut out: Vec<crate::config::BadgeConfig> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        if parts.len() < 3 || parts.len() > 6 {
+            return Err(format!("each line needs id | name | #RRGGBB, then description, icon and verifiers if any: {line}"));
+        }
+        let part = |i: usize| parts.get(i).copied().unwrap_or_default().to_string();
+        let verifiers: Vec<String> = part(5).split([' ', ',']).map(str::trim).filter(|d| !d.is_empty()).map(str::to_string).collect();
+        for d in &verifiers {
+            if !proto_blue::syntax::Did::is_valid(d) {
+                return Err(format!("{d} is not a DID"));
+            }
+        }
+        out.push(crate::config::BadgeConfig { id: part(0), name: part(1), color: part(2), description: part(3), icon: part(4), verifiers });
+    }
+    // The shipped default alone is no setting at all.
+    let list = crate::verification::badges(&out);
+    if list == [crate::verification::shipped_default()] {
+        return Ok(Value::Array(Vec::new()));
+    }
+    serde_json::to_value(list).map_err(|e| e.to_string())
 }
 
 /// The word a change needs typed, if any: turning a switch on (or off)
@@ -1035,7 +1089,7 @@ mod tests {
             ],
         );
         add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst", "farsight.blocks_check_rate_per_sec", "farsight.blocks_check_burst"]);
-        add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services", "moderation.label_service"]);
+        add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services", "moderation.label_service", "verification.trusted_verifiers", "verification.badges"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
@@ -1136,7 +1190,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 138);
+        assert_eq!(want.len(), 140);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);

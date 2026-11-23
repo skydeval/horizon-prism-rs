@@ -360,7 +360,7 @@ pub async fn settings_block(state: &AdminState, op: &Operator, sections: &[Secti
             apply_draft(f, draft);
         }
     }
-    let accounts: Vec<&str> = sections.iter().flat_map(|s| &s.fields).filter(|f| matches!(f.kind, Kind::Accounts)).map(|f| f.key.as_str()).collect();
+    let accounts: Vec<&str> = sections.iter().flat_map(|s| &s.fields).filter(|f| matches!(f.kind, Kind::Accounts | Kind::Badges)).map(|f| f.key.as_str()).collect();
     by_handle(&state.pool, everyday.iter_mut().chain(advanced.iter_mut()).flat_map(|s| s.fields.iter_mut()), &accounts).await?;
     Ok(SettingsBlock { csrf: op.csrf.clone(), everyday, advanced, open, layout: Layout::Cards })
 }

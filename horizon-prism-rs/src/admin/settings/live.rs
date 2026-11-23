@@ -20,7 +20,7 @@ use crate::config::{FileConfig, RefractCommunity, SuggestedTopic, ThreadLensAcce
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 18] = [
+pub const LIVE_KEYS: [&str; 20] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -43,6 +43,9 @@ pub const LIVE_KEYS: [&str; 18] = [
     // Look up.
     "lookup.labelers",
     "lookup.bluesky_check",
+    // Verification badges: who is trusted, and the badges.
+    "verification.trusted_verifiers",
+    "verification.badges",
 ];
 
 /// Whether `key` applies at once.
@@ -84,6 +87,11 @@ pub struct LiveValues {
     /// `lookup.bluesky_check`: whether Look up offers the check of
     /// Bluesky's view.
     pub lookup_bluesky_check: bool,
+    /// `verification.trusted_verifiers`: the default badge's verifiers
+    /// besides cairn's.
+    pub verification_trusted: Vec<String>,
+    /// `verification.badges`.
+    pub verification_badges: Vec<crate::config::BadgeConfig>,
 }
 
 impl LiveValues {
@@ -108,6 +116,8 @@ impl LiveValues {
             aster_moderators: f.aster.moderators.clone(),
             lookup_labelers: f.lookup.labelers.clone(),
             lookup_bluesky_check: f.lookup.bluesky_check,
+            verification_trusted: f.verification.trusted_verifiers.clone(),
+            verification_badges: f.verification.badges.clone(),
         }
     }
 }

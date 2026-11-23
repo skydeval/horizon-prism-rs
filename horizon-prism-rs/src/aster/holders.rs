@@ -363,12 +363,22 @@ pub struct Reader {
     timing: Timing,
     last: Option<Instant>,
     written: Option<Instant>,
+    /// cairn's trusted verifier, read on the same poll (verification
+    /// design §2.1).
+    verification: Option<crate::verification::cairn::CairnVerifier>,
 }
 
 impl Reader {
     #[must_use]
     pub fn new(pool: PgPool, holders: RevealHolders, service: Arc<LabelService>) -> Self {
-        Self { pool, holders, service, timing: Timing::default(), last: None, written: None }
+        Self { pool, holders, service, timing: Timing::default(), last: None, written: None, verification: None }
+    }
+
+    /// Read cairn's trusted verifier on every read too.
+    #[must_use]
+    pub fn with_verification(mut self, verification: Option<crate::verification::cairn::CairnVerifier>) -> Self {
+        self.verification = verification;
+        self
     }
 
     #[must_use]
@@ -414,6 +424,9 @@ impl Reader {
             }
         }
         self.holders.set(after.clone());
+        if let Some(v) = &self.verification {
+            v.read(&self.service).await;
+        }
         after
     }
 
