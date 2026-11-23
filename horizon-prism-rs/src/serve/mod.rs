@@ -390,6 +390,17 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .map_err(|e| StartupError::new(1, format!("loading the Reveal holders: {e}")))?;
     // The label service's connects ask for its Reveal holders.
     let (holders_tx, holders_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // Verification badges (verification design v1): cairn's verifier as
+    // kept, read with the Reveal holders; only with the feature on.
+    let verification = if cfg.file.features.verification {
+        let kept = crate::verification::cairn::start(&pool, label_service_did.as_deref())
+            .await
+            .map_err(|e| StartupError::new(1, format!("loading cairn's trusted verifier: {e}")))?;
+        let state = crate::verification::Verification::new(pool.clone(), live.clone(), kept.as_ref().and_then(|k| k.verifier.clone()));
+        Some(crate::verification::cairn::CairnVerifier::new(state, kept))
+    } else {
+        None
+    };
     // Umbrae's labeler service (umbrae-sync): `[umbrae]
     // labeler_service`, else the label service; its connects start a pull.
     let umbrae_labeler_did = if cfg.file.umbrae.enabled { cfg.file.umbrae.labeler_service(label_service_did.as_deref()).map(str::to_string) } else { None };
@@ -445,7 +456,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     let writer = Writer::new(pool.clone(), scope.clone(), Arc::clone(&private))
         .with_ids(ids)
         .with_first_sight(Arc::clone(&first_sight))
-        .with_bulk_arm(cfg.file.firehose.bulk_arm);
+        .with_bulk_arm(cfg.file.firehose.bulk_arm)
+        .with_verification(verification.as_ref().map(|v| v.state.clone()));
     let writer = match &live_hub {
         Some(hub) => writer.with_feed(hub.tap()),
         None => writer,
@@ -1015,7 +1027,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 profiles: Some(moderation_profiles.clone()),
             });
             tasks.push(tokio::spawn(crate::moderation::label_service::run_checks(Arc::clone(&service), pool.clone(), check_rx)));
-            let reader = crate::aster::holders::Reader::new(pool.clone(), aster_holders.clone(), Arc::clone(&service));
+            let reader = crate::aster::holders::Reader::new(pool.clone(), aster_holders.clone(), Arc::clone(&service)).with_verification(verification.clone());
             tasks.push(tokio::spawn(reader.run(holders_rx)));
             Some(service)
         }
@@ -1241,6 +1253,9 @@ pub async fn run() -> Result<Stopped, StartupError> {
         },
     );
     let hydrator = hydrator.with_label_service(cfg.file.moderation.label_service().map(str::to_string));
+    if let Some(v) = &verification {
+        hydrator.set_verification(v.state.clone());
+    }
     // The background profile refresh (design-v4 §8.1): one task, fed only
     // by the tiers of public requests.
     tasks.push(crate::hydration::ProfileDrain::new(profile_queue, read_cache.clone(), did_router.clone(), cascade.clone()).spawn());
@@ -1443,10 +1458,16 @@ pub async fn run() -> Result<Stopped, StartupError> {
         profiles: Some(moderation_profiles.clone()),
         aster_holders: Some(aster_holders.clone()),
         umbrae: umbrae_health,
+        verification: verification.clone(),
     };
     // Pronouns and plural systems (plural-pronouns design §2.4, §2.8): the
     // listings run through the internal transport, with the background loop
     // while the methods are on.
+    // Verification badges: the trusted set's records listed and dropped.
+    if let Some(v) = &verification {
+        let lister = Arc::new(crate::verification::NetLister { net: nets.internal().client().clone(), lookup: Arc::new(resolver.clone()) });
+        tasks.push(tokio::spawn(v.state.clone().run(lister)));
+    }
     let plural_filler = crate::plural::fill::Filler::new(
         pool.clone(),
         nets.internal().client().clone(),
@@ -1596,6 +1617,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
         }))
         // A member's client settings (`app.nearhorizon.settings.*`).
         .merge(crate::xrpc::handlers::settings::router(app.clone()))
+        // The verification badges (`app.nearhorizon.verification.getBadges`).
+        .merge(crate::verification::router(app.clone()))
         .merge(health::router(state));
     // Umbrae's marker layer, inside the global limit: authenticated
     // answers uncacheable, a ready member's direct call marked.

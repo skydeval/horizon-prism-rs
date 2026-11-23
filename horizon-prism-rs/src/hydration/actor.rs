@@ -47,6 +47,24 @@ pub struct ProfileContext {
     /// By actor in Refract's R-live that the gate does not hide: its
     /// restored marker (refract design §7.3).
     pub markers: HashMap<String, Value>,
+    /// By actor with a verification, or itself a trusted verifier: its
+    /// `verification` and `badges` (verification design §4); `None` while
+    /// the feature is off.
+    pub verification: Option<HashMap<String, crate::verification::Fields>>,
+}
+
+/// An actor's current handle and display name, from its row or else the
+/// remote view, for verification's validity.
+fn current_names(rows: &HashMap<String, ActorRow>, remote: &HashMap<String, Value>, did: &str) -> (Option<String>, Option<String>) {
+    let row = rows.get(did).filter(|r| r.profile_record.is_some());
+    match (row, remote.get(did)) {
+        (Some(r), _) => (r.handle.clone(), r.display_name.clone()),
+        (None, Some(v)) => (
+            v.get("handle").and_then(Value::as_str).map(str::to_string).or_else(|| rows.get(did).and_then(|r| r.handle.clone())),
+            v.get("displayName").and_then(Value::as_str).map(str::to_string),
+        ),
+        (None, None) => (rows.get(did).and_then(|r| r.handle.clone()), rows.get(did).and_then(|r| r.display_name.clone())),
+    }
 }
 
 /// The parts of a detailed view that `getProfile` and `getProfiles` load
@@ -100,6 +118,7 @@ impl ProfileContext {
             if let Some(m) = self.markers.get(did) {
                 v.insert("restored".into(), m.clone());
             }
+            self.add_verification(did, &mut v);
             return Value::Object(v);
         }
         let mut v = Map::new();
@@ -184,7 +203,23 @@ impl ProfileContext {
         if let Some(m) = self.markers.get(did) {
             v.insert("restored".into(), m.clone());
         }
+        self.add_verification(did, &mut v);
         Value::Object(v)
+    }
+
+    /// `verification` (the default badge, the stock field) and `badges`
+    /// (every badge, for Horizon), when the actor has them; any upstream
+    /// `verification` gives way, so only this Prism's trusted verifiers
+    /// count.
+    fn add_verification(&self, did: &str, v: &mut Map<String, Value>) {
+        let Some(map) = &self.verification else {
+            return;
+        };
+        v.remove("verification");
+        if let Some(f) = map.get(did) {
+            v.insert("verification".into(), f.verification.clone());
+            v.insert("badges".into(), f.badges.clone());
+        }
     }
 }
 
@@ -251,7 +286,9 @@ impl Hydrator {
                 statuses.insert(did, view);
             }
         }
+        let verification = self.verification_fields(dids, |d| current_names(&rows, &remote, d)).await?;
         Ok(ProfileContext {
+            verification,
             rows,
             viewer: actor_viewer,
             labels,
@@ -378,7 +415,9 @@ impl Hydrator {
         let rows = self.load_actor_rows(&readable).await?;
         let mut remote = self.tier_profiles(req, dids, &readable, Tiers::List).await;
         remote.extend(self.refract_profiles(req, dids, &rows).await);
+        let verification = self.verification_fields(dids, |d| current_names(&rows, &remote, d)).await?;
         Ok(ProfileContext {
+            verification,
             rows,
             viewer: ActorViewer::default(),
             labels: self.load_labels(dids).await?,
@@ -806,6 +845,36 @@ mod tests {
         }
         s.members.insert(ALICE.into());
         s
+    }
+
+    /// With the feature on: the stock field for the default badge, the
+    /// `badges` sibling for every badge, validity against the current
+    /// handle and name, and nothing from a taken-down issuer's records.
+    #[tokio::test]
+    async fn verification_fills_profile_views() {
+        const V: &str = "did:plc:vvvvvvvvvvvvvvvvvvvvvvvv";
+        let Some(db) = fresh_db("hydration_verification").await else {
+            return;
+        };
+        let p = &db.pool;
+        actor(p, ALICE, "alice.test", "Alice").await;
+        actor(p, BOB, "bob.test", "Bob").await;
+        exec(p, &format!("INSERT INTO verifications (uri, issuer, subject, handle, display_name, created_at) VALUES ('at://{V}/app.bsky.graph.verification/3k', '{V}', '{BOB}', 'bob.test', 'Bob', '2026-11-01T10:00:00Z')")).await;
+        let h = hydrator(p, sets());
+        let req = Requester::test();
+        let off = h.get_profile(&Viewer::anonymous(), &req, BOB).await.expect("db").expect("view");
+        assert!(off.inner().get("verification").is_none() && off.inner().get("badges").is_none());
+        let live = crate::admin::settings::LiveSettings::default();
+        live.update(|v| v.verification_trusted = vec![V.to_string()]);
+        h.set_verification(crate::verification::Verification::new(p.clone(), live, None));
+        let on = h.get_profile(&Viewer::anonymous(), &req, BOB).await.expect("db").expect("view");
+        let v = on.inner();
+        assert_eq!(v["verification"]["verifiedStatus"], "valid", "{v}");
+        assert_eq!(v["verification"]["trustedVerifierStatus"], "none");
+        assert_eq!(v["badges"][0]["id"], "verified");
+        let alice = h.get_profile(&Viewer::anonymous(), &req, ALICE).await.expect("db").expect("view");
+        assert!(alice.inner().get("verification").is_none());
+        db.drop_db().await;
     }
 
     #[tokio::test]

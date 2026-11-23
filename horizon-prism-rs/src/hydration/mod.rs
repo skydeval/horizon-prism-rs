@@ -268,6 +268,8 @@ struct Inner {
     /// Umbrae labelers' labels, while Umbrae runs: added for a marked
     /// request's viewer only, never cached.
     extra_labels: std::sync::OnceLock<std::sync::Arc<dyn ExtraLabels>>,
+    /// Verification badges, while `[features] verification` is on.
+    verification: std::sync::OnceLock<crate::verification::Verification>,
 }
 
 tokio::task_local! {
@@ -603,6 +605,7 @@ impl Hydrator {
                 cfg,
                 label_service: None,
                 extra_labels: std::sync::OnceLock::new(),
+                verification: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -613,6 +616,43 @@ impl Hydrator {
     /// Add Umbrae labelers' labels to marked requests' views. Set once.
     pub fn set_extra_labels(&self, extra: std::sync::Arc<dyn ExtraLabels>) {
         let _ = self.inner.extra_labels.set(extra);
+    }
+
+    /// Verification badges, while the feature is on.
+    #[must_use]
+    pub fn verification(&self) -> Option<&crate::verification::Verification> {
+        self.inner.verification.get()
+    }
+
+    /// Fill `verification` and `badges` on profile views. Set once.
+    pub fn set_verification(&self, verification: crate::verification::Verification) {
+        let _ = self.inner.verification.set(verification);
+    }
+
+    /// The `verification` and `badges` fields of `dids`, from the stored
+    /// rows of verifiers not taken down, against each subject's current
+    /// handle and display name (`current`). `None` while the feature is off.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn verification_fields(&self, dids: &[String], current: impl Fn(&str) -> (Option<String>, Option<String>)) -> Result<Option<HashMap<String, crate::verification::Fields>>, sqlx::Error> {
+        let Some(v) = self.inner.verification.get() else {
+            return Ok(None);
+        };
+        let takedowns = self.scope().takedowns();
+        let wanted: Vec<String> = dids.iter().filter(|d| !takedowns.refuses(d)).cloned().collect();
+        let rows = v.rows_for(&wanted).await?;
+        let trusted = v.trusted();
+        let mut out = HashMap::new();
+        for did in &wanted {
+            let kept: Vec<crate::verification::Row> = rows.get(did).map(|r| r.iter().filter(|r| !takedowns.refuses(&r.issuer)).cloned().collect()).unwrap_or_default();
+            let (handle, name) = current(did);
+            if let Some(f) = crate::verification::fields(did, handle.as_deref(), name.as_deref(), &kept, &trusted) {
+                out.insert(did.clone(), f);
+            }
+        }
+        Ok(Some(out))
     }
 
     #[must_use]

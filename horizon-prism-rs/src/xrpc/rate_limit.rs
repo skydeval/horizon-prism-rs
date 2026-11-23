@@ -274,6 +274,7 @@ pub const SERVED: &[Served] = &[
     served("app.nearhorizon.blocks.check", Family::Private, false),
     served("app.nearhorizon.settings.get", Family::Private, false),
     served("app.nearhorizon.settings.put", Family::Private, false),
+    served("app.nearhorizon.verification.getBadges", Family::Read, true),
     served("app.nearhorizon.private.createBookmark", Family::Private, false),
     served("app.nearhorizon.private.deleteBookmark", Family::Private, false),
     served("app.nearhorizon.private.getBookmarks", Family::Private, false),
