@@ -232,8 +232,8 @@ impl TakedownWorker {
     }
 
     async fn remove_uri(&self, row: &Row) -> Result<(), String> {
-        // A hidden post: its row withheld in the private tier.
-        if crate::private_tier::umbrae::duty::hidden_post(&row.subject).is_some() {
+        // A hidden post or repost: its row withheld in the private tier.
+        if crate::private_tier::umbrae::duty::hidden_record(&row.subject).is_some() {
             use crate::private_tier::umbrae::takedown::{Removal, withhold};
             withhold(&self.pool, Removal::for_lane(), &row.subject).await.map_err(|e| e.to_string())?;
             return self.finish_active(row).await;
@@ -325,7 +325,7 @@ impl TakedownWorker {
     }
 
     async fn restore_uri(&self, row: &Row) -> Result<(), String> {
-        if crate::private_tier::umbrae::duty::hidden_post(&row.subject).is_some() {
+        if crate::private_tier::umbrae::duty::hidden_record(&row.subject).is_some() {
             return self.restore_hidden(row).await;
         }
         let Some((repo, collection, rkey)) = parts(&row.subject) else {
@@ -363,7 +363,8 @@ impl TakedownWorker {
         }
     }
 
-    /// A hidden post's restore: found once its row is a post again; with
+    /// A hidden post's or repost's restore: found once its row is held as
+    /// itself again; with
     /// no live credential (or Umbrae off) parked an hour, its not-found
     /// window restarted; otherwise the not-found wait applies.
     async fn restore_hidden(&self, row: &Row) -> Result<(), String> {

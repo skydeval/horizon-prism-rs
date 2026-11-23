@@ -83,8 +83,9 @@ async fn the_rust_and_sql_bindings_agree() {
         }
     }
     assert!(kryphocron_subject(&kpost(A, "x")) && !kryphocron_subject(A) && !kryphocron_subject(&format!("at://{A}/tools.kryphocronx.feed.post/x")));
-    // The view's latest definition: hidden posts are a kryphocron role's too.
-    let migration = include_str!("../../migrations/0078_umbrae_twin_subjects.sql");
+    // The view's latest definition: hidden posts and reposts are a
+    // kryphocron role's too.
+    let migration = include_str!("../../migrations/0085_umbrae_twin_reposts.sql");
     assert!(migration.contains(&BOUND_ROLE[1..BOUND_ROLE.len() - 1]), "the view holds the same rule");
     db.drop_db().await;
 }

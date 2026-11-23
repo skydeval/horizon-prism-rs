@@ -50,6 +50,9 @@ pub const GET_IMAGE: &str = "tools.cairn.umbrae.getImage";
 pub const GET_REVEAL_HOLDERS: &str = "tools.cairn.umbrae.getRevealHolders";
 /// The kept pull state: the set-wide cursor and when pulls ended.
 pub const CURSOR_KEY: &str = "umbrae_labeler_cursor";
+
+/// The one-time full pull for Umbrae v0.4.3's repost labels.
+pub const V043_FULL_PULL_KEY: &str = "umbrae_v043_full_pull";
 /// A labeler's kept Reveal holders, by its local id.
 #[must_use]
 pub fn holders_key(local_id: i64) -> String {
@@ -376,7 +379,22 @@ impl Umbrae {
         let n = set.len();
         l.set.store(Arc::new(set));
         let kept: Option<Value> = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(CURSOR_KEY).fetch_optional(&self.pool).await?;
-        l.set_pull(kept.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default());
+        let mut pull: PullState = kept.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        // Umbrae v0.4.3, once: labels on hidden reposts were invalid before
+        // it, so the next pull is full and stores them again.
+        let v043: Option<Value> = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(V043_FULL_PULL_KEY).fetch_optional(&self.pool).await?;
+        if v043.is_none() {
+            pull.full_pending = true;
+            let mut tx = self.pool.begin().await?;
+            save_state(&mut tx, &pull).await?;
+            sqlx::query("INSERT INTO worker_state (key, value, updated_at) VALUES ($1, $2, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()")
+                .bind(V043_FULL_PULL_KEY)
+                .bind(json!("done"))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
+        l.set_pull(pull);
         self.load_audiences(l).await?;
         for lab in l.all().values() {
             let v: Option<Value> = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(holders_key(lab.local)).fetch_optional(&self.pool).await?;

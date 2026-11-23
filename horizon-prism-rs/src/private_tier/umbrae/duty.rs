@@ -24,6 +24,23 @@ pub fn hidden_post(uri: &str) -> Option<SpaceRecordUri> {
     (u.space().space_type() == umbrae::SPACE_TYPE && u.collection() == umbrae_lexicons::POST).then_some(u)
 }
 
+/// Whether `uri` is a hidden post's or a hidden repost's URI (a
+/// `tools.umbrae.post` or `tools.umbrae.repost` in a `tools.umbrae.space`),
+/// with the `checked` word its held row carries.
+#[must_use]
+pub fn hidden_record(uri: &str) -> Option<(SpaceRecordUri, &'static str)> {
+    let u = SpaceRecordUri::parse(uri).ok()?;
+    if u.space().space_type() != umbrae::SPACE_TYPE {
+        return None;
+    }
+    let checked = match u.collection() {
+        umbrae_lexicons::POST => "post",
+        umbrae_lexicons::REPOST => "repost",
+        _ => return None,
+    };
+    Some((u, checked))
+}
+
 /// A held hidden post, as the moderation reads take it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct HeldPost {
@@ -33,6 +50,17 @@ pub(crate) struct HeldPost {
     pub value: Vec<u8>,
     pub created_at: Option<DateTime<Utc>>,
     pub cid_at: DateTime<Utc>,
+}
+
+/// What a hidden listing filters on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ListBy<'a> {
+    /// Posts by this DID.
+    Author(&'a str),
+    /// Replies to this URI.
+    ReplyParent(&'a str),
+    /// Posts quoting this URI.
+    QuoteOf(&'a str),
 }
 
 /// A listing source's item: its key and the item.
@@ -52,19 +80,30 @@ impl Umbrae {
 
     /// The held, not withheld, row of a hidden post.
     pub(crate) async fn held_post(&self, uri: &str) -> Result<Option<HeldPost>, sqlx::Error> {
-        sqlx::query_as("SELECT space_id, uri, cid, value, created_at, cid_at FROM private_space_records WHERE uri = $1 AND checked = 'post'").bind(uri).fetch_optional(&self.pool).await
+        self.held_record(uri, "post").await
     }
 
-    /// `getRecordVersions` for a hidden post: the body, or `None` (not
-    /// held) with the space's `degraded` when the space is known.
+    /// The held, not withheld, row of a hidden record of kind `checked`
+    /// (`post` or `repost`).
+    async fn held_record(&self, uri: &str, checked: &str) -> Result<Option<HeldPost>, sqlx::Error> {
+        sqlx::query_as("SELECT space_id, uri, cid, value, created_at, cid_at FROM private_space_records WHERE uri = $1 AND checked = $2")
+            .bind(uri)
+            .bind(checked)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// `getRecordVersions` for a hidden post or repost (`checked`, as
+    /// [`hidden_record`] names it): the body, or `None` (not held) with the
+    /// space's `degraded` when the space is known.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn record_versions(&self, uri: &SpaceRecordUri, asked: Option<&str>, same: impl Fn(&str, &str) -> bool) -> Result<Result<Value, Option<bool>>, sqlx::Error> {
+    pub(crate) async fn record_versions(&self, uri: &SpaceRecordUri, checked: &str, asked: Option<&str>, same: impl Fn(&str, &str) -> bool) -> Result<Result<Value, Option<bool>>, sqlx::Error> {
         let degraded = self.degraded(&uri.space().to_string()).await?;
         let text = uri.to_string();
-        let Some(row) = self.held_post(&text).await? else {
+        let Some(row) = self.held_record(&text, checked).await? else {
             return Ok(Err(degraded));
         };
         let value = super::json::block_to_json(&row.value);
@@ -80,18 +119,20 @@ impl Umbrae {
         })))
     }
 
-    /// A listing page of hidden posts by `author` or replying to
-    /// `reply_parent`, strictly after `(at, uri)`, newest first, URIs in
-    /// byte order; each item without its text, facets or embed.
+    /// A listing page of hidden posts matching `by`, strictly after
+    /// `(at, uri)`, newest first, URIs in byte order; each item without its
+    /// text, facets or embed.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn list_hidden(&self, author: Option<&str>, reply_parent: Option<&str>, after: (&str, &str), limit: u32) -> Result<Vec<Item>, sqlx::Error> {
-        let (column, value) = match (author, reply_parent) {
-            (Some(a), _) => ("repo", a),
-            (None, Some(p)) => ("reply_parent", p),
-            (None, None) => return Ok(Vec::new()),
+    pub(crate) async fn list_hidden(&self, by: ListBy<'_>, after: (&str, &str), limit: u32) -> Result<Vec<Item>, sqlx::Error> {
+        let (column, value) = match by {
+            ListBy::Author(a) => ("repo", a),
+            ListBy::ReplyParent(p) => ("reply_parent", p),
+            // Quotes of a hidden post: only posts of its own space can
+            // quote it (§29.2), and `quote` is nulled when withheld.
+            ListBy::QuoteOf(q) => ("quote", q),
         };
         let rows: Vec<HeldPost> = sqlx::query_as(&format!(
             "SELECT space_id, uri, cid, value, created_at, cid_at FROM private_space_records \

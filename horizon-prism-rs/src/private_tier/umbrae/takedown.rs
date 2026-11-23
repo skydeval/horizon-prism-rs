@@ -1,6 +1,6 @@
 //! Twin labels and takedowns on hidden posts (design §13).
 //!
-//! - A twin's `!takedown` on a hidden post withholds its row: `checked =
+//! - A twin's `!takedown` on a hidden post or repost withholds its row: `checked =
 //!   'withheld'`, CID kept, value emptied, in one statement under the
 //!   space's lock. The row stays so `held` is exact and op logs reconcile.
 //! - On an author's DID: every post, like and repost of theirs, and their
@@ -102,18 +102,20 @@ pub enum Restore {
     Queued,
 }
 
-/// Whether the hidden post at `uri` is a post again. Off, every restore
-/// waits.
+/// Whether the hidden post or repost at `uri` is held as itself again.
+/// Off, every restore waits.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub async fn restore_state(pool: &PgPool, umbrae: Option<&Umbrae>, uri: &str) -> Result<Restore, sqlx::Error> {
-    let row: Option<(i64, String)> = sqlx::query_as("SELECT space_id, checked FROM private_space_records WHERE uri = $1 ORDER BY checked = 'post' DESC LIMIT 1").bind(uri).fetch_optional(pool).await?;
-    if row.as_ref().is_some_and(|(_, c)| c == "post") {
+    let Some((u, kind)) = super::duty::hidden_record(uri) else { return Ok(Restore::NotFound) };
+    let row: Option<(i64, String)> =
+        sqlx::query_as("SELECT space_id, checked FROM private_space_records WHERE uri = $1 ORDER BY checked = $2 DESC LIMIT 1").bind(uri).bind(kind).fetch_optional(pool).await?;
+    if row.as_ref().is_some_and(|(_, c)| c == kind) {
         return Ok(Restore::Found);
     }
-    let Some(space) = super::duty::hidden_post(uri).map(|u| u.space().to_string()) else { return Ok(Restore::NotFound) };
+    let space = u.space().to_string();
     let space_row: Option<(i64, bool, Option<Vec<u8>>)> =
         sqlx::query_as("SELECT id, deleted, sealed_cred FROM private_spaces WHERE uri = $1").bind(&space).fetch_optional(pool).await?;
     let Some((id, deleted, sealed)) = space_row else { return Ok(Restore::NotFound) };
@@ -161,7 +163,7 @@ impl Umbrae {
         for s in subjects {
             n += if s.starts_with("did:") {
                 withhold_author(&self.pool, Removal::for_lane(), &s).await?
-            } else if super::duty::hidden_post(&s).is_some() {
+            } else if super::duty::hidden_record(&s).is_some() {
                 withhold(&self.pool, Removal::for_lane(), &s).await?
             } else {
                 0

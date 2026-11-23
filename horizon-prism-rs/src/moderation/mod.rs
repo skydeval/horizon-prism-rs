@@ -282,11 +282,12 @@ pub fn log_subject(subject: &str) -> &str {
     if umbrae_core::uri::is_space_uri(subject) { "hidden" } else { subject }
 }
 
-/// Whether `uri` is a hidden post: a `tools.umbrae.post` in a
-/// `tools.umbrae.space`, by its parsed URI.
+/// Whether `uri` is a hidden post or repost: a `tools.umbrae.post` or
+/// `tools.umbrae.repost` in a `tools.umbrae.space`, by its parsed URI.
 #[must_use]
 pub fn hidden_subject(uri: &str) -> bool {
-    umbrae_core::uri::SpaceRecordUri::parse(uri).is_ok_and(|u| u.space().space_type() == "tools.umbrae.space" && u.collection() == "tools.umbrae.post")
+    umbrae_core::uri::SpaceRecordUri::parse(uri)
+        .is_ok_and(|u| u.space().space_type() == "tools.umbrae.space" && matches!(u.collection(), "tools.umbrae.post" | "tools.umbrae.repost"))
 }
 
 /// The DID a subject names: a DID itself, a hidden post's author (never

@@ -214,7 +214,7 @@ async fn a_followers_space_is_a_group() {
     let spaces = w.u.spaces_view(BOB).await.expect("spaces");
     let listed = spaces["spaces"].as_array().expect("spaces").iter().find(|s| s["uri"] == f.to_string().as_str()).cloned().expect("listed");
     assert_eq!(listed["kind"], "group");
-    let held = w.u.list_hidden(Some(ALICE), None, ("infinity", ""), 50).await.expect("list");
+    let held = w.u.list_hidden(crate::private_tier::umbrae::duty::ListBy::Author(ALICE), ("infinity", ""), 50).await.expect("list");
     assert!(held.iter().any(|i| i.1 == p), "listPrivatePosts reads it");
     // A follower removed loses it.
     w.host.delete(f, ALICE, MEMBER_RECORD, &did_to_record_key(ERIN));

@@ -987,15 +987,16 @@ async fn get_labels(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo
     if input.subjects.len() > MAX_SUBJECTS {
         return Err(XrpcError::invalid(format!("Error: at most {MAX_SUBJECTS} subjects")));
     }
-    // Each subject a public record, an account (either form) or a hidden
-    // post; duplicates folded; accounts asked as their bare DID.
+    // Each subject a public record, an account (either form), a hidden
+    // post or a hidden repost; duplicates folded; accounts asked as their
+    // bare DID.
     let mut subjects: Vec<String> = Vec::new();
     for s in &input.subjects {
         let asked = match umbrae_lexicons::label_subject(s) {
             Some(umbrae_lexicons::LabelSubject::Account(did)) => did,
-            Some(umbrae_lexicons::LabelSubject::Record(_) | umbrae_lexicons::LabelSubject::HiddenPost(_)) => s.clone(),
+            Some(umbrae_lexicons::LabelSubject::Record(_) | umbrae_lexicons::LabelSubject::HiddenPost(_) | umbrae_lexicons::LabelSubject::HiddenRepost(_)) => s.clone(),
             // None, or a subject kind added later (§29.7).
-            _ => return Err(XrpcError::invalid("Error: a subject is not a record, an account or a hidden post")),
+            _ => return Err(XrpcError::invalid("Error: a subject is not a record, an account, an Umbrae post or an Umbrae repost")),
         };
         if !subjects.contains(&asked) {
             subjects.push(asked);

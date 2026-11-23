@@ -200,6 +200,8 @@ mod tests {
             "0083_umbrae_block_lists",
             // Umbrae v0.4.2: followers spaces, hidden profiles and follows, gates.
             "0084_umbrae_followers_gates",
+            // Kryphocron services label hidden reposts too.
+            "0085_umbrae_twin_reposts",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

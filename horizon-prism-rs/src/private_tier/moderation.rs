@@ -209,13 +209,14 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
     let ip = request_ip(&s.app, &headers, peer);
     s.app.limits.charge(GET_RECORD_VERSIONS, Family::Moderation, Some(&caller.did), ip)?;
     let params = Params::parse(raw.as_deref());
-    // A space URI, while Umbrae runs: a hidden post is answered; any other
-    // space record is not held. Off, it is malformed below, as before.
+    // A space URI, while Umbrae runs: a hidden post or repost is answered;
+    // any other space record is not held. Off, it is malformed below, as
+    // before.
     if let Some(umbrae) = &s.umbrae
         && let Some(given) = params.one("uri")
         && umbrae_core::uri::is_space_uri(given)
     {
-        let Some(hidden) = super::umbrae::duty::hidden_post(given) else {
+        let Some((hidden, checked)) = super::umbrae::duty::hidden_record(given) else {
             return Err(not_found());
         };
         let asked = match params.one("cid") {
@@ -223,7 +224,7 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
             Some(c) if c.parse::<Cid>().is_ok() => Some(c.to_string()),
             Some(_) => return Err(XrpcError::invalid("Error: cid must be a cid")),
         };
-        return match umbrae.record_versions(&hidden, asked.as_deref(), same_cid).await? {
+        return match umbrae.record_versions(&hidden, checked, asked.as_deref(), same_cid).await? {
             Ok(body) => answer(body),
             Err(Some(degraded)) => Err(not_found().with_degraded(degraded)),
             Err(None) => Err(not_found()),
@@ -373,9 +374,8 @@ fn asked_listing(params: &Params, hidden: bool) -> Result<Listing, XrpcError> {
         .map_err(|_| XrpcError::invalid("Error: exactly one of author, replyParent and quoteOf is required"))?;
     let valid = match param {
         "author" => Did::is_valid(&value),
-        // A hidden post's replies, while Umbrae runs.
-        "replyParent" => AtUri::is_valid(&value) || (hidden && super::umbrae::duty::hidden_post(&value).is_some()),
-        _ => AtUri::is_valid(&value),
+        // A hidden post's replies or quotes, while Umbrae runs.
+        _ => AtUri::is_valid(&value) || (hidden && super::umbrae::duty::hidden_post(&value).is_some()),
     };
     if !valid {
         return Err(XrpcError::invalid(format!("Error: {param} must be {}", if param == "author" { "a did" } else { "an at-uri" })));
@@ -486,15 +486,22 @@ pub(super) async fn list_private_posts(State(s): State<PrivateState>, ConnectInf
     let pool = s.app.hydrator.pool();
     let (at, after) = bound(listing.cursor.as_ref());
     let mut items: Vec<super::umbrae::duty::Item> = Vec::new();
-    // A hidden reply parent has no kryphocron replies: one source only.
-    if !(listing.column == "reply_parent_uri" && umbrae_core::uri::is_space_uri(&listing.value)) {
+    // A hidden reply parent or quoted post has no kryphocron replies or
+    // quotes: one source only.
+    if !umbrae_core::uri::is_space_uri(&listing.value) {
         let rows: Vec<Listed> = sqlx::query_as(&listing_sql_c(listing.column)).bind(&listing.value).bind(&at).bind(&after).bind(i64::from(listing.limit)).fetch_all(pool).await?;
         items.extend(rows.iter().map(|r| (r.created_at, r.uri.clone(), r.item())));
     }
-    match listing.column {
-        "author_did" => items.extend(umbrae.list_hidden(Some(&listing.value), None, (&at, &after), listing.limit).await?),
-        "reply_parent_uri" => items.extend(umbrae.list_hidden(None, Some(&listing.value), (&at, &after), listing.limit).await?),
-        _ => {}
+    use super::umbrae::duty::ListBy;
+    let hidden_by = match listing.column {
+        "author_did" => Some(ListBy::Author(&listing.value)),
+        "reply_parent_uri" => Some(ListBy::ReplyParent(&listing.value)),
+        // Quotes of a hidden post: its own space's posts quoting it.
+        _ if umbrae_core::uri::is_space_uri(&listing.value) => Some(ListBy::QuoteOf(&listing.value)),
+        _ => None,
+    };
+    if let Some(by) = hidden_by {
+        items.extend(umbrae.list_hidden(by, (&at, &after), listing.limit).await?);
     }
     // Newest first, URIs in byte order, as both statements sort.
     items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.as_bytes().cmp(a.1.as_bytes())));
@@ -585,5 +592,26 @@ mod tests {
         }
         assert!(same_cid("bafyreidvmwdqkhkp2hubvkuatokbhnxyuu4fwqdxyhrkpzppl3ayxjzbka", "bafyreidvmwdqkhkp2hubvkuatokbhnxyuu4fwqdxyhrkpzppl3ayxjzbka"));
         assert!(!same_cid("bafyone", "bafytwo"));
+    }
+
+    /// With Umbrae on, `quoteOf` (as `replyParent`) takes a hidden
+    /// post's URI; off, it is malformed as before; a hidden repost or like
+    /// is never a quote target.
+    #[test]
+    fn quote_of_takes_a_hidden_post_while_umbrae_runs() {
+        let space = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let post = format!("{space}/tools.umbrae.post/3mbaaaaaaaaa2");
+        let enc = |v: &str| v.replace(':', "%3A").replace('/', "%2F");
+        for param in ["quoteOf", "replyParent"] {
+            let q = format!("{param}={}", enc(&post));
+            let on = asked_listing(&Params::parse(Some(&q)), true).expect("on");
+            assert_eq!(on.value, post);
+            assert!(asked_listing(&Params::parse(Some(&q)), false).is_err(), "{param} off");
+        }
+        assert_eq!(asked_listing(&Params::parse(Some(&format!("quoteOf={}", enc(&post)))), true).expect("q").column, "quote_uri");
+        for other in ["tools.umbrae.repost", "tools.umbrae.like"] {
+            let q = format!("quoteOf={}", enc(&format!("{space}/{other}/3mbaaaaaaaaa2")));
+            assert!(asked_listing(&Params::parse(Some(&q)), true).is_err(), "{other}");
+        }
     }
 }

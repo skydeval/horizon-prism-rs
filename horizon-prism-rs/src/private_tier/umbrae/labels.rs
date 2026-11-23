@@ -10,7 +10,8 @@
 //! - Shown only to a ready member on a direct call, only from a held
 //!   labeler (active or retired) while the set-wide pull is live, never
 //!   expired, and only when `can_view_label` holds with the labeler's own
-//!   `Audiences`. `labels_only` labelers' `!` values are dropped;
+//!   `Audiences` (`can_view_repost_label` for a hidden repost's, with the
+//!   post it reposts from its held row: none held, none shown). `labels_only` labelers' `!` values are dropped;
 //!   `!takedown` and `!suspend` are never shown.
 //! - A labeler's id is never resolved: labels whose `src` is one are built
 //!   here and never pass through the public labels' hydration.
@@ -21,21 +22,21 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use umbrae::labeler::{Audiences, can_view_label, current_labels};
+use umbrae::labeler::{Audiences, can_view_label, can_view_repost_label, current_labels};
 use umbrae_core::drisl::{self, Value as D};
-use umbrae_core::uri::SpaceRef;
+use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae_lexicons::{Label, LabelSubject, LabelerRecord, label_subject, validate_labeler_record};
 
 use super::context::Ctx;
 use super::labelers::{Labeler, LabelerKind, Labelers};
 use super::{Held, Umbrae};
 
-/// The DID a label is about: its account, or its hidden post's author.
-/// `None` for a public record's label.
+/// The DID a label is about: its account, or its hidden post's author or
+/// hidden repost's reposter. `None` for a public record's label.
 pub(crate) fn subject_of(uri: &str) -> Option<String> {
     match label_subject(uri)? {
         LabelSubject::Account(did) => Some(did),
-        LabelSubject::HiddenPost(u) => Some(u.author().to_string()),
+        LabelSubject::HiddenPost(u) | LabelSubject::HiddenRepost(u) => Some(u.author().to_string()),
         LabelSubject::Record(_) => None,
         // A subject kind added later is dropped (§29.1).
         _ => None,
@@ -161,18 +162,39 @@ impl Umbrae {
             .bind(subjects)
             .fetch_all(&self.pool)
             .await?;
-        // The hidden posts among the subjects need their spaces' context.
+        // A hidden repost's label needs the post it reposts: its held,
+        // not withheld, row's subject (a withheld row's is nulled).
+        let reposts: Vec<String> = rows.iter().filter(|r| super::duty::hidden_record(&r.1).is_some_and(|(_, c)| c == "repost")).map(|r| r.1.clone()).collect();
+        let mut reposted: HashMap<String, SpaceRecordUri> = HashMap::new();
+        if !reposts.is_empty() {
+            let held: Vec<(String, Option<String>)> = sqlx::query_as("SELECT uri, reply_parent FROM private_space_records WHERE uri = ANY($1) AND checked = 'repost'")
+                .bind(&reposts)
+                .fetch_all(&self.pool)
+                .await?;
+            for (uri, subject) in held {
+                if let Some(subject) = subject.as_deref().and_then(super::duty::hidden_post) {
+                    reposted.insert(uri, subject);
+                }
+            }
+        }
+        // The hidden posts and reposts among the subjects need their
+        // spaces' context.
         let mut hidden_spaces: BTreeMap<String, Arc<Held>> = BTreeMap::new();
         let mut dids: Vec<String> = Vec::new();
         for (_, uri, ..) in &rows {
-            if let Some(u) = super::duty::hidden_post(uri) {
+            if let Some((u, _)) = super::duty::hidden_record(uri) {
                 dids.push(u.author().to_string());
                 dids.push(u.space().authority().to_string());
+                if let Some(subject) = reposted.get(uri) {
+                    dids.push(subject.author().to_string());
+                }
                 if let Some(h) = self.all_held().values().find(|h| h.space == *u.space()) {
                     hidden_spaces.insert(u.space().to_string(), Arc::clone(h));
                 }
             }
         }
+        dids.sort();
+        dids.dedup();
         let ctx = if dids.is_empty() { Ctx::default() } else { Ctx::load(&self.pool, Some(viewer), &dids, false).await? };
         let audiences = self.audiences.load();
         let mut out: HashMap<String, Vec<Value>> = HashMap::new();
@@ -195,8 +217,15 @@ impl Umbrae {
                 sig: None,
                 audience,
             };
-            let post_space = super::duty::hidden_post(&uri).and_then(|u| hidden_spaces.get(&u.space().to_string()).map(|h| &h.state));
-            if !can_view_label(Some(viewer), &label, post_space, aud, &ctx) {
+            let hidden = super::duty::hidden_record(&uri);
+            let space = hidden.as_ref().and_then(|(u, _)| hidden_spaces.get(&u.space().to_string()).map(|h| &h.state));
+            let seen = match hidden {
+                // Umbrae v0.4.3: `can_view_label` never shows a repost's
+                // label; it needs the reposted post as well.
+                Some((_, "repost")) => reposted.get(&uri).is_some_and(|subject| can_view_repost_label(Some(viewer), &label, subject, space, aud, &ctx)),
+                _ => can_view_label(Some(viewer), &label, space, aud, &ctx),
+            };
+            if !seen {
                 continue;
             }
             let mut v = json!({"src": src, "uri": uri, "val": val, "cts": label.cts});

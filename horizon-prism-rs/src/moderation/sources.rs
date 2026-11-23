@@ -41,14 +41,15 @@ pub fn public(dids: &[&str]) -> Vec<(String, Role)> {
 
 /// The role binding in SQL, for a row `e` of a bound source `m`: a
 /// kryphocron source's rows apply only to kryphocron records (collections
-/// under `tools.kryphocron.`), a public source's only to everything else.
-/// The Rust form is [`Role::takes`]; `enforced_labels` holds the same rule.
+/// under `tools.kryphocron.`, and hidden posts and reposts), a public
+/// source's only to everything else. The Rust form is [`Role::takes`];
+/// `enforced_labels` holds the same rule.
 pub const BOUND_ROLE: &str = "((m.role = 'kryphocron') = (left(split_part(e.uri, '/', 4), 17) = 'tools.kryphocron.' \
-     OR (split_part(e.uri, '/', 4) = 'space' AND split_part(e.uri, '/', 5) = 'tools.umbrae.space' AND split_part(e.uri, '/', 8) = 'tools.umbrae.post')))";
+     OR (split_part(e.uri, '/', 4) = 'space' AND split_part(e.uri, '/', 5) = 'tools.umbrae.space' AND split_part(e.uri, '/', 8) IN ('tools.umbrae.post', 'tools.umbrae.repost'))))";
 
 /// Whether a takedown's `subject` is a kryphocron record.
 pub const KRYPHOCRON_SUBJECT: &str = "(left(split_part(subject, '/', 4), 17) = 'tools.kryphocron.' \
-     OR (split_part(subject, '/', 4) = 'space' AND split_part(subject, '/', 5) = 'tools.umbrae.space' AND split_part(subject, '/', 8) = 'tools.umbrae.post'))";
+     OR (split_part(subject, '/', 4) = 'space' AND split_part(subject, '/', 5) = 'tools.umbrae.space' AND split_part(subject, '/', 8) IN ('tools.umbrae.post', 'tools.umbrae.repost')))";
 
 /// The enforced part of `external_labels`, as `enforced_labels` reads it,
 /// for a row `e` whose source is bound, [`BOUND_ROLE`] aside.

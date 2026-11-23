@@ -491,17 +491,17 @@ mod serving {
         u.sync_one(id, false).await.expect("sync");
         let uri = space.record(BOB, "tools.umbrae.post", &tid(101)).expect("u");
         let same = |a: &str, b: &str| a == b;
-        let body = u.record_versions(&uri, None, same).await.expect("read").expect("held");
+        let body = u.record_versions(&uri, "post", None, same).await.expect("read").expect("held");
         assert_eq!(body["versions"][0]["value"]["text"], "by bob");
         assert_eq!(body["degraded"], false);
-        let listed = u.list_hidden(Some(BOB), None, ("infinity", ""), 25).await.expect("list");
+        let listed = u.list_hidden(crate::private_tier::umbrae::duty::ListBy::Author(BOB), ("infinity", ""), 25).await.expect("list");
         assert_eq!(listed.len(), 1);
         assert!(listed[0].2["value"].get("text").is_none(), "listing items carry no text");
         // A twin takedown of the post.
         sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(uri.to_string()).execute(&u.pool).await.expect("takedown");
         super::super::takedown::withhold(&u.pool, super::super::takedown::Removal::for_lane(), &uri.to_string()).await.expect("withhold");
-        assert!(u.record_versions(&uri, None, same).await.expect("read").is_err(), "a withheld post is not held");
-        assert!(u.list_hidden(Some(BOB), None, ("infinity", ""), 25).await.expect("list").is_empty());
+        assert!(u.record_versions(&uri, "post", None, same).await.expect("read").is_err(), "a withheld post is not held");
+        assert!(u.list_hidden(crate::private_tier::umbrae::duty::ListBy::Author(BOB), ("infinity", ""), 25).await.expect("list").is_empty());
         host.put(&space, BOB, "tools.umbrae.post", &tid(102), &post("another"));
         assert_eq!(u.sync_one(id, true).await.expect("sync"), super::super::engine::Synced::Done);
         let checked: String = sqlx::query_scalar("SELECT checked FROM private_space_records WHERE uri = $1").bind(uri.to_string()).fetch_one(&u.pool).await.expect("c");
@@ -521,7 +521,8 @@ mod serving {
     }
 
     /// T-9: `Role::takes` and the SQL `BOUND_ROLE` agree on every fixture,
-    /// hidden posts among them; likes and group records are no hidden posts.
+    /// hidden posts and reposts among them; likes and group records are
+    /// neither.
     #[tokio::test]
     async fn t9_roles_agree() {
         let Some(db) = crate::test_support::fresh_db("umbrae_t9_roles").await else { return };
@@ -533,6 +534,8 @@ mod serving {
             format!("{space}/tools.umbrae.post/3mbaaaaaaaaa2"),
             format!("{space}/tools.umbrae.like/3mbaaaaaaaaa2"),
             format!("{space}/tools.umbrae.group/self"),
+            format!("{space}/tools.umbrae.repost/3mbaaaaaaaab2"),
+            "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/com.example.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/tools.umbrae.repost/3mbaaaaaaaab2".to_string(),
         ];
         use crate::moderation::subscriber::Role;
         for uri in &fixtures {
@@ -544,6 +547,31 @@ mod serving {
         }
         assert!(crate::moderation::subscriber::subject_ok(&fixtures[3]), "a hidden post's label is kept");
         assert!(crate::moderation::hidden_subject(&fixtures[3]) && !crate::moderation::hidden_subject(&fixtures[4]));
+        // A hidden repost is a kryphocron role's, as a hidden post is; one
+        // in another space type is neither role's hidden subject.
+        assert!(crate::moderation::subscriber::subject_ok(&fixtures[6]), "a hidden repost's label is kept");
+        assert!(crate::moderation::hidden_subject(&fixtures[6]) && Role::Kryphocron.takes(&fixtures[6]) && !Role::Public.takes(&fixtures[6]));
+        assert!(!crate::moderation::hidden_subject(&fixtures[7]) && !crate::moderation::hidden_subject(&fixtures[5]));
+        assert_eq!(crate::moderation::subject_did(&fixtures[6]).as_deref(), Some("did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"), "the reposter, not the authority");
+        // The SQL takedown-subject form agrees, and the view (0085) holds
+        // the rule: a twin's verified `!hide` on a hidden repost is in force.
+        for uri in &fixtures {
+            let sql = format!("SELECT {} FROM (SELECT $1::text AS subject) t", crate::moderation::sources::KRYPHOCRON_SUBJECT);
+            let k: bool = sqlx::query_scalar(&sql).bind(uri).fetch_one(&db.pool).await.expect("sql");
+            assert_eq!(k, Role::Kryphocron.takes(uri), "takedown subject {uri}");
+        }
+        let twin = "did:web:twin.cairn.example";
+        crate::moderation::sources::sync(&db.pool, &[(twin.to_string(), Role::Kryphocron)]).await.expect("bind");
+        for uri in [&fixtures[3], &fixtures[6]] {
+            sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, exp, verified, seq) VALUES ($1, $2, '!hide', false, now(), NULL, true, 1)")
+                .bind(twin)
+                .bind(uri)
+                .execute(&db.pool)
+                .await
+                .expect("label");
+            let n: i64 = sqlx::query_scalar("SELECT count(*) FROM enforced_labels WHERE subject = $1 AND val = '!hide'").bind(uri).fetch_one(&db.pool).await.expect("view");
+            assert_eq!(n, 1, "{uri} in force");
+        }
         assert_eq!(crate::moderation::subject_did(&fixtures[3]).as_deref(), Some("did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"), "the author, not the authority");
         assert_eq!(crate::moderation::log_subject(&fixtures[3]), "hidden");
         db.drop_db().await;
@@ -624,8 +652,8 @@ mod labelers {
     use crate::refract::labels::LabelerDoc;
     use crate::test_support::{TestDb, fresh_db};
 
-    const SERVICE: &str = "did:web:cairn.example";
-    const A: &str = "did:web:cairn.example:labeler:aaa";
+    pub(super) const SERVICE: &str = "did:web:cairn.example";
+    pub(super) const A: &str = "did:web:cairn.example:labeler:aaa";
     const B: &str = "did:web:cairn.example:labeler:bbb";
     const CAROL: &str = "did:plc:umbraecarolccccccccccccc";
     const HOLDER: &str = "did:plc:umbraeholderhhhhhhhhhhhh";
@@ -641,7 +669,7 @@ mod labelers {
     }
 
     /// Only the service's own document is ever read.
-    struct OnlyService;
+    pub(super) struct OnlyService;
 
     #[async_trait]
     impl crate::moderation::subscriber::LabelerDocs for OnlyService {
@@ -670,12 +698,12 @@ mod labelers {
         Some((db, u, l, stub))
     }
 
-    fn listed(entries: &[(&str, &str, &str)]) -> Result<Answer, CallError> {
+    pub(super) fn listed(entries: &[(&str, &str, &str)]) -> Result<Answer, CallError> {
         let l: Vec<Value> = entries.iter().map(|(id, kind, state)| json!({"id": id, "kind": kind, "state": state})).collect();
         answer(200, &json!({"labelers": l}))
     }
 
-    fn page(records: Vec<Value>, cursor: &str) -> Result<Answer, CallError> {
+    pub(super) fn page(records: Vec<Value>, cursor: &str) -> Result<Answer, CallError> {
         answer(200, &json!({"records": records, "cursor": cursor}))
     }
 
@@ -934,13 +962,17 @@ mod labelers {
     }
 }
 
-/// The pin (§32.1): the vendored export is Umbrae `v0.4.2`.
+/// The pin (§33): the vendored export is Umbrae `v0.4.3`.
 #[test]
-fn umbrae_is_pinned_at_v0_4_2() {
+fn umbrae_is_pinned_at_v0_4_3() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.4.2", "commit 7f37066998e1c5a42c7ce4e6f2f16c10584ffe39"]);
+    assert_eq!(lines, ["tag v0.4.3", "commit f4f029cca12cc3aae6168b4f7943047505c6a7e0"]);
 }
+
+/// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.
+#[path = "twin_reposts_tests.rs"]
+mod twin_reposts;
 
 /// umbrae-sync §32.
 #[path = "followers_gates_tests.rs"]
