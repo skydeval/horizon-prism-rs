@@ -384,6 +384,21 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             "One badge per line: id | name | #RRGGBB | description | icon URL | verifiers (handles or DIDs, separated by spaces). The first line is the default badge (id verified): it can be renamed and recoloured, and its verifiers are the trusted verifiers above. A verifier gives one badge only. Changes apply at once.",
             Kind::Badges,
         ),
+        // Modules: Music (Horizon Amp).
+        one(
+            PageId::Music,
+            "music.sync",
+            "Music lists sync",
+            "When on, a member's Horizon apps keep its own music lists in step between its devices (app.nearhorizon.music.getLists and putLists). Only the member reads or writes them. Changes apply at once.",
+            Kind::Switch,
+        ),
+        section(
+            PageId::Music,
+            "Shared songs",
+            "When on, other members of this Prism can see and play the songs a member ticked 'plays for others' (app.nearhorizon.music.getSharedSongs), unless either blocks the other. Prism keeps links only, never audio. Turning this on means handling reports and takedown requests about those links; in the US, register a DMCA agent first. Changes apply at once.",
+            true,
+            vec![Field { typed: Typed::TurningOn("SHARE"), ..field("music.share", "Shared songs", Kind::Switch) }],
+        ),
         // Modules: Reveal.
         section(
             PageId::Aster,
@@ -1093,6 +1108,7 @@ mod tests {
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
+        add(PageId::Music, false, &["music.sync", "music.share"]);
         add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.labeler_service", "umbrae.hidden_post_readers"]);
         add(
             PageId::Umbrae,
@@ -1190,7 +1206,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 140);
+        assert_eq!(want.len(), 142);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);

@@ -21,6 +21,7 @@ pub mod lookup;
 pub mod lookup_bluesky;
 pub mod lookup_labels;
 pub mod members;
+pub mod music;
 pub mod network;
 pub mod operators;
 pub mod private;
@@ -701,6 +702,12 @@ pub fn describe(command: &str, args: &Value) -> String {
             format!("{verb} \"{}\" {into} {}", labels::label_name(arg(args, "val")), arg(args, "subject"))
         }
         "farsight forget" => format!("Forget remembered blocks of {}", arg(args, "did")),
+        "music remove-song" => format!("Stop sharing song {} of {}", arg(args, "song"), arg(args, "did")),
+        "music sharing" => format!(
+            "Turn {} the music sharing of {}",
+            if args.get("off").and_then(Value::as_bool) == Some(true) { "off" } else { "on" },
+            arg(args, "did")
+        ),
         "lists sync" => format!("Sync list {}", arg(args, "uri")),
         "lists purge" => format!("Clean up the lists of {}", arg(args, "did")),
         "indexing public-scope" => format!(
@@ -846,6 +853,11 @@ pub fn outcome(command: &str, state: &str, result: Option<&Value>) -> String {
             let n = r.get("forgotten").and_then(Value::as_u64).unwrap_or(0);
             format!("Forgot {n} remembered block{}.", if n == 1 { "" } else { "s" })
         }
+        ("music remove-song", _) if r.get("removed") == Some(&Value::Bool(false)) => "That song was already removed; nothing changed.".to_string(),
+        ("music remove-song", _) => "Removed: the song is no longer shared, though it stays in the member's own list.".to_string(),
+        ("music sharing", _) if r.get("changed") == Some(&Value::Bool(false)) => "Nothing changed.".to_string(),
+        ("music sharing", _) if r.get("off") == Some(&Value::Bool(true)) => "Sharing is off for this member: nobody sees their songs, whatever they tick.".to_string(),
+        ("music sharing", _) => "Sharing is on again for this member.".to_string(),
         ("lists purge", _) => {
             let n = |k: &str| r.get("deleted").and_then(|d| d.get(k)).and_then(Value::as_u64).unwrap_or(0);
             format!(

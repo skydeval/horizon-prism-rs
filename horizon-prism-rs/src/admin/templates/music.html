@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="muted">Horizon Amp's music, in two modules, both off until you turn them on. <strong>Music lists sync</strong> keeps a
+member's own lists in step between their devices; only they see them. <strong>Shared songs</strong> lets other members
+play the songs a member ticked "plays for others". Prism keeps links only, never audio.</p>
+
+<h2>Settings</h2>
+{% include "settings_block.html" %}
+
+<h2>Shared songs</h2>
+{% call m::section(nav, "music-actions") %}{% endcall %}<div class="grid">
+<div class="card">
+<h3>Remove a shared song</h3>
+<p class="muted">The song is no longer shared by this member, whatever they tick. It stays in their own list.</p>
+<form class="stack" method="post" action="/admin/modules/music/remove-song">
+{% call m::meta(nav, "music-actions") %}{% endcall %}
+<label for="remove-input">Member: handle or DID</label>
+<input type="text" id="remove-input" name="input" value="{% call m::typed(nav, "music-actions", "input", "") %}{% endcall %}"{% call m::invalid(nav, "music-actions", "input") %}{% endcall %} spellcheck="false" required>
+<label for="remove-song">Song id</label>
+<input type="text" id="remove-song" name="song" value="{% call m::typed(nav, "music-actions", "song", "") %}{% endcall %}"{% call m::invalid(nav, "music-actions", "song") %}{% endcall %} spellcheck="false" required>
+<div class="row"><button type="submit">Remove song</button></div>
+</form>
+</div>
+<div class="card">
+<h3>A member's sharing</h3>
+<p class="muted">Off: nobody sees this member's songs, whatever they tick, until you turn it on again.</p>
+<form class="stack" method="post" action="/admin/modules/music/sharing">
+{% call m::meta(nav, "music-actions") %}{% endcall %}
+<label for="sharing-input">Member: handle or DID</label>
+<input type="text" id="sharing-input" name="input" value="{% call m::typed(nav, "music-actions", "input", "") %}{% endcall %}"{% call m::invalid(nav, "music-actions", "input") %}{% endcall %} spellcheck="false" required>
+<div class="row"><button type="submit" name="sharing" value="off">Turn sharing off</button><button class="secondary" type="submit" name="sharing" value="on">Turn sharing on</button></div>
+</form>
+</div>
+</div>{% call m::end_section("music-actions") %}{% endcall %}
+
+{% call m::refreshed(nav, "music-marks", false) %}{% endcall %}<div class="scroll">
+<table>
+<thead><tr><th class="name">Member</th><th class="text">What</th><th class="name">By</th><th class="when">When</th></tr></thead>
+<tbody>
+{% for k in marks %}
+<tr><td class="name">{{ k.who }}</td><td class="text"><div class="cell-text">{{ k.what }}</div></td><td class="name"><code>{{ k.by }}</code></td><td class="when">{{ k.at }}</td></tr>
+{% else %}
+<tr><td colspan="4" class="muted">No song removed and no member's sharing off.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>{% call m::end_refreshed("music-marks") %}{% endcall %}
+<p class="muted">Each action is in the <a href="/admin/audit">Audit log</a>.</p>
+{% endblock %}

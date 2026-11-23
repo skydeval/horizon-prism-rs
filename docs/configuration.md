@@ -102,6 +102,23 @@ Horizon-Prism runs without any of these. Each is off until configured.
 
 The Farsight fallback sends a member's DID and the accounts on their page to another AppView; read the warning in `app.toml` first. Farsight and Lodestar see which accounts you ask about, so use instances you run or trust. The push service sees which members have new kryphocron notifications and when, by DID alone; it must list this AppView's DID (`did:web:<APP_PUBLIC_HOSTNAME>`) as a sender.
 
+## Music (Horizon Amp)
+
+Two modules on the admin page Modules > Music, both off by default. Each switch applies at once.
+
+| Module | Setting | What it does |
+|---|---|---|
+| `music.sync` | `[music] sync` | Keeps a member's own music lists in step between their devices. Only the member reads or writes them. |
+| `music.share` | `[music] share` | Lets other members play the songs a member ticked "plays for others", unless either one blocks the other. |
+
+Horizon-Prism stores links only, never audio. Turning on `music.share` still makes you the host of those links. Before you turn it on, be ready to:
+
+- answer reports about shared links;
+- act on takedown requests, using the page's two actions: remove one shared song, or turn off one member's sharing. Both are in the audit log;
+- in the US, register a DMCA designated agent with the Copyright Office.
+
+A member's takedown hides their shared songs, and a member's removal deletes their lists.
+
 ## Thread outline
 
 `[thread_outline]` keeps the reply structure of every public post the firehose delivers (author, record key, parent, root, time, rev, a deleted mark; no text). When it is fresh, holds the whole thread and Farsight is configured, Thread Lens's `getThread` reads parents and replies from it in one batch instead of walking Constellation level by level. Anything it cannot vouch for falls back to Constellation for that request.

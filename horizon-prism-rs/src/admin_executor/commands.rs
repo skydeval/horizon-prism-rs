@@ -70,6 +70,10 @@ pub enum AdminCommand {
     FarsightPrime { did: String, force: bool },
     /// `farsight forget <viewer-did>`: drop one viewer's remembered blocks.
     FarsightForget { did: String },
+    /// `music remove-song`: one member's song shared no more (Horizon Amp).
+    MusicRemoveSong { did: String, song: String },
+    /// `music sharing`: one member's sharing turned off, or on again.
+    MusicSharing { did: String, off: bool },
     /// `lists sync <list-uri>`: sync a subscribed list's owner now.
     ListsSync { uri: String },
     /// `lists purge <did>`: delete the DID's list mutes and the list
@@ -171,6 +175,8 @@ impl AdminCommand {
             Self::FarsightStatus => ("farsight status", json!({})),
             Self::FarsightPrime { did, force } => ("farsight prime", json!({ "did": did, "force": force })),
             Self::FarsightForget { did } => ("farsight forget", json!({ "did": did })),
+            Self::MusicRemoveSong { did, song } => ("music remove-song", json!({ "did": did, "song": song })),
+            Self::MusicSharing { did, off } => ("music sharing", json!({ "did": did, "off": off })),
             Self::ListsSync { uri } => ("lists sync", json!({ "uri": uri })),
             Self::ListsPurge { did } => ("lists purge", json!({ "did": did })),
             Self::IndexingPublicScope { value } => ("indexing public-scope", json!({ "value": value.as_str() })),
@@ -297,6 +303,17 @@ impl AdminCommand {
                 force: args.get("force").and_then(Value::as_bool).unwrap_or(false),
             },
             "farsight forget" => Self::FarsightForget { did: did()? },
+            "music remove-song" => {
+                let song = s("song")?;
+                if song.is_empty() || song.chars().count() > crate::xrpc::handlers::music::MAX_FIELD {
+                    return Err(InvalidCommand(format!("{command}: song must be a song id")));
+                }
+                Self::MusicRemoveSong { did: did()?, song }
+            }
+            "music sharing" => Self::MusicSharing {
+                did: did()?,
+                off: args.get("off").and_then(Value::as_bool).ok_or_else(|| InvalidCommand(format!("{command}: off must be true or false")))?,
+            },
             "lists sync" => {
                 let uri = s("uri")?;
                 let is_list = uri_author(&uri).is_some_and(is_did) && uri.split('/').nth(3) == Some("app.bsky.graph.list");
@@ -424,6 +441,8 @@ impl AdminCommand {
             | Self::Backfill { did, .. }
             | Self::RefractCheck { did }
             | Self::RefractEnd { did, .. }
+            | Self::MusicRemoveSong { did, .. }
+            | Self::MusicSharing { did, .. }
             | Self::ListsPurge { did } => Some(did),
             Self::LabelAdd { subject, .. } | Self::LabelRemove { subject, .. } => {
                 if is_did(subject) { Some(subject) } else { uri_author(subject) }
@@ -616,6 +635,14 @@ impl Handlers {
             AdminCommand::FarsightStatus => self.farsight_status().await,
             AdminCommand::FarsightPrime { did, force } => self.farsight_prime(did, *force).await,
             AdminCommand::FarsightForget { did } => self.farsight_forget(did).await,
+            AdminCommand::MusicRemoveSong { did, song } => crate::xrpc::handlers::music::remove_song(&self.pool, did, song, actor.label())
+                .await
+                .map(|n| Outcome::Done(json!({ "did": did, "song": song, "removed": n })))
+                .map_err(|e| e.to_string()),
+            AdminCommand::MusicSharing { did, off } => crate::xrpc::handlers::music::set_sharing(&self.pool, did, *off, actor.label())
+                .await
+                .map(|n| Outcome::Done(json!({ "did": did, "off": off, "changed": n })))
+                .map_err(|e| e.to_string()),
             AdminCommand::ListsSync { uri } => self.lists_sync(uri).await,
             AdminCommand::ListsPurge { did } => self.lists_purge(did).await,
             AdminCommand::IndexingPublicScope { value } => self.indexing_public_scope(*value, actor).await,
@@ -1362,10 +1389,14 @@ mod tests {
             AdminCommand::DeadletterReplay { id: "1-0".into() },
             AdminCommand::DeadletterDrop { id: "17-3".into() },
             AdminCommand::FirehoseForgetCap { label: "bsky".into() },
+            AdminCommand::MusicRemoveSong { did: DID.into(), song: "s1".into() },
+            AdminCommand::MusicSharing { did: DID.into(), off: true },
         ] {
             let (command, args) = cmd.to_row();
             assert_eq!(AdminCommand::parse(command, &args), Ok(cmd));
         }
+        assert!(AdminCommand::parse("music sharing", &json!({"did": DID})).is_err());
+        assert!(AdminCommand::parse("music remove-song", &json!({"did": DID, "song": ""})).is_err());
         assert!(AdminCommand::parse("firehose forget-cap", &json!({"label": ""})).is_err());
         assert!(AdminCommand::parse("firehose forget-cap", &json!({"label": "two words"})).is_err());
     }

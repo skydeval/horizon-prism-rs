@@ -64,7 +64,7 @@ pub struct Filters {
 }
 
 /// The command names the "what" filter offers.
-pub const COMMAND_NAMES: [&str; 33] = [
+pub const COMMAND_NAMES: [&str; 35] = [
     "member add",
     "member remove",
     "member deny",
@@ -85,6 +85,8 @@ pub const COMMAND_NAMES: [&str; 33] = [
     "farsight status",
     "farsight prime",
     "farsight forget",
+    "music remove-song",
+    "music sharing",
     "lists sync",
     "lists purge",
     "indexing public-scope",

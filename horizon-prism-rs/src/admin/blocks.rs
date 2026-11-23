@@ -47,6 +47,7 @@ const LOOKUP: &[(&str, Kind)] =
 const LABELS: &[(&str, Kind)] = &[("label-add", Section), ("labels-services", Both), ("labels-waiting", Refreshed), ("labels-list", Both), SETTINGS];
 const ASTER: &[(&str, Kind)] = &[("aster-moderators", Refreshed), SETTINGS, ("aster-recent", Refreshed)];
 const BLOCKS: &[(&str, Kind)] = &[("blocks-status", Refreshed), SETTINGS];
+const MUSIC: &[(&str, Kind)] = &[SETTINGS, ("music-actions", Section), ("music-marks", Refreshed)];
 const COMMUNITIES: &[(&str, Kind)] = &[("tabs", Refreshed), ("refract-files", Both), ("refract-switch", Both), ("refract-list", Section), ("refract-pending", Refreshed), SETTINGS];
 const ACCOUNTS: &[(&str, Kind)] = &[("tabs", Refreshed), ("account-add", Section), ("accounts-list", Refreshed)];
 const PENDING: &[(&str, Kind)] = &[("tabs", Refreshed), ("pending-list", Both)];
@@ -86,6 +87,7 @@ pub fn of(path: &str) -> &'static [(&'static str, Kind)] {
         Some(PageId::Labels) => LABELS,
         Some(PageId::Blocks) => BLOCKS,
         Some(PageId::Aster) => ASTER,
+        Some(PageId::Music) => MUSIC,
         Some(PageId::ThreadLens | PageId::Private | PageId::Umbrae | PageId::Apps | PageId::Services | PageId::Profiles | PageId::Limits) => ONLY_SETTINGS,
         Some(PageId::PublicPage) => PUBLIC_PAGE,
         Some(PageId::AccountLookups) => LOOKUPS,

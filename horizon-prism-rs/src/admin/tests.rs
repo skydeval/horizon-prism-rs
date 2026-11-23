@@ -1007,6 +1007,7 @@ async fn t_a16_headers_everywhere() {
         "/admin/communities/pending",
         "/admin/thread-lens",
         "/admin/modules/aster",
+        "/admin/modules/music",
         "/admin/indexing",
         "/admin/storage",
         "/admin/private",
