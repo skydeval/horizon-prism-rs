@@ -90,9 +90,8 @@ pub struct LiveValues {
     /// `lookup.bluesky_check`: whether Look up offers the check of
     /// Bluesky's view.
     pub lookup_bluesky_check: bool,
-    /// `verification.trusted_verifiers`: the default badge's verifiers
-    /// besides cairn's.
-    pub verification_trusted: Vec<String>,
+    /// `verification.trusted_verifiers`: the verifiers besides cairn's.
+    pub verification_trusted: Vec<crate::config::TrustedVerifier>,
     /// `verification.badges`.
     pub verification_badges: Vec<crate::config::BadgeConfig>,
     /// `music.sync`: `app.nearhorizon.music.getLists` and `putLists`.

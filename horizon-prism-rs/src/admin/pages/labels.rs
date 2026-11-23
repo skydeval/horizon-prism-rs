@@ -800,7 +800,7 @@ async fn verification_words(state: &AdminState) -> String {
                 None => "none".to_string(),
             };
             let read = k.checked_at.map_or_else(|| "never".to_string(), |t| format!("{} ({})", super::when(t), k.outcome));
-            format!("cairn's trusted verifier: {who}, last read {read}.")
+            format!("cairn's trusted verifier (own, its stock records verified): {who}, last read {read}.")
         }
     };
     let count = v.state.verified_accounts().await.map_or_else(|_| "unknown".to_string(), |n| n.to_string());

@@ -2782,17 +2782,46 @@ pub struct LookupConfig {
     pub bluesky_rate_per_sec: Float,
 }
 
-/// `[verification]` (verification design §2, §2a): who this Prism trusts
+/// `[verification]` (verification design §2, §2b): who this Prism trusts
 /// to verify accounts, and the badges their records give. Read only while
 /// `[features] verification` is on.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VerificationConfig {
-    /// The default badge's verifiers besides cairn's, by DID.
-    pub trusted_verifiers: Vec<String>,
+    /// The verifiers besides cairn's.
+    pub trusted_verifiers: Vec<TrustedVerifier>,
     /// The badges, the default (`id = "verified"`) first; the default is
     /// added when missing.
     pub badges: Vec<BadgeConfig>,
+}
+
+/// How a trusted verifier's badge records name badges (§2b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VerifierKind {
+    /// With this Prism's badge ids.
+    Own,
+    /// With its own ids, counted only through `map`.
+    #[default]
+    Foreign,
+}
+
+/// One trusted verifier (§2b).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TrustedVerifier {
+    pub did: String,
+    pub kind: VerifierKind,
+    /// The badge its stock `app.bsky.graph.verification` records give.
+    pub stock_as: String,
+    /// A foreign verifier's badge ids to this Prism's.
+    pub map: BTreeMap<String, String>,
+}
+
+impl Default for TrustedVerifier {
+    fn default() -> Self {
+        Self { did: String::new(), kind: VerifierKind::Foreign, stock_as: "verified".to_string(), map: BTreeMap::new() }
+    }
 }
 
 /// `[music]`: Horizon Amp's music modules, both off by default.
@@ -2805,7 +2834,7 @@ pub struct MusicConfig {
     pub share: bool,
 }
 
-/// One badge (verification design §2a).
+/// One badge (verification design §2a, §2b).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BadgeConfig {
@@ -2816,9 +2845,6 @@ pub struct BadgeConfig {
     pub color: String,
     /// A URL, or empty for none.
     pub icon: String,
-    /// The badge's verifiers, by DID; empty for the default badge, whose
-    /// verifiers are cairn's and `trusted_verifiers`.
-    pub verifiers: Vec<String>,
 }
 
 /// Labelers `[lookup] labelers` may name.

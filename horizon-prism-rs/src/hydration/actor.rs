@@ -865,7 +865,7 @@ mod tests {
         let off = h.get_profile(&Viewer::anonymous(), &req, BOB).await.expect("db").expect("view");
         assert!(off.inner().get("verification").is_none() && off.inner().get("badges").is_none());
         let live = crate::admin::settings::LiveSettings::default();
-        live.update(|v| v.verification_trusted = vec![V.to_string()]);
+        live.update(|v| v.verification_trusted = vec![crate::config::TrustedVerifier { did: V.to_string(), ..Default::default() }]);
         h.set_verification(crate::verification::Verification::new(p.clone(), live, None));
         let on = h.get_profile(&Viewer::anonymous(), &req, BOB).await.expect("db").expect("view");
         let v = on.inner();

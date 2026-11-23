@@ -1,16 +1,20 @@
-//! Verification badges (verification design v1): `app.bsky.graph.verification`
-//! records from the verifiers this Prism trusts, kept in `verifications`
-//! and shown on profile views.
+//! Verification badges (verification design v1, §2b): stock
+//! `app.bsky.graph.verification` and `app.nearhorizon.verification.badge`
+//! records from the verifiers this Prism trusts, kept raw in
+//! `verifications` and resolved to this Prism's badges on profile views.
 //!
 //! - Trusted: cairn's verifier (`tools.cairn.verification.getTrustedVerifier`
-//!   on the label service, [`cairn`]) and `verification.trusted_verifiers`
-//!   give the default badge; each other badge of `verification.badges`
-//!   names its own verifiers. A verifier gives one badge: cairn's first,
-//!   then the setting, then the badges in order.
-//! - The firehose keeps a verification create or delete only from a
-//!   trusted repo ([`Verification::apply_ops`]); a verifier joining the set
-//!   is listed from its PDS (at most 50 000 records), one leaving it has its
-//!   rows deleted ([`Verification::run`]).
+//!   on the label service, [`cairn`]), always `own` with stock records as
+//!   the default badge, and each line of `verification.trusted_verifiers`
+//!   (`own` or `foreign`, what its stock records count as, and a foreign
+//!   verifier's badge ids mapped to ours). cairn's wins over a line for the
+//!   same DID.
+//! - Resolution happens at read time ([`Trust::resolve`]), so a mapping
+//!   change needs no re-indexing.
+//! - The firehose keeps a create or delete of either collection only from
+//!   a trusted repo ([`Verification::apply_ops`]); a verifier joining the
+//!   set is listed from its PDS (at most 50 000 records), one leaving it
+//!   has its rows deleted ([`Verification::run`]).
 //! - Off unless `[features] verification`: nothing is built then.
 
 pub mod cairn;
@@ -25,14 +29,20 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::admin::settings::LiveSettings;
-use crate::config::{BadgeConfig, VerificationConfig};
+use crate::config::{BadgeConfig, TrustedVerifier, VerificationConfig, VerifierKind};
 use crate::firehose::backfill::ListPage;
 use crate::firehose::writer::{Action, RawOp};
 
-/// The record collection.
+/// The stock record collection.
 pub const NSID: &str = "app.bsky.graph.verification";
+/// The badge record collection.
+pub const BADGE_NSID: &str = "app.nearhorizon.verification.badge";
+/// Both collections, the stock first.
+pub const COLLECTIONS: [&str; 2] = [NSID, BADGE_NSID];
 /// The default badge's id.
 pub const DEFAULT_BADGE: &str = "verified";
+/// The longest `badge` a badge record may name.
+pub const MAX_RECORD_BADGE: usize = 64;
 /// The most records one verifier's listing stores.
 pub const MAX_BACKFILL: usize = 50_000;
 /// How long a subject's rows are reused on the read path.
@@ -46,20 +56,35 @@ pub const METRIC_READS: &str = "verification_verifier_reads_total";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parsed {
     pub subject: String,
+    /// A badge record's `badge`; `None` for a stock record.
+    pub badge: Option<String>,
     pub handle: String,
     pub display_name: String,
     pub created_at: DateTime<Utc>,
 }
 
-/// A record checked against the lexicon: `subject` a DID, `handle` a
-/// handle, `displayName` a string, `createdAt` a datetime.
+/// Whether `id` may be a badge record's `badge`: 1 to 64 bytes, no
+/// whitespace, `|`, `,` or `=` (so a mapping line can name it).
 #[must_use]
-pub fn parse_record(v: &Value) -> Option<Parsed> {
+pub fn valid_record_badge(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_RECORD_BADGE && !id.chars().any(|c| c.is_whitespace() || matches!(c, '|' | ',' | '='))
+}
+
+/// A record of `collection` checked against its lexicon: `subject` a DID,
+/// `handle` a handle, `displayName` a string, `createdAt` a datetime, and
+/// for a badge record `badge` (see [`valid_record_badge`]).
+#[must_use]
+pub fn parse_record(collection: &str, v: &Value) -> Option<Parsed> {
+    let badge = match collection {
+        NSID => None,
+        BADGE_NSID => Some(v.get("badge")?.as_str().filter(|b| valid_record_badge(b))?.to_string()),
+        _ => return None,
+    };
     let subject = v.get("subject")?.as_str().filter(|d| proto_blue::syntax::Did::is_valid(d))?;
     let handle = v.get("handle")?.as_str().filter(|h| proto_blue::syntax::Handle::is_valid(&h.to_ascii_lowercase()))?;
     let display_name = v.get("displayName")?.as_str()?;
     let created_at = DateTime::parse_from_rfc3339(v.get("createdAt")?.as_str()?).ok()?.with_timezone(&Utc);
-    Some(Parsed { subject: subject.to_string(), handle: handle.to_string(), display_name: display_name.to_string(), created_at })
+    Some(Parsed { subject: subject.to_string(), badge, handle: handle.to_string(), display_name: display_name.to_string(), created_at })
 }
 
 /// One stored row, as the read path uses it.
@@ -68,6 +93,8 @@ pub struct Row {
     pub uri: String,
     pub issuer: String,
     pub subject: String,
+    /// The badge record's raw `badge`; `None` for a stock record.
+    pub badge: Option<String>,
     pub handle: String,
     pub display_name: String,
     pub created_at: DateTime<Utc>,
@@ -94,7 +121,6 @@ pub fn shipped_default() -> BadgeConfig {
         description: "Verified by this community's trusted verifiers.".to_string(),
         color: "#1D9BF0".to_string(),
         icon: String::new(),
-        verifiers: Vec::new(),
     }
 }
 
@@ -106,33 +132,59 @@ pub fn badges(list: &[BadgeConfig]) -> Vec<BadgeConfig> {
     std::iter::once(default).chain(list.iter().filter(|b| b.id != DEFAULT_BADGE).cloned()).collect()
 }
 
-/// Every trusted verifier with its badge: `cairn` and `trusted` give the
-/// default; each other badge its own. A DID claimed twice keeps the first.
-#[must_use]
-pub fn trusted_map(cairn: Option<&str>, trusted: &[String], list: &[BadgeConfig]) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for did in cairn.into_iter().chain(trusted.iter().map(String::as_str)) {
-        out.entry(did.to_string()).or_insert_with(|| DEFAULT_BADGE.to_string());
-    }
-    for b in list.iter().filter(|b| b.id != DEFAULT_BADGE) {
-        for did in &b.verifiers {
-            out.entry(did.clone()).or_insert_with(|| b.id.clone());
-        }
-    }
-    out
+/// Who is trusted, and how each one's records resolve to this Prism's
+/// badges.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Trust {
+    /// Every trusted verifier by DID.
+    pub verifiers: BTreeMap<String, TrustedVerifier>,
+    /// This Prism's badge ids.
+    pub ids: BTreeSet<String>,
 }
 
-/// `[verification]`'s problems: DIDs, badge ids, colours, icons, the
-/// default badge naming no verifiers of its own, and no verifier in two
-/// badges (the badge it is already in named).
-pub fn config_problems(cfg: &VerificationConfig, out: &mut Vec<String>) {
-    for (i, did) in cfg.trusted_verifiers.iter().enumerate() {
-        if !proto_blue::syntax::Did::is_valid(did) {
-            out.push(format!("verification.trusted_verifiers[{i}] = {did:?} is not a DID"));
+impl Trust {
+    /// From cairn's verifier (always `own`, stock as the default badge,
+    /// winning over a line for its DID), the setting's lines (a DID listed
+    /// twice keeps the first) and the badges.
+    #[must_use]
+    pub fn new(cairn: Option<&str>, lines: &[TrustedVerifier], list: &[BadgeConfig]) -> Self {
+        let mut verifiers = BTreeMap::new();
+        if let Some(did) = cairn {
+            verifiers.insert(did.to_string(), TrustedVerifier { did: did.to_string(), kind: VerifierKind::Own, stock_as: DEFAULT_BADGE.to_string(), map: BTreeMap::new() });
         }
+        for t in lines {
+            verifiers.entry(t.did.clone()).or_insert_with(|| t.clone());
+        }
+        Self { verifiers, ids: badges(list).into_iter().map(|b| b.id).collect() }
     }
+
+    /// Whether `did` is a trusted verifier.
+    #[must_use]
+    pub fn contains(&self, did: &str) -> bool {
+        self.verifiers.contains_key(did)
+    }
+
+    /// The badge of ours `row` gives: a stock record its issuer's
+    /// `stock_as`; a badge record of an `own` issuer its own id, of a
+    /// `foreign` one its id through the map. `None` (dropped) for an
+    /// untrusted issuer, an unmapped id or one naming no badge.
+    #[must_use]
+    pub fn resolve(&self, row: &Row) -> Option<&str> {
+        let v = self.verifiers.get(&row.issuer)?;
+        let id = match (&row.badge, v.kind) {
+            (None, _) => v.stock_as.as_str(),
+            (Some(b), VerifierKind::Own) => b.as_str(),
+            (Some(b), VerifierKind::Foreign) => v.map.get(b)?.as_str(),
+        };
+        self.ids.get(id).map(String::as_str)
+    }
+}
+
+/// `[verification]`'s problems: DIDs, a verifier listed twice, a `stockAs`
+/// or map target naming no badge, map ids, and badge ids, names,
+/// colours and icons.
+pub fn config_problems(cfg: &VerificationConfig, out: &mut Vec<String>) {
     let mut ids = BTreeSet::new();
-    let mut claimed: BTreeMap<&str, &str> = cfg.trusted_verifiers.iter().map(|d| (d.as_str(), DEFAULT_BADGE)).collect();
     for b in &cfg.badges {
         if !valid_id(&b.id) {
             out.push(format!("verification.badges: {:?} is not a badge id (1 to 32 of a-z, 0-9 and -)", b.id));
@@ -152,17 +204,25 @@ pub fn config_problems(cfg: &VerificationConfig, out: &mut Vec<String>) {
         if !b.icon.is_empty() && !url::Url::parse(&b.icon).is_ok_and(|u| u.scheme() == "https") {
             out.push(format!("verification.badges: {}'s icon must be an https: URL", b.id));
         }
-        if b.id == DEFAULT_BADGE && !b.verifiers.is_empty() {
-            out.push("verification.badges: the default badge's verifiers are verification.trusted_verifiers".to_string());
-            continue;
+    }
+    ids.insert(DEFAULT_BADGE);
+    let mut seen = BTreeSet::new();
+    for t in &cfg.trusted_verifiers {
+        let did = &t.did;
+        if !proto_blue::syntax::Did::is_valid(did) {
+            out.push(format!("verification.trusted_verifiers: {did:?} is not a DID"));
+        } else if !seen.insert(did.as_str()) {
+            out.push(format!("verification.trusted_verifiers: {did} is listed twice"));
         }
-        for did in &b.verifiers {
-            if !proto_blue::syntax::Did::is_valid(did) {
-                out.push(format!("verification.badges: {did:?} in {} is not a DID", b.id));
-            } else if let Some(other) = claimed.get(did.as_str()).filter(|o| **o != b.id.as_str()) {
-                out.push(format!("verification.badges: {did} gives the badge {other} already, so it cannot give {} too", b.id));
-            } else {
-                claimed.insert(did, &b.id);
+        if !ids.contains(t.stock_as.as_str()) {
+            out.push(format!("verification.trusted_verifiers: {did}'s stockAs {} is not a badge", t.stock_as));
+        }
+        for (theirs, ours) in &t.map {
+            if !valid_record_badge(theirs) {
+                out.push(format!("verification.trusted_verifiers: {did} maps {theirs:?}, which is not a badge id (1 to 64 characters, no spaces, |, , or =)"));
+            }
+            if !ids.contains(ours.as_str()) {
+                out.push(format!("verification.trusted_verifiers: {did} maps {theirs} to {ours}, which is not a badge"));
             }
         }
     }
@@ -171,8 +231,8 @@ pub fn config_problems(cfg: &VerificationConfig, out: &mut Vec<String>) {
 /// A verifier's PDS listing, a page at a time.
 #[async_trait]
 pub trait Lister: Send + Sync {
-    /// A page of `did`'s verification records after `cursor`.
-    async fn page(&self, did: &str, cursor: Option<&str>) -> Result<ListPage, String>;
+    /// A page of `did`'s `collection` records after `cursor`.
+    async fn page(&self, did: &str, collection: &str, cursor: Option<&str>) -> Result<ListPage, String>;
 }
 
 /// [`Lister`] through the internal transport and the identity resolver.
@@ -183,9 +243,9 @@ pub struct NetLister {
 
 #[async_trait]
 impl Lister for NetLister {
-    async fn page(&self, did: &str, cursor: Option<&str>) -> Result<ListPage, String> {
+    async fn page(&self, did: &str, collection: &str, cursor: Option<&str>) -> Result<ListPage, String> {
         let pds = self.lookup.pds(did).await.map_err(|e| format!("{e:?}"))?;
-        let mut params = vec![("repo", did), ("collection", NSID), ("limit", "100")];
+        let mut params = vec![("repo", did), ("collection", collection), ("limit", "100")];
         if let Some(c) = cursor {
             params.push(("cursor", c));
         }
@@ -199,13 +259,14 @@ impl Lister for NetLister {
     }
 }
 
+
 struct Inner {
     pool: PgPool,
     live: LiveSettings,
     /// cairn's verifier, from the last answer kept.
     cairn: RwLock<Option<String>>,
-    /// Every trusted verifier with its badge.
-    trusted: RwLock<Arc<BTreeMap<String, String>>>,
+    /// Who is trusted, and the badges.
+    trusted: RwLock<Arc<Trust>>,
     changed: tokio::sync::Notify,
     cache: Mutex<HashMap<String, Cached>>,
 }
@@ -272,7 +333,7 @@ impl Verification {
     pub fn recompute(&self) -> bool {
         let live = self.inner.live.load();
         let cairn = self.cairn_verifier();
-        let next = trusted_map(cairn.as_deref(), &live.verification_trusted, &live.verification_badges);
+        let next = Trust::new(cairn.as_deref(), &live.verification_trusted, &live.verification_badges);
         let mut slot = self.inner.trusted.write().unwrap_or_else(PoisonError::into_inner);
         if **slot == next {
             return false;
@@ -284,37 +345,38 @@ impl Verification {
         true
     }
 
-    /// Every trusted verifier with its badge.
+    /// Who is trusted, and the badges.
     #[must_use]
-    pub fn trusted(&self) -> Arc<BTreeMap<String, String>> {
+    pub fn trusted(&self) -> Arc<Trust> {
         Arc::clone(&self.inner.trusted.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Whether `did` is a trusted verifier.
     #[must_use]
     pub fn is_trusted(&self, did: &str) -> bool {
-        self.inner.trusted.read().unwrap_or_else(PoisonError::into_inner).contains_key(did)
+        self.inner.trusted.read().unwrap_or_else(PoisonError::into_inner).contains(did)
     }
 
-    /// A commit's verification ops, when `repo` is trusted: a create or
-    /// update that checks is stored, one that does not is skipped, a
-    /// delete deletes. Other repos cost one set lookup, only when the
-    /// commit has a verification op.
+    /// A commit's verification and badge ops, when `repo` is trusted: a
+    /// create or update that checks is stored raw, one that does not is
+    /// skipped, a delete deletes. Other repos cost one set lookup, only
+    /// when the commit has such an op.
     ///
     /// # Errors
     ///
     /// Database errors.
     pub async fn apply_ops(&self, repo: &str, ops: &[RawOp]) -> Result<(), sqlx::Error> {
-        if !ops.iter().any(|o| o.collection == NSID) || !self.is_trusted(repo) {
+        let ours = |o: &&RawOp| COLLECTIONS.contains(&o.collection.as_str());
+        if !ops.iter().any(|o| ours(&o)) || !self.is_trusted(repo) {
             return Ok(());
         }
-        for op in ops.iter().filter(|o| o.collection == NSID) {
-            let uri = format!("at://{repo}/{NSID}/{}", op.rkey);
-            match (op.action, op.record.as_ref().and_then(parse_record)) {
+        for op in ops.iter().filter(ours) {
+            let uri = format!("at://{repo}/{}/{}", op.collection, op.rkey);
+            match (op.action, op.record.as_ref().and_then(|r| parse_record(&op.collection, r))) {
                 (Action::Delete, _) => {
                     sqlx::query("DELETE FROM verifications WHERE uri = $1").bind(&uri).execute(&self.inner.pool).await?;
                 }
-                (_, Some(p)) => self.store(repo, &uri, &p).await?,
+                (_, Some(p)) => self.store(repo, &op.collection, &uri, &p).await?,
                 (_, None) => metrics::counter!(METRIC_BACKFILL, "outcome" => "invalid").increment(1),
             }
         }
@@ -322,10 +384,11 @@ impl Verification {
         Ok(())
     }
 
-    async fn store(&self, issuer: &str, uri: &str, p: &Parsed) -> Result<(), sqlx::Error> {
+    async fn store(&self, issuer: &str, collection: &str, uri: &str, p: &Parsed) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO verifications (uri, issuer, subject, handle, display_name, created_at) VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (uri) DO UPDATE SET subject = EXCLUDED.subject, handle = EXCLUDED.handle, display_name = EXCLUDED.display_name, created_at = EXCLUDED.created_at, indexed_at = now()",
+            "INSERT INTO verifications (uri, issuer, subject, handle, display_name, created_at, collection, badge) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             ON CONFLICT (uri) DO UPDATE SET subject = EXCLUDED.subject, handle = EXCLUDED.handle, display_name = EXCLUDED.display_name, created_at = EXCLUDED.created_at, \
+             collection = EXCLUDED.collection, badge = EXCLUDED.badge, indexed_at = now()",
         )
         .bind(uri)
         .bind(issuer)
@@ -333,42 +396,47 @@ impl Verification {
         .bind(&p.handle)
         .bind(&p.display_name)
         .bind(p.created_at)
+        .bind(collection)
+        .bind(&p.badge)
         .execute(&self.inner.pool)
         .await?;
         Ok(())
     }
 
-    /// List `did`'s records from its PDS and store those that check, at
-    /// most [`MAX_BACKFILL`]. Returns how many were stored.
+    /// List `did`'s records of both collections from its PDS and store
+    /// those that check, at most [`MAX_BACKFILL`] in all. Returns how many
+    /// were stored.
     ///
     /// # Errors
     ///
     /// The listing's failure, in words.
     pub async fn backfill(&self, did: &str, lister: &dyn Lister) -> Result<usize, String> {
-        let prefix = format!("at://{did}/{NSID}/");
         let (mut seen, mut stored) = (0usize, 0usize);
-        let mut cursor: Option<String> = None;
-        loop {
-            let page = lister.page(did, cursor.as_deref()).await?;
-            let empty = page.records.is_empty();
-            for r in page.records {
-                if seen >= MAX_BACKFILL {
-                    return Ok(stored);
-                }
-                seen += 1;
-                let rkey = r.rkey().to_string();
-                match parse_record(&r.value).filter(|_| r.uri.starts_with(&prefix) && proto_blue::syntax::RecordKey::is_valid(&rkey)) {
-                    Some(p) => {
-                        self.store(did, &r.uri, &p).await.map_err(|e| e.to_string())?;
-                        stored += 1;
-                        metrics::counter!(METRIC_BACKFILL, "outcome" => "stored").increment(1);
+        'collections: for collection in COLLECTIONS {
+            let prefix = format!("at://{did}/{collection}/");
+            let mut cursor: Option<String> = None;
+            loop {
+                let page = lister.page(did, collection, cursor.as_deref()).await?;
+                let empty = page.records.is_empty();
+                for r in page.records {
+                    if seen >= MAX_BACKFILL {
+                        break 'collections;
                     }
-                    None => metrics::counter!(METRIC_BACKFILL, "outcome" => "invalid").increment(1),
+                    seen += 1;
+                    let rkey = r.rkey().to_string();
+                    match parse_record(collection, &r.value).filter(|_| r.uri.starts_with(&prefix) && proto_blue::syntax::RecordKey::is_valid(&rkey)) {
+                        Some(p) => {
+                            self.store(did, collection, &r.uri, &p).await.map_err(|e| e.to_string())?;
+                            stored += 1;
+                            metrics::counter!(METRIC_BACKFILL, "outcome" => "stored").increment(1);
+                        }
+                        None => metrics::counter!(METRIC_BACKFILL, "outcome" => "invalid").increment(1),
+                    }
                 }
-            }
-            cursor = page.cursor.filter(|c| !c.is_empty());
-            if cursor.is_none() || empty {
-                break;
+                cursor = page.cursor.filter(|c| !c.is_empty());
+                if cursor.is_none() || empty {
+                    break;
+                }
             }
         }
         self.inner.cache.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -382,7 +450,7 @@ impl Verification {
     ///
     /// Database errors.
     pub async fn drop_untrusted(&self) -> Result<u64, sqlx::Error> {
-        let trusted: Vec<String> = self.trusted().keys().cloned().collect();
+        let trusted: Vec<String> = self.trusted().verifiers.keys().cloned().collect();
         let n = sqlx::query("DELETE FROM verifications WHERE issuer <> ALL($1)").bind(&trusted).execute(&self.inner.pool).await?.rows_affected();
         if n > 0 {
             self.inner.cache.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -399,8 +467,8 @@ impl Verification {
             Err(error) => tracing::warn!(event = "verification_drop_failed", %error, "deleting a departed verifier's records failed; retried later"),
         }
         let trusted = self.trusted();
-        done.retain(|d| trusted.contains_key(d));
-        for did in trusted.keys().filter(|d| !done.contains(*d)).cloned().collect::<Vec<_>>() {
+        done.retain(|d| trusted.contains(d));
+        for did in trusted.verifiers.keys().filter(|d| !done.contains(*d)).cloned().collect::<Vec<_>>() {
             match self.backfill(&did, lister).await {
                 Ok(n) => {
                     tracing::info!(event = "verification_backfilled", verifier = %did, stored = n, "a trusted verifier's records were listed");
@@ -457,14 +525,15 @@ impl Verification {
         if missing.is_empty() {
             return Ok(out);
         }
-        type R = (String, String, String, String, String, DateTime<Utc>);
-        let rows: Vec<R> = sqlx::query_as("SELECT uri, issuer, subject, handle, display_name, created_at FROM verifications WHERE subject = ANY($1) ORDER BY created_at, uri")
-            .bind(&missing)
-            .fetch_all(&self.inner.pool)
-            .await?;
+        type R = (String, String, String, Option<String>, String, String, DateTime<Utc>);
+        let rows: Vec<R> =
+            sqlx::query_as("SELECT uri, issuer, subject, badge, handle, display_name, created_at FROM verifications WHERE subject = ANY($1) ORDER BY created_at, uri")
+                .bind(&missing)
+                .fetch_all(&self.inner.pool)
+                .await?;
         let mut by: HashMap<String, Vec<Row>> = missing.iter().map(|s| (s.clone(), Vec::new())).collect();
-        for (uri, issuer, subject, handle, display_name, created_at) in rows {
-            by.entry(subject.clone()).or_default().push(Row { uri, issuer, subject, handle, display_name, created_at });
+        for (uri, issuer, subject, badge, handle, display_name, created_at) in rows {
+            by.entry(subject.clone()).or_default().push(Row { uri, issuer, subject, badge, handle, display_name, created_at });
         }
         let mut cache = self.inner.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.len() > 100_000 {
@@ -506,17 +575,18 @@ pub struct Fields {
 }
 
 /// The fields for `subject`, currently `handle` and `display_name`, from
-/// its `rows` (issuers already filtered to those not taken down), with
-/// `trusted` the verifiers and their badges. `None` when the subject has
-/// no rows and is not itself a verifier: the field is left out.
+/// its `rows` (issuers already filtered to those not taken down), each
+/// resolved through `trust` (a row that resolves to no badge is dropped).
+/// `None` when no row resolves and the subject is not itself a verifier:
+/// the field is left out.
 #[must_use]
-pub fn fields(subject: &str, handle: Option<&str>, display_name: Option<&str>, rows: &[Row], trusted: &BTreeMap<String, String>) -> Option<Fields> {
-    let is_verifier = trusted.contains_key(subject);
+pub fn fields(subject: &str, handle: Option<&str>, display_name: Option<&str>, rows: &[Row], trust: &Trust) -> Option<Fields> {
+    let is_verifier = trust.contains(subject);
     let valid = |r: &Row| handle.is_some_and(|h| h.eq_ignore_ascii_case(&r.handle)) && display_name.unwrap_or_default() == r.display_name;
     let mut stock = Vec::new();
     let mut badges = Vec::new();
     for r in rows {
-        let Some(badge) = trusted.get(&r.issuer) else { continue };
+        let Some(badge) = trust.resolve(r) else { continue };
         let ok = valid(r);
         let at = r.created_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         if badge == DEFAULT_BADGE {

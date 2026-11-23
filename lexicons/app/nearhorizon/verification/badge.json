@@ -1,0 +1,22 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.verification.badge",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A verification badge given to an account, written by the verifier in its own repo. The default badge stays a stock app.bsky.graph.verification record; this record gives any other badge. An AppView counts it only from a verifier it trusts, and maps 'badge' to one of its own badge ids (see app.nearhorizon.verification.getBadges). Valid while 'handle' and 'displayName' match the subject's current ones.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["subject", "badge", "handle", "displayName", "createdAt"],
+        "properties": {
+          "subject": { "type": "string", "format": "did", "description": "The account given the badge." },
+          "badge": { "type": "string", "maxLength": 64, "description": "The badge's id, as the verifier names it." },
+          "handle": { "type": "string", "format": "handle", "description": "The subject's handle when the badge was given." },
+          "displayName": { "type": "string", "description": "The subject's display name when the badge was given." },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

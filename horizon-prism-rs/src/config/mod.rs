@@ -30,7 +30,7 @@ pub use sections::{
     IndexRequestConfig, LabelSource, ModerationConfig, PluralConfig, PrivateAnyPdsConfig, RefractCommunity, RefractConfig, default_gone_labels, PrivateNotifyConfig, PrivatePushConfig, PrivateReadConfig, PrivateReadFloors, PrivateSearchConfig, PublicPageClient, PublicPageConfig, PublicScope, RateClassConfig, RateLimitsConfig,
     RetentionConfig, SchemaBackfillConfig, SearchConfig, SuggestionsConfig, LiveNow, UnspeccedConfig, SuggestedTopic, TrendsConfig, SchemaIndexConfig, ScopeConfig, ScopePolicy, ScopeWindows, ServiceConfig, ServiceState, StorageConfig,
     StarterPacksConfig, SyncConfig, ThreadConfig, ThreadMutesConfig, ThreadOutlineConfig, ThreadV2Config, UtcTimeOfDay, VideoConfig,
-    VideoPlayback, background_burst, background_rate_per_sec, UmbraeConfig, VerificationConfig, BadgeConfig, MusicConfig,
+    VideoPlayback, background_burst, background_rate_per_sec, UmbraeConfig, VerificationConfig, BadgeConfig, TrustedVerifier, VerifierKind, MusicConfig,
 };
 #[cfg(feature = "bench-heads")]
 pub use sections::BenchConfig;

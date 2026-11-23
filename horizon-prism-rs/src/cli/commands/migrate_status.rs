@@ -208,6 +208,8 @@ mod tests {
             "0087_verifications",
             // Horizon Amp's music modules.
             "0088_music",
+            // Verification badge records beside the stock ones.
+            "0089_verification_badges",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

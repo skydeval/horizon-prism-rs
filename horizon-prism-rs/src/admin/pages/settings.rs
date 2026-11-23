@@ -398,8 +398,8 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
                         continue;
                     }
                 }
-            } else if matches!(f.kind, registry::Kind::Badges) {
-                match resolve_badges(state, text, &saved_value(&f.key, &rows, ctx)).await {
+            } else if matches!(f.kind, registry::Kind::Verifiers) {
+                match resolve_verifiers(state, text, &saved_value(&f.key, &rows, ctx)).await {
                     Ok(t) => {
                         resolved = t;
                         resolved.as_str()
@@ -479,23 +479,16 @@ async fn resolve_accounts(state: &AdminState, text: &str, current: &serde_json::
     Ok(out.join("\n"))
 }
 
-/// Badge lines with each line's verifiers (its sixth part) resolved to
-/// DIDs, as [`resolve_accounts`] does for an account list.
-async fn resolve_badges(state: &AdminState, text: &str, current: &serde_json::Value) -> Result<String, String> {
-    let known: Vec<serde_json::Value> = current
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|b| b.get("verifiers").and_then(serde_json::Value::as_array))
-        .flatten()
-        .cloned()
-        .collect();
+/// Trusted-verifier lines with each line's account (its first part)
+/// resolved to a DID, as [`resolve_accounts`] does for an account list.
+async fn resolve_verifiers(state: &AdminState, text: &str, current: &serde_json::Value) -> Result<String, String> {
+    let known: Vec<serde_json::Value> = current.as_array().into_iter().flatten().filter_map(|t| t.get("did")).cloned().collect();
     let known = serde_json::Value::Array(known);
     let mut out = Vec::new();
-    for line in text.lines() {
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let mut parts: Vec<String> = line.split('|').map(|p| p.trim().to_string()).collect();
-        if let Some(v) = parts.get_mut(5).filter(|v| !v.is_empty()) {
-            *v = resolve_accounts(state, v, &known).await?.replace('\n', " ");
+        if let Some(v) = parts.first_mut().filter(|v| !v.is_empty()) {
+            *v = resolve_accounts(state, v, &known).await?;
         }
         out.push(parts.join(" | "));
     }

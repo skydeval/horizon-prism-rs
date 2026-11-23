@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "query",
-      "description": "Every verification badge this AppView gives, the default badge first. A badge is given by the app.bsky.graph.verification records of its verifiers; profile views carry them as #badgeRef objects in a 'badges' array beside the stock 'verification' field, which counts the default badge only. Empty while verification is off. Public; cacheable.",
+      "description": "Every verification badge this AppView gives, the default badge first. A trusted verifier gives a badge with an app.nearhorizon.verification.badge record, or with a stock app.bsky.graph.verification record for the badge this AppView counts its stock records as; profile views carry them as #badgeRef objects in a 'badges' array beside the stock 'verification' field, which counts the default badge only. Empty while verification is off. Public; cacheable.",
       "output": {
         "encoding": "application/json",
         "schema": {

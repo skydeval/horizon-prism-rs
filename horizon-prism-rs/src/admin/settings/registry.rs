@@ -52,16 +52,20 @@ pub enum Kind {
     /// edited on the Communities page, which saves the whole list.
     Communities,
     /// Verification badges, one per line: `id | name | #RRGGBB |
-    /// description | icon | verifiers`, the verifiers handles or DIDs
-    /// (resolved on save, kept as DIDs). The default badge is first.
+    /// description | icon URL`. The default badge is first.
     Badges,
+    /// Trusted verifiers, one per line: `handle-or-did | own|foreign |
+    /// stockAs | theirId=ourId,…`, the last two optional. The save
+    /// resolves the handle (as for [`Kind::Accounts`]), so only DIDs are
+    /// stored.
+    Verifiers,
 }
 
 impl Kind {
     /// Whether the form shows a box of several lines.
     #[must_use]
     pub fn multiline(&self) -> bool {
-        matches!(self, Self::Hosts | Self::Dids { .. } | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities | Self::Badges)
+        matches!(self, Self::Hosts | Self::Dids { .. } | Self::Accounts | Self::Lines { .. } | Self::LiveNow | Self::Topics | Self::Communities | Self::Badges | Self::Verifiers)
     }
 }
 
@@ -373,15 +377,15 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         section(
             PageId::Labels,
             "Verification",
-            "Accounts Prism trusts to verify others, by handle or DID, one per line; a handle is looked up when you save and kept as its account's DID. Their app.bsky.graph.verification records give the default badge (the stock verified check), with cairn's trusted verifier when a label service is set. Used only while [features] verification is on. Changes apply at once.",
+            "Accounts Prism trusts to verify others, one per line: handle-or-did | own or foreign | stockAs | theirId=ourId,... (the last two optional). A handle is looked up when you save and kept as its account's DID. Their app.bsky.graph.verification records give the badge stockAs names (verified when left out). Their app.nearhorizon.verification.badge records give the badge they name: as named for own, and only through the theirId=ourId map for foreign. cairn's trusted verifier, when a label service is set, is own and wins over a line for the same account. Used only while [features] verification is on. Changes apply at once.",
             true,
-            vec![Field { typed: Typed::Growing("VERIFY"), ..field("verification.trusted_verifiers", "Trusted verifiers", Kind::Accounts) }],
+            vec![Field { typed: Typed::Growing("VERIFY"), ..field("verification.trusted_verifiers", "Trusted verifiers", Kind::Verifiers) }],
         ),
         one(
             PageId::Labels,
             "verification.badges",
             "Badges",
-            "One badge per line: id | name | #RRGGBB | description | icon URL | verifiers (handles or DIDs, separated by spaces). The first line is the default badge (id verified): it can be renamed and recoloured, and its verifiers are the trusted verifiers above. A verifier gives one badge only. Changes apply at once.",
+            "One badge per line: id | name | #RRGGBB | description | icon URL (the last two optional). The first line is the default badge (id verified): it can be renamed and recoloured, and it is the one the stock verified check shows. Changes apply at once.",
             Kind::Badges,
         ),
         // Modules: Music (Horizon Amp).
@@ -786,9 +790,20 @@ pub fn form_text(kind: &Kind, v: &Value) -> String {
         Kind::Communities => serde_json::to_string_pretty(v).unwrap_or_default(),
         Kind::Badges => {
             let list: Vec<crate::config::BadgeConfig> = serde_json::from_value(v.clone()).unwrap_or_default();
-            crate::verification::badges(&list)
-                .iter()
-                .map(|b| format!("{} | {} | {} | {} | {} | {}", b.id, b.name, b.color, b.description, b.icon, b.verifiers.join(" ")).trim_end().to_string())
+            crate::verification::badges(&list).iter().map(|b| bar_line(vec![b.id.clone(), b.name.clone(), b.color.clone(), b.description.clone(), b.icon.clone()])).collect::<Vec<_>>().join("\n")
+        }
+        Kind::Verifiers => {
+            let list: Vec<crate::config::TrustedVerifier> = serde_json::from_value(v.clone()).unwrap_or_default();
+            list.iter()
+                .map(|t| {
+                    let kind = match t.kind {
+                        crate::config::VerifierKind::Own => "own",
+                        crate::config::VerifierKind::Foreign => "foreign",
+                    };
+                    let stock = if t.stock_as == crate::verification::DEFAULT_BADGE { String::new() } else { t.stock_as.clone() };
+                    let map = t.map.iter().map(|(a, b)| format!("{a}={b}")).collect::<Vec<_>>().join(",");
+                    bar_line(vec![t.did.clone(), kind.to_string(), stock, map])
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         }
@@ -834,7 +849,7 @@ pub fn words(kind: &Kind, v: &Value, ctx: &Context) -> String {
         }
         Kind::TimeOfDay => format!("{text} UTC"),
         _ if text.is_empty() => "none".to_string(),
-        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics | Kind::Badges => text.lines().collect::<Vec<_>>().join("; "),
+        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics | Kind::Badges | Kind::Verifiers => text.lines().collect::<Vec<_>>().join("; "),
         _ => text,
     }
 }
@@ -959,6 +974,7 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
             if v.is_array() { Ok(v) } else { Err("enter the list as a JSON array".to_string()) }
         }
         Kind::Badges => parse_badges(text),
+        Kind::Verifiers => parse_verifiers(text),
         Kind::Topics => {
             let mut out = Vec::new();
             for line in lines() {
@@ -988,17 +1004,11 @@ fn parse_badges(text: &str) -> Result<Value, String> {
     let mut out: Vec<crate::config::BadgeConfig> = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let parts: Vec<&str> = line.split('|').map(str::trim).collect();
-        if parts.len() < 3 || parts.len() > 6 {
-            return Err(format!("each line needs id | name | #RRGGBB, then description, icon and verifiers if any: {line}"));
+        if parts.len() < 3 || parts.len() > 5 {
+            return Err(format!("each line needs id | name | #RRGGBB, then description and icon URL if any: {line}"));
         }
         let part = |i: usize| parts.get(i).copied().unwrap_or_default().to_string();
-        let verifiers: Vec<String> = part(5).split([' ', ',']).map(str::trim).filter(|d| !d.is_empty()).map(str::to_string).collect();
-        for d in &verifiers {
-            if !proto_blue::syntax::Did::is_valid(d) {
-                return Err(format!("{d} is not a DID"));
-            }
-        }
-        out.push(crate::config::BadgeConfig { id: part(0), name: part(1), color: part(2), description: part(3), icon: part(4), verifiers });
+        out.push(crate::config::BadgeConfig { id: part(0), name: part(1), color: part(2), description: part(3), icon: part(4) });
     }
     // The shipped default alone is no setting at all.
     let list = crate::verification::badges(&out);
@@ -1006,6 +1016,49 @@ fn parse_badges(text: &str) -> Result<Value, String> {
         return Ok(Value::Array(Vec::new()));
     }
     serde_json::to_value(list).map_err(|e| e.to_string())
+}
+
+/// `parts` joined by ` | `, empty trailing parts left out.
+fn bar_line(mut parts: Vec<String>) -> String {
+    while parts.len() > 1 && parts.last().is_some_and(String::is_empty) {
+        parts.pop();
+    }
+    parts.join(" | ")
+}
+
+/// Trusted-verifier lines as the stored list: `did | own|foreign |
+/// stockAs | theirId=ourId,…`, `stockAs` `verified` when left out. The
+/// badges named are checked with the whole configuration.
+fn parse_verifiers(text: &str) -> Result<Value, String> {
+    use crate::config::{TrustedVerifier, VerifierKind};
+    let mut out: Vec<TrustedVerifier> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        if parts.len() < 2 || parts.len() > 4 {
+            return Err(format!("each line needs handle-or-did | own or foreign, then stockAs and theirId=ourId,... if any: {line}"));
+        }
+        let did = parts[0].to_string();
+        if !proto_blue::syntax::Did::is_valid(&did) {
+            return Err(format!("{did} is not a DID"));
+        }
+        let kind = match parts[1] {
+            "own" => VerifierKind::Own,
+            "foreign" => VerifierKind::Foreign,
+            other => return Err(format!("{did}: {other:?} is neither own nor foreign")),
+        };
+        let stock_as = parts.get(2).copied().filter(|s| !s.is_empty()).unwrap_or(crate::verification::DEFAULT_BADGE).to_string();
+        let mut map = std::collections::BTreeMap::new();
+        for pair in parts.get(3).copied().unwrap_or_default().split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let Some((theirs, ours)) = pair.split_once('=').map(|(a, b)| (a.trim(), b.trim())).filter(|(a, b)| !a.is_empty() && !b.is_empty()) else {
+                return Err(format!("{did}: {pair:?} is not theirId=ourId"));
+            };
+            if map.insert(theirs.to_string(), ours.to_string()).is_some() {
+                return Err(format!("{did}: {theirs} is mapped twice"));
+            }
+        }
+        out.push(TrustedVerifier { did, kind, stock_as, map });
+    }
+    serde_json::to_value(out).map_err(|e| e.to_string())
 }
 
 /// The word a change needs typed, if any: turning a switch on (or off)
