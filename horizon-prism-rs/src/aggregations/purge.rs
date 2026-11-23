@@ -410,6 +410,10 @@ impl Purger {
             PurgeKind::MemberRemoved | PurgeKind::AccountDeleted => drop_member(&mut tx, did).await?,
             PurgeKind::OutOfScope | PurgeKind::TakenDown => false,
         };
+        // A departed member's client settings go with its `members` row.
+        if matches!(kind, PurgeKind::MemberRemoved | PurgeKind::AccountDeleted) {
+            crate::xrpc::handlers::settings::forget(&mut tx, did).await?;
+        }
         // A removed member's own settings kept for it, in the transaction
         // that deleted its `members` row, so no caller sees the row gone
         // with nothing kept (private-appearance amendment 1 §4.1). Account
@@ -1300,6 +1304,31 @@ mod tests {
         // stay; its profile stays, and its block of a non-member goes
         // (member-blocks-only design §7).
         assert_eq!(left(p).await, (0, 0, vec!["1".to_string(), "2".to_string()], 1));
+        db.drop_db().await;
+    }
+
+    /// A departed member's client settings go with its purge, its
+    /// tombstones too; another member's stay until its own account
+    /// deletion.
+    #[tokio::test]
+    async fn purge_deletes_a_departed_members_client_settings() {
+        let Some(db) = fresh_db("purge_client_settings").await else {
+            return;
+        };
+        let p = &db.pool;
+        for d in [MEMBER, OTHER_MEMBER] {
+            exec(p, &format!("INSERT INTO members (did, source, ready_at) VALUES ('{d}', 'admin', now())")).await;
+            exec(p, &format!("INSERT INTO client_settings (did, key, value, size, updated_at) VALUES ('{d}', 'labelStyles', '{{\"a\": 1}}', 8, now())")).await;
+            exec(p, &format!("INSERT INTO client_settings (did, key, value, size, updated_at, deleted) VALUES ('{d}', 'music.place', NULL, 0, now(), true)")).await;
+        }
+        let count = |did: &'static str| async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM client_settings WHERE did = $1").bind(did).fetch_one(p).await.expect("n")
+        };
+        let (_, purger) = purger_in(p, crate::indexing::PublicMode::Off);
+        purger.purge(MEMBER, PurgeKind::MemberRemoved).await.expect("purge");
+        assert_eq!((count(MEMBER).await, count(OTHER_MEMBER).await), (0, 2));
+        purger.purge(OTHER_MEMBER, PurgeKind::AccountDeleted).await.expect("purge");
+        assert_eq!(count(OTHER_MEMBER).await, 0);
         db.drop_db().await;
     }
 

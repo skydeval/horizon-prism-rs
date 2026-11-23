@@ -1594,6 +1594,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
             app: app.clone(),
             lists: crate::xrpc::handlers::blocks::ListViews::new(Arc::new(crate::xrpc::handlers::blocks::PdsLists::new(&resolver))),
         }))
+        // A member's client settings (`app.nearhorizon.settings.*`).
+        .merge(crate::xrpc::handlers::settings::router(app.clone()))
         .merge(health::router(state));
     // Umbrae's marker layer, inside the global limit: authenticated
     // answers uncacheable, a ready member's direct call marked.

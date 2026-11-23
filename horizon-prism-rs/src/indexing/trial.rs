@@ -693,6 +693,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         | "thread_mutes" | "bookmarks" | "drafts" | "activity_subscriptions" | "notifications" | "purging" => Class::ModeIndependent,
         // The aster log: written whatever the breadth, never by full.
         "aster_views" => Class::ModeIndependent,
+        // A member's client settings: its own, whatever the breadth.
+        "client_settings" => Class::ModeIndependent,
         // The moderation services' tables, likewise.
         _ if crate::moderation::TABLES.contains(&table) => Class::ModeIndependent,
         _ if prefixed.iter().any(|p| table.starts_with(p)) => Class::ModeIndependent,

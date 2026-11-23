@@ -76,6 +76,9 @@ pub const FEATURE_UMBRAE_READ: &str = "umbrae.read";
 /// `app.nearhorizon.blocks.check` is served (blocks-check plan); listed
 /// whenever the private tier is, last.
 pub const FEATURE_BLOCKS_CHECK: &str = "blocks.check";
+/// `app.nearhorizon.settings.get` and `put` are served: a member's client
+/// settings, synced between its clients. Always listed, last.
+pub const FEATURE_CLIENT_SETTINGS: &str = "client.settings";
 /// `refract.search`: `app.nearhorizon.refract.searchActors` and
 /// `searchActorsTypeahead` are served; listed with [`FEATURE_REFRACT`].
 pub const FEATURE_REFRACT_SEARCH: &str = "refract.search";
@@ -337,6 +340,9 @@ impl MembershipSettings {
         if !self.private_features.is_empty() {
             out.push(FEATURE_BLOCKS_CHECK);
         }
+        // A member's client settings (`app.nearhorizon.settings.*`):
+        // always served, so always listed, last.
+        out.push(FEATURE_CLIENT_SETTINGS);
         out
     }
 }
@@ -524,7 +530,7 @@ mod tests {
         // The private values, then Thread Lens's (amendment 1 §0A).
         // `private.anyPds` follows them while `private_any_pds.enabled`
         // (private-encode design §7; on by default).
-        let features = json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK]).collect::<Vec<_>>());
+        let features = json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS]).collect::<Vec<_>>());
         assert_eq!(json!(FEATURES), json!(["private", "private.embeds", "private.bookmarks", "private.gates", "private.interactions", "private.notifications", "private.freshIndex", "private.paging", "private.crossPdsReplies", "private.following", "private.search", "private.threadAudience", "private.mediaFilters", "private.notificationPreferences", "private.unreadReasons", "private.replyContext", "private.notificationSubjects", "private.notServed", "private.degraded", "private.reindexing", "private.listBlocks", "private.activitySubscriptions", "private.publicRootGates", "private.appearance", "private.appearanceRetention", "private.audiences", "private.moderationLabels"]));
         // T-N9 (private notification preferences design §8): the
         // preferences' feature followed every value before it; the fast
@@ -577,7 +583,7 @@ mod tests {
 
         // The private tier disabled: no private features; Thread Lens's.
         let (status, _, v) = call(&client, &disabled_base, Some(&token(1, BOB))).await;
-        assert_eq!((status, &v), (200, &answer("member", &json!(["threadLens", "threadLens.signedIn", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read"]), [false, false, true], 3600)));
+        assert_eq!((status, &v), (200, &answer("member", &json!(["threadLens", "threadLens.signedIn", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings"]), [false, false, true], 3600)));
         db.drop_db().await;
     }
 
@@ -747,7 +753,7 @@ mod tests {
         exec(p, "INSERT INTO members (did, source) VALUES ('did:plc:bbbbbbbbbbbbbbbbbbbbbbbb', 'admin')").await;
         let aud = format!("did:web:{AUDIENCE_HOST}");
         let client = reqwest::Client::new();
-        let features = json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK]).collect::<Vec<_>>());
+        let features = json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS]).collect::<Vec<_>>());
         let timeline = |base: &str, i: u8, did: &str| {
             let token = mint(&signing_key(i + 3), did, &aud, Some("app.bsky.feed.getTimeline"));
             let req = client.get(format!("{base}/xrpc/app.bsky.feed.getTimeline")).header("authorization", format!("Bearer {token}"));
@@ -805,13 +811,13 @@ mod tests {
     fn any_pds_follows_its_switch() {
         let on = MembershipSettings::new(&KryphocronPrivateTier, &PrivateReadConfig::default());
         let mut want: Vec<&str> = FEATURES.to_vec();
-        want.extend([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK]);
+        want.extend([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS]);
         assert_eq!(on.features(), want);
         let off = on.with_any_pds(false);
         assert!(!off.features().contains(&FEATURE_ANY_PDS));
-        assert_eq!(off.features().len(), FEATURES.len() + 8);
+        assert_eq!(off.features().len(), FEATURES.len() + 9);
         let disabled = MembershipSettings::default().with_any_pds(true);
-        assert_eq!(disabled.features(), [FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ]);
+        assert_eq!(disabled.features(), [FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_CLIENT_SETTINGS]);
     }
 
     /// `private.push` is listed after `private.anyPds` exactly while
@@ -866,21 +872,21 @@ mod tests {
         let disabled_base = serve(disabled).await;
         let client = reqwest::Client::new();
         let token = mint(&signing_key(3), ALICE, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
-        let features = |extra: &[&str]| json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS]).chain(extra.iter().copied()).chain([FEATURE_BLOCKS_CHECK]).collect::<Vec<_>>());
+        let features = |extra: &[&str]| json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS]).chain(extra.iter().copied()).chain([FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS]).collect::<Vec<_>>());
         let both = [FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ];
 
         live.update(|v| v.threadlens_access = ThreadLensAccess::SignedIn);
         let (_, _, v) = call(&client, &base, Some(&token)).await;
         assert_eq!(v["features"], features(&both), "{v}");
         let (_, _, v) = call(&client, &disabled_base, Some(&token)).await;
-        assert_eq!(v["features"], json!(both), "{v}");
+        assert_eq!(v["features"], json!(both.iter().copied().chain([FEATURE_CLIENT_SETTINGS]).collect::<Vec<_>>()), "{v}");
 
         // Members only: Thread Lens is still served, to ready members.
         live.update(|v| v.threadlens_access = ThreadLensAccess::Members);
         let (_, _, v) = call(&client, &base, Some(&token)).await;
         assert_eq!(v["features"], features(&[FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ]), "{v}");
         let (_, _, v) = call(&client, &disabled_base, Some(&token)).await;
-        assert_eq!(v["features"], json!(["threadLens", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read"]), "{v}");
+        assert_eq!(v["features"], json!(["threadLens", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings"]), "{v}");
 
         // And back, still without a restart.
         live.update(|v| v.threadlens_access = ThreadLensAccess::SignedIn);
@@ -1082,7 +1088,7 @@ mod tests {
         let base = serve(state).await;
         let token = mint(&signing_key(3), ALICE, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
         let (status, _, v) = call(&reqwest::Client::new(), &base, Some(&token)).await;
-        assert_eq!((status, &v), (200, &answer("notEligible", &json!(["threadLens", "threadLens.signedIn", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read"]), [false, false, true], 3600)));
+        assert_eq!((status, &v), (200, &answer("notEligible", &json!(["threadLens", "threadLens.signedIn", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings"]), [false, false, true], 3600)));
         db.drop_db().await;
     }
 }

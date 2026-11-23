@@ -1,0 +1,39 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.settings.put",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Merge some of the requester's client settings into the ones this AppView holds, and answer the merged settings as get does. For each name given, the entry is kept only if its updatedAt is later than the stored one's, so a push that arrives out of order never rolls a setting back; otherwise it is ignored. A value of null deletes the setting, kept as a deletion with its updatedAt. Names not given are left as they are. The whole put is refused, with nothing written, if any entry is invalid or the merged settings would be over 262144 bytes of values. Requires auth by a member of this AppView, ready or not.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["settings"],
+          "properties": {
+            "settings": { "type": "ref", "ref": "app.nearhorizon.settings.defs#settings", "description": "At most 256 names." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["settings"],
+          "properties": {
+            "settings": { "type": "ref", "ref": "app.nearhorizon.settings.defs#settings" }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "The input is malformed: settings is not an object or has over 256 names, a name is not 1 to 64 of the allowed characters, an entry lacks value or updatedAt, or updatedAt is not a datetime or is more than 5 minutes in the future." },
+        { "name": "ValueTooLarge", "description": "A value is over 65536 bytes serialized." },
+        { "name": "SettingsTooLarge", "description": "The merged settings' values would be over 262144 bytes serialized." },
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" },
+        { "name": "NotEnrolled", "description": "The requester is not a member of this AppView." },
+        { "name": "RateLimitExceeded" }
+      ]
+    }
+  }
+}

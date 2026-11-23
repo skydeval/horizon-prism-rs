@@ -1,0 +1,18 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.settings.defs",
+  "defs": {
+    "settings": {
+      "type": "unknown",
+      "description": "The requester's client settings: a JSON object whose keys are setting names and whose values are #entry objects. A name is 1 to 64 characters of letters, digits, '.', '_' and '-'. This AppView keeps values whole and does not interpret them."
+    },
+    "entry": {
+      "type": "object",
+      "required": ["value", "updatedAt"],
+      "properties": {
+        "value": { "type": "unknown", "description": "Any JSON value, at most 65536 bytes serialized. In put, null deletes the setting." },
+        "updatedAt": { "type": "string", "format": "datetime", "description": "When the client changed the setting. Per name, the entry with the later updatedAt is kept; an entry not later than the stored one, a deletion's included, is ignored." }
+      }
+    }
+  }
+}
