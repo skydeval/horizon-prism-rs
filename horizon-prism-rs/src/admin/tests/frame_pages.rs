@@ -60,7 +60,7 @@ async fn every_menu_item_renders() {
     }
     // The whole menu: nine headings, twenty-seven pages, seven product tags.
     assert_eq!(MENU.len(), 9);
-    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 28);
+    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 29);
     let labels: Vec<&str> = MENU.iter().filter_map(|(_, ids)| ids.first().and_then(|id| id.section_label())).collect();
     assert_eq!(labels, ["Overview", "People", "Moderation", "Modules", "Data", "Private posts", "Apps", "Network", "System"]);
     let tags: Vec<&str> = MENU.iter().flat_map(|(_, ids)| ids.iter().filter_map(|id| id.page().tag)).collect();
@@ -113,7 +113,7 @@ async fn the_sidebar_markup_is_the_mocks() {
                 ("/admin/thread-lens", "Thread Lens", None),
             ],
         ),
-        ("modules", "Modules", &[("/admin/modules/aster", "Reveal", Some("Cairn")), ("/admin/modules/music", "Music", Some("Horizon Amp"))]),
+        ("modules", "Modules", &[("/admin/modules/aster", "Reveal", Some("Cairn")), ("/admin/modules/music", "Music", Some("Horizon Amp")), ("/admin/modules/verification", "Verification", None)]),
         (
             "data",
             "Data",
@@ -717,6 +717,7 @@ const TABLES: &[Expected] = &[
     ("/admin/audit", &[("When", &["when", "name", "text", "text"]), ("When", &["when", "name", "text", "name"]), ("When", &["when", "name", "text", "text"])]),
     ("/admin/modules/aster", &[("Handle", &["name", "text"]), ("When", &["when", "name", "text", "text"])]),
     ("/admin/modules/music", &[("Member", &["name", "text", "name", "when"])]),
+    ("/admin/modules/verification", &[]),
     (
         "/admin/settings",
         &[("Setting", &["name", "text", "name", "text", "state"]), ("Setting", &["name", "text"]), ("Setting", &["name", "text"]), ("Setting", &["name", "text"])],

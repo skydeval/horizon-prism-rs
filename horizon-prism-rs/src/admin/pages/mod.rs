@@ -33,6 +33,7 @@ pub mod setup;
 pub mod stats;
 pub mod storage;
 pub mod thread_lens;
+pub mod verification;
 
 use askama::Template;
 use axum::http::header::{LOCATION, REFERER};

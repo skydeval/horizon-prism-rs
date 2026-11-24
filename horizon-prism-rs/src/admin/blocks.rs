@@ -88,7 +88,7 @@ pub fn of(path: &str) -> &'static [(&'static str, Kind)] {
         Some(PageId::Blocks) => BLOCKS,
         Some(PageId::Aster) => ASTER,
         Some(PageId::Music) => MUSIC,
-        Some(PageId::ThreadLens | PageId::Private | PageId::Umbrae | PageId::Apps | PageId::Services | PageId::Profiles | PageId::Limits) => ONLY_SETTINGS,
+        Some(PageId::ThreadLens | PageId::Verification | PageId::Private | PageId::Umbrae | PageId::Apps | PageId::Services | PageId::Profiles | PageId::Limits) => ONLY_SETTINGS,
         Some(PageId::PublicPage) => PUBLIC_PAGE,
         Some(PageId::AccountLookups) => LOOKUPS,
         Some(PageId::Indexing) => INDEXING,

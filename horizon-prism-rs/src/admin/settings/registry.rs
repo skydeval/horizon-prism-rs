@@ -373,16 +373,16 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
                 field("moderation.label_service", "Send labels to", Kind::Text),
             ],
         ),
-        // Labels: verification badges.
+        // Modules: Verification.
         section(
-            PageId::Labels,
+            PageId::Verification,
             "Verification",
             "Accounts Prism trusts to verify others, one per line: handle-or-did | own or foreign | stockAs | theirId=ourId,... (the last two optional). A handle is looked up when you save and kept as its account's DID. Their app.bsky.graph.verification records give the badge stockAs names (verified when left out). Their app.nearhorizon.verification.badge records give the badge they name: as named for own, and only through the theirId=ourId map for foreign. cairn's trusted verifier, when a label service is set, is own and wins over a line for the same account. Used only while [features] verification is on. Changes apply at once.",
             true,
             vec![Field { typed: Typed::Growing("VERIFY"), ..field("verification.trusted_verifiers", "Trusted verifiers", Kind::Verifiers) }],
         ),
         one(
-            PageId::Labels,
+            PageId::Verification,
             "verification.badges",
             "Badges",
             "One badge per line: id | name | #RRGGBB | description | icon URL (the last two optional). The first line is the default badge (id verified): it can be renamed and recoloured, and it is the one the stock verified check shows. Changes apply at once.",
@@ -1157,7 +1157,8 @@ mod tests {
             ],
         );
         add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst", "farsight.blocks_check_rate_per_sec", "farsight.blocks_check_burst"]);
-        add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services", "moderation.label_service", "verification.trusted_verifiers", "verification.badges"]);
+        add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services", "moderation.label_service"]);
+        add(PageId::Verification, false, &["verification.trusted_verifiers", "verification.badges"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);

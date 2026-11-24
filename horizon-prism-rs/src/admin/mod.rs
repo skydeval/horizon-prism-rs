@@ -586,6 +586,7 @@ pub fn router(state: AdminState) -> Router {
         .route("/modules/music", route(get(pages::music::page)))
         .route("/modules/music/remove-song", route(post(pages::music::remove_song)))
         .route("/modules/music/sharing", route(post(pages::music::sharing)))
+        .route("/modules/verification", route(get(pages::verification::page)))
         .route("/communities/accounts", route(get(pages::refract::page)))
         .route("/communities/accounts/add", route(post(pages::refract::add)))
         .route("/communities/accounts/check", route(post(pages::refract::check)))

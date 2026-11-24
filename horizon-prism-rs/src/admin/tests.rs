@@ -1008,6 +1008,7 @@ async fn t_a16_headers_everywhere() {
         "/admin/thread-lens",
         "/admin/modules/aster",
         "/admin/modules/music",
+        "/admin/modules/verification",
         "/admin/indexing",
         "/admin/storage",
         "/admin/private",
