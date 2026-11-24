@@ -2838,17 +2838,124 @@ pub struct MusicConfig {
     pub share: bool,
 }
 
-/// One badge (verification design §2a, §2b).
+/// One badge (verification design §2a, §2b; badge design v1 §2).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BadgeConfig {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// `#RRGGBB`.
+    /// `#RRGGBB`, for simple clients; derived from the fill when a save
+    /// leaves it out.
     pub color: String,
-    /// A URL, or empty for none.
+    /// A one-line badge's icon URL, before its design (§2): fetched once
+    /// into a stored image. Empty for none.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    /// Where it sorts in `getBadges`.
+    pub order: i64,
+    /// How it is drawn; `None` for a one-line badge not designed yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub design: Option<BadgeDesign>,
+}
+
+/// A badge's shape (badge design v1 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BadgeShape {
+    #[default]
+    Check,
+    Seal,
+    Shield,
+    Star,
+    Circle,
+    Heart,
+    Diamond,
+    /// An uploaded image, `image`.
+    Image,
+}
+
+/// A badge's fill: one colour, or a gradient at an angle.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum BadgeFill {
+    Solid { color: String },
+    /// From `from` to `to`; `angle` in degrees, 0 to 359.
+    Gradient { from: String, to: String, angle: u16 },
+}
+
+impl Default for BadgeFill {
+    fn default() -> Self {
+        Self::Solid { color: "#1D9BF0".to_string() }
+    }
+}
+
+/// What is drawn inside the shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BadgeMarkKind {
+    #[default]
+    Check,
+    /// One emoji or character, `value`.
+    Glyph,
+    /// One or two characters, `value`.
+    Text,
+}
+
+/// A badge's inner mark.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BadgeMark {
+    pub kind: BadgeMarkKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    pub color: String,
+}
+
+/// A badge's outline: `width` in half px at the 16 px size, 1 to 8 (0.5
+/// to 4 px; lexicons have no decimals).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BadgeOutline {
+    pub color: String,
+    pub width: u8,
+}
+
+impl Default for BadgeOutline {
+    fn default() -> Self {
+        Self { color: "#FFFFFF".to_string(), width: 2 }
+    }
+}
+
+/// The dark theme's overrides; each one left out is the light one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BadgeVariant {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<BadgeFill>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<BadgeMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<BadgeOutline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// A badge's design (badge design v1 §2).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BadgeDesign {
+    pub shape: BadgeShape,
+    pub fill: BadgeFill,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<BadgeMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<BadgeOutline>,
+    /// Shape `image` only: the image's URL on this Prism.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark: Option<BadgeVariant>,
 }
 
 /// Labelers `[lookup] labelers` may name.

@@ -1469,6 +1469,10 @@ pub async fn run() -> Result<Stopped, StartupError> {
     if let Some(v) = &verification {
         let lister = Arc::new(crate::verification::NetLister { net: nets.internal().client().clone(), lookup: Arc::new(resolver.clone()) });
         tasks.push(tokio::spawn(v.state.clone().run(lister)));
+        // Badge images (badge design v1 §3): one-line icons fetched once,
+        // unused images deleted on a save.
+        let fetch = Arc::new(crate::verification::images::NetIconFetch(nets.public().client().clone()));
+        tasks.push(tokio::spawn(crate::verification::images::run(v.state.clone(), fetch, cfg.env.public_hostname.clone())));
     }
     let plural_filler = crate::plural::fill::Filler::new(
         pool.clone(),
@@ -1621,6 +1625,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(crate::xrpc::handlers::settings::router(app.clone()))
         // The verification badges (`app.nearhorizon.verification.getBadges`).
         .merge(crate::verification::router(app.clone()))
+        // The badges' images (`/badges/<hash>.png`).
+        .merge(crate::verification::images::router(app.clone()))
         // Horizon Amp's music modules (`app.nearhorizon.music.*`).
         .merge(crate::xrpc::handlers::music::router(app.clone()))
         .merge(health::router(state));

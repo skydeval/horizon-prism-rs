@@ -22,6 +22,8 @@
 //!   repo no longer holds.
 
 pub mod cairn;
+pub mod designs;
+pub mod images;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -104,10 +106,11 @@ pub struct Row {
     pub created_at: DateTime<Utc>,
 }
 
-/// Whether `id` is a badge id: 1 to 32 of lowercase letters, digits, `-`.
+/// Whether `id` is a badge id (badge design v1 §4): as a badge record's
+/// `badge`, 1 to 64 bytes without whitespace, `|`, `,` or `=`.
 #[must_use]
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    valid_record_badge(id)
 }
 
 /// Whether `c` is `#RRGGBB`.
@@ -125,6 +128,8 @@ pub fn shipped_default() -> BadgeConfig {
         description: "Verified by this community's trusted verifiers.".to_string(),
         color: "#1D9BF0".to_string(),
         icon: String::new(),
+        order: 0,
+        design: Some(designs::shipped_design("#1D9BF0")),
     }
 }
 
@@ -189,9 +194,12 @@ impl Trust {
 /// colours and icons.
 pub fn config_problems(cfg: &VerificationConfig, out: &mut Vec<String>) {
     let mut ids = BTreeSet::new();
+    if !cfg.badges.is_empty() && !cfg.badges.iter().any(|b| b.id == DEFAULT_BADGE) {
+        out.push(format!("verification.badges: the default badge ({DEFAULT_BADGE}) must be listed"));
+    }
     for b in &cfg.badges {
         if !valid_id(&b.id) {
-            out.push(format!("verification.badges: {:?} is not a badge id (1 to 32 of a-z, 0-9 and -)", b.id));
+            out.push(format!("verification.badges: {:?} is not a badge id (1 to 64 characters, no spaces, |, , or =)", b.id));
         }
         if !ids.insert(b.id.as_str()) {
             out.push(format!("verification.badges: {} is listed twice", b.id));
@@ -207,6 +215,9 @@ pub fn config_problems(cfg: &VerificationConfig, out: &mut Vec<String>) {
         }
         if !b.icon.is_empty() && !url::Url::parse(&b.icon).is_ok_and(|u| u.scheme() == "https") {
             out.push(format!("verification.badges: {}'s icon must be an https: URL", b.id));
+        }
+        if let Some(d) = &b.design {
+            designs::design_problems(&b.id, d, out);
         }
     }
     ids.insert(DEFAULT_BADGE);
@@ -275,6 +286,8 @@ struct Inner {
     /// A commit's verification or badge op was skipped while off.
     missed: std::sync::atomic::AtomicBool,
     cache: Mutex<HashMap<String, Cached>>,
+    /// One-line badges' icons, fetched once (badge design v1 §2).
+    imports: RwLock<Arc<designs::Imports>>,
 }
 
 /// A subject's rows and when they were read.
@@ -305,6 +318,7 @@ impl Verification {
                 changed: tokio::sync::Notify::new(),
                 missed: std::sync::atomic::AtomicBool::new(false),
                 cache: Mutex::new(HashMap::new()),
+                imports: RwLock::new(Arc::default()),
             }),
         };
         v.recompute();
@@ -334,10 +348,32 @@ impl Verification {
         self.recompute();
     }
 
-    /// The badges now, the default first.
+    /// The badges now, in order and designed ([`designs::designed`]).
     #[must_use]
     pub fn badges(&self) -> Vec<BadgeConfig> {
-        badges(&self.inner.live.load().verification_badges)
+        designs::designed(&self.inner.live.load().verification_badges, &self.imports())
+    }
+
+    /// The badges as saved now.
+    #[must_use]
+    pub fn saved_badges(&self) -> Vec<BadgeConfig> {
+        self.inner.live.load().verification_badges.clone()
+    }
+
+    /// One-line badges' icons as fetched.
+    #[must_use]
+    pub fn imports(&self) -> Arc<designs::Imports> {
+        Arc::clone(&self.inner.imports.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(crate) fn set_imports(&self, imports: designs::Imports) {
+        *self.inner.imports.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(imports);
+    }
+
+    /// The live settings.
+    #[must_use]
+    pub fn live(&self) -> &LiveSettings {
+        &self.inner.live
     }
 
     /// Work the trusted set out again from cairn's verifier and the live
@@ -664,20 +700,10 @@ pub fn fields(subject: &str, handle: Option<&str>, display_name: Option<&str>, r
     })
 }
 
-/// `getBadges`'s answer for `list` (already in order).
+/// `getBadges`'s answer for `list` (already designed and in order).
 #[must_use]
 pub fn badges_answer(list: &[BadgeConfig]) -> Value {
-    let badges: Vec<Value> = list
-        .iter()
-        .map(|b| {
-            let mut v = json!({"id": b.id, "name": b.name, "description": b.description, "color": b.color, "default": b.id == DEFAULT_BADGE});
-            if !b.icon.is_empty() {
-                v["icon"] = json!(b.icon);
-            }
-            v
-        })
-        .collect();
-    json!({ "badges": badges })
+    json!({ "badges": list.iter().map(designs::view).collect::<Vec<_>>() })
 }
 
 /// The badges `getBadges` lists: none while the switch is off.
@@ -692,7 +718,7 @@ pub const GET_BADGES: &str = "app.nearhorizon.verification.getBadges";
 pub const BADGES_CACHE_CONTROL: &str = "public, max-age=300";
 
 /// `GET /xrpc/app.nearhorizon.verification.getBadges` → `{badges}`: every
-/// badge, the default first; none while the feature is off.
+/// badge in order with its design; none while the feature is off.
 pub async fn get_badges(
     axum::extract::State(app): axum::extract::State<crate::xrpc::AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
@@ -713,3 +739,5 @@ pub fn router(app: crate::xrpc::AppState) -> axum::Router {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod design_tests;

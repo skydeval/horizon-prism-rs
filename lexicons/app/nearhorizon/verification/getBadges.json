@@ -4,41 +4,258 @@
   "defs": {
     "main": {
       "type": "query",
-      "description": "Every verification badge this AppView gives, the default badge first. A trusted verifier gives a badge with an app.nearhorizon.verification.badge record, or with a stock app.bsky.graph.verification record for the badge this AppView counts its stock records as; profile views carry them as #badgeRef objects in a 'badges' array beside the stock 'verification' field, which counts the default badge only. Empty while verification is off. Public; cacheable.",
+      "description": "Every verification badge this AppView gives, in order (the default badge first). A trusted verifier gives a badge with an app.nearhorizon.verification.badge record, or with a stock app.bsky.graph.verification record for the badge this AppView counts its stock records as; profile views carry them as #badgeRef objects in a 'badges' array beside the stock 'verification' field, which counts the default badge only. Empty while verification is off. Public; cacheable.",
       "output": {
         "encoding": "application/json",
         "schema": {
           "type": "object",
-          "required": ["badges"],
+          "required": [
+            "badges"
+          ],
           "properties": {
-            "badges": { "type": "array", "items": { "type": "ref", "ref": "#badgeView" } }
+            "badges": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#badgeView"
+              }
+            }
           }
         }
       },
-      "errors": [{ "name": "RateLimitExceeded" }]
+      "errors": [
+        {
+          "name": "RateLimitExceeded"
+        }
+      ]
     },
     "badgeView": {
       "type": "object",
-      "required": ["id", "name", "description", "color", "default"],
+      "required": [
+        "id",
+        "name",
+        "description",
+        "color",
+        "default",
+        "order",
+        "design"
+      ],
       "properties": {
-        "id": { "type": "string", "maxLength": 32, "description": "1 to 32 of a-z, 0-9 and '-'. The default badge's id is 'verified'." },
-        "name": { "type": "string", "maxGraphemes": 64 },
-        "description": { "type": "string", "maxGraphemes": 300 },
-        "color": { "type": "string", "description": "#RRGGBB." },
-        "icon": { "type": "string", "format": "uri", "description": "An https: image URL, when the badge has one." },
-        "default": { "type": "boolean", "description": "Whether this is the default badge, the one the stock verification field counts." }
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "1 to 64 characters, without whitespace, '|', ',' or '='. The default badge's id is 'verified'."
+        },
+        "name": {
+          "type": "string",
+          "maxGraphemes": 64
+        },
+        "description": {
+          "type": "string",
+          "maxGraphemes": 300
+        },
+        "color": {
+          "type": "string",
+          "description": "#RRGGBB: the fill's colour (a gradient's 'from'), for clients that draw no design."
+        },
+        "icon": {
+          "type": "string",
+          "format": "uri",
+          "description": "The design's image, when its shape is 'image' (as design.image)."
+        },
+        "default": {
+          "type": "boolean",
+          "description": "Whether this is the default badge, the one the stock verification field counts."
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The badge's place: clients show a profile's badges in this order."
+        },
+        "design": {
+          "type": "ref",
+          "ref": "#design"
+        }
+      }
+    },
+    "design": {
+      "type": "object",
+      "description": "How the badge is drawn: the shape (a 24x24 path) filled, its outline stroked, the mark centred at about 55% of the size; in the dark theme, 'dark' overrides what it names.",
+      "required": [
+        "shape",
+        "fill"
+      ],
+      "properties": {
+        "shape": {
+          "type": "string",
+          "knownValues": [
+            "check",
+            "seal",
+            "shield",
+            "star",
+            "circle",
+            "heart",
+            "diamond",
+            "image"
+          ]
+        },
+        "fill": {
+          "type": "ref",
+          "ref": "#fill"
+        },
+        "mark": {
+          "type": "ref",
+          "ref": "#mark"
+        },
+        "outline": {
+          "type": "ref",
+          "ref": "#outline"
+        },
+        "image": {
+          "type": "string",
+          "format": "uri",
+          "description": "Shape 'image' only: a PNG of at most 512x512 on this AppView."
+        },
+        "dark": {
+          "type": "ref",
+          "ref": "#variant"
+        }
+      }
+    },
+    "fill": {
+      "type": "object",
+      "description": "A solid colour, or a linear gradient from 'from' to 'to' at 'angle' degrees (0 runs left to right, 90 top to bottom).",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "knownValues": [
+            "solid",
+            "gradient"
+          ]
+        },
+        "color": {
+          "type": "string",
+          "description": "#RRGGBB; kind 'solid'."
+        },
+        "from": {
+          "type": "string",
+          "description": "#RRGGBB; kind 'gradient'."
+        },
+        "to": {
+          "type": "string",
+          "description": "#RRGGBB; kind 'gradient'."
+        },
+        "angle": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 359,
+          "description": "Kind 'gradient'."
+        }
+      }
+    },
+    "mark": {
+      "type": "object",
+      "description": "What is drawn inside the shape: a check, one emoji or character, or one or two characters of text.",
+      "required": [
+        "kind",
+        "color"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "knownValues": [
+            "check",
+            "glyph",
+            "text"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Kind 'glyph': one emoji or character; kind 'text': 1 or 2 characters."
+        },
+        "color": {
+          "type": "string",
+          "description": "#RRGGBB."
+        }
+      }
+    },
+    "outline": {
+      "type": "object",
+      "description": "Stroked around the shape, inside its box.",
+      "required": [
+        "color",
+        "width"
+      ],
+      "properties": {
+        "color": {
+          "type": "string",
+          "description": "#RRGGBB."
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "description": "In half pixels at the 16 px size: 1 is 0.5 px, 8 is 4 px (scaled with the badge)."
+        }
+      }
+    },
+    "variant": {
+      "type": "object",
+      "description": "The dark theme's overrides; each one left out is the light one.",
+      "properties": {
+        "fill": {
+          "type": "ref",
+          "ref": "#fill"
+        },
+        "mark": {
+          "type": "ref",
+          "ref": "#mark"
+        },
+        "outline": {
+          "type": "ref",
+          "ref": "#outline"
+        },
+        "image": {
+          "type": "string",
+          "format": "uri"
+        }
       }
     },
     "badgeRef": {
       "type": "object",
       "description": "One badge a profile holds, in the 'badges' array of a profile view.",
-      "required": ["id", "issuer", "uri", "isValid", "createdAt"],
+      "required": [
+        "id",
+        "issuer",
+        "uri",
+        "isValid",
+        "createdAt"
+      ],
       "properties": {
-        "id": { "type": "string", "description": "The badge's id, as getBadges lists it." },
-        "issuer": { "type": "string", "format": "did" },
-        "uri": { "type": "string", "format": "at-uri" },
-        "isValid": { "type": "boolean", "description": "Whether the record's handle and display name match the profile's current ones (handles compared case-insensitively)." },
-        "createdAt": { "type": "string", "format": "datetime" }
+        "id": {
+          "type": "string",
+          "description": "The badge's id, as getBadges lists it."
+        },
+        "issuer": {
+          "type": "string",
+          "format": "did"
+        },
+        "uri": {
+          "type": "string",
+          "format": "at-uri"
+        },
+        "isValid": {
+          "type": "boolean",
+          "description": "Whether the record's handle and display name match the profile's current ones (handles compared case-insensitively)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "datetime"
+        }
       }
     }
   }

@@ -51,8 +51,9 @@ pub enum Kind {
     /// The Refract communities list, one JSON value:
     /// edited on the Communities page, which saves the whole list.
     Communities,
-    /// Verification badges, one per line: `id | name | #RRGGBB |
-    /// description | icon URL`. The default badge is first.
+    /// Verification badges, one JSON array (badge design v1 §4), edited
+    /// by the designer on the Verification page. The old one-per-line
+    /// `id | name | #RRGGBB | description | icon URL` is still read.
     Badges,
     /// Trusted verifiers, one per line: `handle-or-did | own|foreign |
     /// stockAs | theirId=ourId,…`, the last two optional. The save
@@ -381,19 +382,19 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             "When on, profile views carry the badges the trusted verifiers below give (verification and badges), app.nearhorizon.verification.getBadges lists the badges, and Prism indexes those verifiers' records. Turning it on lists every trusted verifier's records again from its PDS. Changes apply at once.",
             Kind::Switch,
         ),
+        one(
+            PageId::Verification,
+            "verification.badges",
+            "Badges",
+            "The badges, in the order apps show them. Each has a name, a description and a design: a shape with its fill, an inner mark and an outline, or an uploaded image, and a dark-theme version if it differs. The default badge (id verified) is first: it can be redesigned and renamed, not deleted, and it is the one the stock verified check shows. A badge's id is fixed once saved. Changes apply at once.",
+            Kind::Badges,
+        ),
         section(
             PageId::Verification,
             "Verification",
             "Accounts Prism trusts to verify others, one per line: handle-or-did | own or foreign | stockAs | theirId=ourId,... (the last two optional). A handle is looked up when you save and kept as its account's DID. Their app.bsky.graph.verification records give the badge stockAs names (verified when left out). Their app.nearhorizon.verification.badge records give the badge they name: as named for own, and only through the theirId=ourId map for foreign. cairn's trusted verifier, when a label service is set, is own and wins over a line for the same account. Used only while Verification is on. Changes apply at once.",
             true,
             vec![Field { typed: Typed::Growing("VERIFY"), ..field("verification.trusted_verifiers", "Trusted verifiers", Kind::Verifiers) }],
-        ),
-        one(
-            PageId::Verification,
-            "verification.badges",
-            "Badges",
-            "One badge per line: id | name | #RRGGBB | description | icon URL (the last two optional). The first line is the default badge (id verified): it can be renamed and recoloured, and it is the one the stock verified check shows. Changes apply at once.",
-            Kind::Badges,
         ),
         // Modules: Music (Horizon Amp).
         one(
@@ -797,7 +798,7 @@ pub fn form_text(kind: &Kind, v: &Value) -> String {
         Kind::Communities => serde_json::to_string_pretty(v).unwrap_or_default(),
         Kind::Badges => {
             let list: Vec<crate::config::BadgeConfig> = serde_json::from_value(v.clone()).unwrap_or_default();
-            crate::verification::badges(&list).iter().map(|b| bar_line(vec![b.id.clone(), b.name.clone(), b.color.clone(), b.description.clone(), b.icon.clone()])).collect::<Vec<_>>().join("\n")
+            serde_json::to_string_pretty(&crate::verification::badges(&list)).unwrap_or_default()
         }
         Kind::Verifiers => {
             let list: Vec<crate::config::TrustedVerifier> = serde_json::from_value(v.clone()).unwrap_or_default();
@@ -854,9 +855,13 @@ pub fn words(kind: &Kind, v: &Value, ctx: &Context) -> String {
             let names: Vec<&str> = v.as_array().map(|a| a.iter().filter_map(|c| c.get("name").and_then(Value::as_str)).collect()).unwrap_or_default();
             if names.is_empty() { "none".to_string() } else { names.join(", ") }
         }
+        Kind::Badges => {
+            let list: Vec<crate::config::BadgeConfig> = serde_json::from_value(v.clone()).unwrap_or_default();
+            crate::verification::badges(&list).iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ")
+        }
         Kind::TimeOfDay => format!("{text} UTC"),
         _ if text.is_empty() => "none".to_string(),
-        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics | Kind::Badges | Kind::Verifiers => text.lines().collect::<Vec<_>>().join("; "),
+        Kind::Hosts | Kind::Dids { .. } | Kind::Accounts | Kind::Lines { .. } | Kind::LiveNow | Kind::Topics | Kind::Verifiers => text.lines().collect::<Vec<_>>().join("; "),
         _ => text,
     }
 }
@@ -1005,17 +1010,27 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
     }
 }
 
-/// Badge lines as the stored list, the default first (added as shipped
-/// when no line names it).
+/// The badges as the stored list, the default first (added as shipped
+/// when not listed): a JSON array, each badge's colour from its fill when
+/// left out; or the old lines.
 fn parse_badges(text: &str) -> Result<Value, String> {
     let mut out: Vec<crate::config::BadgeConfig> = Vec::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
-        if parts.len() < 3 || parts.len() > 5 {
-            return Err(format!("each line needs id | name | #RRGGBB, then description and icon URL if any: {line}"));
+    if text.trim_start().starts_with('[') {
+        out = serde_json::from_str(text.trim()).map_err(|e| format!("the badges could not be read: {e}"))?;
+        for b in &mut out {
+            if let (true, Some(d)) = (b.color.is_empty(), &b.design) {
+                b.color = crate::verification::designs::fill_color(&d.fill).to_string();
+            }
         }
-        let part = |i: usize| parts.get(i).copied().unwrap_or_default().to_string();
-        out.push(crate::config::BadgeConfig { id: part(0), name: part(1), color: part(2), description: part(3), icon: part(4) });
+    } else {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+            if parts.len() < 3 || parts.len() > 5 {
+                return Err(format!("each line needs id | name | #RRGGBB, then description and icon URL if any: {line}"));
+            }
+            let part = |i: usize| parts.get(i).copied().unwrap_or_default().to_string();
+            out.push(crate::config::BadgeConfig { id: part(0), name: part(1), color: part(2), description: part(3), icon: part(4), ..Default::default() });
+        }
     }
     // The shipped default alone is no setting at all.
     let list = crate::verification::badges(&out);
@@ -1165,7 +1180,7 @@ mod tests {
         );
         add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst", "farsight.blocks_check_rate_per_sec", "farsight.blocks_check_burst"]);
         add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services", "moderation.label_service"]);
-        add(PageId::Verification, false, &["verification.enabled", "verification.trusted_verifiers", "verification.badges"]);
+        add(PageId::Verification, false, &["verification.enabled", "verification.badges", "verification.trusted_verifiers"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);

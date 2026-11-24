@@ -112,6 +112,12 @@ umbrae = { path = "vendor/umbrae/umbrae/crates/umbrae" }
 umbrae-sync = { path = "vendor/umbrae/umbrae/crates/umbrae-sync" }
 # The confidential client's key and its attestations. Already in the graph.
 p256 = { version = "0.13", features = ["ecdsa"] }
+# Badge images (badge design v1 §3): an SVG rasterised by resvg (no text,
+# no fonts, no images inside it, nothing fetched), a PNG decoded and
+# re-encoded with png (resvg's own encoder), a WebP decoded with image-webp.
+resvg = { version = "=0.45.1", default-features = false }
+png = "=0.17.16"
+image-webp = "=0.2.4"
 
 [dev-dependencies]
 # The fake labeler's `subscribeLabels` stream in the label tests.

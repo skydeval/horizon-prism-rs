@@ -697,6 +697,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         "client_settings" => Class::ModeIndependent,
         // Trusted verifiers' records: a small set, whatever the breadth.
         "verifications" => Class::ModeIndependent,
+        // Badge designs' images and the icons fetched for them.
+        "badge_images" | "badge_icon_imports" => Class::ModeIndependent,
         // A member's music lists and the operator's marks on them.
         "music_lists" | "music_share_off" | "music_songs_removed" => Class::ModeIndependent,
         // The moderation services' tables, likewise.

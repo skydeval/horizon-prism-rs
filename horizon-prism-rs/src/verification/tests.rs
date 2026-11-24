@@ -18,7 +18,7 @@ fn badge_record(subject: &str, badge: &str) -> Value {
 }
 
 fn badge(id: &str) -> BadgeConfig {
-    BadgeConfig { id: id.into(), name: id.into(), description: String::new(), color: "#112233".into(), icon: String::new() }
+    BadgeConfig { id: id.into(), name: id.into(), description: String::new(), color: "#112233".into(), ..BadgeConfig::default() }
 }
 
 fn verifier(did: &str, kind: VerifierKind, stock_as: &str, map: &[(&str, &str)]) -> TrustedVerifier {
@@ -90,7 +90,7 @@ fn badges_and_resolution() {
         },
         &mut out,
     );
-    assert_eq!(out.len(), 6, "{out:?}");
+    assert_eq!(out.len(), 7, "{out:?}");
 }
 
 /// The settings lines: verifiers as `did | own|foreign | stockAs |
@@ -108,7 +108,9 @@ fn setting_lines() {
         assert!(registry::parse(&Kind::Verifiers, &bad, &ctx).is_err(), "{bad}");
     }
     let b = registry::parse(&Kind::Badges, "verified | Checked | #000000\nmods | Mods | #112233 | Moderators | https://x.example/i.png", &ctx).expect("badges");
-    assert_eq!(registry::form_text(&Kind::Badges, &b), "verified | Checked | #000000\nmods | Mods | #112233 | Moderators | https://x.example/i.png");
+    let list: Vec<BadgeConfig> = serde_json::from_value(b.clone()).expect("list");
+    assert_eq!((list[1].id.as_str(), list[1].color.as_str(), list[1].icon.as_str()), ("mods", "#112233", "https://x.example/i.png"));
+    assert_eq!(registry::parse(&Kind::Badges, &registry::form_text(&Kind::Badges, &b), &ctx).expect("as JSON"), b, "the box shows JSON that reads back");
     assert!(registry::parse(&Kind::Badges, "mods | Mods | #112233 | d | https://x.example/i.png | did:plc:x", &ctx).is_err(), "no verifiers part");
 }
 
@@ -136,11 +138,13 @@ fn fields_follow_the_rule() {
     let me = fields(V1, Some("v.example.com"), None, &[], &trust).expect("a verifier");
     assert_eq!((&me.verification["verifiedStatus"], &me.verification["trustedVerifierStatus"]), (&json!("none"), &json!("valid")));
     assert_eq!(
-        badges_answer(&badges(&[BadgeConfig { icon: "https://x.example/i.png".into(), ..badge("mods") }])),
+        badges_answer(&designs::designed(&[BadgeConfig { icon: "https://x.example/i.png".into(), ..badge("mods") }], &designs::Imports::new())),
         json!({"badges": [
-            {"id": "verified", "name": "Verified", "description": "Verified by this community's trusted verifiers.", "color": "#1D9BF0", "default": true},
-            {"id": "mods", "name": "mods", "description": "", "color": "#112233", "icon": "https://x.example/i.png", "default": false}
-        ]})
+            {"id": "verified", "name": "Verified", "description": "Verified by this community's trusted verifiers.", "color": "#1D9BF0", "default": true, "order": 0,
+             "design": {"shape": "seal", "fill": {"kind": "solid", "color": "#1D9BF0"}, "mark": {"kind": "check", "color": "#FFFFFF"}}},
+            {"id": "mods", "name": "mods", "description": "", "color": "#112233", "default": false, "order": 1, "design": {"shape": "check", "fill": {"kind": "solid", "color": "#112233"}}}
+        ]}),
+        "an icon not fetched yet is not served"
     );
 }
 
