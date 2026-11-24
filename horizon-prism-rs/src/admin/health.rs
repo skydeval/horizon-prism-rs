@@ -358,7 +358,7 @@ pub struct HealthInputs {
     pub aster_holders: Option<crate::aster::holders::RevealHolders>,
     /// Umbrae, when `[umbrae]` is on.
     pub(crate) umbrae: Option<crate::private_tier::umbrae::health::UmbraeHealth>,
-    /// Verification badges, while `[features] verification` is on.
+    /// Verification badges (used while `verification.enabled` is on).
     pub verification: Option<crate::verification::cairn::CairnVerifier>,
 }
 

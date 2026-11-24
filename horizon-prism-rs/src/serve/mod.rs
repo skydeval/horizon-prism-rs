@@ -391,15 +391,17 @@ pub async fn run() -> Result<Stopped, StartupError> {
     // The label service's connects ask for its Reveal holders.
     let (holders_tx, holders_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     // Verification badges (verification design v1): cairn's verifier as
-    // kept, read with the Reveal holders; only with the feature on.
-    let verification = if cfg.file.features.verification {
+    // kept, read with the Reveal holders. Always built; each use checks the
+    // live switch `verification.enabled`.
+    if cfg.file.features.verification == Some(true) {
+        tracing::warn!(event = "config_key_removed", key = "features.verification", "features.verification is ignored: turn verification on or off on the admin Verification page (verification.enabled)");
+    }
+    let verification = {
         let kept = crate::verification::cairn::start(&pool, label_service_did.as_deref())
             .await
             .map_err(|e| StartupError::new(1, format!("loading cairn's trusted verifier: {e}")))?;
         let state = crate::verification::Verification::new(pool.clone(), live.clone(), kept.as_ref().and_then(|k| k.verifier.clone()));
         Some(crate::verification::cairn::CairnVerifier::new(state, kept))
-    } else {
-        None
     };
     // Umbrae's labeler service (umbrae-sync): `[umbrae]
     // labeler_service`, else the label service; its connects start a pull.

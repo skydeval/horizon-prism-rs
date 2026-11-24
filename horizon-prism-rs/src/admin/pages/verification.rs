@@ -1,6 +1,6 @@
 //! Verification (`/admin/modules/verification`): the trusted verifiers and
-//! the badges, with whether verification is on, cairn's verifier and how
-//! many accounts are verified.
+//! the badges, with the switch `verification.enabled` at the top and, while
+//! it is on, cairn's verifier and how many accounts are verified.
 
 use std::net::SocketAddr;
 
@@ -26,11 +26,14 @@ struct VerificationPage {
     settings: SettingsBlock,
 }
 
-/// The Verification card's facts: off, or cairn's verifier with its last
-/// read and how many accounts are verified.
+/// The switch's facts: off, or cairn's verifier with its last read and how
+/// many accounts are verified.
 async fn verification_words(state: &AdminState) -> String {
+    if !state.settings.live.load().verification_enabled {
+        return "Verification is off: profile views carry no badges, and no verification records are indexed or read.".to_string();
+    }
     let Some(v) = state.health.verification.as_ref() else {
-        return "Verification is off: set [features] verification = true in app.toml and restart.".to_string();
+        return "Verification is on.".to_string();
     };
     let cairn = match v.copy().await {
         None => "cairn's trusted verifier: none read (no label service, or not read yet).".to_string(),
@@ -63,7 +66,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(e) => return super::internal_error(&state, &e),
     };
     let verification = verification_words(&state).await;
-    for section in settings.everyday.iter_mut().filter(|s| s.fields.iter().any(|f| f.key == "verification.trusted_verifiers")) {
+    for section in settings.everyday.iter_mut().filter(|s| s.fields.iter().any(|f| f.key == "verification.enabled")) {
         section.help = format!("{} {verification}", section.help);
     }
     render(StatusCode::OK, &VerificationPage { css: css(), nav: Some(Nav::page(&op, PageId::Verification)), title: PageId::Verification.page().name.to_string(), settings })

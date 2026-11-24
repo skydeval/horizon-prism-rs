@@ -20,7 +20,7 @@ use crate::config::{FileConfig, RefractCommunity, SuggestedTopic, ThreadLensAcce
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 22] = [
+pub const LIVE_KEYS: [&str; 23] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -43,7 +43,8 @@ pub const LIVE_KEYS: [&str; 22] = [
     // Look up.
     "lookup.labelers",
     "lookup.bluesky_check",
-    // Verification badges: who is trusted, and the badges.
+    // Verification badges: on or off, who is trusted, and the badges.
+    "verification.enabled",
     "verification.trusted_verifiers",
     "verification.badges",
     // Horizon Amp's music modules.
@@ -90,6 +91,8 @@ pub struct LiveValues {
     /// `lookup.bluesky_check`: whether Look up offers the check of
     /// Bluesky's view.
     pub lookup_bluesky_check: bool,
+    /// `verification.enabled`: badges on profile views and their indexing.
+    pub verification_enabled: bool,
     /// `verification.trusted_verifiers`: the verifiers besides cairn's.
     pub verification_trusted: Vec<crate::config::TrustedVerifier>,
     /// `verification.badges`.
@@ -122,6 +125,7 @@ impl LiveValues {
             aster_moderators: f.aster.moderators.clone(),
             lookup_labelers: f.lookup.labelers.clone(),
             lookup_bluesky_check: f.lookup.bluesky_check,
+            verification_enabled: f.verification.enabled,
             verification_trusted: f.verification.trusted_verifiers.clone(),
             verification_badges: f.verification.badges.clone(),
             music_sync: f.music.sync,

@@ -997,7 +997,7 @@ pub struct Writer {
     /// Quiet full-arm likes, reposts and follows of a transaction are
     /// written in multi-row statements.
     bulk_arm: bool,
-    /// Verification badges, while `[features] verification` is on: a
+    /// Verification badges, used while `verification.enabled` is on: a
     /// trusted verifier's verification records.
     verification: Option<crate::verification::Verification>,
 }

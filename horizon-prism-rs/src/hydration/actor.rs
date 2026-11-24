@@ -847,9 +847,10 @@ mod tests {
         s
     }
 
-    /// With the feature on: the stock field for the default badge, the
+    /// With the switch on: the stock field for the default badge, the
     /// `badges` sibling for every badge, validity against the current
     /// handle and name, and nothing from a taken-down issuer's records.
+    /// Off, then on, then off again, with no restart: the fields follow.
     #[tokio::test]
     async fn verification_fills_profile_views() {
         const V: &str = "did:plc:vvvvvvvvvvvvvvvvvvvvvvvv";
@@ -866,14 +867,22 @@ mod tests {
         assert!(off.inner().get("verification").is_none() && off.inner().get("badges").is_none());
         let live = crate::admin::settings::LiveSettings::default();
         live.update(|v| v.verification_trusted = vec![crate::config::TrustedVerifier { did: V.to_string(), ..Default::default() }]);
-        h.set_verification(crate::verification::Verification::new(p.clone(), live, None));
+        h.set_verification(crate::verification::Verification::new(p.clone(), live.clone(), None));
+        let still_off = h.get_profile(&Viewer::anonymous(), &req, BOB).await.expect("db").expect("view");
+        assert!(still_off.inner().get("verification").is_none() && still_off.inner().get("badges").is_none(), "the switch is off by default");
+        live.update(|v| v.verification_enabled = true);
         let on = h.get_profile(&Viewer::anonymous(), &req, BOB).await.expect("db").expect("view");
         let v = on.inner();
         assert_eq!(v["verification"]["verifiedStatus"], "valid", "{v}");
         assert_eq!(v["verification"]["trustedVerifierStatus"], "none");
         assert_eq!(v["badges"][0]["id"], "verified");
+        assert_eq!(crate::verification::served_badges(h.verification()).len(), 1);
         let alice = h.get_profile(&Viewer::anonymous(), &req, ALICE).await.expect("db").expect("view");
         assert!(alice.inner().get("verification").is_none());
+        live.update(|v| v.verification_enabled = false);
+        let off_again = h.get_profile(&Viewer::anonymous(), &req, BOB).await.expect("db").expect("view");
+        assert!(off_again.inner().get("verification").is_none() && off_again.inner().get("badges").is_none(), "turned off: hidden at once");
+        assert!(crate::verification::served_badges(h.verification()).is_empty(), "getBadges answers none while off");
         db.drop_db().await;
     }
 

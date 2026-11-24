@@ -51,7 +51,7 @@ pub const BUILTIN: &[Builtin] = &[
 /// Services this build can `serve`, and feature flags it can turn on
 /// (§6.6, R3-84). Both are empty in v0.1.
 pub const IMPLEMENTED_SERVICES: &[&str] = &[];
-pub const IMPLEMENTED_FEATURES: &[&str] = &["verification"];
+pub const IMPLEMENTED_FEATURES: &[&str] = &[];
 /// `aud_fragments` default for a custom service (§6.7.2.4).
 pub const CUSTOM_FRAGMENT: &str = "bsky_appview";
 /// A custom service may not claim an NSID in these namespaces (§6.7.2.4).
@@ -195,7 +195,7 @@ fn features(f: &FeaturesConfig, out: &mut Vec<String>) {
             out.push(format!("features.{key} is removed: set services.{key}.state instead"));
         }
     }
-    for feature in ["feed_generators", "embed_external_view", "verification"] {
+    for feature in ["feed_generators", "embed_external_view"] {
         if f.enabled(feature) && !IMPLEMENTED_FEATURES.contains(&feature) {
             out.push(format!("features.{feature} = true: this build does not implement it"));
         }

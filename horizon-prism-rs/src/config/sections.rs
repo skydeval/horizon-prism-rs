@@ -1687,7 +1687,9 @@ impl ConstellationConfig {
 pub struct FeaturesConfig {
     pub feed_generators: bool,
     pub embed_external_view: bool,
-    pub verification: bool,
+    /// Removed: the live admin setting `verification.enabled` replaces it.
+    /// Still parsed, and ignored, so that app.toml files that list it load.
+    pub verification: Option<bool>,
     /// Removed: `[services.push].state` replaces it (§6.7.2.5). Still parsed
     /// so that validation can name the replacement key.
     pub push: Option<bool>,
@@ -1704,7 +1706,6 @@ impl FeaturesConfig {
         match feature {
             "feed_generators" => self.feed_generators,
             "embed_external_view" => self.embed_external_view,
-            "verification" => self.verification,
             _ => false,
         }
     }
@@ -2783,11 +2784,14 @@ pub struct LookupConfig {
 }
 
 /// `[verification]` (verification design §2, §2b): who this Prism trusts
-/// to verify accounts, and the badges their records give. Read only while
-/// `[features] verification` is on.
+/// to verify accounts, and the badges their records give. Used only while
+/// `enabled` (off by default; a live setting).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VerificationConfig {
+    /// `verification.enabled`: badges on profile views, `getBadges`, and
+    /// the trusted verifiers' records indexed.
+    pub enabled: bool,
     /// The verifiers besides cairn's.
     pub trusted_verifiers: Vec<TrustedVerifier>,
     /// The badges, the default (`id = "verified"`) first; the default is

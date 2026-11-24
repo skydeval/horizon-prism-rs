@@ -15,7 +15,11 @@
 //!   a trusted repo ([`Verification::apply_ops`]); a verifier joining the
 //!   set is listed from its PDS (at most 50 000 records), one leaving it
 //!   has its rows deleted ([`Verification::run`]).
-//! - Off unless `[features] verification`: nothing is built then.
+//! - The live switch `verification.enabled`, off by default, gates every
+//!   use: while off, no fields, no badges, no indexing, no listing (rows
+//!   stay). Turning it on, or starting with it on, lists every trusted
+//!   verifier again, and each listing deletes that verifier's rows its
+//!   repo no longer holds.
 
 pub mod cairn;
 
@@ -268,6 +272,8 @@ struct Inner {
     /// Who is trusted, and the badges.
     trusted: RwLock<Arc<Trust>>,
     changed: tokio::sync::Notify,
+    /// A commit's verification or badge op was skipped while off.
+    missed: std::sync::atomic::AtomicBool,
     cache: Mutex<HashMap<String, Cached>>,
 }
 
@@ -297,11 +303,18 @@ impl Verification {
                 cairn: RwLock::new(cairn),
                 trusted: RwLock::new(Arc::default()),
                 changed: tokio::sync::Notify::new(),
+                missed: std::sync::atomic::AtomicBool::new(false),
                 cache: Mutex::new(HashMap::new()),
             }),
         };
         v.recompute();
         v
+    }
+
+    /// Whether the switch `verification.enabled` is on now.
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        self.inner.live.load().verification_enabled
     }
 
     #[must_use]
@@ -367,7 +380,14 @@ impl Verification {
     /// Database errors.
     pub async fn apply_ops(&self, repo: &str, ops: &[RawOp]) -> Result<(), sqlx::Error> {
         let ours = |o: &&RawOp| COLLECTIONS.contains(&o.collection.as_str());
-        if !ops.iter().any(|o| ours(&o)) || !self.is_trusted(repo) {
+        if !ops.iter().any(|o| ours(&o)) {
+            return Ok(());
+        }
+        if !self.enabled() {
+            self.inner.missed.store(true, std::sync::atomic::Ordering::Release);
+            return Ok(());
+        }
+        if !self.is_trusted(repo) {
             return Ok(());
         }
         for op in ops.iter().filter(ours) {
@@ -404,14 +424,18 @@ impl Verification {
     }
 
     /// List `did`'s records of both collections from its PDS and store
-    /// those that check, at most [`MAX_BACKFILL`] in all. Returns how many
-    /// were stored.
+    /// those that check, at most [`MAX_BACKFILL`] in all. A listing that
+    /// ran to its end then deletes `did`'s rows it did not find, unless
+    /// written since the listing began. Returns how many were stored.
     ///
     /// # Errors
     ///
     /// The listing's failure, in words.
     pub async fn backfill(&self, did: &str, lister: &dyn Lister) -> Result<usize, String> {
+        let began: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(&self.inner.pool).await.map_err(|e| e.to_string())?;
         let (mut seen, mut stored) = (0usize, 0usize);
+        let mut found: Vec<String> = Vec::new();
+        let mut whole = true;
         'collections: for collection in COLLECTIONS {
             let prefix = format!("at://{did}/{collection}/");
             let mut cursor: Option<String> = None;
@@ -420,6 +444,7 @@ impl Verification {
                 let empty = page.records.is_empty();
                 for r in page.records {
                     if seen >= MAX_BACKFILL {
+                        whole = false;
                         break 'collections;
                     }
                     seen += 1;
@@ -427,6 +452,7 @@ impl Verification {
                     match parse_record(collection, &r.value).filter(|_| r.uri.starts_with(&prefix) && proto_blue::syntax::RecordKey::is_valid(&rkey)) {
                         Some(p) => {
                             self.store(did, collection, &r.uri, &p).await.map_err(|e| e.to_string())?;
+                            found.push(r.uri.clone());
                             stored += 1;
                             metrics::counter!(METRIC_BACKFILL, "outcome" => "stored").increment(1);
                         }
@@ -437,6 +463,19 @@ impl Verification {
                 if cursor.is_none() || empty {
                     break;
                 }
+            }
+        }
+        if whole {
+            let gone = sqlx::query("DELETE FROM verifications WHERE issuer = $1 AND uri <> ALL($2) AND indexed_at < $3")
+                .bind(did)
+                .bind(&found)
+                .bind(began)
+                .execute(&self.inner.pool)
+                .await
+                .map_err(|e| e.to_string())?
+                .rows_affected();
+            if gone > 0 {
+                tracing::info!(event = "verification_rows_stale", verifier = %did, rows = gone, "a trusted verifier's records no longer in its repo were deleted");
             }
         }
         self.inner.cache.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -479,16 +518,27 @@ impl Verification {
         }
     }
 
-    /// Until aborted: settle at once, on every change of the trusted set
-    /// or the live settings, and every 10 minutes (a failed listing is
-    /// retried then). The verifiers already listed at the start are those
-    /// with rows.
+    /// Until aborted: while the switch is on, settle at once, on every
+    /// change of the trusted set or the live settings, and every 10 minutes
+    /// (a failed listing is retried then). Each time the switch is found
+    /// on after being off (the start included), every trusted verifier is
+    /// listed again, so nothing stale from the off period survives.
     pub async fn run(self, lister: Arc<dyn Lister>) {
-        let mut done: BTreeSet<String> =
-            sqlx::query_scalar::<_, String>("SELECT DISTINCT issuer FROM verifications").fetch_all(&self.inner.pool).await.unwrap_or_default().into_iter().collect();
+        let mut done: BTreeSet<String> = BTreeSet::new();
+        let mut was_on = false;
         let mut live = self.inner.live.subscribe();
         loop {
-            self.settle(&mut done, lister.as_ref()).await;
+            let on = self.enabled();
+            // Ops skipped while off: an off and on again between two looks.
+            let missed = self.inner.missed.swap(false, std::sync::atomic::Ordering::AcqRel);
+            if on {
+                if !was_on || missed {
+                    tracing::info!(event = "verification_resync", "verification is on: every trusted verifier's records are listed again");
+                    done.clear();
+                }
+                self.settle(&mut done, lister.as_ref()).await;
+            }
+            was_on = on;
             tokio::select! {
                 () = self.inner.changed.notified() => {}
                 r = live.changed() => {
@@ -630,6 +680,12 @@ pub fn badges_answer(list: &[BadgeConfig]) -> Value {
     json!({ "badges": badges })
 }
 
+/// The badges `getBadges` lists: none while the switch is off.
+#[must_use]
+pub fn served_badges(v: Option<&Verification>) -> Vec<BadgeConfig> {
+    v.filter(|v| v.enabled()).map(Verification::badges).unwrap_or_default()
+}
+
 /// `app.nearhorizon.verification.getBadges`.
 pub const GET_BADGES: &str = "app.nearhorizon.verification.getBadges";
 /// Its `Cache-Control`: public, and short, as the badges change at once.
@@ -644,7 +700,7 @@ pub async fn get_badges(
 ) -> Result<axum::response::Response, crate::xrpc::errors::XrpcError> {
     use axum::response::IntoResponse;
     crate::xrpc::auth::prepare(&app, &headers, peer, GET_BADGES, crate::xrpc::auth::Access::Opt, false).await?;
-    let list = app.hydrator.verification().map(Verification::badges).unwrap_or_default();
+    let list = served_badges(app.hydrator.verification());
     let mut r = axum::Json(badges_answer(&list)).into_response();
     r.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(BADGES_CACHE_CONTROL));
     Ok(r)

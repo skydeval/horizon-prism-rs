@@ -324,7 +324,8 @@ status_url = ""
 [features]
 feed_generators = false
 embed_external_view = false
-verification = false
+# Verification badges are turned on and off on the admin Verification page
+# (verification.enabled), not here.
 
 [rate_limits]
 anon_read = { per_sec = 30.0, burst = 60 }

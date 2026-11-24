@@ -364,7 +364,7 @@ pub struct Reader {
     last: Option<Instant>,
     written: Option<Instant>,
     /// cairn's trusted verifier, read on the same poll (verification
-    /// design §2.1).
+    /// design §2.1) while `verification.enabled` is on.
     verification: Option<crate::verification::cairn::CairnVerifier>,
 }
 
@@ -424,7 +424,7 @@ impl Reader {
             }
         }
         self.holders.set(after.clone());
-        if let Some(v) = &self.verification {
+        if let Some(v) = self.verification.as_ref().filter(|v| v.state.enabled()) {
             v.read(&self.service).await;
         }
         after

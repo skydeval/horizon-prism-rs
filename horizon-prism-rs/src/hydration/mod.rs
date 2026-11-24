@@ -268,7 +268,7 @@ struct Inner {
     /// Umbrae labelers' labels, while Umbrae runs: added for a marked
     /// request's viewer only, never cached.
     extra_labels: std::sync::OnceLock<std::sync::Arc<dyn ExtraLabels>>,
-    /// Verification badges, while `[features] verification` is on.
+    /// Verification badges; used while `verification.enabled` is on.
     verification: std::sync::OnceLock<crate::verification::Verification>,
 }
 
@@ -618,7 +618,7 @@ impl Hydrator {
         let _ = self.inner.extra_labels.set(extra);
     }
 
-    /// Verification badges, while the feature is on.
+    /// Verification badges, when set (whether on or off).
     #[must_use]
     pub fn verification(&self) -> Option<&crate::verification::Verification> {
         self.inner.verification.get()
@@ -631,13 +631,14 @@ impl Hydrator {
 
     /// The `verification` and `badges` fields of `dids`, from the stored
     /// rows of verifiers not taken down, against each subject's current
-    /// handle and display name (`current`). `None` while the feature is off.
+    /// handle and display name (`current`). `None` while
+    /// `verification.enabled` is off.
     ///
     /// # Errors
     ///
     /// Database errors.
     pub async fn verification_fields(&self, dids: &[String], current: impl Fn(&str) -> (Option<String>, Option<String>)) -> Result<Option<HashMap<String, crate::verification::Fields>>, sqlx::Error> {
-        let Some(v) = self.inner.verification.get() else {
+        let Some(v) = self.inner.verification.get().filter(|v| v.enabled()) else {
             return Ok(None);
         };
         let takedowns = self.scope().takedowns();

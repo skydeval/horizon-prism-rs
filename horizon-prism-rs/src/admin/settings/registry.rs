@@ -374,10 +374,17 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             ],
         ),
         // Modules: Verification.
+        one(
+            PageId::Verification,
+            "verification.enabled",
+            "Verification",
+            "When on, profile views carry the badges the trusted verifiers below give (verification and badges), app.nearhorizon.verification.getBadges lists the badges, and Prism indexes those verifiers' records. Turning it on lists every trusted verifier's records again from its PDS. Changes apply at once.",
+            Kind::Switch,
+        ),
         section(
             PageId::Verification,
             "Verification",
-            "Accounts Prism trusts to verify others, one per line: handle-or-did | own or foreign | stockAs | theirId=ourId,... (the last two optional). A handle is looked up when you save and kept as its account's DID. Their app.bsky.graph.verification records give the badge stockAs names (verified when left out). Their app.nearhorizon.verification.badge records give the badge they name: as named for own, and only through the theirId=ourId map for foreign. cairn's trusted verifier, when a label service is set, is own and wins over a line for the same account. Used only while [features] verification is on. Changes apply at once.",
+            "Accounts Prism trusts to verify others, one per line: handle-or-did | own or foreign | stockAs | theirId=ourId,... (the last two optional). A handle is looked up when you save and kept as its account's DID. Their app.bsky.graph.verification records give the badge stockAs names (verified when left out). Their app.nearhorizon.verification.badge records give the badge they name: as named for own, and only through the theirId=ourId map for foreign. cairn's trusted verifier, when a label service is set, is own and wins over a line for the same account. Used only while Verification is on. Changes apply at once.",
             true,
             vec![Field { typed: Typed::Growing("VERIFY"), ..field("verification.trusted_verifiers", "Trusted verifiers", Kind::Verifiers) }],
         ),
@@ -1158,7 +1165,7 @@ mod tests {
         );
         add(PageId::Blocks, true, &["farsight.rate_per_sec", "farsight.burst", "farsight.blocks_check_rate_per_sec", "farsight.blocks_check_burst"]);
         add(PageId::Labels, false, &["moderation.services", "moderation.kryphocron_services", "moderation.label_service"]);
-        add(PageId::Verification, false, &["verification.trusted_verifiers", "verification.badges"]);
+        add(PageId::Verification, false, &["verification.enabled", "verification.trusted_verifiers", "verification.badges"]);
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
@@ -1260,7 +1267,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 142);
+        assert_eq!(want.len(), 143);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);

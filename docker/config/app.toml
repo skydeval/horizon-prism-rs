@@ -547,7 +547,8 @@ status_url = ""
 [features]
 feed_generators = false
 embed_external_view = false
-verification = false
+# Verification badges are turned on and off on the admin Verification page
+# (verification.enabled), not here.
 
 # Request rate limits. Each class is a token bucket: `per_sec` tokens are
 # added per second, up to `burst`. Read and search classes are keyed by IP

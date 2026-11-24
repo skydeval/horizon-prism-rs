@@ -79,13 +79,14 @@ fn badges_and_resolution() {
     assert_eq!(got(BOB, None), None, "not trusted");
 
     let mut out = Vec::new();
-    config_problems(&VerificationConfig { trusted_verifiers: lines.to_vec(), badges: list.clone() }, &mut out);
+    config_problems(&VerificationConfig { trusted_verifiers: lines.to_vec(), badges: list.clone(), ..VerificationConfig::default() }, &mut out);
     assert_eq!(out, ["verification.trusted_verifiers: did:plc:verifier3aaaaaaaaaaaaaaa maps gone to nope, which is not a badge"]);
     let mut out = Vec::new();
     config_problems(
         &VerificationConfig {
             trusted_verifiers: vec![verifier("x", VerifierKind::Own, DEFAULT_BADGE, &[]), verifier(V1, VerifierKind::Own, "nope", &[]), verifier(V1, VerifierKind::Own, DEFAULT_BADGE, &[("a b", "verified")])],
             badges: vec![badge("Bad Id"), BadgeConfig { color: "red".into(), ..badge("a") }],
+            ..VerificationConfig::default()
         },
         &mut out,
     );
@@ -177,6 +178,11 @@ async fn records_follow_the_trusted_set() {
         v.verification_badges = vec![badge("mods")];
     });
     let v = Verification::new(db.pool.clone(), live.clone(), None);
+    assert!(!v.enabled(), "off by default");
+    v.apply_ops(V1, &[op(Action::Create, NSID, "3kaaaaaaaaaa1", Some(record(ALICE, "alice.example.com", "Alice")))]).await.expect("off");
+    assert_eq!(v.rows_for(&[ALICE.to_string()]).await.expect("rows")[ALICE].len(), 0, "off: ignored");
+    assert!(v.inner.missed.load(std::sync::atomic::Ordering::Acquire), "and noted for a resync");
+    live.update(|l| l.verification_enabled = true);
     v.apply_ops(V1, &[op(Action::Create, NSID, "3kaaaaaaaaaa2", Some(record(ALICE, "alice.example.com", "Alice"))), op(Action::Create, BADGE_NSID, "3kaaaaaaaaaa5", Some(badge_record(ALICE, "staff")))])
         .await
         .expect("trusted");
@@ -222,6 +228,37 @@ async fn records_follow_the_trusted_set() {
     v.settle(&mut done, &stub).await;
     assert!(!done.contains(V2));
     assert_eq!(v.verified_accounts().await.expect("count"), 0);
+    db.drop_db().await;
+}
+
+/// A listing that runs to its end deletes the verifier's rows its repo no
+/// longer holds (written before the listing began), and keeps others'.
+#[tokio::test]
+async fn a_resync_drops_stale_rows() {
+    let Some(db) = fresh_db("verification_resync").await else {
+        return;
+    };
+    let live = LiveSettings::default();
+    live.update(|l| {
+        l.verification_enabled = true;
+        l.verification_trusted = vec![verifier(V1, VerifierKind::Own, DEFAULT_BADGE, &[]), verifier(V2, VerifierKind::Own, DEFAULT_BADGE, &[])];
+    });
+    let v = Verification::new(db.pool.clone(), live, None);
+    for (issuer, rkey, subject) in [(V1, "3kaaaaaaaaac1", BOB), (V2, "3kaaaaaaaaac2", BOB)] {
+        sqlx::query("INSERT INTO verifications (uri, issuer, subject, handle, display_name, created_at, collection, indexed_at) VALUES ($1, $2, $3, 'bob.example.com', 'Bob', now(), $4, now() - interval '1 hour')")
+            .bind(format!("at://{issuer}/{NSID}/{rkey}"))
+            .bind(issuer)
+            .bind(subject)
+            .bind(NSID)
+            .execute(&db.pool)
+            .await
+            .expect("stale row");
+    }
+    let listed = ListedRecord { uri: format!("at://{V1}/{NSID}/3kaaaaaaaaac3"), cid: "bafy".into(), value: record(ALICE, "alice.example.com", "Alice") };
+    let stub = Stub(vec![listed.clone(), listed], Vec::new());
+    assert_eq!(v.backfill(V1, &stub).await.expect("listed"), 2);
+    let issuers: Vec<(String, String)> = sqlx::query_as("SELECT issuer, subject FROM verifications ORDER BY issuer, subject").fetch_all(&db.pool).await.expect("rows");
+    assert_eq!(issuers, [(V1.to_string(), ALICE.to_string()), (V2.to_string(), BOB.to_string())], "V1's stale row gone, V2's kept");
     db.drop_db().await;
 }
 
