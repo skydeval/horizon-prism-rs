@@ -31,6 +31,8 @@ mod nav_pages;
 mod definitions_pages;
 // Look up's label cards.
 mod lookup_labels_pages;
+// Verification's badge designer.
+mod badge_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

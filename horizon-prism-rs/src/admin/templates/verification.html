@@ -1,7 +1,10 @@
 {% extends "base.html" %}
+{% block head %}<script src="{{ js }}" defer integrity="{{ sri }}"></script>
+{% endblock %}
 {% block content %}
 <h1>{{ title }}</h1>
 <p class="muted">Verification badges: the accounts Prism trusts to verify others, and the badges they give.</p>
+<div id="badge-designer" hidden data-shapes="{{ shapes }}" data-upload="/admin/modules/verification/badge-image"></div>
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}

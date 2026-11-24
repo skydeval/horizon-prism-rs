@@ -97,6 +97,21 @@ pub static ADMIN_JS_SRI: LazyLock<String> = LazyLock::new(|| {
     format!("sha384-{}", base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(ADMIN_JS.as_bytes())))
 });
 
+/// The Verification page's badge designer (badge design v1 §5), compiled
+/// in.
+pub const BADGES_JS: &str = include_str!("static/badges.js");
+
+/// Its path, hashed like the stylesheet's.
+pub static BADGES_JS_HREF: LazyLock<String> =
+    LazyLock::new(|| format!("/admin/static/badges-{}.js", &blake3::hash(BADGES_JS.as_bytes()).to_hex()[..12]));
+
+/// Its subresource-integrity value: SHA-384, base64.
+pub static BADGES_JS_SRI: LazyLock<String> = LazyLock::new(|| {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    format!("sha384-{}", base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(BADGES_JS.as_bytes())))
+});
+
 /// The largest page the section layer reads; a bigger one passes whole.
 pub const SECTION_BODY_LIMIT: usize = 4 * 1024 * 1024;
 
@@ -462,6 +477,8 @@ async fn static_file(Path(file): Path<String>) -> Response {
         ("text/javascript; charset=utf-8", JS)
     } else if path == *ADMIN_JS_HREF {
         ("text/javascript; charset=utf-8", ADMIN_JS)
+    } else if path == *BADGES_JS_HREF {
+        ("text/javascript; charset=utf-8", BADGES_JS)
     } else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -587,6 +604,10 @@ pub fn router(state: AdminState) -> Router {
         .route("/modules/music/remove-song", route(post(pages::music::remove_song)))
         .route("/modules/music/sharing", route(post(pages::music::sharing)))
         .route("/modules/verification", route(get(pages::verification::page)))
+        .route(
+            "/modules/verification/badge-image",
+            route(post(pages::verification::upload)).layer(axum::extract::DefaultBodyLimit::max(crate::verification::images::MAX_BYTES + 1)),
+        )
         .route("/communities/accounts", route(get(pages::refract::page)))
         .route("/communities/accounts/add", route(post(pages::refract::add)))
         .route("/communities/accounts/check", route(post(pages::refract::check)))

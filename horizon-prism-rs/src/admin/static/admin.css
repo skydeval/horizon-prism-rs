@@ -776,3 +776,30 @@ label.choice input { margin: 0; accent-color: var(--accent); }
 /* A marked block that is a grid item keeps its card as tall as its row. */
 .layout .grid > [data-section], .layout .grid > [id] { display: flex; flex-direction: column; }
 .layout .grid > [data-section] > .card, .layout .grid > [id] > .card { flex: 1; }
+
+/* The badge designer (badge design v1 §5): the list, the editor and the
+   preview on a light and a dark ground, whatever the admin's own theme. */
+.layout .badge-designer .badge-list { list-style: none; margin: 0.5rem 0 0; padding: 0; max-width: 44rem; }
+.layout .badge-designer .badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
+.layout .badge-designer .badge-row.editing { background: var(--accent-subtle); }
+.layout .badge-designer .badge-label { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.layout .badge-designer .badge-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.layout .badge-designer .badge-actions button, .layout .badge-designer .badge-shape { padding: 0.25rem 0.6rem; font-size: 0.85rem; }
+.layout .badge-designer .badge-thumb { display: inline-flex; align-items: center; }
+.layout .badge-designer .badge-editor { margin-top: 1rem; }
+.layout .badge-designer .badge-field { margin: 0.6rem 0; }
+.layout .badge-designer .badge-field label { display: block; margin: 0 0 0.25rem; font-weight: 600; font-size: 0.9rem; }
+.layout .badge-designer .badge-field input[type=number] { width: 7rem; padding: 0.4rem 0.5rem; font: inherit; }
+.layout .badge-designer .badge-field input[type=color] { width: 3.5rem; height: 2.2rem; padding: 0.1rem; }
+.layout .badge-designer .badge-field .muted { display: block; font-size: 0.84rem; margin-top: 0.25rem; }
+.layout .badge-designer .badge-shapes { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.layout .badge-designer .badge-shape[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-subtle); }
+.layout .badge-designer .badge-check { display: flex; align-items: center; gap: 0.5rem; margin: 0.6rem 0; }
+.layout .badge-designer .badge-check label { display: inline; margin: 0; }
+.layout .badge-designer details.badge-dark { margin: 1rem 0; }
+.layout .badge-designer .badge-preview { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.5rem; max-width: 44rem; }
+.layout .badge-designer .badge-tile { display: flex; align-items: center; gap: 0.4rem; padding: 0.75rem; border-radius: var(--radius-sm); border: 1px solid var(--line); }
+.layout .badge-designer .badge-tile.on-light { background: #ffffff; color: #0f172a; }
+.layout .badge-designer .badge-tile.on-dark { background: #161e27; color: #f1f5f9; }
+.layout .badge-designer .badge-sample { font-weight: 700; font-size: 0.95rem; }
+.layout .badge-designer .badge-sample.big { font-size: 1.6rem; }
