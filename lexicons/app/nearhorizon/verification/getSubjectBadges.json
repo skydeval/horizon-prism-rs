@@ -1,0 +1,73 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.verification.getSubjectBadges",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The badges each of the given accounts holds, as this AppView's profile views carry them in 'badges', for clients that read profiles from another AppView. Accounts with no badge are left out; each account's badges are in getBadges order. Empty while verification is off. Public; cacheable.",
+      "parameters": {
+        "type": "params",
+        "required": [
+          "dids"
+        ],
+        "properties": {
+          "dids": {
+            "type": "array",
+            "minLength": 1,
+            "maxLength": 100,
+            "items": {
+              "type": "string",
+              "format": "did"
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [
+            "subjects"
+          ],
+          "properties": {
+            "subjects": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#subjectBadges"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest"
+        },
+        {
+          "name": "RateLimitExceeded"
+        }
+      ]
+    },
+    "subjectBadges": {
+      "type": "object",
+      "required": [
+        "did",
+        "badges"
+      ],
+      "properties": {
+        "did": {
+          "type": "string",
+          "format": "did"
+        },
+        "badges": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "app.nearhorizon.verification.getBadges#badgeRef"
+          }
+        }
+      }
+    }
+  }
+}

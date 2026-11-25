@@ -1,5 +1,5 @@
 //! Badge designs (badge design v1): the validator, one-line badges
-//! migrated, images made from uploads, the image route and `getBadges`.
+//! migrated, images made from uploads, the image route, `getBadges` and `getSubjectBadges`.
 
 use std::net::SocketAddr;
 
@@ -281,5 +281,116 @@ async fn image_route_and_get_badges() {
     assert_eq!(v["badges"][1]["design"]["image"], json!(url));
     assert_eq!(v["badges"][2]["design"]["shape"], "heart");
     assert_eq!((&v["badges"][2]["order"], v["badges"][2].get("icon")), (&json!(2), None));
+    db.drop_db().await;
+}
+
+/// Over HTTP: `getSubjectBadges` answers what profile views carry in
+/// `badges`: valid and invalid, in `getBadges` order, a subject without a
+/// badge and a taken-down one left out, the DIDs deduplicated; empty while
+/// off; 1 to 100 well-formed DIDs; cached for a minute.
+#[tokio::test]
+async fn get_subject_badges_batch() {
+    use crate::kryphocron_glue::jwt::tests::{StubFetcher, verifier};
+    const V: &str = "did:plc:vvvvvvvvvvvvvvvvvvvvvvvv";
+    const ALICE: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    const BOB: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+    const CAROL: &str = "did:plc:cccccccccccccccccccccccc";
+    const DAVE: &str = "did:plc:dddddddddddddddddddddddd";
+    let Some(db) = fresh_db("verification_subject_badges").await else {
+        return;
+    };
+    let p = &db.pool;
+    for (did, handle, name) in [(ALICE, "alice.test", "Alice"), (BOB, "bob.test", "Bob"), (CAROL, "carol.test", "Carol"), (DAVE, "dave.test", "Dave")] {
+        crate::hydration::testing::actor(p, did, handle, name).await;
+    }
+    let insert = |uri: String, subject: &str, badge: Option<&str>, handle: &str, name: &str, at: &str| {
+        let (subject, badge, handle, name, at) = (subject.to_string(), badge.map(str::to_string), handle.to_string(), name.to_string(), at.to_string());
+        async move {
+            sqlx::query("INSERT INTO verifications (uri, issuer, subject, badge, handle, display_name, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz)")
+                .bind(uri)
+                .bind(V)
+                .bind(subject)
+                .bind(badge)
+                .bind(handle)
+                .bind(name)
+                .bind(at)
+                .execute(p)
+                .await
+                .expect("insert");
+        }
+    };
+    // Alice's `mods` is older than her stock record, but `getBadges` lists
+    // `verified` first.
+    insert(format!("at://{V}/{BADGE_NSID}/3kmods"), ALICE, Some("mods"), "alice.test", "Alice", "2026-11-01T09:00:00Z").await;
+    insert(format!("at://{V}/{NSID}/3kalice"), ALICE, None, "alice.test", "Alice", "2026-11-01T10:00:00Z").await;
+    insert(format!("at://{V}/{NSID}/3kbob"), BOB, None, "bob.old", "Bob", "2026-11-01T10:00:00Z").await;
+    insert(format!("at://{V}/{NSID}/3kdave"), DAVE, None, "dave.test", "Dave", "2026-11-01T10:00:00Z").await;
+    let mut sets = crate::aggregations::ScopeSets { takedowns: std::sync::Arc::new(crate::moderation::takedowns::Takedowns::of([DAVE])), ..Default::default() };
+    for d in [ALICE, BOB, CAROL, DAVE] {
+        sets.scope.insert(d.into());
+    }
+    let h = crate::hydration::testing::hydrator(p, sets);
+    let live = h.live().clone();
+    live.update(|l| {
+        l.verification_trusted = vec![TrustedVerifier { did: V.into(), kind: VerifierKind::Own, ..TrustedVerifier::default() }];
+        l.verification_badges = vec![shipped_default(), designed_badge("mods", BadgeDesign { shape: BadgeShape::Heart, fill: solid("#FF00AA"), ..BadgeDesign::default() })];
+    });
+    h.set_verification(Verification::new(p.clone(), live.clone(), None));
+    let (auth, _drainer) = verifier(StubFetcher::default(), 10, 4);
+    let app = crate::xrpc::AppState {
+        hydrator: h,
+        auth: std::sync::Arc::new(auth),
+        limits: crate::xrpc::RateLimits::new(),
+        enroller: None,
+        trusted_proxy: "172.30.0.10".parse().expect("ip"),
+        did_document: std::sync::Arc::new(json!({})),
+        membership: Default::default(),
+    };
+    let base = serve(app).await;
+    let client = reqwest::Client::new();
+    let get = |dids: Vec<String>| {
+        let q: Vec<String> = dids.iter().map(|d| format!("dids={d}")).collect();
+        let url = format!("{base}/xrpc/{GET_SUBJECT_BADGES}?{}", q.join("&"));
+        let client = client.clone();
+        async move {
+            let r = client.get(url).send().await.expect("get");
+            let status = r.status().as_u16();
+            let cache = r.headers().get("cache-control").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            (status, cache, r.json::<Value>().await.expect("json"))
+        }
+    };
+    let all = || [ALICE, BOB, CAROL, DAVE, ALICE].iter().map(|d| (*d).to_string()).collect::<Vec<_>>();
+
+    let (status, cache, v) = get(all()).await;
+    assert_eq!((status, cache.as_str(), v), (200, SUBJECT_BADGES_CACHE_CONTROL, json!({"subjects": []})), "off");
+    assert_eq!(SUBJECT_BADGES_CACHE_CONTROL, "public, max-age=60");
+
+    live.update(|l| l.verification_enabled = true);
+    let (status, cache, v) = get(all()).await;
+    assert_eq!((status, cache.as_str()), (200, "public, max-age=60"), "{v}");
+    assert_eq!(
+        v,
+        json!({"subjects": [
+            {"did": ALICE, "badges": [
+                {"id": "verified", "issuer": V, "uri": format!("at://{V}/{NSID}/3kalice"), "isValid": true, "createdAt": "2026-11-01T10:00:00.000Z"},
+                {"id": "mods", "issuer": V, "uri": format!("at://{V}/{BADGE_NSID}/3kmods"), "isValid": true, "createdAt": "2026-11-01T09:00:00.000Z"},
+            ]},
+            {"did": BOB, "badges": [
+                {"id": "verified", "issuer": V, "uri": format!("at://{V}/{NSID}/3kbob"), "isValid": false, "createdAt": "2026-11-01T10:00:00.000Z"},
+            ]},
+        ]}),
+        "Carol holds none, Dave is taken down, Alice once"
+    );
+
+    for bad in [Vec::new(), vec!["alice.test".to_string()], vec![ALICE.to_string(), "did:".to_string()], (0..101).map(|i| format!("did:plc:{i:0>24}")).collect()] {
+        let (status, _, v) = get(bad.clone()).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{bad:?} {v}");
+    }
+    let (status, _, _) = get((0..100).map(|i| format!("did:plc:{i:0>24}")).collect()).await;
+    assert_eq!(status, 200, "100 is allowed");
+
+    live.update(|l| l.verification_enabled = false);
+    let (_, _, v) = get(all()).await;
+    assert_eq!(v, json!({"subjects": []}), "off again: empty at once");
     db.drop_db().await;
 }

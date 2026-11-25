@@ -275,6 +275,7 @@ pub const SERVED: &[Served] = &[
     served("app.nearhorizon.settings.get", Family::Private, false),
     served("app.nearhorizon.settings.put", Family::Private, false),
     served("app.nearhorizon.verification.getBadges", Family::Read, true),
+    served("app.nearhorizon.verification.getSubjectBadges", Family::Read, true),
     served("app.nearhorizon.music.getLists", Family::Private, false),
     served("app.nearhorizon.music.putLists", Family::Private, false),
     served("app.nearhorizon.music.getSharedSongs", Family::Private, false),

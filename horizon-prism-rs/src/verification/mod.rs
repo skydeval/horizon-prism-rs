@@ -732,9 +732,71 @@ pub async fn get_badges(
     Ok(r)
 }
 
-/// The route, merged into the app by `serve`.
+/// `app.nearhorizon.verification.getSubjectBadges`.
+pub const GET_SUBJECT_BADGES: &str = "app.nearhorizon.verification.getSubjectBadges";
+/// Its `Cache-Control`: public, for the minute the rows are cached.
+pub const SUBJECT_BADGES_CACHE_CONTROL: &str = "public, max-age=60";
+/// The most DIDs one `getSubjectBadges` asks for.
+pub const SUBJECT_BADGES_MAX: usize = 100;
+
+/// `getSubjectBadges`'s answer: each of `dids` (in the order asked) with
+/// its `badges` from `fields`, in the order of `list` (an id not listed
+/// last); one without a badge is left out.
+#[must_use]
+pub fn subject_badges_answer(dids: &[String], fields: Option<&HashMap<String, Fields>>, list: &[BadgeConfig]) -> Value {
+    let place = |b: &Value| b["id"].as_str().and_then(|id| list.iter().position(|c| c.id == id)).unwrap_or(usize::MAX);
+    let subjects: Vec<Value> = dids
+        .iter()
+        .filter_map(|did| {
+            let mut badges = fields?.get(did)?.badges.as_array()?.clone();
+            if badges.is_empty() {
+                return None;
+            }
+            badges.sort_by_key(place);
+            Some(json!({"did": did, "badges": badges}))
+        })
+        .collect();
+    json!({ "subjects": subjects })
+}
+
+/// `GET /xrpc/app.nearhorizon.verification.getSubjectBadges?dids=…` →
+/// `{subjects}`: the `badges` a profile view of each DID carries, for
+/// clients that read profiles elsewhere. 1 to 100 DIDs, deduplicated.
+pub async fn get_subject_badges(
+    axum::extract::State(app): axum::extract::State<crate::xrpc::AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
+) -> Result<axum::response::Response, crate::xrpc::errors::XrpcError> {
+    use axum::response::IntoResponse;
+    use crate::xrpc::errors::XrpcError;
+    let prepared = crate::xrpc::auth::prepare(&app, &headers, peer, GET_SUBJECT_BADGES, crate::xrpc::auth::Access::Opt, false).await?;
+    let asked = crate::xrpc::auth::Params::parse(q.as_deref()).all("dids");
+    if asked.is_empty() || asked.len() > SUBJECT_BADGES_MAX {
+        return Err(XrpcError::invalid(format!("Error: dids must have between 1 and {SUBJECT_BADGES_MAX} items")));
+    }
+    if let Some(bad) = asked.iter().find(|d| !proto_blue::syntax::Did::is_valid(d)) {
+        return Err(XrpcError::invalid(format!("Error: dids: not a DID: {bad}")));
+    }
+    let mut dids: Vec<String> = Vec::with_capacity(asked.len());
+    for d in asked {
+        if !dids.contains(&d) {
+            dids.push(d);
+        }
+    }
+    let fields = app.hydrator.subject_badges(&prepared.req, &dids).await?;
+    let list = served_badges(app.hydrator.verification());
+    let mut r = axum::Json(subject_badges_answer(&dids, fields.as_ref(), &list)).into_response();
+    r.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(SUBJECT_BADGES_CACHE_CONTROL));
+    Ok(r)
+}
+
+/// The routes, merged into the app by `serve`.
 pub fn router(app: crate::xrpc::AppState) -> axum::Router {
-    axum::Router::new().route(&crate::admin::usage::path("verification", GET_BADGES), axum::routing::get(get_badges)).with_state(app)
+    axum::Router::new()
+        .route(&crate::admin::usage::path("verification", GET_BADGES), axum::routing::get(get_badges))
+        .route(&crate::admin::usage::path("verification", GET_SUBJECT_BADGES), axum::routing::get(get_subject_badges))
+        .with_state(app)
 }
 
 #[cfg(test)]

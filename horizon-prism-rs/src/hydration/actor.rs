@@ -403,6 +403,38 @@ impl Hydrator {
         Ok(())
     }
 
+    /// The local rows (readable ones only) and remote views a public read
+    /// renders `dids` from.
+    async fn anonymous_rows(&self, req: &Requester, dids: &[String]) -> Result<(HashMap<String, ActorRow>, HashMap<String, Value>), sqlx::Error> {
+        let readable = self.readable_dids(dids).await;
+        let rows = self.load_actor_rows(&readable).await?;
+        let mut remote = self.tier_profiles(req, dids, &readable, Tiers::List).await;
+        remote.extend(self.refract_profiles(req, dids, &rows).await);
+        Ok((rows, remote))
+    }
+
+    /// The `verification` and `badges` fields an anonymous profile view of
+    /// each of `dids` carries (`getSubjectBadges`): the same resolution,
+    /// validity and hiding as [`Hydrator::anonymous_profile_context`].
+    /// `None` while the switch is off. Only subjects holding a record are
+    /// looked up, so no other one costs a profile fetch.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn subject_badges(&self, req: &Requester, dids: &[String]) -> Result<Option<HashMap<String, crate::verification::Fields>>, sqlx::Error> {
+        let Some(v) = self.verification().filter(|v| v.enabled()) else {
+            return Ok(None);
+        };
+        let held = v.rows_for(dids).await?;
+        let dids: Vec<String> = dids.iter().filter(|d| held.get(*d).is_some_and(|r| !r.is_empty())).cloned().collect();
+        if dids.is_empty() {
+            return Ok(Some(HashMap::new()));
+        }
+        let (rows, remote) = self.anonymous_rows(req, &dids).await?;
+        self.verification_fields(&dids, |d| current_names(&rows, &remote, d)).await
+    }
+
     /// Profiles with no viewer state computed (Thread Lens, §10.3). Thread
     /// Lens is a public path, so rows come from [`Hydrator::load_actors`]
     /// (§11 G-9); the DIDs it may not read take the profile tiers (§8.1).
@@ -411,10 +443,7 @@ impl Hydrator {
     ///
     /// Database errors.
     pub(crate) async fn anonymous_profile_context(&self, req: &Requester, dids: &[String]) -> Result<ProfileContext, sqlx::Error> {
-        let readable = self.readable_dids(dids).await;
-        let rows = self.load_actor_rows(&readable).await?;
-        let mut remote = self.tier_profiles(req, dids, &readable, Tiers::List).await;
-        remote.extend(self.refract_profiles(req, dids, &rows).await);
+        let (rows, remote) = self.anonymous_rows(req, dids).await?;
         let verification = self.verification_fields(dids, |d| current_names(&rows, &remote, d)).await?;
         Ok(ProfileContext {
             verification,
