@@ -1007,12 +1007,12 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.6.0` (the hidden profile's pronoun sets, links and alt text).
+/// The pin: the vendored export is Umbrae `v0.7.2` (communities, feeds, profile copies per audience, shareable lists, the community declaration).
 #[test]
-fn umbrae_is_pinned_at_v0_6_0() {
+fn umbrae_is_pinned_at_v0_7_2() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.6.0", "commit 72df0c80c3e4d3f804ed7606f6d90b265e7c8eee"]);
+    assert_eq!(lines, ["tag v0.7.2", "commit 50b87533608b6ba555e853b475718a88d738c045"]);
 }
 
 /// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.
