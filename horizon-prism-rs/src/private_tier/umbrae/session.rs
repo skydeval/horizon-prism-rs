@@ -21,7 +21,7 @@ use super::delegations::{Entry, Status};
 
 /// The scopes the community account is asked for: the space calls Prism
 /// makes as it, and its declaration record.
-pub(crate) const SCOPE: &str = "atproto repo:tools.umbrae.community.declaration rpc:com.atproto.space.getSpace?aud=* rpc:com.atproto.space.createSpace?aud=* rpc:com.atproto.space.removeWriter?aud=* rpc:com.atproto.space.getDelegationToken?aud=*";
+pub(crate) const SCOPE: &str = "atproto repo:tools.umbrae.community.declaration space:tools.umbrae.space?skey=community&action=read&manage=create&manage=update";
 /// How long a sign-in may take.
 const PENDING_FOR: Duration = Duration::from_secs(600);
 /// How often removals and renewals are looked at.
