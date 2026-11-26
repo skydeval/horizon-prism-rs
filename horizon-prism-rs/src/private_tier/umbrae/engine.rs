@@ -762,6 +762,13 @@ impl Umbrae {
         let mut dids: Vec<String> = cursor.repos.keys().cloned().collect();
         dids.push(space.authority().to_string());
         self.writers.note(&dids);
+        // Hidden follows grow scope as public ones do (hidden-following-feed
+        // design §3).
+        if kind == Kind::OnlyMe
+            && let Err(error) = self.grow_hidden_follows(space.authority(), id).await
+        {
+            tracing::warn!(event = "umbrae_follow_growth_failed", space_id = id, %error, "scope growth from hidden follows failed; the next apply tries again");
+        }
         Ok(())
     }
 

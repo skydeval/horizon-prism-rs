@@ -1015,6 +1015,10 @@ fn umbrae_is_pinned_at_v0_7_2() {
     assert_eq!(lines, ["tag v0.7.2", "commit 50b87533608b6ba555e853b475718a88d738c045"]);
 }
 
+/// The hidden Following timeline (hidden-following-feed design).
+#[path = "following_tests.rs"]
+mod following;
+
 /// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.
 #[path = "twin_reposts_tests.rs"]
 mod twin_reposts;

@@ -49,6 +49,7 @@ pub const MAX_POST_GATE_URIS: usize = 25;
 pub const GET_PROFILES: &str = "app.nearhorizon.umbrae.getProfiles";
 pub const GET_PROFILE_IMAGE: &str = "app.nearhorizon.umbrae.getProfileImage";
 pub const GET_FOLLOWS: &str = "app.nearhorizon.umbrae.getFollows";
+pub const GET_FOLLOWING_TIMELINE: &str = "app.nearhorizon.umbrae.getFollowingTimeline";
 pub const GET_HIDDEN_POST: &str = "app.nearhorizon.umbrae.getHiddenPost";
 pub const GET_LABELERS: &str = "app.nearhorizon.umbrae.getLabelers";
 pub const GET_LABELER_IMAGE: &str = "app.nearhorizon.umbrae.getLabelerImage";
@@ -79,6 +80,20 @@ pub fn mounted() -> bool {
 /// The notify routes are mounted: they leave the per-IP backstop.
 pub(crate) fn set_notify_mounted() {
     NOTIFY_MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// SQL over every member-held hidden follow edge, `(author, subject,
+/// created_at, rkey)`, from held only-me spaces, a deleted account's left
+/// out: what the scope rebuild counts beside public follows. `None` while
+/// the hidden-post side is not running.
+#[must_use]
+pub fn hidden_follow_edges_sql() -> Option<&'static str> {
+    NOTIFY_MOUNTED.load(std::sync::atomic::Ordering::Relaxed).then_some(
+        "SELECT s.authority AS author, r.reply_parent AS subject, r.created_at AS created_at, r.rkey AS rkey \
+         FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
+         WHERE s.kind = 'only_me' AND NOT s.deleted AND NOT s.pending AND r.repo = s.authority AND r.checked = 'follow' \
+           AND r.reply_parent LIKE 'did:%' AND NOT EXISTS (SELECT 1 FROM private_space_gone g WHERE g.did = r.reply_parent)",
+    )
 }
 
 /// Whether `path` is a mounted notify route, exempt from the per-IP
@@ -142,6 +157,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_PROFILES), post(get_profiles))
         .route(&crate::admin::usage::path("private", GET_PROFILE_IMAGE), post(get_profile_image))
         .route(&crate::admin::usage::path("private", GET_FOLLOWS), post(get_follows))
+        .route(&crate::admin::usage::path("private", GET_FOLLOWING_TIMELINE), post(get_following_timeline))
         .route(&crate::admin::usage::path("private", GET_BOOKMARKS), post(get_bookmarks))
         .route(&crate::admin::usage::path("private", GET_AUTHOR_FEED), post(get_author_feed))
         .route(&crate::admin::usage::path("private", LIST_NOTIFICATIONS), post(list_notifications))
@@ -800,6 +816,45 @@ async fn get_follows(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInf
         body["cursor"] = json!(c);
     }
     super::reads(GET_FOLLOWS, "ok");
+    Ok(private_vary(&body))
+}
+
+/// `getFollowingTimeline` (hidden-following-feed design §2): the public
+/// posts and reposts of the accounts the caller follows hidden, built as
+/// `getTimeline` builds its page; an item whose author or reposter is on a
+/// hidden block list of the caller's, or lists the caller, is left out too.
+/// The cursor is sealed to the method and the caller.
+async fn get_following_timeline(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_FOLLOWING_TIMELINE).await?;
+    let start = std::time::Instant::now();
+    let input: FeedIn = input(&body)?;
+    let limit = limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
+    let cursor = given(input.cursor.as_ref()).map(|c| s.umbrae.open_cursor(GET_FOLLOWING_TIMELINE, &viewer, "", c).map_err(|_| invalid_cursor())).transpose()?;
+    let subjects = s.umbrae.hidden_follow_subjects(&viewer).await?;
+    let v = s.app.hydrator.viewer(Some(&viewer)).await?;
+    let req = crate::xrpc::auth::request_handle(v.state_did(), crate::xrpc::auth::request_ip(&s.app, &headers, peer));
+    let (mut feed, next) = s.app.hydrator.hidden_following_page(&v, &req, &subjects, limit, cursor.as_deref()).await?;
+    let mut others: Vec<String> = Vec::new();
+    for item in &feed {
+        for pointer in ["/post/author/did", "/reason/by/did"] {
+            if let Some(d) = item.pointer(pointer).and_then(Value::as_str)
+                && !others.iter().any(|o| o == d)
+            {
+                others.push(d.to_string());
+            }
+        }
+    }
+    let listed: std::collections::HashSet<String> =
+        super::blocklists::involving(&s.umbrae.pool, &viewer, &others).await?.into_iter().map(|(owner, blocked)| if owner == viewer { blocked } else { owner }).collect();
+    if !listed.is_empty() {
+        feed.retain(|item| ["/post/author/did", "/reason/by/did"].iter().all(|p| item.pointer(p).and_then(Value::as_str).is_none_or(|d| !listed.contains(d))));
+    }
+    let mut body = json!({"feed": feed});
+    if let Some(c) = next.as_deref().and_then(|k| s.umbrae.seal_cursor(GET_FOLLOWING_TIMELINE, &viewer, "", k)) {
+        body["cursor"] = json!(c);
+    }
+    floor(start, s.floors.get_timeline).await;
+    super::reads(GET_FOLLOWING_TIMELINE, "ok");
     Ok(private_vary(&body))
 }
 

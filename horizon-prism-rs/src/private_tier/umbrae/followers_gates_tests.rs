@@ -20,7 +20,7 @@ use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::serving::people;
 use crate::test_support::TestDb;
 
-const DAVE: &str = "did:plc:umbraedaveddddddddddddddd";
+pub(super) const DAVE: &str = "did:plc:umbraedaveddddddddddddddd";
 const ERIN: &str = "did:plc:umbraeerineeeeeeeeeeeeee";
 const FRAN: &str = "did:plc:umbraefranffffffffffffff";
 const GUS: &str = "did:plc:umbraegusggggggggggggggg";
@@ -84,27 +84,27 @@ fn blob(cid: &Cid, size: usize) -> Value {
     json!({"$type": "blob", "ref": {"$link": cid.to_string()}, "mimeType": "image/png", "size": size})
 }
 
-fn follow(subject: &str) -> Value {
+pub(super) fn follow(subject: &str) -> Value {
     json!({"$type": FOLLOW, "subject": subject, "createdAt": AT})
 }
 
 /// Alice's group (Bob, Dave, Erin, Fran, Gus and Hal write, Carol reads),
 /// her followers space (Bob and Erin), and her only-me space; everyone a
 /// ready member.
-struct World {
-    db: TestDb,
-    host: Host,
-    u: Arc<Umbrae>,
-    g: SpaceRef,
-    gid: i64,
-    f: SpaceRef,
-    fid: i64,
-    am: SpaceRef,
-    amid: i64,
+pub(super) struct World {
+    pub(super) db: TestDb,
+    pub(super) host: Host,
+    pub(super) u: Arc<Umbrae>,
+    pub(super) g: SpaceRef,
+    pub(super) gid: i64,
+    pub(super) f: SpaceRef,
+    pub(super) fid: i64,
+    pub(super) am: SpaceRef,
+    pub(super) amid: i64,
 }
 
 impl World {
-    async fn sync(&self, id: i64) {
+    pub(super) async fn sync(&self, id: i64) {
         assert_eq!(self.u.sync_one(id, false).await.expect("sync"), Synced::Done);
     }
 
@@ -159,7 +159,7 @@ fn tops(nodes: &[Value]) -> Vec<String> {
     nodes.iter().map(|n| n["post"]["uri"].as_str().expect("uri").to_string()).collect()
 }
 
-async fn world(name: &str) -> Option<World> {
+pub(super) async fn world(name: &str) -> Option<World> {
     let (db, host, u, g) = setup(name).await?;
     let all = [(BOB, true, true), (CAROL, true, false), (DAVE, true, true), (ERIN, true, true), (FRAN, true, true), (GUS, true, true), (HAL, true, true)];
     host.group(&g, &group_policy(None), &all);

@@ -204,15 +204,35 @@ impl Rebuild {
         if grows_on_follow(policy) {
             // Each member's earliest follows up to the cap (§9.4).
             let cap = i64::from(self.scope.max_follow_scope_per_member());
-            let followed: Vec<String> = sqlx::query_scalar(
-                "SELECT DISTINCT fs.did FROM ( \
-                   SELECT f.subject, row_number() OVER (PARTITION BY f.author ORDER BY f.created_at, f.author, f.rkey) AS n \
-                   FROM follows f JOIN dids fa ON fa.id = f.author JOIN members m ON m.did = fa.did) t \
-                 JOIN dids fs ON fs.id = t.subject WHERE n <= $1",
-            )
-            .bind(cap)
-            .fetch_all(&self.pool)
-            .await?;
+            // While Umbrae's hidden-post side runs, a member's hidden follows
+            // count with their public ones, toward the same cap
+            // (hidden-following-feed design §3).
+            let followed: Vec<String> = match crate::private_tier::umbrae::routes::hidden_follow_edges_sql() {
+                None => {
+                    sqlx::query_scalar(
+                        "SELECT DISTINCT fs.did FROM ( \
+                           SELECT f.subject, row_number() OVER (PARTITION BY f.author ORDER BY f.created_at, f.author, f.rkey) AS n \
+                           FROM follows f JOIN dids fa ON fa.id = f.author JOIN members m ON m.did = fa.did) t \
+                         JOIN dids fs ON fs.id = t.subject WHERE n <= $1",
+                    )
+                    .bind(cap)
+                    .fetch_all(&self.pool)
+                    .await?
+                }
+                Some(hidden) => {
+                    sqlx::query_scalar(&format!(
+                        "SELECT DISTINCT subject FROM ( \
+                           SELECT subject, row_number() OVER (PARTITION BY author ORDER BY created_at, author, rkey) AS n FROM ( \
+                             SELECT fa.did AS author, fs.did AS subject, f.created_at AS created_at, f.rkey::text AS rkey \
+                             FROM follows f JOIN dids fa ON fa.id = f.author JOIN members m ON m.did = fa.did JOIN dids fs ON fs.id = f.subject \
+                             UNION ALL SELECT h.author, h.subject, h.created_at, h.rkey FROM ({hidden}) h JOIN members m ON m.did = h.author) u) t \
+                         WHERE n <= $1"
+                    ))
+                    .bind(cap)
+                    .fetch_all(&self.pool)
+                    .await?
+                }
+            };
             for d in followed {
                 *out.entry(d).or_insert(0) |= REASON_FOLLOWED;
             }

@@ -942,6 +942,40 @@ impl Hydrator {
         Ok(Ok(Self::emit(out)))
     }
 
+    /// A page of the hidden Following timeline (hidden-following-feed
+    /// design §2): the `feed_items` whose originator is one of `subjects`,
+    /// in [`crate::db::posts::FEED_ORDER`], built as `get_timeline`'s page
+    /// is, so the viewer's mutes, blocks and moderation apply as there.
+    /// Returns the feed and the local cursor of the last row scanned when
+    /// the page was full. A viewer who is not a ready member gets nothing.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn hidden_following_page(&self, viewer: &Viewer, req: &Requester, subjects: &[String], limit: u32, cursor: Option<&str>) -> Result<(Vec<Value>, Option<String>), sqlx::Error> {
+        if viewer.state_did().is_none() || subjects.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let (at, after_uri) = parse_local_cursor(cursor);
+        let items: Vec<FeedItem> = sqlx::query_as(&format!(
+            "SELECT {} FROM feed_items f \
+             WHERE f.originator = ANY(ARRAY(SELECT d.id FROM dids d WHERE d.did = ANY($1))) AND {} \
+             {} LIMIT $4",
+            crate::db::posts::FEED_ITEM_COLUMNS,
+            crate::db::posts::feed_after(2, 3),
+            crate::db::posts::FEED_ORDER,
+        ))
+        .bind(subjects)
+        .bind(at)
+        .bind(after_uri.unwrap_or_default())
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await?;
+        let feed = self.without_excluded(viewer, self.feed_views(viewer, req, &items).await?).await?;
+        let next = if items.len() == usize::try_from(limit).unwrap_or(usize::MAX) { items.last().map(|last| local_cursor(last.sort_at, &last.uri)) } else { None };
+        Ok((feed, next))
+    }
+
     /// A Constellation `/links` page through the read-time cache. `Ok(None)`
     /// is Constellation unavailable, where the caller falls back to local
     /// rows.

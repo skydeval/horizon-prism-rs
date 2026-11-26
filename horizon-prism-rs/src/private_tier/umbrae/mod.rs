@@ -162,6 +162,8 @@ pub(crate) struct Umbrae {
     pub(crate) readers: std::sync::OnceLock<readers::Readers>,
     /// The mention backfill has run: the mention source is read.
     pub(crate) mentions_ready: std::sync::atomic::AtomicBool,
+    /// The public views, once started: scope growth from hidden follows.
+    pub(crate) hydrator: std::sync::OnceLock<crate::hydration::Hydrator>,
 }
 
 impl Umbrae {
@@ -190,6 +192,7 @@ impl Umbrae {
             labelers: std::sync::OnceLock::new(),
             readers: std::sync::OnceLock::new(),
             mentions_ready: std::sync::atomic::AtomicBool::new(false),
+            hydrator: std::sync::OnceLock::new(),
         })
     }
 
@@ -281,6 +284,7 @@ pub(crate) async fn start(
     let writers = writers::Writers::new(Some(resolver), Some(client));
     let umbrae = Umbrae::new(pool.clone(), u.clone(), &cfg.env.public_hostname, state_key.map(|k| StateKey::new(k.expose())), wire, dir, keys, writers);
     let hidden = umbrae.hidden;
+    let _ = umbrae.hydrator.set(app.hydrator.clone());
     let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
     // Data kept from an earlier run never reaches a reader untaken-down.
     let withheld = umbrae.reconcile_withheld().await.map_err(|e| format!("reconciling Umbrae takedowns: {e}"))?;

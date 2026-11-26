@@ -246,6 +246,90 @@ impl Umbrae {
         Ok(self.referenced_blob(&s.admitted, "profile", cid).await?.map(|mime| (s.held.id, mime)))
     }
 
+    /// The subjects of the viewer's own hidden follows, from their live
+    /// only-me space as `getFollows` reads it: distinct, a deleted account
+    /// left out. Empty when the space isn't held, live or visible.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn hidden_follow_subjects(&self, viewer: &str) -> Result<Vec<String>, sqlx::Error> {
+        let Ok(only_me) = umbrae::space::only_me_space(viewer) else { return Ok(Vec::new()) };
+        let only_me = only_me.to_string();
+        let Some(own) = self.held_space(&only_me).filter(|h| h.kind == Kind::OnlyMe && h.live(self.cfg.serve_stale_mins, Utc::now())) else {
+            return Ok(Vec::new());
+        };
+        let vis = self.visible(viewer, Some(&only_me), Some(viewer)).await?;
+        if !vis.allows(own.id, viewer) {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar(
+            "SELECT DISTINCT r.reply_parent FROM private_space_records r \
+             WHERE r.space_id = $1 AND r.repo = $2 AND r.collection = $3 AND r.checked = 'follow' AND r.reply_parent IS NOT NULL \
+               AND NOT EXISTS (SELECT 1 FROM private_space_gone sg WHERE sg.did = r.reply_parent)",
+        )
+        .bind(own.id)
+        .bind(viewer)
+        .bind(FOLLOW)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Scope growth from an owner's hidden follows (hidden-following-feed
+    /// design §3), after an apply of their only-me space: under a policy
+    /// that grows on follows, a member's hidden follow subjects not in
+    /// scope join it as a public follow's would, within what the member's
+    /// follow cap leaves, and each is a hold. Scope holds the subject only.
+    /// Nothing without the public views' state (tests).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn grow_hidden_follows(&self, owner: &str, space_id: i64) -> Result<usize, sqlx::Error> {
+        let Some(hydrator) = self.hydrator.get() else { return Ok(0) };
+        let scope = hydrator.scope();
+        if !crate::aggregations::policy::grows_on_follow(scope.policy()) {
+            return Ok(0);
+        }
+        let subjects: Vec<String> = sqlx::query_scalar(
+            "SELECT r.reply_parent FROM private_space_records r \
+             WHERE r.space_id = $1 AND r.repo = $2 AND r.collection = $3 AND r.checked = 'follow' AND r.reply_parent LIKE 'did:%' \
+             GROUP BY r.reply_parent ORDER BY min(r.rkey COLLATE \"C\")",
+        )
+        .bind(space_id)
+        .bind(owner)
+        .bind(FOLLOW)
+        .fetch_all(&self.pool)
+        .await?;
+        if subjects.is_empty() {
+            return Ok(0);
+        }
+        let sets = scope.read_guard().await;
+        if !sets.is_member(owner) {
+            return Ok(0);
+        }
+        let public = sets.member_follows.get(owner).copied().unwrap_or(0);
+        let room = usize::try_from(scope.max_follow_scope_per_member().saturating_sub(public)).unwrap_or(0);
+        let holds: Vec<String> = subjects.into_iter().take(room).collect();
+        let plan = crate::aggregations::growth::GrowthPlan {
+            subjects: holds.iter().filter(|s| !sets.in_scope(s)).map(|s| (s.clone(), crate::aggregations::REASON_FOLLOWED)).collect(),
+            holds: holds.clone(),
+        };
+        scope.touch(&plan.holds);
+        if plan.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut locks = plan.lock_dids();
+        locks.sort_unstable();
+        crate::db::locks::lock_dids_shared(&mut tx, &locks).await?;
+        let added = crate::aggregations::growth::apply(&mut tx, &plan).await?;
+        tx.commit().await?;
+        drop(sets);
+        crate::aggregations::growth::commit_in_memory(scope, &added, None).await;
+        Ok(added.len())
+    }
+
     /// `getFollows` (§32.6): the caller's own hidden follows, from
     /// their own only-me space while it is live, newest first by record
     /// key, the newest follow of each subject only; a follow of a deleted
