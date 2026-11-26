@@ -4,9 +4,12 @@
 //!   `self` in their followers space. It is shown to whoever may see that
 //!   space (approved followers and the authority) and may see the record,
 //!   and passes the moderation gate; every other case leaves the actor
-//!   out, alike. Images are bare CIDs; the bytes come only through
-//!   `getProfileImage`, CID-checked, never public. No space or record URI
-//!   is sent.
+//!   out, alike. Images (the avatar, the banner, link icons) are bare
+//!   CIDs; the bytes come only through `getProfileImage`, CID-checked,
+//!   never public. No space or record URI is sent. Umbrae v0.6.0's fields
+//!   (pronoun sets and mode, links, alt text) are checked again as served,
+//!   since a row held before v0.6.0 was never checked for them: an entry
+//!   that fails is left out, never the profile.
 //! - **Hidden follows** are served to their owner only, from their own
 //!   live only-me space, newest first by record key; a follow of a deleted
 //!   account is left out. Blocks don't apply: it is the owner's own list.
@@ -15,8 +18,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Utc;
+use proto_blue::common::strings::grapheme_len;
 use serde_json::{Value, json};
-use umbrae_lexicons::{FOLLOW, PROFILE, SELF_RKEY};
+use umbrae_lexicons::{FOLLOW, MAX_LINK_TITLE, MAX_PROFILE_LINKS, MAX_PRONOUN_FORMS, MAX_PRONOUN_SETS, PROFILE, SELF_RKEY};
 
 use super::context::Ctx;
 use super::serve::{Admitted, MAX_LIMIT, Page, PostRow};
@@ -40,6 +44,73 @@ pub(in crate::private_tier) struct Seen {
 /// A blob ref's CID as stored JSON: `{"ref": {"$link": cid}}`.
 fn blob_cid(v: Option<&Value>) -> Option<String> {
     v?.pointer("/ref/$link").and_then(Value::as_str).map(str::to_string)
+}
+
+/// A string of 1 to `bytes` bytes and at most `graphemes` graphemes, as
+/// Umbrae v0.6.0 checks the profile's new fields.
+fn bounded(v: Option<&Value>, bytes: usize, graphemes: usize) -> Option<&str> {
+    v?.as_str().filter(|s| !s.is_empty() && s.len() <= bytes && grapheme_len(s) <= graphemes)
+}
+
+/// An https URL, as Umbrae checks a profile link.
+fn is_https(url: &str) -> bool {
+    url.len() > "https://".len() && url.len() <= 2048 && url.starts_with("https://") && !url.contains(char::is_whitespace)
+}
+
+/// An image blob as Umbrae allows on a profile: png or jpeg, at most 1 MB.
+/// Its CID and `mimeType`.
+fn image_blob(v: Option<&Value>) -> Option<(String, String)> {
+    let v = v?;
+    let mime = v.get("mimeType")?.as_str()?;
+    let size = v.get("size")?.as_i64()?;
+    (v.get("$type")?.as_str()? == "blob" && ["image/png", "image/jpeg"].contains(&mime) && (0..=1_000_000).contains(&size)).then_some((blob_cid(Some(v))?, mime.to_string()))
+}
+
+/// One profile link as served.
+struct Link {
+    url: String,
+    title: Option<String>,
+    /// The icon's CID and `mimeType`.
+    icon: Option<(String, String)>,
+}
+
+/// The profile's links that hold (Umbrae v0.6.0), the first 10: a link
+/// with no https URL is left out; a bad title or icon is left off its
+/// link. Shorteners and duplicates are Horizon's to hide.
+fn links(v: &Value) -> Vec<Link> {
+    let Some(links) = v.get("links").and_then(Value::as_array) else { return Vec::new() };
+    links
+        .iter()
+        .filter_map(|l| {
+            let url = bounded(l.get("url"), 2048, 2048).filter(|u| is_https(u))?;
+            Some(Link { url: url.to_string(), title: bounded(l.get("title"), 300, MAX_LINK_TITLE).map(str::to_string), icon: image_blob(l.get("icon")) })
+        })
+        .take(MAX_PROFILE_LINKS)
+        .collect()
+}
+
+/// The profile's pronoun sets that hold, the first 10: a set with 0 or
+/// more than 12 forms, or a form over 24 graphemes, is left out. An empty
+/// array is served as written (it hides the short form); one whose every
+/// set is left out is not served.
+fn pronoun_sets(v: &Value) -> Option<Value> {
+    let sets = v.get("pronounSets")?.as_array()?;
+    if sets.is_empty() {
+        return Some(json!([]));
+    }
+    let kept: Vec<Value> = sets
+        .iter()
+        .filter_map(|s| {
+            let forms = s.get("forms")?.as_array()?;
+            if !(1..=MAX_PRONOUN_FORMS).contains(&forms.len()) {
+                return None;
+            }
+            let forms: Vec<&str> = forms.iter().map(|f| bounded(Some(f), 64, 24)).collect::<Option<_>>()?;
+            Some(json!({"forms": forms}))
+        })
+        .take(MAX_PRONOUN_SETS)
+        .collect();
+    (!kept.is_empty()).then_some(Value::Array(kept))
 }
 
 impl Umbrae {
@@ -127,6 +198,34 @@ impl Umbrae {
                     view[key] = json!(cid);
                 }
             }
+            // Umbrae v0.6.0: what holds is served, the rest left out.
+            if let Some(sets) = pronoun_sets(v) {
+                view["pronounSets"] = sets;
+            }
+            if let Some(mode) = v.get("pronounDisplayMode").and_then(Value::as_str) {
+                view["pronounDisplayMode"] = json!(if mode == "firstOnly" { "firstOnly" } else { "all" });
+            }
+            let links: Vec<Value> = links(v)
+                .into_iter()
+                .map(|l| {
+                    let mut x = json!({"url": l.url});
+                    if let Some(t) = l.title {
+                        x["title"] = json!(t);
+                    }
+                    if let Some((cid, _)) = l.icon {
+                        x["icon"] = json!(cid);
+                    }
+                    x
+                })
+                .collect();
+            if !links.is_empty() {
+                view["links"] = Value::Array(links);
+            }
+            for key in ["avatarAlt", "bannerAlt"] {
+                if let Some(alt) = bounded(v.get(key), 20_000, 2000) {
+                    view[key] = json!(alt);
+                }
+            }
             out.insert(s.actor, view);
         }
         Ok(out)
@@ -134,13 +233,16 @@ impl Umbrae {
 
     /// For `getProfileImage`: the followers space's id and the image's
     /// `mimeType`, when the viewer may see `actor`'s hidden profile and
-    /// `cid` is its avatar or banner.
+    /// `cid` is its avatar, its banner or a served link's icon.
     ///
     /// # Errors
     ///
     /// Database errors.
     pub(crate) async fn profile_image(&self, viewer: &str, actor: &str, cid: &str) -> Result<Option<(i64, Option<String>)>, sqlx::Error> {
         let Some(s) = self.seen_profiles(viewer, &[actor.to_string()]).await?.pop() else { return Ok(None) };
+        if let Some((_, mime)) = links(&s.value).into_iter().filter_map(|l| l.icon).find(|(c, _)| c == cid) {
+            return Ok(Some((s.held.id, Some(mime))));
+        }
         Ok(self.referenced_blob(&s.admitted, "profile", cid).await?.map(|mime| (s.held.id, mime)))
     }
 

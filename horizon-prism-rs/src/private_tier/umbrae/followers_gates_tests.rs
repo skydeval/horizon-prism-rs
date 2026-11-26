@@ -812,6 +812,81 @@ async fn deletion_cascades() {
     w.db.drop_db().await;
 }
 
+/// Umbrae v0.6.0's profile fields: pronoun sets and mode, links (an icon
+/// a bare CID, served by `getProfileImage`) and alt text pass through; on
+/// a row held before v0.6.0 checked them, each entry that fails is left
+/// out and the profile still served.
+#[tokio::test]
+async fn hidden_profile_v060_fields() {
+    let Some(w) = world("umbrae_followers_gates_profile_v060").await else { return };
+    let (avatar, banner, icon) = (Cid::for_raw(b"avatar bytes"), Cid::for_raw(b"banner bytes"), Cid::for_raw(b"icon bytes"));
+    let mut p = alice_profile(&avatar, &banner);
+    p["pronounSets"] = json!([{"forms": ["she", "her"]}, {"forms": ["they", "them"]}]);
+    p["pronounDisplayMode"] = json!("firstOnly");
+    p["links"] = json!([{"url": "https://alice.example/shop", "title": "Shop", "icon": blob(&icon, 10)}, {"url": "https://alice.example"}]);
+    p["avatarAlt"] = json!("A cat on a keyboard");
+    p["bannerAlt"] = json!("Mountains");
+    w.host.put(&w.f, ALICE, PROFILE, "self", &p);
+    w.sync_all().await;
+    let one = vec![ALICE.to_string()];
+    let got = w.u.profiles(BOB, &one).await.expect("profiles");
+    let view = got.get(ALICE).expect("a follower sees it");
+    assert_eq!(view["pronounSets"], json!([{"forms": ["she", "her"]}, {"forms": ["they", "them"]}]));
+    assert_eq!(view["pronounDisplayMode"], "firstOnly");
+    assert_eq!(view["links"], json!([{"url": "https://alice.example/shop", "title": "Shop", "icon": icon.to_string()}, {"url": "https://alice.example"}]));
+    assert_eq!((view["avatarAlt"].as_str(), view["bannerAlt"].as_str()), (Some("A cat on a keyboard"), Some("Mountains")));
+    let fid = w.fid;
+    assert_eq!(w.u.profile_image(BOB, ALICE, &icon.to_string()).await.expect("image"), Some((fid, Some("image/png".to_string()))), "a link icon");
+    assert_eq!(w.u.profile_image(DAVE, ALICE, &icon.to_string()).await.expect("image"), None, "a non-follower");
+    // A row held before v0.6.0 checked these fields: only what holds.
+    let (pdf, kept_icon, lost_icon) = (Cid::for_raw(b"pdf"), Cid::for_raw(b"kept"), Cid::for_raw(b"lost"));
+    let mut pdf_blob = blob(&pdf, 10);
+    pdf_blob["mimeType"] = json!("application/pdf");
+    let mut old = alice_profile(&avatar, &banner);
+    old["pronounSets"] = json!([{"forms": []}, {"forms": ["xe", "x".repeat(25)]}, {"forms": ["xe", "xem"]}, "not a set", {"forms": vec!["a"; 13]}]);
+    old["pronounDisplayMode"] = json!("someday");
+    let mut links = vec![
+        json!({"url": "http://alice.example", "icon": blob(&lost_icon, 10)}),
+        json!({"url": "javascript:alert(1)"}),
+        json!({"url": "https://alice.example/a b"}),
+        json!({"title": "no url"}),
+        json!({"url": "https://ok.example", "title": "x".repeat(31), "icon": pdf_blob}),
+        json!({"url": "https://kept.example", "title": "Kept", "icon": blob(&kept_icon, 10)}),
+    ];
+    links.extend((0..12).map(|i| json!({"url": format!("https://more.example/{i}")})));
+    old["links"] = Value::Array(links);
+    old["avatarAlt"] = json!("");
+    old["bannerAlt"] = json!("x".repeat(2001));
+    let uri = w.f.record(ALICE, PROFILE, "self").expect("u").to_string();
+    let (bytes, _) = super::super::fake::encode(&old);
+    sqlx::query("UPDATE private_space_records SET value = $1 WHERE uri = $2").bind(&bytes).bind(&uri).execute(&w.u.pool).await.expect("old row");
+    let got = w.u.profiles(BOB, &one).await.expect("profiles");
+    let view = got.get(ALICE).expect("the profile is still served");
+    assert_eq!(view["displayName"], "Alice Hidden");
+    assert_eq!(view["pronounSets"], json!([{"forms": ["xe", "xem"]}]));
+    assert_eq!(view["pronounDisplayMode"], "all", "unknown reads as all");
+    let links = view["links"].as_array().expect("links");
+    assert_eq!(links.len(), 10, "the first 10 that hold");
+    assert_eq!(links[0], json!({"url": "https://ok.example"}), "a bad title and icon are left off");
+    assert_eq!(links[1], json!({"url": "https://kept.example", "title": "Kept", "icon": kept_icon.to_string()}));
+    assert_eq!(links[9], json!({"url": "https://more.example/7"}));
+    assert!(view.get("avatarAlt").is_none() && view.get("bannerAlt").is_none(), "{view}");
+    assert!(w.u.profile_image(BOB, ALICE, &kept_icon.to_string()).await.expect("image").is_some());
+    for c in [lost_icon, pdf] {
+        assert_eq!(w.u.profile_image(BOB, ALICE, &c.to_string()).await.expect("image"), None, "not served: {c}");
+    }
+    // Every set left out: none served; an empty array is served as written.
+    old["pronounSets"] = json!([{"forms": []}]);
+    let (bytes, _) = super::super::fake::encode(&old);
+    sqlx::query("UPDATE private_space_records SET value = $1 WHERE uri = $2").bind(&bytes).bind(&uri).execute(&w.u.pool).await.expect("old row");
+    assert!(w.u.profiles(BOB, &one).await.expect("profiles")[ALICE].get("pronounSets").is_none());
+    old["pronounSets"] = json!([]);
+    let (bytes, _) = super::super::fake::encode(&old);
+    sqlx::query("UPDATE private_space_records SET value = $1 WHERE uri = $2").bind(&bytes).bind(&uri).execute(&w.u.pool).await.expect("old row");
+    assert_eq!(w.u.profiles(BOB, &one).await.expect("profiles")[ALICE]["pronounSets"], json!([]));
+    w.db.drop_db().await;
+}
+
 /// Over HTTP: the shapes, headers and refusals of `getProfiles`,
 /// `getProfileImage` and `getFollows`; the non-member answer; 501 while
 /// hidden posts are off.

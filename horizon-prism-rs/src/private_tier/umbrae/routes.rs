@@ -725,7 +725,7 @@ fn image_not_found() -> XrpcError {
 }
 
 /// `getProfileImage` (POST `{actor, cid}`: no Umbrae value in a URL): a
-/// hidden profile's avatar or banner, for whoever may see the profile;
+/// hidden profile's avatar, banner or link icon, for whoever may see the profile;
 /// fetched with the followers space's credential, CID-checked, an image
 /// type only, never cached.
 async fn get_profile_image(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
