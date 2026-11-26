@@ -20,7 +20,7 @@ pub(crate) const FRESH: TimeDelta = TimeDelta::minutes(15);
 /// `tools.umbrae.space`.
 #[must_use]
 pub fn hidden_post(uri: &str) -> Option<SpaceRecordUri> {
-    let u = SpaceRecordUri::parse(uri).ok()?;
+    let u = super::space_uri::record(uri).ok()?;
     (u.space().space_type() == umbrae::SPACE_TYPE && u.collection() == umbrae_lexicons::POST).then_some(u)
 }
 
@@ -29,7 +29,7 @@ pub fn hidden_post(uri: &str) -> Option<SpaceRecordUri> {
 /// with the `checked` word its held row carries.
 #[must_use]
 pub fn hidden_record(uri: &str) -> Option<(SpaceRecordUri, &'static str)> {
-    let u = SpaceRecordUri::parse(uri).ok()?;
+    let u = super::space_uri::record(uri).ok()?;
     if u.space().space_type() != umbrae::SPACE_TYPE {
         return None;
     }
@@ -106,7 +106,8 @@ impl Umbrae {
         let Some(row) = self.held_record(&text, checked).await? else {
             return Ok(Err(degraded));
         };
-        let value = super::json::block_to_json(&row.value);
+        // The version as stored, so its value hashes to its CID.
+        let value = super::json::block_to_json_exact(&row.value);
         let versions: Vec<Value> = match value {
             Some(v) if asked.is_none_or(|a| same(a, &row.cid)) => vec![json!({"cid": row.cid, "indexedAt": ts(row.cid_at), "value": v})],
             _ => Vec::new(),

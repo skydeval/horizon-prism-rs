@@ -24,9 +24,22 @@ pub(crate) fn to_json(v: &D) -> Value {
     }
 }
 
-/// A stored DRISL block as lexicon JSON; `None` when it does not decode.
+/// A stored DRISL block as lexicon JSON, as served: its old-form space
+/// URIs (a record written before Umbrae v0.5.0) read as the new form, so
+/// only the new form is served. Such a record's JSON no longer hashes to
+/// its CID; [`block_to_json_exact`] is the block as stored. `None` when it
+/// does not decode.
 #[must_use]
 pub(crate) fn block_to_json(bytes: &[u8]) -> Option<Value> {
+    let mut v = block_to_json_exact(bytes)?;
+    super::space_uri::accept_json(&mut v);
+    Some(v)
+}
+
+/// A stored DRISL block as lexicon JSON, exactly: its DRISL encoding is
+/// the same block. `None` when it does not decode.
+#[must_use]
+pub(crate) fn block_to_json_exact(bytes: &[u8]) -> Option<Value> {
     drisl::decode(bytes).ok().map(|v| to_json(&v))
 }
 
@@ -66,7 +79,7 @@ mod tests {
     #[test]
     fn t15_round_trips_keep_the_cid() {
         let image = Cid::for_raw(b"image bytes");
-        let parent = "at://did:plc:a/space/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:b/tools.umbrae.post/3mbaaaaaaaaa2";
+        let parent = "at:space/did:plc:a/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:b/tools.umbrae.post/3mbaaaaaaaaa2";
         let shapes = [
             json!({"$type": "tools.umbrae.post", "text": "plain", "createdAt": "2026-11-14T10:00:00.000Z"}),
             json!({"$type": "tools.umbrae.post", "text": "with a link", "createdAt": "2026-11-14T10:00:00.000Z",
@@ -86,5 +99,22 @@ mod tests {
         }
         let with_blob = umbrae_sync::json::to_drisl(&json!({"embed": {"image": {"$type": "blob", "ref": {"$link": image.to_string()}, "mimeType": "image/png", "size": 1}}})).expect("d");
         assert_eq!(blob_refs(&with_blob), vec![(image.to_string(), Some("image/png".to_string()))]);
+    }
+
+    /// Umbrae v0.5.0: a record stored with an old-form ref is served with
+    /// the new form; the exact read is the block as stored.
+    #[test]
+    fn served_values_hold_only_the_new_form() {
+        let old = "at://did:plc:a/space/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:b/tools.umbrae.post/3mbaaaaaaaaa2";
+        let new = "at:space/did:plc:a/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:b/tools.umbrae.post/3mbaaaaaaaaa2";
+        let cid = Cid::for_raw(b"x").to_string();
+        let shape = json!({"$type": "tools.umbrae.post", "text": format!("not {old}"), "createdAt": "2026-11-14T10:00:00.000Z",
+            "reply": {"root": {"uri": old, "cid": cid}, "parent": {"uri": old, "cid": cid}}});
+        let block = drisl::encode(&umbrae_sync::json::to_drisl(&shape).expect("drisl")).expect("encode");
+        let served = block_to_json(&block).expect("decodes");
+        assert_eq!(served["reply"]["root"]["uri"], new);
+        assert_eq!(served["reply"]["parent"]["uri"], new);
+        assert_eq!(served["text"], format!("not {old}"), "prose is never rewritten");
+        assert_eq!(block_to_json_exact(&block).expect("decodes"), shape);
     }
 }

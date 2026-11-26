@@ -13,7 +13,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use umbrae_core::uri::SpaceRecordUri;
 
 use super::Umbrae;
 use super::engine::MAX_URI;
@@ -46,8 +45,9 @@ impl Keyset {
         if uri.len() > MAX_URI {
             return None;
         }
-        SpaceRecordUri::parse(uri).ok()?;
-        Some(Self { at, uri: uri.to_string() })
+        // A cursor sealed before v0.5.0 holds the old form: read as the new.
+        let uri = super::space_uri::record(uri).ok()?.to_string();
+        Some(Self { at, uri })
     }
 }
 

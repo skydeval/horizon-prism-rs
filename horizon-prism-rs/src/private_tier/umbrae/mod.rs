@@ -35,6 +35,7 @@ pub(crate) mod retention;
 pub(crate) mod routes;
 pub(crate) mod seal;
 pub(crate) mod serve;
+pub(crate) mod space_uri;
 pub(crate) mod takedown;
 pub(crate) mod transport;
 pub(crate) mod writers;

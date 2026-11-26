@@ -235,7 +235,7 @@ pub struct LabelRow {
 /// What kind of thing a subject is, in a word.
 #[must_use]
 pub fn kind(subject: &str) -> &'static str {
-    if !subject.starts_with("at://") {
+    if !crate::moderation::record_subject(subject) {
         "account"
     } else if subject.split('/').nth(3) == Some("app.bsky.feed.post") {
         "post"

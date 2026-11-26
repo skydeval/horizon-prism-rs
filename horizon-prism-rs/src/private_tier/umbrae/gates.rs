@@ -24,7 +24,6 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use umbrae_core::drisl::{self, Value as D};
 use umbrae_core::uri::SpaceRecordUri;
 use umbrae_lexicons::{FOLLOWERS_SKEY, POST, POSTGATE, RULE_LIST, Record, ReplyRule, THREADGATE};
 
@@ -78,9 +77,10 @@ fn gated_post(r: &RowOut) -> Option<(SpaceRecordUri, String)> {
     Some((uri, post))
 }
 
-/// The record a gate row holds, re-validated from its stored value.
+/// The record a gate row holds, re-validated from its stored value, its
+/// old-form refs read as the new form.
 fn record_of(uri: &SpaceRecordUri, value: &[u8]) -> Option<Record> {
-    let D::Map(m) = drisl::decode(value).ok()? else { return None };
+    let m = super::space_uri::decode_readable(value)?;
     umbrae_lexicons::validate_record(uri, &m).ok().flatten()
 }
 
@@ -183,7 +183,7 @@ fn on_root(g: &str) -> String {
 
 /// SQL: some rule of gate `g` admits the account `r` (a DID expression).
 fn admits_sql(g: &str, r: &str, stale_mins: u32) -> String {
-    let followers = format!("'at://' || {g}.repo || '/space/{}/{FOLLOWERS_SKEY}'", umbrae::SPACE_TYPE);
+    let followers = format!("'{}' || {g}.repo || '/{}/{FOLLOWERS_SKEY}'", umbrae_core::uri::SPACE_URI_PREFIX, umbrae::SPACE_TYPE);
     format!(
         "(({g}.mention AND EXISTS (SELECT 1 FROM private_space_mentions gm WHERE gm.mentioned_did = {r} AND gm.uri = {g}.post_uri)) \
           OR ({g}.following AND (EXISTS (SELECT 1 FROM private_spaces gs JOIN private_space_records gf ON gf.space_id = gs.id \

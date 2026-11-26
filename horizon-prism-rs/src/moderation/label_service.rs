@@ -157,7 +157,7 @@ impl LabelService {
                 self.name()
             ));
         }
-        if adding && val == "!hide" && !subject.starts_with("at://") {
+        if adding && val == "!hide" && !super::record_subject(subject) {
             return Some("Prism hides posts, not accounts: take the account down, or hide its posts.".to_string());
         }
         None

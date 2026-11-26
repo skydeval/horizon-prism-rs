@@ -146,7 +146,7 @@ mod tests {
             method: umbrae_sync::Method::Get,
             base: base.to_string(),
             nsid,
-            query: vec![("space", "at://did:plc:a/space/tools.umbrae.space/3k a".to_string())],
+            query: vec![("space", "at:space/did:plc:a/tools.umbrae.space/3k a".to_string())],
             headers: vec![("Signature-Input", "sig=()".to_string())],
             body: None,
         }
@@ -191,7 +191,7 @@ mod tests {
         use umbrae_sync::Transport as _;
         let got = wire.send(request(&base, "com.atproto.space.getRecord")).await.expect("answer");
         assert_eq!(got.status, 200);
-        assert_eq!(got.header("x-echo-query"), Some("space=at%3A%2F%2Fdid%3Aplc%3Aa%2Fspace%2Ftools.umbrae.space%2F3k+a"));
+        assert_eq!(got.header("x-echo-query"), Some("space=at%3Aspace%2Fdid%3Aplc%3Aa%2Ftools.umbrae.space%2F3k+a"));
         assert_eq!(got.header("x-echo-sig"), Some("sig=()"));
         assert!(got.headers.iter().all(|(k, _)| *k == k.to_ascii_lowercase()));
         let redirected = wire.send(request(&base, "com.atproto.space.listWriters")).await.expect("answer");

@@ -503,8 +503,8 @@ async fn long_uris() {
     let u = &w.u;
     let mut ids = Vec::new();
     for (extra, skey) in [(0usize, "3mbbbbbbbbbf2"), (1, "3mbbbbbbbbbg2")] {
-        // at://<auth>/space/tools.umbrae.space/<skey>/<bob>/tools.umbrae.post/<tid>
-        let fixed = format!("at:///space/tools.umbrae.space/{skey}/{BOB}/{POST}/{}", tid(1)).len();
+        // at:space/<auth>/tools.umbrae.space/<skey>/<bob>/tools.umbrae.post/<tid>
+        let fixed = format!("at:space//tools.umbrae.space/{skey}/{BOB}/{POST}/{}", tid(1)).len();
         let auth = format!("did:web:{}", "a".repeat(1024 + extra - fixed - "did:web:".len()));
         let space = group_space(&auth, skey).expect("space");
         w.host.account(&auth);
@@ -568,7 +568,7 @@ async fn indexes_are_used() {
     for (sql, index) in [
         ("SELECT space_id FROM private_space_records WHERE checked = 'like' AND reply_parent = ANY(ARRAY['at://x'])", "private_space_records_like_subject"),
         (
-            "SELECT uri FROM private_space_records WHERE split_part(reply_parent, '/', 7) = 'did:plc:x' AND checked = 'like' ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT 5",
+            "SELECT uri FROM private_space_records WHERE split_part(reply_parent, '/', 5) = 'did:plc:x' AND checked = 'like' ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT 5",
             "private_space_records_parent_author",
         ),
         ("SELECT uri FROM private_space_mentions WHERE mentioned_did = 'did:plc:x' ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT 5", "private_space_mentions_did"),

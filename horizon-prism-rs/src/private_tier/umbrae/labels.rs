@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use umbrae::labeler::{Audiences, can_view_label, can_view_repost_label, current_labels};
-use umbrae_core::drisl::{self, Value as D};
+use umbrae_core::drisl;
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae_lexicons::{Label, LabelSubject, LabelerRecord, label_subject, validate_labeler_record};
 
@@ -56,7 +56,7 @@ pub(crate) async fn labeler_records(conn: &mut PgConnection, space_id: i64, spac
     Ok(rows
         .into_iter()
         .filter_map(|(collection, rkey, value)| {
-            let D::Map(m) = drisl::decode(&value).ok()? else { return None };
+            let m = super::space_uri::decode_readable(&value)?;
             let uri = space.record(space.authority(), &collection, &rkey).ok()?;
             validate_labeler_record(&uri, &m).ok()?.map(|r| (rkey, r))
         })

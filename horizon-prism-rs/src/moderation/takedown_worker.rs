@@ -197,7 +197,7 @@ impl TakedownWorker {
     async fn next(&self, uris: bool) -> Result<Option<Row>, sqlx::Error> {
         sqlx::query_as(
             "SELECT subject, state, turn, attempts, waiting_since FROM takedowns \
-             WHERE state IN ('removing', 'restoring') AND not_before <= now() AND (left(subject, 5) = 'at://') = $1 \
+             WHERE state IN ('removing', 'restoring') AND not_before <= now() AND (left(subject, 5) = 'at://' OR left(subject, 9) = 'at:space/') = $1 \
              ORDER BY changed_at LIMIT 1",
         )
         .bind(uris)
@@ -207,7 +207,7 @@ impl TakedownWorker {
 
     async fn next_due_in(&self, uris: bool) -> Result<Option<Duration>, sqlx::Error> {
         let at: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "SELECT min(not_before) FROM takedowns WHERE state IN ('removing', 'restoring') AND (left(subject, 5) = 'at://') = $1",
+            "SELECT min(not_before) FROM takedowns WHERE state IN ('removing', 'restoring') AND (left(subject, 5) = 'at://' OR left(subject, 9) = 'at:space/') = $1",
         )
         .bind(uris)
         .fetch_one(&self.pool)
@@ -221,7 +221,7 @@ impl TakedownWorker {
     ///
     /// Why the step failed, for the row's backoff.
     pub async fn work(&self, row: &Row) -> Result<(), String> {
-        let uri = row.subject.starts_with("at://");
+        let uri = super::record_subject(&row.subject);
         match (row.state.as_str(), uri) {
             ("removing", true) => self.remove_uri(row).await,
             ("removing", false) => self.remove_did(row).await,
@@ -525,7 +525,7 @@ impl TakedownWorker {
         .map_err(|e| e.to_string())?
         .rows_affected();
         if n > 0 {
-            let kind = if row.subject.starts_with("at://") { "uri" } else { "did" };
+            let kind = if super::record_subject(&row.subject) { "uri" } else { "did" };
             metrics::counter!(METRIC_RESTORES, "kind" => kind, "outcome" => "abandoned").increment(1);
             tracing::warn!(event = "moderation_takedown_restore_abandoned", subject = %super::log_subject(&row.subject), error, "a restore gave up on the PDS");
         }

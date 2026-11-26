@@ -348,7 +348,7 @@ impl ListCursor {
         let text = String::from_utf8(bytes).ok()?;
         let (micros, uri) = text.split_once(':')?;
         let created_at = DateTime::from_timestamp_micros(micros.parse().ok()?)?;
-        (AtUri::is_valid(uri) || (hidden && super::umbrae::duty::hidden_post(uri).is_some())).then(|| Self { created_at, uri: uri.to_string() })
+        (AtUri::is_valid(uri) || (hidden && super::umbrae::duty::hidden_post(uri).is_some())).then(|| Self { created_at, uri: if hidden { super::umbrae::space_uri::accept(uri).into_owned() } else { uri.to_string() } })
     }
 }
 
@@ -388,6 +388,8 @@ fn asked_listing(params: &Params, hidden: bool) -> Result<Listing, XrpcError> {
         None => None,
         Some(c) => Some(ListCursor::decode_with(c, hidden).ok_or_else(|| XrpcError::invalid("Error: malformed cursor"))?),
     };
+    // A hidden post's old-form URI is read as the new form.
+    let value = if hidden { super::umbrae::space_uri::accept_owned(value) } else { value };
     Ok(Listing { column, value, limit, cursor })
 }
 
@@ -599,7 +601,7 @@ mod tests {
     /// is never a quote target.
     #[test]
     fn quote_of_takes_a_hidden_post_while_umbrae_runs() {
-        let space = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let space = "at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
         let post = format!("{space}/tools.umbrae.post/3mbaaaaaaaaa2");
         let enc = |v: &str| v.replace(':', "%3A").replace('/', "%2F");
         for param in ["quoteOf", "replyParent"] {
@@ -613,5 +615,9 @@ mod tests {
             let q = format!("quoteOf={}", enc(&format!("{space}/{other}/3mbaaaaaaaaa2")));
             assert!(asked_listing(&Params::parse(Some(&q)), true).is_err(), "{other}");
         }
+        // Umbrae v0.5.0: the old form is taken, and read as the new.
+        let old = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/tools.umbrae.post/3mbaaaaaaaaa2";
+        let on = asked_listing(&Params::parse(Some(&format!("quoteOf={}", enc(old)))), true).expect("old form");
+        assert_eq!(on.value, post);
     }
 }

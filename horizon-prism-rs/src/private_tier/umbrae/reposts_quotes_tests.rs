@@ -202,7 +202,7 @@ async fn reposts_are_held_in_their_subjects_space() {
     assert_eq!(w.checked(&w.uri(ERIN, REPOST, 203)).await, "withheld");
     // A repost URI of 1025 bytes is held invalid; its 1023-byte subject is a post.
     let skey = "3mbbbbbbbbbg2";
-    let fixed = format!("at:///space/tools.umbrae.space/{skey}/{BOB}/{REPOST}/{}", tid(1)).len();
+    let fixed = format!("at:space//tools.umbrae.space/{skey}/{BOB}/{REPOST}/{}", tid(1)).len();
     let auth = format!("did:web:{}", "a".repeat(1025 - fixed - "did:web:".len()));
     let long = group_space(&auth, skey).expect("space");
     w.host.account(&auth);
@@ -466,11 +466,11 @@ async fn indexes_are_used() {
     sqlx::query("SET enable_seqscan = off").execute(&mut *conn).await.expect("set");
     for (sql, index) in [
         (
-            "SELECT uri FROM private_space_records WHERE split_part(reply_parent, '/', 7) = 'did:plc:x' AND checked = 'repost' ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT 5",
+            "SELECT uri FROM private_space_records WHERE split_part(reply_parent, '/', 5) = 'did:plc:x' AND checked = 'repost' ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT 5",
             "private_space_records_parent_author",
         ),
         (
-            "SELECT uri FROM private_space_records WHERE split_part(quote, '/', 7) = 'did:plc:x' AND checked = 'post' AND quote IS NOT NULL ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT 5",
+            "SELECT uri FROM private_space_records WHERE split_part(quote, '/', 5) = 'did:plc:x' AND checked = 'post' AND quote IS NOT NULL ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT 5",
             "private_space_records_quote_author",
         ),
         ("SELECT space_id FROM private_space_records WHERE checked = 'repost' AND reply_parent = ANY(ARRAY['at://x'])", "private_space_records_repost_subject"),

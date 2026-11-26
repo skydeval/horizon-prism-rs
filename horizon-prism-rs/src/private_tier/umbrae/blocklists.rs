@@ -19,14 +19,13 @@ use std::collections::{BTreeSet, HashSet};
 
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use umbrae_core::drisl::{self, Value as D};
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae_lexicons::{ExemptionKind, ListRef, Purpose, Record};
 
 /// SQL: the author DID of the record URI in `col`: a hidden record's
 /// author segment, a public record's authority.
 pub(crate) fn author_sql(col: &str) -> String {
-    format!("(CASE WHEN split_part({col}, '/', 4) = 'space' THEN split_part({col}, '/', 7) ELSE split_part({col}, '/', 3) END)")
+    format!("(CASE WHEN left({col}, 9) = '{}' THEN split_part({col}, '/', 5) ELSE split_part({col}, '/', 3) END)", umbrae_core::uri::SPACE_URI_PREFIX)
 }
 
 /// SQL: the row by `repo` is on no hidden block list of the author of any
@@ -39,7 +38,7 @@ pub(crate) fn not_listed_by(repo: &str, subjects: &[&str]) -> String {
 /// The author DID of a record URI, as [`author_sql`] reads it.
 pub(crate) fn uri_author(uri: &str) -> Option<String> {
     if umbrae_core::uri::is_space_uri(uri) {
-        return SpaceRecordUri::parse(uri).ok().map(|u| u.author().to_string());
+        return super::space_uri::record(uri).ok().map(|u| u.author().to_string());
     }
     uri.strip_prefix("at://")?.split('/').next().filter(|d| !d.is_empty()).map(str::to_string)
 }
@@ -100,7 +99,7 @@ pub(crate) fn blocked_by(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeS
         if u.space() != space || u.author() != owner {
             continue;
         }
-        let Ok(D::Map(m)) = drisl::decode(value) else { continue };
+        let Some(m) = super::space_uri::decode_readable(value) else { continue };
         match umbrae_lexicons::validate_record(&u, &m) {
             Ok(Some(Record::List(l))) if l.purpose == Purpose::Block => {
                 block_lists.insert(u.rkey().to_string());
@@ -141,7 +140,7 @@ pub(crate) fn items_of(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeSet
         if u.space() != space || u.author() != owner {
             continue;
         }
-        let Ok(D::Map(m)) = drisl::decode(value) else { continue };
+        let Some(m) = super::space_uri::decode_readable(value) else { continue };
         match umbrae_lexicons::validate_record(&u, &m) {
             Ok(Some(Record::List(_))) => {
                 lists.insert(u.rkey().to_string());
@@ -213,10 +212,12 @@ mod tests {
 
     #[test]
     fn uri_authors() {
-        let hidden = "at://did:plc:aliceaaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/self/did:plc:bobbbbbbbbbbbbbbbbbbbbbb/tools.umbrae.post/3mbaaaaaaaaa2";
+        let hidden = "at:space/did:plc:aliceaaaaaaaaaaaaaaaaaaa/tools.umbrae.space/self/did:plc:bobbbbbbbbbbbbbbbbbbbbbb/tools.umbrae.post/3mbaaaaaaaaa2";
         assert_eq!(uri_author(hidden).as_deref(), Some("did:plc:bobbbbbbbbbbbbbbbbbbbbbb"));
+        let old = "at://did:plc:aliceaaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/self/did:plc:bobbbbbbbbbbbbbbbbbbbbbb/tools.umbrae.post/3mbaaaaaaaaa2";
+        assert_eq!(uri_author(old).as_deref(), Some("did:plc:bobbbbbbbbbbbbbbbbbbbbbb"));
         assert_eq!(uri_author("at://did:plc:c/app.bsky.feed.post/3k").as_deref(), Some("did:plc:c"));
         assert_eq!(uri_author("https://x"), None);
-        assert!(author_sql("x").contains("'/', 7") && not_listed_by("r", &["p", "q"]).contains("ub.blocked = r"));
+        assert!(author_sql("x").contains("'/', 5") && not_listed_by("r", &["p", "q"]).contains("ub.blocked = r"));
     }
 }

@@ -314,7 +314,9 @@ pub(crate) fn row_for(l: &Labeler, p: &Pulled) -> Option<RowOut> {
     let (value, checked) = match &map {
         Some(m) => {
             let bytes = drisl::encode(&D::Map(m.clone())).unwrap_or_default();
-            let checked = match validate_labeler_record(&uri, m) {
+            // Old-form subjects are read as the new form; the bytes stay
+            // as pulled.
+            let checked = match validate_labeler_record(&uri, &super::space_uri::readable(m)) {
                 Ok(Some(r)) => super::engine::labeler_word(&r),
                 Ok(None) => "other",
                 Err(_) => "invalid",

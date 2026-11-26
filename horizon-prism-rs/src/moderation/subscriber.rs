@@ -373,7 +373,11 @@ impl StreamLabel {
             None | Some(LexValue::Null) => String::new(),
             Some(_) => text("cid")?,
         };
-        Some(Self { src: text("src")?, uri: text("uri")?, cid, val: text("val")?, neg, cts: time("cts")?, exp, sig, raw: v.clone() })
+        // A hidden post's old-form subject is kept as the new form, so a
+        // later negation in either form meets the same row; the signature
+        // is checked over `raw`, as published.
+        let uri = crate::private_tier::umbrae::space_uri::accept_owned(text("uri")?);
+        Some(Self { src: text("src")?, uri, cid, val: text("val")?, neg, cts: time("cts")?, exp, sig, raw: v.clone() })
     }
 }
 

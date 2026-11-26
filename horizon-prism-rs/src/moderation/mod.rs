@@ -252,7 +252,7 @@ pub async fn gate_many_suspended(
                 Gate::Hidden(HiddenReason::Suspended)
             } else if refract.record_hidden(s) {
                 Gate::Hidden(HiddenReason::RecordRemoved)
-            } else if s.starts_with("at://") && hide.contains(s.as_str()) {
+            } else if record_subject(s) && hide.contains(s.as_str()) {
                 Gate::Collapsed
             } else {
                 Gate::Visible
@@ -273,6 +273,13 @@ pub async fn gate(pool: &PgPool, subject: &str, refract: RefractView<'_>) -> Res
         .await?
         .remove(&s)
         .unwrap_or(Gate::Visible))
+}
+
+/// Whether a label or takedown subject names a record, not an account:
+/// an at-URI, or a space record URI (`at:space/…`).
+#[must_use]
+pub fn record_subject(subject: &str) -> bool {
+    subject.starts_with("at://") || subject.starts_with(umbrae_core::uri::SPACE_URI_PREFIX)
 }
 
 /// A subject as a log line may print it: `hidden` for a space URI (a
@@ -298,7 +305,7 @@ pub fn subject_did(subject: &str) -> Option<String> {
         return Some(subject.to_string());
     }
     if umbrae_core::uri::is_space_uri(subject) {
-        return umbrae_core::uri::SpaceRecordUri::parse(subject).ok().map(|u| u.author().to_string());
+        return crate::private_tier::umbrae::space_uri::record(subject).ok().map(|u| u.author().to_string());
     }
     uri_author(subject).map(str::to_string)
 }

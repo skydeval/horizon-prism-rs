@@ -189,7 +189,7 @@ async fn put_delegations(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     if !is_direct(&headers) {
         return Err(XrpcError::not_enrolled());
     }
-    let input: DelegationsIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: delegations is required"))?;
+    let input: DelegationsIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: delegations is required"))?;
     if input.delegations.len() > MAX_ENTRIES {
         return Err(XrpcError::invalid(format!("Error: at most {MAX_ENTRIES} delegations")));
     }
@@ -235,7 +235,7 @@ fn input<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Result<T, Xrp
     if body.is_empty() {
         return Ok(T::default());
     }
-    serde_json::from_slice(body).map_err(|_| XrpcError::invalid("Error: malformed input"))
+    super::space_uri::body(body).map_err(|_| XrpcError::invalid("Error: malformed input"))
 }
 
 /// A limit in 1 to 100, `default` when absent.
@@ -413,7 +413,7 @@ async fn actor_did(s: &UmbraeState, actor: &str) -> Result<String, XrpcError> {
 async fn get_author_feed(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_AUTHOR_FEED).await?;
     let start = std::time::Instant::now();
-    let input: AuthorFeedIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: actor is required"))?;
+    let input: AuthorFeedIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: actor is required"))?;
     let limit = limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
     let actor = actor_did(&s, &input.actor).await?;
     let cursor = keyset_of(&s, GET_AUTHOR_FEED, &viewer, &actor, input.cursor.as_ref())?;
@@ -465,7 +465,7 @@ struct SeenIn {
 /// `updateSeen`: the seen time moves forward only, never past now.
 async fn update_seen(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, UPDATE_SEEN).await?;
-    let input: SeenIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: seenAt is required"))?;
+    let input: SeenIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: seenAt is required"))?;
     let at = chrono::DateTime::parse_from_rfc3339(&input.seen_at).map_err(|_| XrpcError::invalid("Error: seenAt must be a datetime"))?.with_timezone(&chrono::Utc);
     s.umbrae.update_seen(&viewer, at).await?;
     super::reads(UPDATE_SEEN, "ok");
@@ -486,7 +486,7 @@ struct PostsIn {
 async fn get_posts(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_POSTS).await?;
     let start = std::time::Instant::now();
-    let input: PostsIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uris is required"))?;
+    let input: PostsIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uris is required"))?;
     if input.uris.len() > 25 {
         return Err(XrpcError::invalid("Error: at most 25 uris"));
     }
@@ -533,7 +533,7 @@ struct ThreadIn {
 async fn get_post_thread(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_POST_THREAD).await?;
     let start = std::time::Instant::now();
-    let input: ThreadIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uri is required"))?;
+    let input: ThreadIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uri is required"))?;
     let found = s.umbrae.thread(&viewer, &input.uri, input.depth.unwrap_or(6).min(1000), input.parent_height.unwrap_or(80).min(1000)).await?;
     let Some((thread, public_parent)) = found else {
         floor(start, s.floors.get_post_thread).await;
@@ -585,7 +585,7 @@ struct RepliesIn {
 async fn get_replies(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_REPLIES).await?;
     let start = std::time::Instant::now();
-    let input: RepliesIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uri is required"))?;
+    let input: RepliesIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uri is required"))?;
     let depth = input.depth.unwrap_or(6);
     if !(1..=20).contains(&depth) {
         return Err(XrpcError::invalid("Error: depth must be 1 to 20"));
@@ -609,7 +609,7 @@ struct ReplyCountsIn {
 async fn get_reply_counts(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_REPLY_COUNTS).await?;
     let start = std::time::Instant::now();
-    let input: ReplyCountsIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uris is required"))?;
+    let input: ReplyCountsIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uris is required"))?;
     if !(1..=MAX_REPLY_COUNT_URIS).contains(&input.uris.len()) {
         return Err(XrpcError::invalid(format!("Error: uris must hold 1 to {MAX_REPLY_COUNT_URIS} at-uris")));
     }
@@ -655,7 +655,7 @@ impl Drop for ViewerSlot {
 async fn get_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_BLOB).await?;
     let start = std::time::Instant::now();
-    let input: BlobIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uri and cid are required"))?;
+    let input: BlobIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uri and cid are required"))?;
     let Some((space_id, author, mime)) = s.umbrae.member_blob(&viewer, &input.uri, &input.cid).await? else {
         floor(start, s.floors.get_posts).await;
         super::reads(GET_BLOB, "not_found");
@@ -693,7 +693,7 @@ struct ProfilesIn {
 async fn get_profiles(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_PROFILES).await?;
     let start = std::time::Instant::now();
-    let input: ProfilesIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: actors is required"))?;
+    let input: ProfilesIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: actors is required"))?;
     let max = super::profiles::MAX_ACTORS;
     if !(1..=max).contains(&input.actors.len()) {
         return Err(XrpcError::invalid(format!("Error: actors must hold 1 to {max} entries")));
@@ -731,7 +731,7 @@ fn image_not_found() -> XrpcError {
 async fn get_profile_image(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_PROFILE_IMAGE).await?;
     let start = std::time::Instant::now();
-    let input: ProfileImageIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: actor and cid are required"))?;
+    let input: ProfileImageIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: actor and cid are required"))?;
     let actor = actor_did(&s, &input.actor).await?;
     let Some((space_id, mime)) = s.umbrae.profile_image(&viewer, &actor, &input.cid).await? else {
         floor(start, s.floors.get_posts).await;
@@ -790,7 +790,7 @@ async fn get_hidden_blob(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     let caller = crate::xrpc::auth::authenticate_moderation(&s.app, authorization, GET_HIDDEN_BLOB).await?;
     let ip = crate::xrpc::auth::request_ip(&s.app, &headers, peer);
     s.app.limits.charge(GET_HIDDEN_BLOB, crate::xrpc::rate_limit::Family::Moderation, Some(&caller.did), ip)?;
-    let input: BlobIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: uri and cid are required"))?;
+    let input: BlobIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uri and cid are required"))?;
     let record_not_found = || XrpcError::new(StatusCode::BAD_REQUEST, "RecordNotFound", "Could not locate record");
     let Some((space_id, author, mime)) = s.umbrae.duty_blob(&input.uri, &input.cid).await? else {
         return Err(record_not_found());
@@ -839,7 +839,7 @@ async fn get_hidden_post(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     let viewer = caller.did.as_str();
     let unlogged = || XrpcError::new(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", "Temporarily unavailable; try again");
     let pool = s.umbrae.pool.clone();
-    let given = serde_json::from_slice::<UriIn>(&body).map(|i| i.uri).ok();
+    let given = super::space_uri::body::<UriIn>(&body).map(|i| i.uri).ok();
     let hidden = given.as_deref().and_then(super::duty::hidden_post);
     let Some(uri) = hidden else {
         record_as(&pool, &View { viewer, subject_uri: "hidden", author: None, outcome: Outcome::Invalid, subject_cid: None, embedded: &[] }, "hidden", None).await.map_err(|_| unlogged())?;
@@ -913,7 +913,7 @@ async fn get_labeler_image(State(s): State<UmbraeState>, ConnectInfo(peer): Conn
     let Some(_viewer) = labeler_viewer(&s, &headers, peer, GET_LABELER_IMAGE).await? else {
         return Err(not_found());
     };
-    let input: LabelerImageIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: labeler and cid are required"))?;
+    let input: LabelerImageIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: labeler and cid are required"))?;
     let Some((lab, mime)) = s.umbrae.labeler_image(&input.labeler, &input.cid).await? else {
         return Err(not_found());
     };
@@ -983,7 +983,7 @@ struct LabelsIn {
 /// is; to ready members on a direct call only, everyone else `[]`.
 async fn get_labels(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = labeler_viewer(&s, &headers, peer, GET_LABELS).await?;
-    let input: LabelsIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: subjects is required"))?;
+    let input: LabelsIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: subjects is required"))?;
     if input.subjects.len() > MAX_SUBJECTS {
         return Err(XrpcError::invalid(format!("Error: at most {MAX_SUBJECTS} subjects")));
     }

@@ -214,6 +214,51 @@ mod engine {
         db.drop_db().await;
     }
 
+    /// Umbrae v0.5.0: a reply whose author has not rewritten its old-form
+    /// refs is held as a post, its refs read as the new form, and served
+    /// with only the new form; its stored bytes are the author's.
+    #[tokio::test]
+    async fn v050_old_form_refs_read_as_new() {
+        let Some((db, host, u, space)) = setup("umbrae_v050_old_refs").await else { return };
+        let parent = space.record(BOB, "tools.umbrae.post", &tid(100)).expect("uri");
+        host.put(&space, BOB, "tools.umbrae.post", &tid(100), &post("parent"));
+        let (status, id) = delegate(&host, &u, BOB, &space).await;
+        assert_eq!(status, Status::Ok);
+        let id = id.expect("row");
+        u.sync_one(id, false).await.expect("sync");
+        let cid: String = sqlx::query_scalar("SELECT cid FROM private_space_records WHERE uri = $1").bind(parent.to_string()).fetch_one(&u.pool).await.expect("cid");
+        let new = parent.to_string();
+        let (did, rest) = new["at:space/".len()..].split_once('/').expect("did");
+        let old = format!("at://{did}/space/{rest}");
+        assert!(umbrae_core::uri::SpaceRecordUri::parse(&old).is_err() && super::super::space_uri::record(&old).expect("legacy").to_string() == new);
+        let mut reply = post("a reply");
+        reply["reply"] = json!({"root": {"uri": old, "cid": cid}, "parent": {"uri": old, "cid": cid}});
+        host.put(&space, ALICE, "tools.umbrae.post", &tid(101), &reply);
+        assert_eq!(u.sync_one(id, true).await.expect("sync"), Synced::Done);
+        let reply_uri = space.record(ALICE, "tools.umbrae.post", &tid(101)).expect("uri").to_string();
+        assert!(reply_uri.starts_with("at:space/"), "built in the new form");
+        let (checked, root, parent_col, value): (String, Option<String>, Option<String>, Vec<u8>) =
+            sqlx::query_as("SELECT checked, reply_root, reply_parent, value FROM private_space_records WHERE uri = $1").bind(&reply_uri).fetch_one(&u.pool).await.expect("row");
+        assert_eq!((checked.as_str(), root.as_deref(), parent_col.as_deref()), ("post", Some(new.as_str()), Some(new.as_str())));
+        assert!(super::super::json::block_to_json_exact(&value).expect("value").to_string().contains(&old), "the bytes are the author's");
+        super::serving::people(&u.pool, &[ALICE, BOB, CAROL]).await;
+        let view = u.posts(BOB, std::slice::from_ref(&reply_uri)).await.expect("posts")["posts"][0].clone();
+        assert_eq!(view["uri"], reply_uri);
+        assert_eq!(view["record"]["reply"]["parent"]["uri"], new);
+        assert!(!view.to_string().contains("at://did"), "no old-form URI served: {view}");
+        // A credential sealed before v0.5.0 names its space in the old form
+        // and still opens.
+        let sealed: Vec<u8> = sqlx::query_scalar("SELECT sealed_cred FROM private_spaces WHERE id = $1").bind(id).fetch_one(&u.pool).await.expect("sealed");
+        let cred = u.credential(id, Some(&sealed)).expect("live");
+        let space_text = space.to_string();
+        let (sdid, srest) = space_text["at:space/".len()..].split_once('/').expect("did");
+        let plain = serde_json::to_string(&cred).expect("json").replace(&space_text, &format!("at://{sdid}/space/{srest}"));
+        assert!(plain.contains("/space/"));
+        let old_sealed = u.key.seal(&super::super::seal::credential_aad(id), plain.as_bytes());
+        assert_eq!(u.credential(id, Some(&old_sealed)).expect("opens").space(), &space);
+        db.drop_db().await;
+    }
+
     /// Wraps a host: on `authorizeSpaceSync`, confirms the registration
     /// with Prism before the host answers, as a real host may.
     struct Confirming {
@@ -340,7 +385,7 @@ mod engine {
         while rx.try_recv().is_ok() {}
         let token = host.0.lock().expect("l").registrations.get(&space.to_string()).expect("registered").1.clone();
         let note = |t: &str| json!({"space": space.to_string(), "token": t, "update": {"$type": "com.atproto.space.notifySpaceUpdate#spaceDeleted"}}).to_string();
-        for bad in [note("wrong"), "{}".to_string(), "not json".to_string(), json!({"space": "at://did:plc:x/space/tools.umbrae.space/3mbbbbbbbbbb2", "token": token, "update": {"$type": "x"}}).to_string()] {
+        for bad in [note("wrong"), "{}".to_string(), "not json".to_string(), json!({"space": "at:space/did:plc:x/tools.umbrae.space/3mbbbbbbbbbb2", "token": token, "update": {"$type": "x"}}).to_string()] {
             u.notified(bad.as_bytes()).await.expect("answered");
         }
         assert!(rx.try_recv().is_err(), "nothing queued for a mismatch");
@@ -526,7 +571,7 @@ mod serving {
     #[tokio::test]
     async fn t9_roles_agree() {
         let Some(db) = crate::test_support::fresh_db("umbrae_t9_roles").await else { return };
-        let space = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let space = "at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
         let fixtures = [
             "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
             "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k".to_string(),
@@ -535,7 +580,7 @@ mod serving {
             format!("{space}/tools.umbrae.like/3mbaaaaaaaaa2"),
             format!("{space}/tools.umbrae.group/self"),
             format!("{space}/tools.umbrae.repost/3mbaaaaaaaab2"),
-            "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/com.example.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/tools.umbrae.repost/3mbaaaaaaaab2".to_string(),
+            "at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/com.example.space/3mbbbbbbbbbb2/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/tools.umbrae.repost/3mbaaaaaaaab2".to_string(),
         ];
         use crate::moderation::subscriber::Role;
         for uri in &fixtures {
@@ -962,12 +1007,12 @@ mod labelers {
     }
 }
 
-/// The pin (§33): the vendored export is Umbrae `v0.4.3`.
+/// The pin: the vendored export is Umbrae `v0.5.0` (the `at:space/` URI form).
 #[test]
-fn umbrae_is_pinned_at_v0_4_3() {
+fn umbrae_is_pinned_at_v0_5_0() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.4.3", "commit f4f029cca12cc3aae6168b4f7943047505c6a7e0"]);
+    assert_eq!(lines, ["tag v0.5.0", "commit 3e7eaaeceb4bcb5698a724410138189d4e267f57"]);
 }
 
 /// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.

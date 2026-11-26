@@ -162,7 +162,7 @@ impl Umbrae {
         let sql = match reason {
             Reason::Reply | Reason::Like | Reason::Repost => format!(
                 "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, r.reply_parent AS subject FROM private_space_records r \
-                 WHERE split_part(r.reply_parent, '/', 7) = $1 AND r.checked = '{}' AND r.repo <> $1 AND {}{listed}{} \
+                 WHERE split_part(r.reply_parent, '/', 5) = $1 AND left(r.reply_parent, 9) = 'at:space/' AND r.checked = '{}' AND r.repo <> $1 AND {}{listed}{} \
                    AND (r.first_at, r.uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND r.first_at > $7::text::timestamptz \
                  ORDER BY r.first_at DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
                 reason.checked(),
@@ -171,7 +171,7 @@ impl Umbrae {
             ),
             Reason::Quote => format!(
                 "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, r.quote AS subject FROM private_space_records r \
-                 WHERE split_part(r.quote, '/', 7) = $1 AND r.checked = 'post' AND r.quote IS NOT NULL AND r.repo <> $1 AND {}{ungated} AND NOT {} \
+                 WHERE split_part(r.quote, '/', 5) = $1 AND left(r.quote, 9) = 'at:space/' AND r.checked = 'post' AND r.quote IS NOT NULL AND r.repo <> $1 AND {}{ungated} AND NOT {} \
                    AND (r.first_at, r.uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND r.first_at > $7::text::timestamptz \
                  ORDER BY r.first_at DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
                 restricted("r.", "$2", "$3", "$4"),

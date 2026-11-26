@@ -80,7 +80,7 @@ impl Takedowns {
     }
 
     fn insert(&mut self, subject: String) {
-        if subject.starts_with("at://") {
+        if super::record_subject(&subject) {
             self.uris.insert(subject);
         } else {
             self.dids.insert(subject);
@@ -99,7 +99,7 @@ impl Takedowns {
         if self.dids.is_empty() && self.uris.is_empty() {
             return false;
         }
-        if subject.starts_with("at://") {
+        if super::record_subject(subject) {
             // A hidden post's author is in its path, not its authority.
             self.uris.contains(subject) || super::subject_did(subject).is_some_and(|did| self.dids.contains(&did))
         } else {

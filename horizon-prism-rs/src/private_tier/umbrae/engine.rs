@@ -198,9 +198,12 @@ fn target_text(t: &umbrae_lexicons::Target) -> String {
 pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
     let uri = record.uri.to_string();
     let author = record.uri.author().to_string();
-    let mut checked = checked_word(&record.checked);
+    // Old-form refs in the value are read as the new form; the stored
+    // bytes stay the author's.
+    let read = super::space_uri::checked(record);
+    let mut checked = checked_word(&read);
     let (mut created_at, mut reply_root, mut reply_parent, mut quote) = (None, None, None, None);
-    match &record.checked {
+    match &*read {
         Checked::Hidden(Record::Post(p)) => {
             created_at = datetime(&p.created_at);
             if let Some(r) = &p.reply {
@@ -493,7 +496,8 @@ impl Umbrae {
     /// The space's credential, when sealed and still opening.
     pub(crate) fn credential(&self, space_id: i64, sealed: Option<&[u8]>) -> Option<Credential> {
         let plain = self.key.open(&seal::credential_aad(space_id), sealed?)?;
-        serde_json::from_slice(&plain).ok()
+        // One sealed before v0.5.0 names its space in the old form.
+        super::space_uri::body(&plain).ok()
     }
 
     /// Seal `cred` for `space_id`'s row.

@@ -19,7 +19,6 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::StreamExt;
 use umbrae_core::tokens::{self, Expect, TokenKind};
-use umbrae_core::uri::SpaceRef;
 use umbrae_sync::{Authorize, Notify, SyncError};
 
 use super::context::Ctx;
@@ -114,10 +113,13 @@ impl Umbrae {
     /// `space`, signed by the caller's `#atproto` key.
     async fn delegation_ok(&self, caller: &str, space: &str, token: &str) -> bool {
         let Ok(parsed) = tokens::parse(TokenKind::Delegation, token) else { return false };
-        if parsed.claims.iss != caller || parsed.claims.sub != space {
+        // A token signed before v0.5.0 names the space in the old form; the
+        // signature is over the token as signed.
+        let sub = parsed.claims.sub.clone();
+        if parsed.claims.iss != caller || super::space_uri::accept(&sub) != space {
             return false;
         }
-        if tokens::check_claims(&parsed, unix_now(), &Expect { aud: None, sub: Some(space) }).is_err() {
+        if tokens::check_claims(&parsed, unix_now(), &Expect { aud: None, sub: Some(&sub) }).is_err() {
             return false;
         }
         let Ok(id) = umbrae_sync::Directory::resolve(&self.dir, caller, false).await else { return false };
@@ -140,8 +142,10 @@ impl Umbrae {
     }
 
     /// One entry, to its end: its result for the caller.
-    async fn one(self: Arc<Self>, caller: String, entry: Entry) -> Status {
-        let Ok(space) = SpaceRef::parse(&entry.space) else { return Status::Invalid };
+    async fn one(self: Arc<Self>, caller: String, mut entry: Entry) -> Status {
+        let Ok(space) = super::space_uri::space(&entry.space) else { return Status::Invalid };
+        // Keyed, checked and stored by the new form only.
+        entry.space = space.to_string();
         if space.space_type() != umbrae::SPACE_TYPE {
             return Status::Invalid;
         }

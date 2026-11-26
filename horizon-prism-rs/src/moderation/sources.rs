@@ -44,17 +44,17 @@ pub fn public(dids: &[&str]) -> Vec<(String, Role)> {
 /// under `tools.kryphocron.`, and hidden posts and reposts), a public
 /// source's only to everything else. The Rust form is [`Role::takes`];
 /// `enforced_labels` holds the same rule.
-pub const BOUND_ROLE: &str = "((m.role = 'kryphocron') = (left(split_part(e.uri, '/', 4), 17) = 'tools.kryphocron.' \
-     OR (split_part(e.uri, '/', 4) = 'space' AND split_part(e.uri, '/', 5) = 'tools.umbrae.space' AND split_part(e.uri, '/', 8) IN ('tools.umbrae.post', 'tools.umbrae.repost'))))";
+pub const BOUND_ROLE: &str = "((m.role = 'kryphocron') = ((left(e.uri, 5) = 'at://' AND left(split_part(e.uri, '/', 4), 17) = 'tools.kryphocron.') \
+     OR (left(e.uri, 9) = 'at:space/' AND split_part(e.uri, '/', 3) = 'tools.umbrae.space' AND split_part(e.uri, '/', 6) IN ('tools.umbrae.post', 'tools.umbrae.repost'))))";
 
 /// Whether a takedown's `subject` is a kryphocron record.
-pub const KRYPHOCRON_SUBJECT: &str = "(left(split_part(subject, '/', 4), 17) = 'tools.kryphocron.' \
-     OR (split_part(subject, '/', 4) = 'space' AND split_part(subject, '/', 5) = 'tools.umbrae.space' AND split_part(subject, '/', 8) IN ('tools.umbrae.post', 'tools.umbrae.repost')))";
+pub const KRYPHOCRON_SUBJECT: &str = "((left(subject, 5) = 'at://' AND left(split_part(subject, '/', 4), 17) = 'tools.kryphocron.') \
+     OR (left(subject, 9) = 'at:space/' AND split_part(subject, '/', 3) = 'tools.umbrae.space' AND split_part(subject, '/', 6) IN ('tools.umbrae.post', 'tools.umbrae.repost')))";
 
 /// The enforced part of `external_labels`, as `enforced_labels` reads it,
 /// for a row `e` whose source is bound, [`BOUND_ROLE`] aside.
 const IN_FORCE: &str = "NOT e.neg AND e.verified AND (e.exp IS NULL OR e.exp > now()) \
-     AND ((e.val = '!takedown') OR (e.val = '!suspend' AND left(e.uri, 4) = 'did:') OR (e.val = '!hide' AND left(e.uri, 5) = 'at://'))";
+     AND ((e.val = '!takedown') OR (e.val = '!suspend' AND left(e.uri, 4) = 'did:') OR (e.val = '!hide' AND (left(e.uri, 5) = 'at://' OR left(e.uri, 9) = 'at:space/')))";
 
 /// One service's stored labels in figures.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

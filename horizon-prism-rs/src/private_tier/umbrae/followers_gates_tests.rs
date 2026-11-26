@@ -425,7 +425,7 @@ async fn hidden_follows() {
     w.u.load().await.expect("load");
     assert!(w.follows(ALICE).await.is_empty());
     // A follow URI over 1024 bytes is held invalid.
-    let fixed = format!("at:///space/tools.umbrae.space/self//{FOLLOW}/{}", tid(1)).len();
+    let fixed = format!("at:space//tools.umbrae.space/self//{FOLLOW}/{}", tid(1)).len();
     let auth = format!("did:web:{}", "a".repeat((1026 - fixed) / 2 - "did:web:".len()));
     let long = only_me_space(&auth).expect("space");
     w.host.account(&auth);
