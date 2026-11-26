@@ -506,6 +506,14 @@ impl Umbrae {
             posts.extend(targets);
             pgates = gates::postgates_for(&self.pool, &posts).await?;
         }
+        // The gate records served: a root's threadgate, and any post's
+        // postgate, each by one batched read.
+        let tg_posts: Vec<&Admitted> = shown.iter().filter(|(row, _, _, record)| record.get("reply").is_none() && tgates.contains_key(&row.uri)).map(|(_, adm, ..)| adm).collect();
+        let mut tg_views = self.gate_views(viewer, &tg_posts, umbrae_lexicons::THREADGATE).await?;
+        let pg_posts: Vec<&Admitted> = shown.iter().filter(|(row, ..)| pgates.contains_key(&row.uri)).map(|(_, adm, ..)| adm).collect();
+        let mut pg_views = self.gate_views(viewer, &pg_posts, umbrae_lexicons::POSTGATE).await?;
+        // The viewer's own hidden bookmarks of the posts shown: one lookup.
+        let bookmarked = if quotes { self.bookmarked(viewer, &shown.iter().map(|(row, ..)| row.uri.clone()).collect::<Vec<_>>()).await? } else { HashSet::new() };
         // The hidden profile as the author of its owner's followers-space
         // posts (§32.D), for viewers who may see that space.
         let owners: Vec<String> = shown
@@ -517,9 +525,12 @@ impl Umbrae {
             .collect();
         let profiles = if owners.is_empty() { HashMap::new() } else { self.profiles(viewer, &owners).await? };
         let mut out = Vec::new();
-        for (row, adm, post_labels, record) in shown {
+        for (row, _, post_labels, record) in shown {
             let t = tallies.get(&row.uri).cloned().unwrap_or_default();
             let mut viewer_state = json!({});
+            if quotes {
+                viewer_state["bookmarked"] = json!(bookmarked.contains(&row.uri));
+            }
             if let Some(m) = t.like {
                 viewer_state["like"] = json!(m);
             }
@@ -534,7 +545,8 @@ impl Umbrae {
             if let Some(p) = pgates.get(&row.uri) {
                 viewer_state["embeddingDisabled"] = json!(p.disabled && viewer != row.repo);
             }
-            let threadgate = if gate.is_some() && record.get("reply").is_none() { self.threadgate_view(&adm).await? } else { None };
+            let threadgate = tg_views.remove(&row.uri);
+            let postgate = pg_views.remove(&row.uri);
             let space = self.held(row.space_id).map(|h| h.space.to_string()).unwrap_or_default();
             let embed = if quotes {
                 quote_of(&record).map(|(target, media)| {
@@ -587,6 +599,9 @@ impl Umbrae {
             if let Some(tg) = threadgate {
                 view["threadgate"] = tg;
             }
+            if let Some(pg) = postgate {
+                view["postgate"] = pg;
+            }
             if let Some(p) = profiles.get(&row.repo).filter(|_| self.held(row.space_id).is_some_and(|h| h.space.skey() == umbrae_lexicons::FOLLOWERS_SKEY)) {
                 for key in ["displayName", "avatar"] {
                     if let Some(v) = p.get(key) {
@@ -599,25 +614,101 @@ impl Umbrae {
         Ok(out)
     }
 
-    /// A root post's `threadgate` view (§32.8): `{uri, cid, record,
-    /// lists: []}` from a witnessed read of its gate held `threadgate`
-    /// (same space, author and key), with every `#listRule` stripped to
-    /// its `$type`. A malformed gate has none.
-    async fn threadgate_view(&self, admitted: &Admitted) -> Result<Option<Value>, sqlx::Error> {
-        let Ok(post) = SpaceRecordUri::parse(&admitted.uri) else { return Ok(None) };
-        let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
-            "SELECT uri, cid, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4 AND checked = 'threadgate'",
+    /// The gate views of admitted posts, by post URI, from one witnessed
+    /// read of each gate held valid (same space, author and key) in
+    /// `collection`: a `threadgate` as `{uri, cid, record, lists: []}`,
+    /// every `#listRule` stripped to its `$type` (§32.8); a
+    /// `postgate` as `{uri, cid, record}`, its detached URIs the viewer's
+    /// own unless the viewer is the post's author. A malformed gate has
+    /// none.
+    async fn gate_views(&self, viewer: &str, posts: &[&Admitted], collection: &str) -> Result<HashMap<String, Value>, sqlx::Error> {
+        let threadgate = collection == umbrae_lexicons::THREADGATE;
+        let (mut ids, mut repos, mut rkeys, mut uris) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for a in posts {
+            let Ok(post) = SpaceRecordUri::parse(&a.uri) else { continue };
+            ids.push(a.space_id);
+            repos.push(post.author().to_string());
+            rkeys.push(post.rkey().to_string());
+            uris.push(a.uri.clone());
+        }
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(String, String, String, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT q.post, g.repo, g.uri, g.cid, g.value FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[]) AS q (space_id, repo, rkey, post) \
+             JOIN private_space_records g ON g.space_id = q.space_id AND g.repo = q.repo AND g.collection = $5 AND g.rkey = q.rkey AND g.checked = $6",
         )
-        .bind(admitted.space_id)
-        .bind(post.author())
-        .bind(umbrae_lexicons::THREADGATE)
-        .bind(post.rkey())
-        .fetch_optional(&self.pool)
+        .bind(&ids)
+        .bind(&repos)
+        .bind(&rkeys)
+        .bind(&uris)
+        .bind(collection)
+        .bind(if threadgate { "threadgate" } else { "postgate" })
+        .fetch_all(&self.pool)
         .await?;
-        Ok(row.and_then(|(uri, cid, value)| {
-            let record = gates::served_record(super::json::block_to_json(&value)?);
-            Some(json!({"uri": uri, "cid": cid, "record": record, "lists": []}))
-        }))
+        Ok(rows
+            .into_iter()
+            .filter_map(|(post, repo, uri, cid, value)| {
+                let value = super::json::block_to_json(&value)?;
+                let view = if threadgate {
+                    json!({"uri": uri, "cid": cid, "record": gates::served_record(value), "lists": []})
+                } else {
+                    json!({"uri": uri, "cid": cid, "record": gates::served_postgate(value, &repo, viewer)})
+                };
+                Some((post, view))
+            })
+            .collect())
+    }
+
+    /// The posts of `uris` the viewer holds a hidden bookmark of, in their
+    /// own only-me space: one statement.
+    async fn bookmarked(&self, viewer: &str, uris: &[String]) -> Result<HashSet<String>, sqlx::Error> {
+        let own = umbrae::space::only_me_space(viewer).ok().and_then(|s| self.held_space(&s.to_string())).filter(|h| h.kind == Kind::OnlyMe);
+        let Some(own) = own.filter(|_| !uris.is_empty()) else { return Ok(HashSet::new()) };
+        let got: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT reply_parent FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'bookmark' AND reply_parent = ANY($3)")
+                .bind(own.id)
+                .bind(viewer)
+                .bind(uris)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(got.into_iter().collect())
+    }
+
+    /// `getPostGates`: per hidden post the viewer may read as `getPosts`
+    /// does, in the order asked (each once), `{uri, threadgate?,
+    /// postgate?}` as the post views carry them; a post the viewer cannot
+    /// see is left out, as missing.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn post_gates(&self, viewer: &str, uris: &[String]) -> Result<Value, sqlx::Error> {
+        let rows = self.post_rows(uris).await?;
+        let passed = self.gated(viewer, rows, false, Utc::now()).await?;
+        let seen: Vec<String> = passed.iter().map(|(r, ..)| r.uri.clone()).collect();
+        let tgates = gates::gates_for(&self.pool, &seen).await?;
+        let pgates = gates::postgates_for(&self.pool, &seen).await?;
+        let tg: Vec<&Admitted> = passed.iter().filter(|(r, ..)| tgates.contains_key(&r.uri)).map(|(_, a, _)| a).collect();
+        let pg: Vec<&Admitted> = passed.iter().filter(|(r, ..)| pgates.contains_key(&r.uri)).map(|(_, a, _)| a).collect();
+        let mut tv = self.gate_views(viewer, &tg, umbrae_lexicons::THREADGATE).await?;
+        let mut pv = self.gate_views(viewer, &pg, umbrae_lexicons::POSTGATE).await?;
+        let mut done: HashSet<&str> = HashSet::new();
+        let mut out = Vec::new();
+        for u in uris {
+            if !seen.contains(u) || !done.insert(u.as_str()) {
+                continue;
+            }
+            let mut g = json!({"uri": u});
+            if let Some(t) = tv.remove(u) {
+                g["threadgate"] = t;
+            }
+            if let Some(p) = pv.remove(u) {
+                g["postgate"] = p;
+            }
+            out.push(g);
+        }
+        Ok(json!({"gates": out}))
     }
 
     /// The rows of `rows` the viewer may see, in order, each with its
@@ -934,6 +1025,16 @@ impl Umbrae {
     }
 }
 
+/// SQL: row `r` (an alias) is its owner's newest of its kind for its
+/// subject (`reply_parent`) in its space: no later key holds the same one.
+/// A list keyed by rkey stays stable, each subject at its newest key.
+pub(crate) fn newest_for_subject(r: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM private_space_records nw WHERE nw.space_id = {r}.space_id AND nw.repo = {r}.repo AND nw.collection = {r}.collection \
+           AND nw.checked = {r}.checked AND nw.reply_parent = {r}.reply_parent AND nw.rkey COLLATE \"C\" > {r}.rkey COLLATE \"C\")"
+    )
+}
+
 /// Replies read per thread node, at most.
 pub(crate) const REPLIES_PER_NODE: u32 = 100;
 
@@ -955,8 +1056,9 @@ impl Umbrae {
     /// newest first by rkey, each kept only while `can_view_bookmark`
     /// holds with its subject's held space state and the subject is the
     /// same post view `getPosts` gives. The rows are restricted in SQL to
-    /// the viewer's own space while the allow-list holds it; the
-    /// next page starts after the last rkey read; none on an empty answer.
+    /// the viewer's own space while the allow-list holds it, and to
+    /// the newest bookmark of each subject; the next page starts after the
+    /// last rkey read; none on an empty answer.
     ///
     /// # Errors
     ///
@@ -976,10 +1078,11 @@ impl Umbrae {
         let mut after = cursor;
         for _ in 0..=REFILLS {
             let rows: Vec<BookmarkRow> = sqlx::query_as(&format!(
-                "SELECT rkey, uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'bookmark' AND {} \
-                   AND ($3::text IS NULL OR rkey COLLATE \"C\" < $3 COLLATE \"C\") \
-                 ORDER BY rkey COLLATE \"C\" DESC LIMIT $4",
-                restricted("", "$5", "$6", "$7")
+                "SELECT r.rkey, r.uri, r.value FROM private_space_records r WHERE r.space_id = $1 AND r.repo = $2 AND r.checked = 'bookmark' AND {} AND {} \
+                   AND ($3::text IS NULL OR r.rkey COLLATE \"C\" < $3 COLLATE \"C\") \
+                 ORDER BY r.rkey COLLATE \"C\" DESC LIMIT $4",
+                restricted("r.", "$5", "$6", "$7"),
+                newest_for_subject("r")
             ))
             .bind(own.id)
             .bind(viewer)

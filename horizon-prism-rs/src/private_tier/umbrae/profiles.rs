@@ -248,7 +248,8 @@ impl Umbrae {
 
     /// `getFollows` (§32.6): the caller's own hidden follows, from
     /// their own only-me space while it is live, newest first by record
-    /// key; a follow of a deleted account is left out. The next page starts
+    /// key, the newest follow of each subject only; a follow of a deleted
+    /// account is left out. The next page starts
     /// after the last key read; none on an empty answer.
     ///
     /// # Errors
@@ -266,13 +267,14 @@ impl Umbrae {
             return Ok(page);
         }
         let limit = limit.clamp(1, MAX_LIMIT);
-        let rows: Vec<(String, String, Option<String>, Vec<u8>)> = sqlx::query_as(
+        let rows: Vec<(String, String, Option<String>, Vec<u8>)> = sqlx::query_as(&format!(
             "SELECT r.rkey, r.uri, r.reply_parent, r.value FROM private_space_records r \
              WHERE r.space_id = $1 AND r.repo = $2 AND r.collection = $3 AND r.checked = 'follow' \
                AND ($4::text IS NULL OR r.rkey COLLATE \"C\" < $4 COLLATE \"C\") \
-               AND NOT EXISTS (SELECT 1 FROM private_space_gone sg WHERE sg.did = r.reply_parent) \
+               AND NOT EXISTS (SELECT 1 FROM private_space_gone sg WHERE sg.did = r.reply_parent) AND {} \
              ORDER BY r.rkey COLLATE \"C\" DESC LIMIT $5",
-        )
+            super::serve::newest_for_subject("r")
+        ))
         .bind(own.id)
         .bind(viewer)
         .bind(FOLLOW)

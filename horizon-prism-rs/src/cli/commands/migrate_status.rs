@@ -214,6 +214,8 @@ mod tests {
             "0090_badge_images",
             // Umbrae v0.5.0: stored space URIs in the at:space/ form.
             "0091_umbrae_space_uris",
+            // Hidden bookmarks by subject.
+            "0092_umbrae_bookmark_subjects",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

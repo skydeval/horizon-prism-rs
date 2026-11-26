@@ -43,6 +43,9 @@ pub const GET_REPLIES: &str = "app.nearhorizon.umbrae.getReplies";
 pub const GET_REPLY_COUNTS: &str = "app.nearhorizon.umbrae.getReplyCounts";
 /// `getReplyCounts`' URIs at most.
 pub const MAX_REPLY_COUNT_URIS: usize = 50;
+pub const GET_POST_GATES: &str = "app.nearhorizon.umbrae.getPostGates";
+/// `getPostGates`' URIs at most.
+pub const MAX_POST_GATE_URIS: usize = 25;
 pub const GET_PROFILES: &str = "app.nearhorizon.umbrae.getProfiles";
 pub const GET_PROFILE_IMAGE: &str = "app.nearhorizon.umbrae.getProfileImage";
 pub const GET_FOLLOWS: &str = "app.nearhorizon.umbrae.getFollows";
@@ -131,6 +134,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_SPACES), axum::routing::get(get_spaces))
         .route(&crate::admin::usage::path("private", GET_FEED), post(get_feed))
         .route(&crate::admin::usage::path("private", GET_POSTS), post(get_posts))
+        .route(&crate::admin::usage::path("private", GET_POST_GATES), post(get_post_gates))
         .route(&crate::admin::usage::path("private", GET_POST_THREAD), post(get_post_thread))
         .route(&crate::admin::usage::path("private", GET_REPLIES), post(get_replies))
         .route(&crate::admin::usage::path("private", GET_REPLY_COUNTS), post(get_reply_counts))
@@ -497,6 +501,22 @@ async fn get_posts(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<
     Ok(private_json(StatusCode::OK, &body))
 }
 
+/// `getPostGates` (POST `{uris}`): the threadgate and postgate of 1 to 25
+/// hidden posts the caller may read as `getPosts` reads them, in request
+/// order; every other URI is left out, alike.
+async fn get_post_gates(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_POST_GATES).await?;
+    let start = std::time::Instant::now();
+    let input: PostsIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uris is required"))?;
+    if !(1..=MAX_POST_GATE_URIS).contains(&input.uris.len()) {
+        return Err(XrpcError::invalid(format!("Error: uris must hold 1 to {MAX_POST_GATE_URIS} at-uris")));
+    }
+    let body = s.umbrae.post_gates(&viewer, &input.uris).await?;
+    floor(start, s.floors.get_posts).await;
+    super::reads(GET_POST_GATES, "ok");
+    Ok(private_vary(&body))
+}
+
 #[derive(Deserialize, Default)]
 struct BookmarksIn {
     limit: Option<u32>,
@@ -768,7 +788,7 @@ struct FollowsIn {
 }
 
 /// `getFollows` (§32.6): the caller's own hidden follows, newest
-/// first, every record (Horizon dedupes by subject).
+/// first, the newest record of each subject.
 async fn get_follows(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_FOLLOWS).await?;
     let input: FollowsIn = input(&body)?;

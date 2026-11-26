@@ -34,6 +34,7 @@ const PROFILE: &str = "tools.umbrae.profile";
 const FOLLOW: &str = "tools.umbrae.follow";
 const THREADGATE: &str = "tools.umbrae.threadgate";
 const POSTGATE: &str = "tools.umbrae.postgate";
+const BOOKMARK: &str = "tools.umbrae.bookmark";
 const AT: &str = "2026-11-14T10:00:00.000Z";
 
 fn later(min: u32) -> String {
@@ -379,7 +380,8 @@ async fn hidden_profiles() {
 }
 
 /// `getFollows`: the owner's own hidden follows only, newest first by
-/// key, every record, paged; nothing from a group or for someone without
+/// key, the newest record of each subject, paged without repeats; nothing
+/// from a group or for someone without
 /// a held only-me space; a follow of a deleted account is not held or is
 /// left out; a stale only-me space serves none; a follow URI over 1024
 /// bytes is `invalid`.
@@ -394,16 +396,18 @@ async fn hidden_follows() {
     w.host.put(&w.g, ALICE, FOLLOW, &tid(9), &follow(HAL));
     w.sync_all().await;
     assert_eq!(w.checked(&w.am.record(ALICE, FOLLOW, &tid(5)).expect("u").to_string()).await, "invalid", "a deleted account's follow is not held");
-    assert_eq!(w.follows(ALICE).await, vec![ERIN, DAVE, DAVE, BOB], "newest first, duplicates kept");
+    assert_eq!(w.follows(ALICE).await, vec![ERIN, DAVE, BOB], "newest first, the newest of each subject");
     let first = w.u.follows(ALICE, 2, None).await.expect("page");
     assert_eq!(first.items.len(), 2);
     assert_eq!(first.items[0]["uri"], w.am.record(ALICE, FOLLOW, &tid(4)).expect("u").to_string().as_str());
     assert_eq!(first.items[0]["createdAt"], AT);
+    assert_eq!(first.items[1]["uri"], w.am.record(ALICE, FOLLOW, &tid(3)).expect("u").to_string().as_str(), "Dave's newest");
     let next = first.next.clone().expect("next");
     let second = w.u.follows(ALICE, 2, Some(next.clone())).await.expect("page");
     let subjects: Vec<&str> = second.items.iter().filter_map(|f| f["subject"].as_str()).collect();
-    assert_eq!(subjects, vec![DAVE, BOB]);
-    let last = w.u.follows(ALICE, 2, second.next.clone()).await.expect("page");
+    assert_eq!(subjects, vec![BOB], "Dave's older follow is not repeated");
+    assert!(second.next.is_none(), "a short page has no cursor");
+    let last = w.u.follows(ALICE, 2, Some(tid(1))).await.expect("page");
     assert!(last.items.is_empty() && last.next.is_none(), "no cursor on an empty answer");
     // The cursor is sealed to the method, the caller and the scope.
     let sealed = w.u.seal_cursor(routes::GET_FOLLOWS, ALICE, "", &next).expect("sealed");
@@ -413,13 +417,19 @@ async fn hidden_follows() {
     assert!(w.follows(BOB).await.is_empty() && w.follows(HAL).await.is_empty());
     // An account purged after its follow was held is left out.
     w.u.purge_account(ERIN).await.expect("purge");
-    assert_eq!(w.follows(ALICE).await, vec![DAVE, DAVE, BOB]);
+    assert_eq!(w.follows(ALICE).await, vec![DAVE, BOB]);
     let still: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_records WHERE checked = 'follow' AND reply_parent = $1").bind(ERIN).fetch_one(&w.u.pool).await.expect("n");
     assert_eq!(still, 1, "other owners' follows stay under their own lock");
     // Unfollowing drops it.
     w.host.delete(&w.am, ALICE, FOLLOW, &tid(1));
     w.sync(w.amid).await;
-    assert_eq!(w.follows(ALICE).await, vec![DAVE, DAVE]);
+    assert_eq!(w.follows(ALICE).await, vec![DAVE]);
+    // Dave's newest follow removed: his older one stands in, once.
+    w.host.delete(&w.am, ALICE, FOLLOW, &tid(3));
+    w.sync(w.amid).await;
+    let only = w.u.follows(ALICE, 100, None).await.expect("follows");
+    assert_eq!(only.items.len(), 1);
+    assert_eq!(only.items[0]["uri"], w.am.record(ALICE, FOLLOW, &tid(2)).expect("u").to_string().as_str());
     // A stale only-me space serves none.
     sqlx::query("UPDATE private_spaces SET synced_at = now() - interval '2 days' WHERE id = $1").bind(w.amid).execute(&w.u.pool).await.expect("stale");
     w.u.load().await.expect("load");
@@ -902,6 +912,9 @@ async fn over_http() {
     w.host.put(&w.f, ALICE, PROFILE, "self", &alice_profile(&avatar, &banner));
     w.host.put(&w.am, ALICE, FOLLOW, &tid(1), &follow(BOB));
     w.host.put(&w.am, ALICE, FOLLOW, &tid(2), &follow(DAVE));
+    w.host.put(&w.g, ALICE, POST, &tid(500), &post("gated"));
+    let gp = w.g.record(ALICE, POST, &tid(500)).expect("u").to_string();
+    w.host.put(&w.g, ALICE, POSTGATE, &tid(500), &postgate(&gp, &[], true));
     w.sync_all().await;
     let fetcher = StubFetcher::default();
     fetcher.set_key(ALICE, signing_key(2));
@@ -999,17 +1012,147 @@ async fn over_http() {
     assert_eq!((status, e["error"].as_str()), (400, Some("InvalidCursor")), "sealed to its caller");
     let (status, _, none) = call(on.clone(), routes::GET_FOLLOWS, BOB, 3, json!({})).await;
     assert_eq!((status, none), (200, json!({"follows": []})));
+    // getPostGates: {gates: [{uri, postgate}]}, the unseeable left out.
+    let unseen = w.f.record(ALICE, POST, &tid(999)).expect("u").to_string();
+    let (status, headers, body) = call(on.clone(), routes::GET_POST_GATES, BOB, 3, json!({"uris": [gp, unseen]})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(header(&headers, "cache-control").as_deref(), Some("private, no-store"));
+    assert_eq!(header(&headers, "vary").as_deref(), Some("Authorization"));
+    let gates = body["gates"].as_array().expect("gates");
+    assert_eq!(gates.len(), 1, "{body}");
+    assert_eq!(gates[0]["uri"], gp.as_str());
+    assert_eq!(gates[0]["postgate"]["uri"], w.g.record(ALICE, POSTGATE, &tid(500)).expect("u").to_string().as_str());
+    assert_eq!(gates[0]["postgate"]["record"]["embeddingRules"], json!([{"$type": format!("{POSTGATE}#disableRule")}]));
+    assert!(gates[0].get("threadgate").is_none());
+    let many: Vec<String> = (0..26).map(|_| gp.clone()).collect();
+    for bad in [json!({"uris": []}), json!({"uris": many}), json!({})] {
+        let (status, _, e) = call(on.clone(), routes::GET_POST_GATES, BOB, 3, bad.clone()).await;
+        assert_eq!((status, e["error"].as_str()), (400, Some("InvalidRequest")), "{bad} {e}");
+    }
     // A Prism non-member: the non-member answer.
     sqlx::query("DELETE FROM members WHERE did = $1").bind(DAVE).execute(&w.u.pool).await.expect("unmember");
-    for nsid in [routes::GET_PROFILES, routes::GET_PROFILE_IMAGE, routes::GET_FOLLOWS] {
+    for nsid in [routes::GET_PROFILES, routes::GET_PROFILE_IMAGE, routes::GET_FOLLOWS, routes::GET_POST_GATES] {
         let (status, _, e) = call(on.clone(), nsid, DAVE, 4, json!({"actors": [ALICE], "actor": ALICE, "cid": avatar.to_string()})).await;
-        assert!(status >= 400 && e.get("profiles").is_none() && e.get("follows").is_none(), "{nsid}: {status} {e}");
+        assert!(status >= 400 && e.get("profiles").is_none() && e.get("follows").is_none() && e.get("gates").is_none(), "{nsid}: {status} {e}");
     }
     // Hidden posts off: 501.
     let off = serve(false).await;
-    for nsid in [routes::GET_PROFILES, routes::GET_PROFILE_IMAGE, routes::GET_FOLLOWS] {
+    for nsid in [routes::GET_PROFILES, routes::GET_PROFILE_IMAGE, routes::GET_FOLLOWS, routes::GET_POST_GATES] {
         let (status, _, e) = call(off.clone(), nsid, BOB, 3, json!({"actors": [ALICE], "actor": ALICE, "cid": avatar.to_string()})).await;
         assert_eq!((status, e["error"].as_str()), (501, Some("MethodNotImplemented")), "{nsid}");
     }
+    w.db.drop_db().await;
+}
+
+/// `viewer.bookmarked` on hidden post views: true for the viewer's own
+/// hidden bookmark of the post, false otherwise and for anyone else; and
+/// `getBookmarks` gives each subject once, at its newest bookmark, paged
+/// without repeats.
+#[tokio::test]
+async fn viewer_bookmarked_and_bookmarks_once() {
+    let Some(w) = world("umbrae_followers_gates_bookmarked").await else { return };
+    let g = &w.g;
+    let c1 = w.host.put(g, BOB, POST, &tid(100), &post("one"));
+    let c2 = w.host.put(g, BOB, POST, &tid(101), &post("two"));
+    w.host.put(g, BOB, POST, &tid(102), &post("three"));
+    let at = |n: u64| g.record(BOB, POST, &tid(n)).expect("u").to_string();
+    let (p1, p2, p3) = (at(100), at(101), at(102));
+    let mark = |s: &str, c: &Cid| json!({"$type": BOOKMARK, "subject": sref(s, c), "createdAt": AT});
+    w.host.put(&w.am, ALICE, BOOKMARK, &tid(50), &mark(&p1, &c1));
+    w.host.put(&w.am, ALICE, BOOKMARK, &tid(51), &mark(&p2, &c2));
+    w.host.put(&w.am, ALICE, BOOKMARK, &tid(52), &mark(&p1, &c1));
+    w.sync_all().await;
+    let marked = |v: &Value| v["viewer"]["bookmarked"].as_bool();
+    assert_eq!(marked(&w.view(ALICE, &p1).await.expect("p1")), Some(true));
+    assert_eq!(marked(&w.view(ALICE, &p3).await.expect("p3")), Some(false));
+    assert_eq!(marked(&w.view(BOB, &p1).await.expect("p1")), Some(false), "not Bob's bookmark");
+    // Feeds and threads too.
+    let feed = w.u.feed(ALICE, None, 100, None).await.expect("feed");
+    let by: Vec<(String, bool)> = feed.items.iter().filter_map(|i| Some((i["post"]["uri"].as_str()?.to_string(), i["post"]["viewer"]["bookmarked"].as_bool()?))).collect();
+    for (u, want) in [(&p1, true), (&p2, true), (&p3, false)] {
+        assert!(by.contains(&(u.clone(), want)), "{u} {by:?}");
+    }
+    let (node, _) = w.u.thread(ALICE, &p2, 6, 80).await.expect("thread").expect("found");
+    assert_eq!(node["post"]["viewer"]["bookmarked"], true);
+    // getBookmarks: each subject once, at its newest bookmark.
+    let mark_uri = |n: u64| w.am.record(ALICE, BOOKMARK, &tid(n)).expect("u").to_string();
+    let all = w.u.bookmarks(ALICE, 30, None).await.expect("bookmarks");
+    let listed: Vec<(String, String)> = all.items.iter().map(|b| (b["subject"]["uri"].as_str().expect("s").to_string(), b["uri"].as_str().expect("u").to_string())).collect();
+    assert_eq!(listed, vec![(p1.clone(), mark_uri(52)), (p2.clone(), mark_uri(51))]);
+    assert!(all.items.iter().all(|b| b["post"]["viewer"]["bookmarked"] == true));
+    // One at a time: no repeat, the cursor the last key read.
+    let one = w.u.bookmarks(ALICE, 1, None).await.expect("page");
+    assert_eq!(one.next.as_deref(), Some(tid(52).as_str()));
+    let two = w.u.bookmarks(ALICE, 1, one.next).await.expect("page");
+    assert_eq!(two.items[0]["subject"]["uri"], p2.as_str());
+    let three = w.u.bookmarks(ALICE, 1, two.next).await.expect("page");
+    assert!(three.items.is_empty() && three.next.is_none(), "p1's older bookmark is not repeated");
+    // Unbookmarked: false.
+    w.host.delete(&w.am, ALICE, BOOKMARK, &tid(50));
+    w.host.delete(&w.am, ALICE, BOOKMARK, &tid(52));
+    w.sync(w.amid).await;
+    assert_eq!(marked(&w.view(ALICE, &p1).await.expect("p1")), Some(false));
+    assert_eq!(marked(&w.view(ALICE, &p2).await.expect("p2")), Some(true));
+    w.db.drop_db().await;
+}
+
+/// `getPostGates`: per post the viewer may read, in order and once, its
+/// root threadgate (list rules stripped) and its postgate, the same objects
+/// the post views carry; a reply's gate is none; an unseeable post is left
+/// out; a postgate names only the viewer's own detached quotes unless the
+/// viewer is the post's author; a malformed gate is not served.
+#[tokio::test]
+async fn post_gates_read_directly() {
+    let Some(w) = world("umbrae_followers_gates_post_gates").await else { return };
+    let g = &w.g;
+    let tc = w.host.put(g, ALICE, POST, &tid(100), &post("root"));
+    let t = g.record(ALICE, POST, &tid(100)).expect("u").to_string();
+    let at = |repo: &str, n: u64| g.record(repo, POST, &tid(n)).expect("u").to_string();
+    w.host.put(g, BOB, POST, &tid(101), &reply("bob", (&t, &tc), (&t, &tc), &later(1)));
+    w.host.put(g, BOB, POST, &tid(102), &quote("bob quotes", (&t, &tc), &later(2)));
+    w.host.put(g, DAVE, POST, &tid(103), &quote("dave quotes", (&t, &tc), &later(3)));
+    let (r, bq, dq) = (at(BOB, 101), at(BOB, 102), at(DAVE, 103));
+    w.host.put(g, ALICE, THREADGATE, &tid(100), &threadgate(&t, Some(vec![rule("mentionRule"), list_rule(&tid(10))]), &[]));
+    w.host.put(g, ALICE, POSTGATE, &tid(100), &postgate(&t, &[bq.as_str(), dq.as_str()], false));
+    w.host.put(g, BOB, THREADGATE, &tid(101), &threadgate(&r, Some(vec![]), &[]));
+    w.host.put(&w.f, ALICE, POST, &tid(200), &post("for followers"));
+    let hidden = w.f.record(ALICE, POST, &tid(200)).expect("u").to_string();
+    w.sync_all().await;
+    let gates_of = |b: Value| b["gates"].as_array().cloned().expect("gates");
+    let got = gates_of(w.u.post_gates(CAROL, &[t.clone(), r.clone(), hidden.clone(), t.clone()]).await.expect("gates"));
+    let uris: Vec<&str> = got.iter().filter_map(|x| x["uri"].as_str()).collect();
+    assert_eq!(uris, vec![t.as_str(), r.as_str()], "in order, once, the unseeable left out");
+    let tg = &got[0]["threadgate"];
+    assert_eq!(tg["uri"], w.g.record(ALICE, THREADGATE, &tid(100)).expect("u").to_string().as_str());
+    assert_eq!(tg["lists"], json!([]));
+    assert_eq!(tg["record"]["allow"], json!([rule("mentionRule"), {"$type": format!("{THREADGATE}#listRule")}]), "no list key served");
+    let pg = &got[0]["postgate"];
+    assert_eq!(pg["uri"], w.g.record(ALICE, POSTGATE, &tid(100)).expect("u").to_string().as_str());
+    assert!(pg["cid"].is_string());
+    assert_eq!(pg["record"]["post"], t.as_str());
+    assert_eq!(pg["record"]["detachedEmbeddingUris"], json!([]), "Carol's own quotes only");
+    assert!(got[1].get("threadgate").is_none() && got[1].get("postgate").is_none(), "a reply's gate is none");
+    // The views carry the same objects.
+    let v = w.view(CAROL, &t).await.expect("t");
+    assert_eq!((&v["threadgate"], &v["postgate"]), (tg, pg));
+    assert!(w.view(CAROL, &r).await.expect("r").get("postgate").is_none());
+    // The quoter sees their own detached quote; the author sees them all.
+    let bob = gates_of(w.u.post_gates(BOB, std::slice::from_ref(&t)).await.expect("gates"));
+    assert_eq!(bob[0]["postgate"]["record"]["detachedEmbeddingUris"], json!([bq]));
+    assert_eq!(w.view(BOB, &t).await.expect("t")["postgate"], bob[0]["postgate"]);
+    let alice = gates_of(w.u.post_gates(ALICE, std::slice::from_ref(&t)).await.expect("gates"));
+    assert_eq!(alice[0]["postgate"]["record"]["detachedEmbeddingUris"], json!([bq, dq]));
+    // A malformed postgate: none served, embedding still disabled.
+    w.host.put(g, ALICE, POSTGATE, &tid(100), &json!({"$type": POSTGATE, "post": t, "embeddingRules": [{"$type": "tools.umbrae.postgate#other"}], "createdAt": AT}));
+    w.sync(w.gid).await;
+    let got = gates_of(w.u.post_gates(CAROL, std::slice::from_ref(&t)).await.expect("gates"));
+    assert!(got[0].get("postgate").is_none() && got[0].get("threadgate").is_some());
+    let v = w.view(CAROL, &t).await.expect("t");
+    assert!(v.get("postgate").is_none());
+    assert_eq!(v["viewer"]["embeddingDisabled"], true);
+    // Carol removed from the group: nothing.
+    w.host.delete(g, ALICE, MEMBER_RECORD, &did_to_record_key(CAROL));
+    w.sync(w.gid).await;
+    assert_eq!(w.u.post_gates(CAROL, std::slice::from_ref(&t)).await.expect("gates"), json!({"gates": []}));
     w.db.drop_db().await;
 }

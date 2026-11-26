@@ -18,7 +18,8 @@
 //!   account when quoting is disabled, is `#viewDetached` for everyone but
 //!   its own author, and leaves the quoted post's count and notifications.
 //! - Gate rows, list items and lists are never served; a served threadgate
-//!   keeps only the `$type` of a `#listRule`.
+//!   keeps only the `$type` of a `#listRule`, and a served postgate names
+//!   only the viewer's own detached quotes unless the viewer is its author.
 
 use std::collections::{HashMap, HashSet};
 
@@ -398,6 +399,18 @@ pub(crate) fn served_record(mut record: Value) -> Value {
                 *rule = json!({"$type": RULE_LIST});
             }
         }
+    }
+    record
+}
+
+/// A postgate's value as served: to anyone but the post's `author`, its
+/// `detachedEmbeddingUris` keep only `viewer`'s own quotes, so no other
+/// account's quote is named.
+pub(crate) fn served_postgate(mut record: Value, author: &str, viewer: &str) -> Value {
+    if viewer != author
+        && let Some(uris) = record.get_mut("detachedEmbeddingUris").and_then(Value::as_array_mut)
+    {
+        uris.retain(|u| u.as_str().and_then(|u| SpaceRecordUri::parse(u).ok()).is_some_and(|u| u.author() == viewer));
     }
     record
 }
