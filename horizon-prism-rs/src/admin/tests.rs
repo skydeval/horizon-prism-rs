@@ -1011,6 +1011,7 @@ async fn t_a16_headers_everywhere() {
         "/admin/modules/aster",
         "/admin/modules/music",
         "/admin/modules/verification",
+        "/admin/modules/communities",
         "/admin/indexing",
         "/admin/storage",
         "/admin/private",

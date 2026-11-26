@@ -39,6 +39,8 @@ pub(crate) const V040_RESYNC_KEY: &str = "umbrae_v040_resync";
 pub(crate) const V041_RESYNC_KEY: &str = "umbrae_v041_resync";
 /// The one-time v0.4.2 re-sync's `worker_state` key.
 pub(crate) const V042_RESYNC_KEY: &str = "umbrae_v042_resync";
+/// The one-time v0.7.0 re-sync's `worker_state` key (umbrae-communities §6).
+pub(crate) const V070_RESYNC_KEY: &str = "umbrae_v070_resync";
 /// A space synced with no notification at least this often.
 pub(crate) const TIMER: Duration = Duration::from_secs(600);
 /// The worker's backoff after a failed sync: 30 s doubling to 10 min.
@@ -91,6 +93,9 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         Checked::Hidden(Record::Follow(_)) => "follow",
         Checked::Hidden(Record::Threadgate(_)) => "threadgate",
         Checked::Hidden(Record::Postgate(_)) => "postgate",
+        // Umbrae v0.7.0: a community's feeds, and list subscriptions.
+        Checked::Hidden(Record::Feed(_)) => "feed",
+        Checked::Hidden(Record::ListSubscription(_)) => "list_subscription",
         Checked::Labeler(l) => labeler_word(l),
         Checked::Other => "other",
         // A record type or outcome added later fails closed (§29.1).
@@ -249,7 +254,16 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
                 checked = "invalid";
             }
         }
-        Checked::Hidden(Record::List(_) | Record::ListItem(_) | Record::Exemption(_)) => {
+        Checked::Hidden(Record::List(_) | Record::ListItem(_)) => {
+            // A list's audience is its space's (Umbrae v0.7.0): only-me
+            // holds its owner's only; `validate_record` refuses any other,
+            // and this holds it again. A labeler space holds none.
+            let space = record.uri.space();
+            if space.space_type() != umbrae::SPACE_TYPE || (umbrae::space::is_only_me(space) && author != space.authority()) {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::Exemption(_)) => {
             // Held only in the owner's only-me space, by the owner;
             // `validate_record` refuses any other, and this holds it again.
             let space = record.uri.space();
@@ -258,12 +272,37 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
             }
         }
         Checked::Hidden(Record::Profile(p)) => {
-            // The authority's own, at `self`, in its followers space only
-            // (§32.3); `validate_record` refuses any other, and this
-            // holds it again.
+            // One copy per audience, at `self` (Umbrae v0.7.0): the
+            // authority's own in its followers space, a group or its
+            // everyone space, or a member's own in a community; never in
+            // only-me. `validate_record` refuses any other, and this holds
+            // it again.
             let space = record.uri.space();
-            if space.skey() == umbrae_lexicons::FOLLOWERS_SKEY && author == space.authority() && record.uri.rkey() == umbrae_lexicons::SELF_RKEY {
+            let placed = record.uri.rkey() == umbrae_lexicons::SELF_RKEY
+                && space.space_type() == umbrae::SPACE_TYPE
+                && !umbrae::space::is_only_me(space)
+                && (space.skey() == umbrae_lexicons::COMMUNITY_SKEY || author == space.authority());
+            if placed {
                 created_at = datetime(&p.created_at);
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::Feed(f)) => {
+            // In a community only; `validate_record` refuses any other.
+            if record.uri.space().skey() == umbrae_lexicons::COMMUNITY_SKEY && record.uri.space().space_type() == umbrae::SPACE_TYPE {
+                created_at = datetime(&f.created_at);
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::ListSubscription(sub)) => {
+            // In its owner's only-me space, by the owner; the list's URI
+            // where a like keeps its subject.
+            let space = record.uri.space();
+            if umbrae::space::is_only_me(space) && author == space.authority() {
+                created_at = datetime(&sub.created_at);
+                reply_parent = Some(target_text(&sub.list.target));
             } else {
                 checked = "invalid";
             }
@@ -296,12 +335,12 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
     let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();
     let record_created_at = created_at;
     // Too long to page by: held, never listed.
-    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark" | "repost" | "follow") {
+    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark" | "repost" | "follow" | "feed" | "list_subscription") {
         checked = "invalid";
         (created_at, reply_root, reply_parent, quote) = (None, None, None, None);
     }
     // The content words a takedown withholds (the hidden profile too).
-    if matches!(checked, "post" | "like" | "repost" | "profile") && refused.refuses(&uri, &author) {
+    if matches!(checked, "post" | "like" | "repost" | "profile" | "feed") && refused.refuses(&uri, &author) {
         checked = "withheld";
         value = Vec::new();
         (created_at, reply_root, reply_parent, quote) = (None, None, None, None);
@@ -378,6 +417,7 @@ pub(crate) async fn apply_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
     };
     let Some(first_at) = upsert(conn, space_id, r, seen).await? else { return Ok(()) };
     super::gates::write_row(conn, space_id, r).await?;
+    super::feeds::write_row(conn, space_id, r).await?;
     sqlx::query("DELETE FROM private_space_mentions WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")
         .bind(space_id)
         .bind(&r.repo)
@@ -517,10 +557,14 @@ impl Umbrae {
             sqlx::query_as("SELECT id, uri, kind, synced_at FROM private_spaces WHERE NOT deleted AND NOT pending AND kind <> 'labeler'").fetch_all(&self.pool).await?;
         let mut conn = self.pool.acquire().await?;
         let mut n = 0;
+        let own = self.own_ref();
         for (id, uri, kind, synced_at) in rows {
             let (Ok(space), Some(kind)) = (SpaceRef::parse(&uri), Kind::parse(&kind)) else { continue };
             let records = authority_records(&mut conn, id, space.authority()).await?;
-            let (state, _) = derive_state(&space, kind, &records);
+            let (mut state, _) = derive_state(&space, kind, &records);
+            if kind.managed() {
+                state.members = super::communities::managed_members(&mut conn, id, &space, kind, state.policy.as_ref(), &own).await?;
+            }
             self.set_held(Held { id, space, kind, state, synced_at });
             n += 1;
         }
@@ -772,11 +816,38 @@ impl Umbrae {
         Ok(())
     }
 
+    /// Re-derive held space `id`'s state now, outside a sync: a community's
+    /// member table changed, so its access answer and serving change at
+    /// once (umbrae-communities design §5).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn rederive(&self, id: i64) -> Result<(), sqlx::Error> {
+        let row: Option<(String, String)> = sqlx::query_as("SELECT uri, kind FROM private_spaces WHERE id = $1 AND NOT deleted AND NOT pending").bind(id).fetch_optional(&self.pool).await?;
+        let Some((uri, kind)) = row else { return Ok(()) };
+        let (Ok(space), Some(kind)) = (SpaceRef::parse(&uri), Kind::parse(&kind)) else { return Ok(()) };
+        if kind == Kind::Labeler {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        lock_space(&mut tx, id).await?;
+        let held = self.derive(&mut tx, id, &space, kind).await?;
+        tx.commit().await?;
+        self.set_held(held);
+        Ok(())
+    }
+
     /// Re-derive a space's state inside the apply's transaction: the
     /// policy, `policy_ok` and the member list.
     async fn derive(&self, tx: &mut PgConnection, id: i64, space: &SpaceRef, kind: Kind) -> Result<Held, sqlx::Error> {
         let records = authority_records(tx, id, space.authority()).await?;
-        let (state, policy_ok) = derive_state(space, kind, &records);
+        let (mut state, policy_ok) = derive_state(space, kind, &records);
+        // A managed space's members come from its managing app
+        // (umbrae-communities design §6).
+        if kind.managed() {
+            state.members = super::communities::managed_members(tx, id, space, kind, state.policy.as_ref(), &self.own_ref()).await?;
+        }
         sqlx::query("UPDATE private_spaces SET policy_ok = $2 WHERE id = $1").bind(id).bind(policy_ok).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_members WHERE space_id = $1").bind(id).execute(&mut *tx).await?;
         if kind != Kind::Labeler {
@@ -800,6 +871,13 @@ impl Umbrae {
         // no `checked` word to tell a list row by (§31.5).
         if kind == Kind::OnlyMe {
             super::blocklists::recompute(tx, id, space).await?;
+        } else {
+            // Lists here that owners subscribe to: their blocks follow.
+            for (sid, owner) in super::lists::subscribers_of(tx, id).await? {
+                if let Ok(only_me) = umbrae::space::only_me_space(&owner) {
+                    super::blocklists::recompute(tx, sid, &only_me).await?;
+                }
+            }
         }
         let synced_at: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT synced_at FROM private_spaces WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
         Ok(Held { id, space: space.clone(), kind, state, synced_at })
@@ -841,6 +919,19 @@ impl Umbrae {
     /// Database errors.
     pub(crate) async fn resync_v042(&self) -> Result<Vec<i64>, sqlx::Error> {
         self.resync_once(V042_RESYNC_KEY, |k| k != Kind::Labeler).await
+    }
+
+    /// At the first start on Umbrae v0.7.0 (umbrae-communities design §6):
+    /// one full sync of every held group and only-me space (followers
+    /// spaces are groups), so lists placed outside only-me, list
+    /// subscriptions and profile copies held `invalid` or `other` before are
+    /// held as themselves. Recorded once in `worker_state`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn resync_v070(&self) -> Result<Vec<i64>, sqlx::Error> {
+        self.resync_once(V070_RESYNC_KEY, |k| matches!(k, Kind::Group | Kind::OnlyMe)).await
     }
 
     /// Queue one full sync of every held space of a kind `of` accepts,
@@ -945,8 +1036,8 @@ impl Umbrae {
     /// The spaces the timer makes due: every space with a live credential
     /// not synced for 10 minutes, and the day's full re-syncs.
     async fn timer_due(&self, full_on: &mut HashMap<i64, chrono::NaiveDate>) -> Result<Vec<Job>, sqlx::Error> {
-        let rows: Vec<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
-            "SELECT id, synced_at FROM private_spaces WHERE NOT deleted AND NOT pending AND sealed_cred IS NOT NULL AND cred_expires > now()",
+        let rows: Vec<(i64, Option<DateTime<Utc>>, String)> = sqlx::query_as(
+            "SELECT id, synced_at, kind FROM private_spaces WHERE NOT deleted AND NOT pending AND sealed_cred IS NOT NULL AND cred_expires > now()",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -954,10 +1045,16 @@ impl Umbrae {
         let today = now.date_naive();
         let secs_today = i64::from(chrono::Timelike::num_seconds_from_midnight(&now.time()));
         let mut out = Vec::new();
-        for (id, synced_at) in rows {
+        let every = i64::from(self.cfg.communities.full_sync_days.max(1));
+        let day = i64::from(chrono::Datelike::num_days_from_ce(&today));
+        for (id, synced_at, kind) in rows {
             // Each space's slot in the day, from its id.
-            let slot = i64::try_from(u64::from_le_bytes(blake3::hash(&id.to_le_bytes()).as_bytes()[..8].try_into().unwrap_or([0; 8])) % 86_400).unwrap_or(0);
-            let full = secs_today >= slot && full_on.get(&id) != Some(&today);
+            let hash = u64::from_le_bytes(blake3::hash(&id.to_le_bytes()).as_bytes()[..8].try_into().unwrap_or([0; 8]));
+            let slot = i64::try_from(hash % 86_400).unwrap_or(0);
+            // A community's full re-sync every `full_sync_days`, on its own
+            // day (umbrae-communities design §10).
+            let its_day = kind != "community" || (day + i64::try_from(hash % 1024).unwrap_or(0)) % every == 0;
+            let full = its_day && secs_today >= slot && full_on.get(&id) != Some(&today);
             if full {
                 full_on.insert(id, today);
                 out.push(Job { id, full: true });

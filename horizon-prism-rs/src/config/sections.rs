@@ -3113,6 +3113,29 @@ pub struct UmbraeConfig {
     pub repo_max_bytes: u64,
     pub sync_concurrency: u32,
     pub min_sync_gap_secs: u32,
+    /// `[umbrae.communities]` (umbrae-communities design §10).
+    pub communities: UmbraeCommunitiesConfig,
+}
+
+/// `[umbrae.communities]`: Prism as a managing app of Umbrae communities.
+/// Both switches are live admin settings, off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UmbraeCommunitiesConfig {
+    /// `checkAccess`, joins and the community reads.
+    pub enabled: bool,
+    /// The everyone-space answers.
+    pub everyone: bool,
+    /// Minutes before a failed `removeWriter` is tried again (doubling).
+    pub removal_retry_mins: u32,
+    /// Days between a community's full re-syncs.
+    pub full_sync_days: u32,
+}
+
+impl Default for UmbraeCommunitiesConfig {
+    fn default() -> Self {
+        Self { enabled: false, everyone: false, removal_retry_mins: 5, full_sync_days: 7 }
+    }
 }
 
 impl Default for UmbraeConfig {
@@ -3128,6 +3151,7 @@ impl Default for UmbraeConfig {
             repo_max_bytes: 16_777_216,
             sync_concurrency: 4,
             min_sync_gap_secs: 2,
+            communities: UmbraeCommunitiesConfig::default(),
         }
     }
 }

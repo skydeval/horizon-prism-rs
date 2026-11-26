@@ -216,6 +216,13 @@ mod tests {
             "0091_umbrae_space_uris",
             // Hidden bookmarks by subject.
             "0092_umbrae_bookmark_subjects",
+            // Umbrae communities: the kinds and words widened; communities,
+            // members, removals and managed-space readers.
+            "0093_umbrae_communities",
+            // Community feeds: their authors and posts.
+            "0094_umbrae_feeds",
+            // List subscriptions, for their blocks.
+            "0095_umbrae_list_subscriptions",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

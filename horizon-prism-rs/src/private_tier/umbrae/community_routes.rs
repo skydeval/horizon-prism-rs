@@ -1,0 +1,381 @@
+//! The managing app's HTTP surface (umbrae-communities design §3, §11):
+//! `com.atproto.managedspace.checkAccess` for the PDS.
+
+use std::net::SocketAddr;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use serde_json::json;
+
+use super::Kind;
+use super::routes::{UmbraeState, private_json};
+use crate::xrpc::auth::Params;
+use crate::xrpc::errors::XrpcError;
+
+pub const CHECK_ACCESS: &str = "com.atproto.managedspace.checkAccess";
+/// Its path, exempt from the per-IP backstop while mounted: a PDS asks it
+/// for every member it hosts.
+pub const CHECK_ACCESS_PATH: &str = "/xrpc/com.atproto.managedspace.checkAccess";
+
+/// The `aud` fragments a managing-app call may carry beside a bare `aud`.
+pub(crate) fn app_fragments() -> Vec<String> {
+    vec![super::communities::APP_SERVICE_ID.to_string()]
+}
+
+/// The routes, on the hidden-post side only.
+pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
+    list_routes(feed_routes(membership_routes(router.route(CHECK_ACCESS_PATH, axum::routing::get(check_access)))))
+}
+
+fn unavailable() -> XrpcError {
+    XrpcError::new(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", "Temporarily unavailable; try again")
+}
+
+/// `GET com.atproto.managedspace.checkAccess?space&repo&clientId`:
+/// `{read, write}` (design §3).
+///
+/// - Off (both switches, or the one for the space's kind): 503, and the
+///   PDS fails closed.
+/// - A service-auth token from the space's authority for this method,
+///   `aud` this Prism bare or `#umbrae_app`; anything else is 401.
+/// - The answer from memory; `clientId` is accepted and ignored.
+async fn check_access(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let switches = s.umbrae.switches();
+    if !switches.communities && !switches.everyone {
+        return Err(unavailable());
+    }
+    let params = Params::parse(query.as_deref());
+    let space = params.required("space").and_then(|v| super::space_uri::space(v).map_err(|_| XrpcError::invalid("Error: space must be an at:space URI")))?;
+    let on = match Kind::of(&space) {
+        Some(Kind::Everyone) => switches.everyone,
+        _ => switches.communities,
+    };
+    if !on {
+        return Err(unavailable());
+    }
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let caller = crate::xrpc::auth::authenticate_for(&s.app, authorization, CHECK_ACCESS, Some(&app_fragments())).await?;
+    let ip = crate::xrpc::auth::request_ip(&s.app, &headers, peer);
+    s.app.limits.charge(CHECK_ACCESS, crate::xrpc::rate_limit::Family::Private, Some(&caller.did), ip)?;
+    if caller.did != space.authority() {
+        return Err(XrpcError::new(StatusCode::UNAUTHORIZED, "AuthRequired", "The token is not the space's authority's"));
+    }
+    let repo = params.one("repo").filter(|r| !r.is_empty());
+    let (answer, outcome, local) = s.umbrae.check_access(&space, repo).await;
+    tracing::debug!(event = "umbrae_check_access", community = local, outcome, "an access check was answered");
+    super::reads(CHECK_ACCESS, outcome);
+    Ok(private_json(StatusCode::OK, &json!({"read": answer.read, "write": answer.write})))
+}
+
+pub const GET_COMMUNITY: &str = umbrae_lexicons::COMMUNITY_GET;
+pub const JOIN: &str = umbrae_lexicons::COMMUNITY_JOIN;
+pub const LEAVE: &str = umbrae_lexicons::COMMUNITY_LEAVE;
+pub const LIST_MEMBERS: &str = umbrae_lexicons::COMMUNITY_LIST_MEMBERS;
+pub const DECIDE: &str = umbrae_lexicons::COMMUNITY_DECIDE;
+pub const INVITE: &str = umbrae_lexicons::COMMUNITY_INVITE;
+pub const REMOVE: &str = umbrae_lexicons::COMMUNITY_REMOVE;
+pub const GET_COMMUNITIES: &str = "app.nearhorizon.umbrae.getCommunities";
+
+/// The membership methods and `getCommunities`, on the hidden-post side.
+pub(crate) fn membership_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
+    use axum::routing::{get, post};
+    router
+        .route(&crate::admin::usage::path("private", GET_COMMUNITY), get(get_community))
+        .route(&crate::admin::usage::path("private", LIST_MEMBERS), get(list_members))
+        .route(&crate::admin::usage::path("private", JOIN), post(join))
+        .route(&crate::admin::usage::path("private", LEAVE), post(leave))
+        .route(&crate::admin::usage::path("private", DECIDE), post(decide))
+        .route(&crate::admin::usage::path("private", INVITE), post(invite))
+        .route(&crate::admin::usage::path("private", REMOVE), post(remove))
+        .route(&crate::admin::usage::path("private", GET_COMMUNITIES), post(get_communities))
+}
+
+fn refusal(r: super::membership::Refusal) -> XrpcError {
+    use super::membership::Refusal;
+    let message = match r {
+        Refusal::CommunityNotFound => "The community is not managed here",
+        Refusal::NotAllowed => "The caller lacks the role",
+        Refusal::JoinClosed => "The community takes members by invitation only",
+        Refusal::Removed => "The account was removed from the community",
+        Refusal::NoRequest => "There is no request to decide",
+        Refusal::InvalidRequest => "Invalid request",
+    };
+    let status = if r == Refusal::NotAllowed { StatusCode::FORBIDDEN } else { StatusCode::BAD_REQUEST };
+    XrpcError::new(status, r.word(), message)
+}
+
+/// A membership method's caller (design §11): communities on; a
+/// service-auth token for `method` from the caller's PDS, `aud` this Prism
+/// bare or `#umbrae_app`; the `private` bucket by the caller; an account
+/// Prism admits, else 403 `NotAdmitted`.
+async fn app_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
+    if !s.umbrae.switches().communities {
+        return Err(unavailable());
+    }
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let caller = crate::xrpc::auth::authenticate_for(&s.app, authorization, method, Some(&app_fragments())).await?;
+    let ip = crate::xrpc::auth::request_ip(&s.app, headers, peer);
+    s.app.limits.charge(method, crate::xrpc::rate_limit::Family::Private, Some(&caller.did), ip)?;
+    match crate::xrpc::auth::member_state(&s.app, &caller.did).await? {
+        crate::aggregations::enroll::Enrollment::Member { .. } => Ok(caller.did),
+        _ => Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This managing app does not admit the account")),
+    }
+}
+
+/// A DID parameter or field.
+fn did_of(v: Option<&str>, name: &str) -> Result<String, XrpcError> {
+    v.filter(|d| umbrae_core::uri::is_valid_did(d)).map(str::to_string).ok_or_else(|| XrpcError::invalid(format!("Error: {name} must be a DID")))
+}
+
+fn answer(v: &serde_json::Value) -> Response {
+    private_json(StatusCode::OK, v)
+}
+
+fn settle<T>(method: &'static str, got: super::membership::Outcome<T>) -> Result<T, XrpcError> {
+    match got? {
+        Ok(v) => {
+            super::reads(method, "ok");
+            Ok(v)
+        }
+        Err(r) => {
+            super::reads(method, "refused");
+            Err(refusal(r))
+        }
+    }
+}
+
+async fn get_community(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, GET_COMMUNITY).await?;
+    let params = Params::parse(query.as_deref());
+    let community = did_of(params.one("community"), "community")?;
+    Ok(answer(&settle(GET_COMMUNITY, s.umbrae.get_community(&caller, &community).await)?))
+}
+
+async fn list_members(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, LIST_MEMBERS).await?;
+    let params = Params::parse(query.as_deref());
+    let community = did_of(params.one("community"), "community")?;
+    let limit = params.u32("limit")?.unwrap_or(super::membership::DEFAULT_MEMBERS);
+    if !(1..=super::membership::MAX_MEMBERS).contains(&limit) {
+        return Err(XrpcError::invalid("Error: limit must be 1 to 100"));
+    }
+    let cursor = params.one("cursor").filter(|c| !c.is_empty());
+    Ok(answer(&settle(LIST_MEMBERS, s.umbrae.list_members(&caller, &community, params.one("state"), limit, cursor).await)?))
+}
+
+#[derive(serde::Deserialize)]
+struct CommunityIn {
+    community: String,
+    did: Option<String>,
+    accept: Option<bool>,
+}
+
+fn body_of(body: &[u8]) -> Result<CommunityIn, XrpcError> {
+    serde_json::from_slice(body).map_err(|_| XrpcError::invalid("Error: community is required"))
+}
+
+async fn join(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, JOIN).await?;
+    let input = body_of(&body)?;
+    let community = did_of(Some(&input.community), "community")?;
+    let state = settle(JOIN, s.umbrae.join(&caller, &community).await)?;
+    Ok(answer(&json!({"state": state})))
+}
+
+async fn leave(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, LEAVE).await?;
+    let input = body_of(&body)?;
+    let community = did_of(Some(&input.community), "community")?;
+    settle(LEAVE, s.umbrae.leave(&caller, &community).await)?;
+    Ok(answer(&json!({})))
+}
+
+async fn decide(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, DECIDE).await?;
+    let input = body_of(&body)?;
+    let community = did_of(Some(&input.community), "community")?;
+    let did = did_of(input.did.as_deref(), "did")?;
+    let accept = input.accept.ok_or_else(|| XrpcError::invalid("Error: accept is required"))?;
+    let state = settle(DECIDE, s.umbrae.decide(&caller, &community, &did, accept).await)?;
+    Ok(answer(&json!({"state": state})))
+}
+
+async fn invite(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, INVITE).await?;
+    let input = body_of(&body)?;
+    let community = did_of(Some(&input.community), "community")?;
+    let did = did_of(input.did.as_deref(), "did")?;
+    let state = settle(INVITE, s.umbrae.invite(&caller, &community, &did).await)?;
+    Ok(answer(&json!({"state": state})))
+}
+
+async fn remove(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, REMOVE).await?;
+    let input = body_of(&body)?;
+    let community = did_of(Some(&input.community), "community")?;
+    let did = did_of(input.did.as_deref(), "did")?;
+    settle(REMOVE, s.umbrae.remove(&caller, &community, &did).await)?;
+    Ok(answer(&json!({})))
+}
+
+/// `app.nearhorizon.umbrae.getCommunities {}`: the member gate, every
+/// community space the caller may read.
+async fn get_communities(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
+    let viewer = super::routes::member(&s, &headers, peer, GET_COMMUNITIES).await?;
+    let body = s.umbrae.communities_view(&viewer).await?;
+    super::reads(GET_COMMUNITIES, "ok");
+    Ok(super::routes::private_vary(&body))
+}
+
+pub const GET_COMMUNITY_FEEDS: &str = "app.nearhorizon.umbrae.getCommunityFeeds";
+pub const GET_COMMUNITY_FEED: &str = "app.nearhorizon.umbrae.getCommunityFeed";
+pub const GET_FEED_POSTS: &str = "app.nearhorizon.umbrae.getFeedPosts";
+
+/// The feed methods (design §11), on the hidden-post side.
+pub(crate) fn feed_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
+    use axum::routing::post;
+    router
+        .route(&crate::admin::usage::path("private", GET_COMMUNITY_FEEDS), post(get_community_feeds))
+        .route(&crate::admin::usage::path("private", GET_COMMUNITY_FEED), post(get_community_feed))
+        .route(&crate::admin::usage::path("private", GET_FEED_POSTS), post(get_feed_posts))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FeedsIn {
+    space: Option<String>,
+    #[serde(rename = "asAuthor", default)]
+    as_author: bool,
+    feed: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// The communities switch for the member reads: off, the same empty
+/// answer as for nobody.
+fn communities_on(s: &UmbraeState) -> bool {
+    s.umbrae.switches().communities
+}
+
+async fn get_community_feeds(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let viewer = super::routes::member(&s, &headers, peer, GET_COMMUNITY_FEEDS).await?;
+    let start = std::time::Instant::now();
+    let input: FeedsIn = super::routes::input(&body)?;
+    let limit = super::routes::limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
+    let scope = format!("{}\n{}", input.space.as_deref().unwrap_or_default(), input.as_author);
+    let cursor = super::routes::keyset_of(&s, GET_COMMUNITY_FEEDS, &viewer, &scope, input.cursor.as_ref())?;
+    let page = if communities_on(&s) { s.umbrae.community_feeds(&viewer, input.space.as_deref(), input.as_author, limit, cursor).await? } else { super::serve::Page::default() };
+    let body = super::routes::page_body(&s, GET_COMMUNITY_FEEDS, &viewer, &scope, "feeds", page);
+    super::routes::floor(start, s.floors.get_posts).await;
+    super::reads(GET_COMMUNITY_FEEDS, "ok");
+    Ok(super::routes::private_vary(&body))
+}
+
+fn feed_not_found() -> XrpcError {
+    XrpcError::new(StatusCode::BAD_REQUEST, "NotFound", "Feed not found")
+}
+
+async fn get_community_feed(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let viewer = super::routes::member(&s, &headers, peer, GET_COMMUNITY_FEED).await?;
+    let start = std::time::Instant::now();
+    let input: FeedsIn = super::routes::input(&body)?;
+    let feed = input.feed.as_deref().and_then(|f| super::space_uri::record(f).ok()).map(|f| f.to_string()).ok_or_else(|| XrpcError::invalid("Error: feed must be an at:space URI"))?;
+    let found = if communities_on(&s) { s.umbrae.community_feed(&viewer, &feed).await? } else { None };
+    super::routes::floor(start, s.floors.get_posts).await;
+    let Some(body) = found else {
+        super::reads(GET_COMMUNITY_FEED, "not_found");
+        return Err(feed_not_found());
+    };
+    super::reads(GET_COMMUNITY_FEED, "ok");
+    Ok(super::routes::private_vary(&body))
+}
+
+async fn get_feed_posts(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let viewer = super::routes::member(&s, &headers, peer, GET_FEED_POSTS).await?;
+    let start = std::time::Instant::now();
+    let input: FeedsIn = super::routes::input(&body)?;
+    let feed = input.feed.as_deref().and_then(|f| super::space_uri::record(f).ok()).map(|f| f.to_string()).ok_or_else(|| XrpcError::invalid("Error: feed must be an at:space URI"))?;
+    let limit = super::routes::limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
+    let cursor = super::routes::keyset_of(&s, GET_FEED_POSTS, &viewer, &feed, input.cursor.as_ref())?;
+    let page = if communities_on(&s) { s.umbrae.feed_posts(&viewer, &feed, limit, cursor).await? } else { super::serve::Page::default() };
+    let mut body = super::routes::page_body(&s, GET_FEED_POSTS, &viewer, &feed, "feed", page);
+    super::routes::public_quotes(&s, &viewer, &headers, peer, &mut body).await?;
+    super::routes::floor(start, s.floors.get_timeline).await;
+    super::reads(GET_FEED_POSTS, "ok");
+    Ok(super::routes::private_vary(&body))
+}
+
+pub const GET_LISTS: &str = "app.nearhorizon.umbrae.getLists";
+pub const GET_LIST: &str = "app.nearhorizon.umbrae.getList";
+pub const GET_LIST_SUBSCRIPTIONS: &str = "app.nearhorizon.umbrae.getListSubscriptions";
+
+/// The list methods (design §11), on the hidden-post side.
+pub(crate) fn list_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
+    use axum::routing::post;
+    router
+        .route(&crate::admin::usage::path("private", GET_LISTS), post(get_lists))
+        .route(&crate::admin::usage::path("private", GET_LIST), post(get_list))
+        .route(&crate::admin::usage::path("private", GET_LIST_SUBSCRIPTIONS), post(get_list_subscriptions))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ListsIn {
+    space: Option<String>,
+    actor: Option<String>,
+    list: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+async fn get_lists(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let viewer = super::routes::member(&s, &headers, peer, GET_LISTS).await?;
+    let start = std::time::Instant::now();
+    let input: ListsIn = super::routes::input(&body)?;
+    let limit = super::routes::limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
+    let actor = match input.actor.as_deref() {
+        Some(a) => Some(did_of(Some(a), "actor")?),
+        None => None,
+    };
+    let scope = format!("{}\n{}", input.space.as_deref().unwrap_or_default(), actor.as_deref().unwrap_or_default());
+    let cursor = super::routes::keyset_of(&s, GET_LISTS, &viewer, &scope, input.cursor.as_ref())?;
+    let page = s.umbrae.lists(&viewer, input.space.as_deref(), actor.as_deref(), limit, cursor).await?;
+    let body = super::routes::page_body(&s, GET_LISTS, &viewer, &scope, "lists", page);
+    super::routes::floor(start, s.floors.get_posts).await;
+    super::reads(GET_LISTS, "ok");
+    Ok(super::routes::private_vary(&body))
+}
+
+async fn get_list(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let viewer = super::routes::member(&s, &headers, peer, GET_LIST).await?;
+    let start = std::time::Instant::now();
+    let input: ListsIn = super::routes::input(&body)?;
+    let list = input.list.as_deref().and_then(|l| super::space_uri::record(l).ok()).map(|l| l.to_string()).ok_or_else(|| XrpcError::invalid("Error: list must be an at:space URI"))?;
+    let limit = super::routes::limit_of(input.limit, 50)?;
+    let cursor = super::routes::given(input.cursor.as_ref()).map(|c| s.umbrae.open_cursor(GET_LIST, &viewer, &list, c).map_err(|_| super::routes::invalid_cursor())).transpose()?;
+    let found = s.umbrae.list(&viewer, &list, limit, cursor.as_deref()).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    let Some(mut body) = found else {
+        super::reads(GET_LIST, "not_found");
+        return Err(XrpcError::new(StatusCode::BAD_REQUEST, "NotFound", "List not found"));
+    };
+    if let Some(c) = body.get("cursor").and_then(serde_json::Value::as_str).and_then(|k| s.umbrae.seal_cursor(GET_LIST, &viewer, &list, k)) {
+        body["cursor"] = json!(c);
+    }
+    super::reads(GET_LIST, "ok");
+    Ok(super::routes::private_vary(&body))
+}
+
+async fn get_list_subscriptions(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let viewer = super::routes::member(&s, &headers, peer, GET_LIST_SUBSCRIPTIONS).await?;
+    let input: ListsIn = super::routes::input(&body)?;
+    let limit = super::routes::limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
+    let cursor = super::routes::given(input.cursor.as_ref()).map(|c| s.umbrae.open_cursor(GET_LIST_SUBSCRIPTIONS, &viewer, "", c).map_err(|_| super::routes::invalid_cursor())).transpose()?;
+    let page = s.umbrae.list_subscriptions(&viewer, limit, cursor.as_deref()).await?;
+    let mut body = json!({"subscriptions": page.items});
+    if let Some(c) = page.next.as_deref().and_then(|k| s.umbrae.seal_cursor(GET_LIST_SUBSCRIPTIONS, &viewer, "", k)) {
+        body["cursor"] = json!(c);
+    }
+    super::reads(GET_LIST_SUBSCRIPTIONS, "ok");
+    Ok(super::routes::private_vary(&body))
+}

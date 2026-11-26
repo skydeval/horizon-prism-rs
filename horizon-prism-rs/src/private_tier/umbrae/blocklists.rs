@@ -172,6 +172,13 @@ pub(crate) async fn recompute(conn: &mut PgConnection, space_id: i64, space: &Sp
             .fetch_all(&mut *conn)
             .await?;
     let mut blocked: Vec<String> = blocked_by(space, &rows).into_iter().collect();
+    // The items of the block lists the owner subscribes to and may still
+    // read (umbrae-communities design §11).
+    for b in super::lists::subscribed_blocks(conn, space_id, space).await? {
+        if !blocked.contains(&b) {
+            blocked.push(b);
+        }
+    }
     let mut items: Vec<(String, String)> = items_of(space, &rows).into_iter().collect();
     let named: Vec<String> = blocked.iter().chain(items.iter().map(|(_, s)| s)).cloned().collect();
     let gone: HashSet<String> = if named.is_empty() {

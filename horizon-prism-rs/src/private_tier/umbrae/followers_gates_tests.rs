@@ -262,8 +262,9 @@ async fn new_records_are_held_only_in_place() {
     w.sync_all().await;
     let at = |s: &SpaceRef, repo: &str, c: &str, k: &str| s.record(repo, c, k).expect("u").to_string();
     assert_eq!(w.checked(&at(f, ALICE, PROFILE, "self")).await, "profile");
+    // Umbrae v0.7.0: one copy per audience, a group's included.
+    assert_eq!(w.checked(&at(g, ALICE, PROFILE, "self")).await, "profile");
     for (uri, why) in [
-        (at(g, ALICE, PROFILE, "self"), "a profile in a group"),
         (at(am, ALICE, PROFILE, "self"), "a profile in only-me"),
         (at(f, BOB, PROFILE, "self"), "someone else's profile"),
         (at(f, ALICE, PROFILE, &tid(5)), "not at self"),

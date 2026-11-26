@@ -22,6 +22,7 @@ pub enum PageId {
     Aster,
     Music,
     Verification,
+    UmbraeCommunities,
     Indexing,
     Storage,
     Jobs,
@@ -98,6 +99,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::Aster, "/admin/modules/aster", "Reveal", Some("Cairn"), Some(SectionKey::Modules)),
     page(PageId::Music, "/admin/modules/music", "Music", Some("Horizon Amp"), Some(SectionKey::Modules)),
     page(PageId::Verification, "/admin/modules/verification", "Verification", None, Some(SectionKey::Modules)),
+    page(PageId::UmbraeCommunities, "/admin/modules/communities", "Communities", Some("umbrae"), Some(SectionKey::Modules)),
     page(PageId::Indexing, "/admin/indexing", "Indexing", None, Some(SectionKey::Data)),
     page(PageId::Storage, "/admin/storage", "Storage", None, Some(SectionKey::Data)),
     page(PageId::Jobs, "/admin/jobs", "Jobs", None, Some(SectionKey::Data)),
@@ -125,7 +127,7 @@ pub const MENU: &[(SectionKey, &[PageId])] = &[
     (SectionKey::Overview, &[PageId::Home]),
     (SectionKey::People, &[PageId::Members, PageId::Operators, PageId::LookUp]),
     (SectionKey::Moderation, &[PageId::Labels, PageId::Blocks, PageId::Communities, PageId::ThreadLens]),
-    (SectionKey::Modules, &[PageId::Aster, PageId::Music, PageId::Verification]),
+    (SectionKey::Modules, &[PageId::Aster, PageId::Music, PageId::Verification, PageId::UmbraeCommunities]),
     (SectionKey::Data, &[PageId::Indexing, PageId::Storage, PageId::Jobs, PageId::Problems]),
     (SectionKey::Private, &[PageId::Private, PageId::Umbrae]),
     (SectionKey::Apps, &[PageId::Apps, PageId::Services, PageId::PublicPage]),
@@ -532,7 +534,7 @@ pub fn location(to: &str, query: Option<&str>, fragment: &str) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [PageId; 30] = [
+    const ALL: [PageId; 31] = [
         PageId::Home,
         PageId::Members,
         PageId::Operators,
@@ -544,6 +546,7 @@ mod tests {
         PageId::Aster,
         PageId::Music,
         PageId::Verification,
+        PageId::UmbraeCommunities,
         PageId::Indexing,
         PageId::Storage,
         PageId::Jobs,
@@ -594,7 +597,7 @@ mod tests {
                 assert_eq!(id.page().section, Some(*key), "{id:?}");
             }
         }
-        assert_eq!(menu.len(), 29);
+        assert_eq!(menu.len(), 30);
         // Every page is built.
         assert!(PAGES.iter().all(|p| p.id.built()));
     }

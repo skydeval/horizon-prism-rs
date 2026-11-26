@@ -218,7 +218,8 @@ impl Umbrae {
                 audience,
             };
             let hidden = super::duty::hidden_record(&uri);
-            let space = hidden.as_ref().and_then(|(u, _)| hidden_spaces.get(&u.space().to_string()).map(|h| &h.state));
+            let seen_space = hidden.as_ref().and_then(|(u, _)| hidden_spaces.get(&u.space().to_string()).map(|h| self.seen_state(viewer, h)));
+            let space = seen_space.as_deref();
             let seen = match hidden {
                 // Umbrae v0.4.3: `can_view_label` never shows a repost's
                 // label; it needs the reposted post as well.

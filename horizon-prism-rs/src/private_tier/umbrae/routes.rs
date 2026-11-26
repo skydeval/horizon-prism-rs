@@ -50,6 +50,7 @@ pub const GET_PROFILES: &str = "app.nearhorizon.umbrae.getProfiles";
 pub const GET_PROFILE_IMAGE: &str = "app.nearhorizon.umbrae.getProfileImage";
 pub const GET_FOLLOWS: &str = "app.nearhorizon.umbrae.getFollows";
 pub const GET_FOLLOWING_TIMELINE: &str = "app.nearhorizon.umbrae.getFollowingTimeline";
+pub const GET_MY_PROFILE_COPIES: &str = "app.nearhorizon.umbrae.getMyProfileCopies";
 pub const GET_HIDDEN_POST: &str = "app.nearhorizon.umbrae.getHiddenPost";
 pub const GET_LABELERS: &str = "app.nearhorizon.umbrae.getLabelers";
 pub const GET_LABELER_IMAGE: &str = "app.nearhorizon.umbrae.getLabelerImage";
@@ -92,7 +93,7 @@ pub fn hidden_follow_edges_sql() -> Option<&'static str> {
         "SELECT s.authority AS author, r.reply_parent AS subject, r.created_at AS created_at, r.rkey AS rkey \
          FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
          WHERE s.kind = 'only_me' AND NOT s.deleted AND NOT s.pending AND r.repo = s.authority AND r.checked = 'follow' \
-           AND r.reply_parent LIKE 'did:%' AND NOT EXISTS (SELECT 1 FROM private_space_gone g WHERE g.did = r.reply_parent)",
+           AND left(r.reply_parent, 4) = 'did:' AND NOT EXISTS (SELECT 1 FROM private_space_gone g WHERE g.did = r.reply_parent)",
     )
 }
 
@@ -100,7 +101,7 @@ pub fn hidden_follow_edges_sql() -> Option<&'static str> {
 /// global backstop as the health path is.
 #[must_use]
 pub fn notify_exempt(path: &str) -> bool {
-    NOTIFY_MOUNTED.load(std::sync::atomic::Ordering::Relaxed) && (path == CONFIRM_PATH || path == NOTIFY_PATH)
+    NOTIFY_MOUNTED.load(std::sync::atomic::Ordering::Relaxed) && (path == CONFIRM_PATH || path == NOTIFY_PATH || path == super::community_routes::CHECK_ACCESS_PATH)
 }
 
 /// Handler state.
@@ -142,7 +143,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
     if !hidden {
         return labelers.with_state(state);
     }
-    labelers
+    super::community_routes::routes(labelers)
         .route(CONFIRM_PATH, post(confirm))
         .route(NOTIFY_PATH, post(notify))
         .route(&crate::admin::usage::path("private", PUT_DELEGATIONS), post(put_delegations))
@@ -158,6 +159,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_PROFILE_IMAGE), post(get_profile_image))
         .route(&crate::admin::usage::path("private", GET_FOLLOWS), post(get_follows))
         .route(&crate::admin::usage::path("private", GET_FOLLOWING_TIMELINE), post(get_following_timeline))
+        .route(&crate::admin::usage::path("private", GET_MY_PROFILE_COPIES), post(get_my_profile_copies))
         .route(&crate::admin::usage::path("private", GET_BOOKMARKS), post(get_bookmarks))
         .route(&crate::admin::usage::path("private", GET_AUTHOR_FEED), post(get_author_feed))
         .route(&crate::admin::usage::path("private", LIST_NOTIFICATIONS), post(list_notifications))
@@ -224,7 +226,7 @@ async fn put_delegations(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
 
 /// A member method's gate: a signed-in member (ready or not), a direct
 /// call; anyone else gets the non-member answer.
-async fn member(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
+pub(super) async fn member(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
     let caller = prepare_private_own(&s.app, headers, peer, method).await?;
     if !is_direct(headers) {
         return Err(XrpcError::not_enrolled());
@@ -233,25 +235,25 @@ async fn member(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: 
 }
 
 /// Wait out a read's timing floor.
-async fn floor(start: std::time::Instant, ms: u64) {
+pub(super) async fn floor(start: std::time::Instant, ms: u64) {
     kryphocron::equalize_timing(start, std::time::Duration::from_millis(ms)).await;
 }
 
 /// A hidden list's cursor that does not open: Horizon reloads
 /// from the top.
-fn invalid_cursor() -> XrpcError {
+pub(super) fn invalid_cursor() -> XrpcError {
     XrpcError::new(StatusCode::BAD_REQUEST, "InvalidCursor", "The cursor is not valid; load the list from the top")
 }
 
 /// A JSON answer with `private, no-store` and `Vary: Authorization`.
-fn private_vary(body: &Value) -> Response {
+pub(super) fn private_vary(body: &Value) -> Response {
     let mut r = private_json(StatusCode::OK, body);
     r.headers_mut().insert(axum::http::header::VARY, HeaderValue::from_static("Authorization"));
     r
 }
 
 /// A request body, `{}` when empty.
-fn input<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Result<T, XrpcError> {
+pub(super) fn input<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Result<T, XrpcError> {
     if body.is_empty() {
         return Ok(T::default());
     }
@@ -259,7 +261,7 @@ fn input<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Result<T, Xrp
 }
 
 /// A limit in 1 to 100, `default` when absent.
-fn limit_of(limit: Option<u32>, default: u32) -> Result<u32, XrpcError> {
+pub(super) fn limit_of(limit: Option<u32>, default: u32) -> Result<u32, XrpcError> {
     let limit = limit.unwrap_or(default);
     if !(1..=super::serve::MAX_LIMIT).contains(&limit) {
         return Err(XrpcError::invalid(format!("Error: limit must be 1 to {}", super::serve::MAX_LIMIT)));
@@ -268,17 +270,17 @@ fn limit_of(limit: Option<u32>, default: u32) -> Result<u32, XrpcError> {
 }
 
 /// A non-empty cursor string.
-fn given(cursor: Option<&String>) -> Option<&str> {
+pub(super) fn given(cursor: Option<&String>) -> Option<&str> {
     cursor.map(String::as_str).filter(|c| !c.is_empty())
 }
 
 /// A keyset cursor of `nsid` for this viewer and scope.
-fn keyset_of(s: &UmbraeState, nsid: &str, viewer: &str, scope: &str, cursor: Option<&String>) -> Result<Option<super::cursor::Keyset>, XrpcError> {
+pub(super) fn keyset_of(s: &UmbraeState, nsid: &str, viewer: &str, scope: &str, cursor: Option<&String>) -> Result<Option<super::cursor::Keyset>, XrpcError> {
     given(cursor).map(|c| s.umbrae.open_keyset(nsid, viewer, scope, c).map_err(|_| invalid_cursor())).transpose()
 }
 
 /// A page's body: its items under `key`, and the sealed next cursor.
-fn page_body(s: &UmbraeState, nsid: &str, viewer: &str, scope: &str, key: &str, page: super::serve::Page<super::cursor::Keyset>) -> Value {
+pub(super) fn page_body(s: &UmbraeState, nsid: &str, viewer: &str, scope: &str, key: &str, page: super::serve::Page<super::cursor::Keyset>) -> Value {
     let mut body = json!({});
     body[key] = Value::Array(page.items);
     if let Some(c) = page.next.as_ref().and_then(|k| s.umbrae.seal_keyset(nsid, viewer, scope, k)) {
@@ -344,7 +346,7 @@ fn public_view_record(v: &Value) -> Value {
 /// public views, gated as usual, batched (as the thread's public parent
 /// is); one that does not hydrate stays `viewNotFound`. A hidden URI never
 /// reaches the public views.
-async fn public_quotes(s: &UmbraeState, viewer: &str, headers: &HeaderMap, peer: SocketAddr, body: &mut Value) -> Result<(), XrpcError> {
+pub(super) async fn public_quotes(s: &UmbraeState, viewer: &str, headers: &HeaderMap, peer: SocketAddr, body: &mut Value) -> Result<(), XrpcError> {
     let mut uris: Vec<String> = Vec::new();
     each_post_view(body, &mut |p| {
         if let Some(u) = public_quote_slot(p).and_then(|slot| slot["uri"].as_str().map(str::to_string))
@@ -395,13 +397,22 @@ struct FeedIn {
     space: Option<String>,
     limit: Option<u32>,
     cursor: Option<String>,
+    /// Without `space`, communities only when true (umbrae-communities §11).
+    #[serde(default)]
+    communities: bool,
 }
 
 async fn feed_for(s: &UmbraeState, viewer: &str, headers: &HeaderMap, peer: SocketAddr, input: FeedIn) -> Result<Response, XrpcError> {
     let start = std::time::Instant::now();
-    let scope = input.space.clone().unwrap_or_default();
+    // The cursor's scope names the community choice, so a page of one
+    // never continues the other.
+    let scope = match (&input.space, input.communities) {
+        (Some(s), _) => s.clone(),
+        (None, true) => "communities".to_string(),
+        (None, false) => String::new(),
+    };
     let cursor = keyset_of(s, GET_FEED, viewer, &scope, input.cursor.as_ref())?;
-    let page = s.umbrae.feed(viewer, input.space.as_deref(), input.limit.unwrap_or(super::serve::DEFAULT_LIMIT), cursor).await?;
+    let page = s.umbrae.feed_with(viewer, input.space.as_deref(), input.communities, input.limit.unwrap_or(super::serve::DEFAULT_LIMIT), cursor).await?;
     let mut body = page_body(s, GET_FEED, viewer, &scope, "feed", page);
     public_quotes(s, viewer, headers, peer, &mut body).await?;
     floor(start, s.floors.get_timeline).await;
@@ -816,6 +827,15 @@ async fn get_follows(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInf
         body["cursor"] = json!(c);
     }
     super::reads(GET_FOLLOWS, "ok");
+    Ok(private_vary(&body))
+}
+
+/// `getMyProfileCopies {}` (umbrae-communities design §11): the caller's
+/// own profile copies, one per audience written.
+async fn get_my_profile_copies(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_MY_PROFILE_COPIES).await?;
+    let body = s.umbrae.my_profile_copies(&viewer).await?;
+    super::reads(GET_MY_PROFILE_COPIES, "ok");
     Ok(private_vary(&body))
 }
 

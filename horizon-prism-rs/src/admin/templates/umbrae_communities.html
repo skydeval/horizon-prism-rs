@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="muted">Umbrae communities this Prism manages: who may read and write each one, as the community's PDS asks.
+Membership is kept here, not in records.</p>
+
+<h2>Managing app</h2>
+<p class="muted">A community managed here names this ref in its space's policy. Copy it as it is.</p>
+<label for="umbrae-app-ref">Managing-app ref</label>
+<input type="text" id="umbrae-app-ref" value="{{ app_ref }}" readonly spellcheck="false">
+
+<h2>Settings</h2>
+{% include "settings_block.html" %}
+
+<h2>Communities</h2>
+{% if running %}
+<div class="card">
+<h3>Add community</h3>
+<p class="muted">The community's own account, made on any PDS. You sign in as it next; Prism makes its space, or adopts one that already names this Prism.</p>
+<form class="stack" method="post" action="/admin/modules/communities/add">
+<input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
+<label for="community-input">Community account: handle or DID</label>
+<input type="text" id="community-input" name="input" spellcheck="false" required>
+<div class="row"><button type="submit">Sign in as the community</button></div>
+</form>
+</div>
+<div class="scroll">
+<table>
+<thead><tr><th class="name">Community</th><th class="text">Joining</th><th class="text">Members</th><th class="text">Requests</th><th class="text">Removals waiting</th><th class="text">Session</th><th class="text">State</th><th class="when">Added</th></tr></thead>
+<tbody>
+{% for (r, since) in rows %}
+<tr><td class="name">{{ r.who() }}</td><td class="text">{{ r.join_mode }}</td><td class="text">{{ r.members }}</td><td class="text">{{ r.requests }}</td><td class="text">{{ r.removals }}</td><td class="text">{% if r.signed_in %}signed in{% else %}no session: removals wait{% endif %}</td><td class="text"><div class="cell-text">{{ r.state }}{% if let Some(p) = r.problem %}: {{ p }}{% endif %}</div></td><td class="when">{{ since }}</td></tr>
+{% else %}
+<tr><td colspan="8" class="muted">No community is managed here.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% for (r, _) in rows %}
+<div class="card">
+<h3>{{ r.who() }}</h3>
+<form class="stack" method="post" action="/admin/modules/communities/{{ r.id }}/edit">
+<input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
+<label for="join-{{ r.id }}">How one joins: open, request or invite</label>
+<input type="text" id="join-{{ r.id }}" name="join_mode" value="{{ r.join_mode }}" spellcheck="false" required>
+<label for="mods-{{ r.id }}">Moderators: handles or DIDs, one per line (kept as DIDs)</label>
+<textarea id="mods-{{ r.id }}" name="moderators" rows="3" spellcheck="false">{% if let Some(m) = r.moderators %}{{ m }}{% endif %}</textarea>
+<label for="labeler-{{ r.id }}">Labeler: handle or DID (empty for none)</label>
+<input type="text" id="labeler-{{ r.id }}" name="labeler" value="{% if let Some(l) = r.labeler %}{{ l }}{% endif %}" spellcheck="false">
+<label><input type="checkbox" name="listed" value="on"{% if r.listed %} checked{% endif %}> Listed: its declaration names this Prism in its public repo</label>
+<div class="row"><button type="submit">Save</button></div>
+</form>
+<form class="row" method="post" action="/admin/modules/communities/{{ r.id }}/link">
+<input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
+<button class="secondary" type="submit">Sign in again</button>
+</form>
+<form class="row" method="post" action="/admin/modules/communities/{{ r.id }}/unlink">
+<input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
+<button class="secondary" type="submit">Unlink</button>
+<span class="muted">Unlinked, membership answers keep working, but removals can't reach the community's PDS.</span>
+</form>
+</div>
+{% endfor %}
+{% else %}
+<p class="muted">Communities run with hidden posts on, with APP_UMBRAE_STATE_KEY_HEX in .env.</p>
+{% endif %}
+{% endblock %}

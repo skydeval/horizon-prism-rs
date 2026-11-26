@@ -171,8 +171,10 @@ async fn lists_are_held_from_only_me() {
     assert_eq!(w.checked(&at(ERIN, LISTITEM, 11)).await, "listitem");
     assert_eq!(w.checked(&at(ERIN, EXEMPTION, 15)).await, "exemption");
     assert_eq!(w.checked(&at(BOB, LIST, 16)).await, "invalid", "not the owner's");
-    assert_eq!(w.checked(&w.uri(ERIN, LIST, 17)).await, "invalid", "not in only-me");
-    assert_eq!(w.checked(&w.uri(ERIN, LISTITEM, 18)).await, "invalid");
+    // Umbrae v0.7.0: a list may live in a group too (its audience is the
+    // group's); it blocks nobody for its owner.
+    assert_eq!(w.checked(&w.uri(ERIN, LIST, 17)).await, "list", "a group's list");
+    assert_eq!(w.checked(&w.uri(ERIN, LISTITEM, 18)).await, "listitem");
     // Only Bob: not Erin herself, not the mute list's Carol.
     assert_eq!(w.blocked().await, vec![(ERIN.to_string(), BOB.to_string())]);
     let space: i64 = sqlx::query_scalar("SELECT space_id FROM private_umbrae_blocks").fetch_one(&w.u.pool).await.expect("space");

@@ -1,8 +1,9 @@
 //! The hidden profile and hidden follows (umbrae-sync §32.5, §32.6).
 //!
-//! - **The hidden profile** is its authority's `tools.umbrae.profile` at
-//!   `self` in their followers space. It is shown to whoever may see that
-//!   space (approved followers and the authority) and may see the record,
+//! - **The hidden profile** has one copy per audience (Umbrae v0.7.0): its
+//!   owner's `tools.umbrae.profile` at `self` in a group, its followers
+//!   space, a community or its everyone space. A viewer is shown the
+//!   narrowest copy they may see (the space and the record),
 //!   and passes the moderation gate; every other case leaves the actor
 //!   out, alike. Images (the avatar, the banner, link icons) are bare
 //!   CIDs; the bytes come only through `getProfileImage`, CID-checked,
@@ -113,58 +114,120 @@ fn pronoun_sets(v: &Value) -> Option<Value> {
     (!kept.is_empty()).then_some(Value::Array(kept))
 }
 
-impl Umbrae {
-    /// The followers space of `actor`, when held.
-    pub(crate) fn followers_of(&self, actor: &str) -> Option<Arc<Held>> {
-        let uri = umbrae::space::followers_space(actor).ok()?.to_string();
-        self.held_space(&uri).filter(|h| h.kind == Kind::Group)
-    }
+/// A profile copy's row: space, repo, URI, CID, `cid_at`, value.
+type CopyRow = (i64, String, String, String, chrono::DateTime<Utc>, Vec<u8>);
+/// The caller's own copy: space, URI, CID, `cid_at`, value.
+type OwnCopy = (i64, String, String, chrono::DateTime<Utc>, Vec<u8>);
+/// The best copy so far: rank, change time, row, space, witness, value.
+type Best = (u8, String, PostRow, Arc<Held>, Admitted, Value);
 
-    /// The hidden profiles of `actors` the viewer may see: the followers
-    /// space held and `may_see`, the record admitted and held `profile`,
-    /// and the moderation gate passing on it and its author. One `Ctx`
-    /// for all.
+/// A profile copy's audience by its space: how narrow (lower is
+/// narrower) and its word. `None` where no profile belongs.
+fn audience(held: &Held) -> Option<(u8, &'static str)> {
+    match held.kind {
+        Kind::Group if held.space.skey() == umbrae_lexicons::FOLLOWERS_SKEY => Some((1, "followers")),
+        Kind::Group => Some((0, "group")),
+        Kind::Community => Some((2, "community")),
+        Kind::Everyone => Some((3, "everyone")),
+        Kind::OnlyMe | Kind::Labeler => None,
+    }
+}
+
+impl Umbrae {
+    /// The hidden profiles of `actors` the viewer may see, one copy each
+    /// (Umbrae v0.7.0, umbrae-communities design §11): of the actor's own
+    /// copies at `self` in the held spaces the viewer may see and may see
+    /// the record in, the narrowest audience (a group, then followers, then
+    /// a community, then everyone), ties to the latest `updatedAt` (else
+    /// `createdAt`); the moderation gate passing on it and its author. One
+    /// `Ctx` for all.
     ///
     /// # Errors
     ///
     /// Database errors.
     pub(in crate::private_tier) async fn seen_profiles(&self, viewer: &str, actors: &[String]) -> Result<Vec<Seen>, sqlx::Error> {
-        let mut wanted: Vec<(String, Arc<Held>, String)> = Vec::new();
+        let mut wanted: Vec<String> = Vec::new();
         for a in actors {
-            if wanted.iter().any(|(w, ..)| w == a) {
-                continue;
+            if !wanted.contains(a) {
+                wanted.push(a.clone());
             }
-            let Some(held) = self.followers_of(a) else { continue };
-            let Ok(uri) = held.space.record(a, PROFILE, SELF_RKEY) else { continue };
-            wanted.push((a.clone(), held, uri.to_string()));
         }
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
-        let uris: Vec<String> = wanted.iter().map(|(.., u)| u.clone()).collect();
-        let rows: Vec<PostRow> =
-            sqlx::query_as("SELECT space_id, repo, uri, cid, cid_at FROM private_space_records WHERE checked = 'profile' AND uri = ANY($1)").bind(&uris).fetch_all(&self.pool).await?;
-        let dids: Vec<String> = wanted.iter().map(|(a, ..)| a.clone()).collect();
+        let rows: Vec<CopyRow> = sqlx::query_as(
+            "SELECT space_id, repo, uri, cid, cid_at, value FROM private_space_records WHERE checked = 'profile' AND repo = ANY($1) AND collection = $2 AND rkey = $3",
+        )
+        .bind(&wanted)
+        .bind(PROFILE)
+        .bind(SELF_RKEY)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut dids: Vec<String> = wanted.clone();
+        dids.extend(rows.iter().filter_map(|r| self.held(r.0)).map(|h| h.space.authority().to_string()));
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
         let now = Utc::now();
-        let mut admitted = Vec::new();
-        for (actor, held, uri) in wanted {
-            let Some(row) = rows.iter().find(|r| r.uri == uri && r.space_id == held.id && r.repo == actor).cloned() else { continue };
-            if let Some(adm) = self.admit(viewer, &row, &ctx, now) {
-                admitted.push((actor, held, row, adm));
+        // Per actor: (rank, change time, row, held, witness, value).
+        let mut best: HashMap<String, Best> = HashMap::new();
+        for (space_id, repo, uri, cid, cid_at, value) in rows {
+            let Some(held) = self.held(space_id) else { continue };
+            let Some(rank) = audience(&held).map(|(r, _)| r) else { continue };
+            let row = PostRow { space_id, repo: repo.clone(), uri, cid, cid_at };
+            let Some(adm) = self.admit(viewer, &row, &ctx, now) else { continue };
+            let Some(v) = super::json::block_to_json(&value) else { continue };
+            let changed = v.get("updatedAt").or_else(|| v.get("createdAt")).and_then(Value::as_str).unwrap_or_default().to_string();
+            let better = best.get(&repo).is_none_or(|(r, at, ..)| rank < *r || (rank == *r && changed > *at));
+            if better {
+                best.insert(repo, (rank, changed, row, held, adm, v));
             }
         }
-        let items: Vec<(String, String)> = admitted.iter().map(|(a, _, row, _)| (row.uri.clone(), a.clone())).collect();
+        let items: Vec<(String, String)> = best.iter().map(|(a, (_, _, row, ..))| (row.uri.clone(), a.clone())).collect();
         let gate = crate::moderation::gate_hidden(&self.pool, &items).await?;
         let mut out = Vec::new();
-        for (actor, held, row, adm) in admitted {
+        for actor in wanted {
+            let Some((_, _, row, held, admitted, value)) = best.remove(&actor) else { continue };
             if gate.get(&row.uri).is_some_and(|g| g.is_hidden()) {
                 continue;
             }
-            let Some(value) = self.record_value(&adm, "profile").await? else { continue };
-            out.push(Seen { actor, held, row, admitted: adm, value });
+            out.push(Seen { actor, held, row, admitted, value });
         }
         Ok(out)
+    }
+
+    /// `getMyProfileCopies` (design §11): the caller's own profile copies,
+    /// one per audience space it wrote one in, as held.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn my_profile_copies(&self, viewer: &str) -> Result<Value, sqlx::Error> {
+        let rows: Vec<OwnCopy> = sqlx::query_as(
+            "SELECT space_id, uri, cid, cid_at, value FROM private_space_records WHERE checked = 'profile' AND repo = $1 AND collection = $2 AND rkey = $3 ORDER BY uri",
+        )
+        .bind(viewer)
+        .bind(PROFILE)
+        .bind(SELF_RKEY)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut dids: Vec<String> = vec![viewer.to_string()];
+        dids.extend(rows.iter().filter_map(|r| self.held(r.0)).map(|h| h.space.authority().to_string()));
+        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let now = Utc::now();
+        let mut copies = Vec::new();
+        for (space_id, uri, cid, cid_at, value) in rows {
+            let Some(held) = self.held(space_id) else { continue };
+            let Some((_, kind)) = audience(&held) else { continue };
+            if self.admit(viewer, &PostRow { space_id, repo: viewer.to_string(), uri, cid, cid_at }, &ctx, now).is_none() {
+                continue;
+            }
+            let v = super::json::block_to_json(&value).unwrap_or(Value::Null);
+            let mut c = json!({"audience": {"kind": kind, "space": held.space.to_string()}, "createdAt": v.get("createdAt").cloned().unwrap_or(Value::Null), "indexedAt": ts(cid_at)});
+            if let Some(u) = v.get("updatedAt").filter(|u| u.is_string()) {
+                c["updatedAt"] = u.clone();
+            }
+            copies.push(c);
+        }
+        Ok(json!({"copies": copies}))
     }
 
     /// `getProfiles` (§32.5): the views of the hidden profiles of
@@ -188,6 +251,12 @@ impl Umbrae {
                 "createdAt": v.get("createdAt").cloned().unwrap_or(Value::Null),
                 "indexedAt": ts(s.row.cid_at),
             });
+            if let Some((_, kind)) = audience(&s.held) {
+                view["audience"] = json!({"kind": kind, "space": s.held.space.to_string()});
+            }
+            if let Some(u) = v.get("updatedAt").filter(|u| u.is_string()) {
+                view["updatedAt"] = u.clone();
+            }
             for key in ["displayName", "description", "pronouns", "website"] {
                 if let Some(x) = v.get(key).filter(|x| x.is_string()) {
                     view[key] = x.clone();
@@ -293,7 +362,7 @@ impl Umbrae {
         }
         let subjects: Vec<String> = sqlx::query_scalar(
             "SELECT r.reply_parent FROM private_space_records r \
-             WHERE r.space_id = $1 AND r.repo = $2 AND r.collection = $3 AND r.checked = 'follow' AND r.reply_parent LIKE 'did:%' \
+             WHERE r.space_id = $1 AND r.repo = $2 AND r.collection = $3 AND r.checked = 'follow' AND left(r.reply_parent, 4) = 'did:' \
              GROUP BY r.reply_parent ORDER BY min(r.rkey COLLATE \"C\")",
         )
         .bind(space_id)

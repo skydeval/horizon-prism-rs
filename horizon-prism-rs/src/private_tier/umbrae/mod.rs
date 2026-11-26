@@ -16,17 +16,22 @@
 pub(crate) mod blob;
 pub(crate) mod blocklists;
 pub(crate) mod client;
+pub(crate) mod communities;
+pub(crate) mod community_routes;
 pub(crate) mod context;
 pub(crate) mod cursor;
 pub(crate) mod delegations;
 pub(crate) mod directory;
 pub(crate) mod duty;
 pub(crate) mod engine;
+pub(crate) mod feeds;
 pub(crate) mod gates;
 pub(crate) mod health;
 pub(crate) mod json;
 pub(crate) mod labelers;
 pub(crate) mod labels;
+pub(crate) mod lists;
+pub(crate) mod membership;
 pub(crate) mod notifications;
 pub(crate) mod notify;
 pub(crate) mod profiles;
@@ -35,6 +40,7 @@ pub(crate) mod retention;
 pub(crate) mod routes;
 pub(crate) mod seal;
 pub(crate) mod serve;
+pub(crate) mod session;
 pub(crate) mod space_uri;
 pub(crate) mod takedown;
 pub(crate) mod transport;
@@ -80,12 +86,19 @@ pub(crate) enum Kind {
     Group,
     OnlyMe,
     Labeler,
+    /// A community (key `community`): a managed space whose authority is
+    /// the community's own account (umbrae-communities design §6).
+    Community,
+    /// An account's "everyone with Umbrae" space (key `everyone`).
+    Everyone,
 }
 
 impl Kind {
     pub(crate) fn of(space: &SpaceRef) -> Option<Self> {
         match space.space_type() {
             umbrae::SPACE_TYPE if umbrae::space::is_only_me(space) => Some(Self::OnlyMe),
+            umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::COMMUNITY_SKEY => Some(Self::Community),
+            umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::EVERYONE_SKEY => Some(Self::Everyone),
             umbrae::SPACE_TYPE => Some(Self::Group),
             umbrae::LABELER_SPACE_TYPE => Some(Self::Labeler),
             _ => None,
@@ -97,6 +110,8 @@ impl Kind {
             Self::Group => "group",
             Self::OnlyMe => "only_me",
             Self::Labeler => "labeler",
+            Self::Community => "community",
+            Self::Everyone => "everyone",
         }
     }
 
@@ -105,8 +120,15 @@ impl Kind {
             "group" => Some(Self::Group),
             "only_me" => Some(Self::OnlyMe),
             "labeler" => Some(Self::Labeler),
+            "community" => Some(Self::Community),
+            "everyone" => Some(Self::Everyone),
             _ => None,
         }
+    }
+
+    /// Whether its members come from a managing app.
+    pub(crate) fn managed(self) -> bool {
+        matches!(self, Self::Community | Self::Everyone)
     }
 }
 
@@ -164,6 +186,15 @@ pub(crate) struct Umbrae {
     pub(crate) mentions_ready: std::sync::atomic::AtomicBool,
     /// The public views, once started: scope growth from hidden follows.
     pub(crate) hydrator: std::sync::OnceLock<crate::hydration::Hydrator>,
+    /// The live settings, once started: the communities' switches.
+    pub(crate) live: std::sync::OnceLock<crate::admin::settings::LiveSettings>,
+    /// The communities managed here, by their account's DID: the access
+    /// answers, in memory.
+    pub(crate) communities: ArcSwap<HashMap<String, Arc<communities::Access>>>,
+    /// Community sign-ins in progress, by OAuth state.
+    pub(crate) pending_links: std::sync::Mutex<HashMap<String, session::Pending>>,
+    /// The guarded fetcher OAuth and the community calls go through.
+    pub(crate) oauth_fetch: std::sync::OnceLock<Arc<dyn proto_blue::common::fetch::FetchHandler>>,
 }
 
 impl Umbrae {
@@ -193,6 +224,10 @@ impl Umbrae {
             readers: std::sync::OnceLock::new(),
             mentions_ready: std::sync::atomic::AtomicBool::new(false),
             hydrator: std::sync::OnceLock::new(),
+            live: std::sync::OnceLock::new(),
+            communities: ArcSwap::from_pointee(HashMap::new()),
+            pending_links: std::sync::Mutex::new(HashMap::new()),
+            oauth_fetch: std::sync::OnceLock::new(),
         })
     }
 
@@ -281,11 +316,14 @@ pub(crate) async fn start(
     let wire = Wire::new(Arc::new(transport::HttpNet { client: client.clone() }), usize::try_from(u.repo_max_bytes).unwrap_or(usize::MAX));
     let dir = Dir(Arc::new(directory::ResolverDir::new(resolver)));
     let keys = ClientKeys::from_secrets(cfg.env.umbrae_client_key.as_ref(), cfg.env.umbrae_client_key_previous.as_ref(), cfg.env.umbrae_client_key_next.as_ref());
-    let writers = writers::Writers::new(Some(resolver), Some(client));
+    let writers = writers::Writers::new(Some(resolver), Some(client.clone()));
     let umbrae = Umbrae::new(pool.clone(), u.clone(), &cfg.env.public_hostname, state_key.map(|k| StateKey::new(k.expose())), wire, dir, keys, writers);
+    let _ = umbrae.oauth_fetch.set(Arc::new(crate::admin::oauth::NetFetch(client.clone())));
     let hidden = umbrae.hidden;
     let _ = umbrae.hydrator.set(app.hydrator.clone());
+    let _ = umbrae.live.set(app.membership.live.clone());
     let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
+    let communities = umbrae.load_communities().await.map_err(|e| format!("loading the Umbrae communities: {e}"))?;
     // Data kept from an earlier run never reaches a reader untaken-down.
     let withheld = umbrae.reconcile_withheld().await.map_err(|e| format!("reconciling Umbrae takedowns: {e}"))?;
     if withheld > 0 {
@@ -318,9 +356,16 @@ pub(crate) async fn start(
         if !resync.is_empty() {
             tracing::info!(event = "umbrae_v042_resync", spaces = resync.len(), "every held group and only-me space is synced in full once for v0.4.2");
         }
+        // Umbrae v0.7.0's lists, subscriptions and profile copies, once:
+        // every held group and only-me space.
+        let resync = umbrae.resync_v070().await.map_err(|e| format!("queueing the Umbrae v0.7.0 re-sync: {e}"))?;
+        if !resync.is_empty() {
+            tracing::info!(event = "umbrae_v070_resync", spaces = resync.len(), "every held group and only-me space is synced in full once for v0.7.0");
+        }
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
+        tasks.push(tokio::spawn(Arc::clone(&umbrae).run_communities()));
         // Mentions of posts held before this backfill, once; until then the
         // notifications' mention source is skipped.
         let backfill = Arc::clone(&umbrae);
@@ -355,7 +400,7 @@ pub(crate) async fn start(
     if hidden {
         routes::set_notify_mounted();
     }
-    tracing::info!(event = "umbrae_started", spaces = loaded, labelers = held_labelers, hidden, "Umbrae is running");
+    tracing::info!(event = "umbrae_started", spaces = loaded, labelers = held_labelers, communities, hidden, "Umbrae is running");
     Ok(Started::Running(umbrae, router, Box::new(state)))
 }
 

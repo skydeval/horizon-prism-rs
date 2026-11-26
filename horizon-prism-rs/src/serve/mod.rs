@@ -1298,7 +1298,13 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 .with_live(live.clone()),
         ),
         trusted_proxy: cfg.file.http.trusted_proxy,
-        did_document: Arc::new(glue.service_key.did_document()),
+        // `#umbrae_app` is listed while Umbrae runs with its hidden-post side
+        // (umbrae-communities design §2).
+        did_document: Arc::new(crate::private_tier::umbrae::communities::with_app_service(
+            glue.service_key.did_document(),
+            &cfg.env.public_hostname,
+            cfg.file.umbrae.enabled && cfg.env.umbrae_state_key.is_some(),
+        )),
         membership: crate::xrpc::handlers::membership::MembershipSettings::new(private.as_ref(), &cfg.file.private_read)
             .with_live(live.clone())
             .with_any_pds(cfg.file.private_any_pds.enabled)

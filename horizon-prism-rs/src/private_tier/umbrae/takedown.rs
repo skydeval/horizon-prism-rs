@@ -37,7 +37,7 @@ impl Removal {
 fn withhold_statement(filter: &str) -> String {
     format!(
         "WITH w AS (UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL, quote = NULL \
-                    WHERE space_id = $1 AND {filter} AND checked IN ('post', 'like', 'repost', 'profile') RETURNING space_id, repo, collection, rkey), \
+                    WHERE space_id = $1 AND {filter} AND checked IN ('post', 'like', 'repost', 'profile', 'feed') RETURNING space_id, repo, collection, rkey), \
               d AS (DELETE FROM private_space_mentions m USING w \
                     WHERE (m.space_id, m.repo, m.collection, m.rkey) = (w.space_id, w.repo, w.collection, w.rkey)) \
          SELECT count(*) FROM w"
@@ -73,7 +73,7 @@ pub async fn withhold(pool: &PgPool, _removal: Removal, uri: &str) -> Result<u64
 ///
 /// Database errors.
 pub async fn withhold_author(pool: &PgPool, _removal: Removal, did: &str) -> Result<u64, sqlx::Error> {
-    let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE repo = $1 AND checked IN ('post', 'like', 'repost', 'profile')").bind(did).fetch_all(pool).await?;
+    let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE repo = $1 AND checked IN ('post', 'like', 'repost', 'profile', 'feed')").bind(did).fetch_all(pool).await?;
     let mut n = 0;
     for id in spaces {
         let mut tx = pool.begin().await?;

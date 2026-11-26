@@ -142,7 +142,7 @@ impl Umbrae {
     }
 
     /// One entry, to its end: its result for the caller.
-    async fn one(self: Arc<Self>, caller: String, mut entry: Entry) -> Status {
+    pub(crate) async fn one(self: Arc<Self>, caller: String, mut entry: Entry) -> Status {
         let Ok(space) = super::space_uri::space(&entry.space) else { return Status::Invalid };
         // Keyed, checked and stored by the new form only.
         entry.space = space.to_string();
@@ -172,6 +172,15 @@ impl Umbrae {
         let status = match result {
             Ok(cred) => match self.store_credential(id, &entry.space, space.authority(), kind, &cred, &token).await {
                 Ok(id) => {
+                    // A managed space reads to whoever delegated it
+                    // (umbrae-communities design §6).
+                    if kind.managed() {
+                        let _ = sqlx::query("INSERT INTO private_umbrae_space_readers (space_id, did) VALUES ($1, $2) ON CONFLICT (space_id, did) DO UPDATE SET at = now()")
+                            .bind(id)
+                            .bind(&caller)
+                            .execute(&self.pool)
+                            .await;
+                    }
                     self.queue_sync(id);
                     Status::Ok
                 }
@@ -305,7 +314,7 @@ impl Umbrae {
             if out.len() >= MAX_WANTED {
                 break;
             }
-            if !umbrae::access::can_view_space(Some(caller), &held.state, &ctx) {
+            if !umbrae::access::can_view_space(Some(caller), &self.seen_state(caller, &held), &ctx) {
                 continue;
             }
             sqlx::query(

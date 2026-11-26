@@ -20,11 +20,13 @@ use crate::config::Secret32;
 
 /// The client metadata's path.
 pub(crate) const METADATA_PATH: &str = "/umbrae/client-metadata.json";
-/// The callback path the metadata names. Nothing signs in with this client
-/// (it names Prism in hidden-post attestations only), so no route serves it.
+/// The callback path the metadata names: where a community account's
+/// sign-in comes back (umbrae-communities design §8).
 pub(crate) const CALLBACK_PATH: &str = "/admin/umbrae/callback";
-/// The client's scope: no space scope (no reader account).
-pub(crate) const SCOPE: &str = "atproto";
+/// The client's scope: what a community account is asked for when it is
+/// linked (umbrae-communities design §8). Prism signs in no other account
+/// with this client.
+pub(crate) const SCOPE: &str = super::session::SCOPE;
 
 /// One client key.
 #[derive(Clone)]

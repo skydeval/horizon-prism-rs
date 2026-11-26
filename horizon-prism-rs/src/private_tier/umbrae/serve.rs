@@ -140,6 +140,13 @@ impl Visible {
         self.pair_s.is_empty()
     }
 
+    /// Keep only the spaces `keep` accepts, and their pairs.
+    pub(crate) fn retain(&mut self, keep: impl Fn(i64) -> bool) {
+        self.spaces.retain(|s| keep(*s));
+        let pairs: Vec<(i64, String)> = self.pair_s.iter().copied().zip(self.pair_r.drain(..)).filter(|(s, _)| keep(*s)).collect();
+        (self.pair_s, self.pair_r) = pairs.into_iter().unzip();
+    }
+
     /// Whether `(space_id, repo)` is allowed.
     pub(crate) fn allows(&self, space_id: i64, repo: &str) -> bool {
         self.pair_s.iter().zip(&self.pair_r).any(|(s, r)| *s == space_id && r == repo)
@@ -353,14 +360,30 @@ impl Umbrae {
     /// Whether `viewer` may see `held` now: a hidden-post space, live (or
     /// the viewer is its authority), and `can_view_space`.
     pub(crate) fn may_see(&self, viewer: &str, held: &Held, ctx: &Ctx, now: DateTime<Utc>) -> bool {
-        held.kind != Kind::Labeler && (held.live(self.cfg.serve_stale_mins, now) || viewer == held.space.authority()) && can_view_space(Some(viewer), &held.state, ctx)
+        held.kind != Kind::Labeler
+            && self.kind_served(held.kind)
+            && (held.live(self.cfg.serve_stale_mins, now) || viewer == held.space.authority())
+            && can_view_space(Some(viewer), &self.seen_state(viewer, held), ctx)
+    }
+
+    /// The space's state as `viewer` is checked against it: an everyone
+    /// space reads to every account Prism admits (umbrae-communities design
+    /// §6), so a viewer who reached a member method is put in for read
+    /// while the everyone switch is on; every other space as held.
+    pub(crate) fn seen_state<'a>(&self, viewer: &str, held: &'a Held) -> std::borrow::Cow<'a, umbrae::SpaceState> {
+        if held.kind != Kind::Everyone || !self.switches().everyone || held.state.members.get(viewer).is_some_and(|a| a.read) {
+            return std::borrow::Cow::Borrowed(&held.state);
+        }
+        let mut state = held.state.clone();
+        state.members.insert(viewer, umbrae_core::policy::MemberAccess { read: true, write: false });
+        std::borrow::Cow::Owned(state)
     }
 
     /// The witness for one record, when the viewer may see it.
     pub(in crate::private_tier) fn admit(&self, viewer: &str, row: &PostRow, ctx: &Ctx, now: DateTime<Utc>) -> Option<Admitted> {
         let held = self.held(row.space_id)?;
         let uri = SpaceRecordUri::parse(&row.uri).ok()?;
-        (self.may_see(viewer, &held, ctx, now) && can_view_record(Some(viewer), &uri, &held.state, ctx)).then(|| Admitted { space_id: row.space_id, uri: row.uri.clone() })
+        (self.may_see(viewer, &held, ctx, now) && can_view_record(Some(viewer), &uri, &self.seen_state(viewer, &held), ctx)).then(|| Admitted { space_id: row.space_id, uri: row.uri.clone() })
     }
 
     /// A hidden post's value as JSON: the one content read, given a witness.
@@ -375,7 +398,12 @@ impl Umbrae {
 
     /// The spaces whose posts `viewer` may read now.
     pub(crate) fn candidate_spaces(&self, viewer: &str, readable: &HashSet<i64>) -> Vec<Arc<Held>> {
-        self.all_held().values().filter(|h| h.kind != Kind::Labeler && (h.space.authority() == viewer || readable.contains(&h.id))).cloned().collect()
+        let everyone = self.switches().everyone;
+        self.all_held()
+            .values()
+            .filter(|h| h.kind != Kind::Labeler && (h.space.authority() == viewer || readable.contains(&h.id) || (h.kind == Kind::Everyone && everyone)))
+            .cloned()
+            .collect()
     }
 
     /// The spaces the viewer is a reading member of, by the synced lists.
@@ -393,7 +421,9 @@ impl Umbrae {
         let spaces = self.candidate_spaces(viewer, &readable);
         let mut dids: Vec<String> = spaces.iter().map(|h| h.space.authority().to_string()).collect();
         for h in &spaces {
-            dids.extend(h.state.members.iter().map(|(d, _)| d.to_string()));
+            if !h.kind.managed() {
+                dids.extend(h.state.members.iter().map(|(d, _)| d.to_string()));
+            }
         }
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
         let now = Utc::now();
@@ -405,10 +435,14 @@ impl Umbrae {
                 .fetch_optional(&self.pool)
                 .await?;
             let group = name.and_then(|b| super::json::block_to_json(&b));
-            let members: Vec<Value> = visible_members(Some(viewer), &h.state, &ctx)
-                .map(|m| m.iter().map(|(did, a)| json!({"did": did, "read": a.read, "write": a.write})).collect())
-                .unwrap_or_default();
-            let mut v = json!({"uri": h.space.to_string(), "kind": h.kind.word(), "author": h.space.authority(), "members": members, "canWrite": can_write(viewer, &h.state, &ctx)});
+            // A managed space's members are its managing app's to tell, never
+            // listed here (umbrae-communities design §10).
+            let members: Vec<Value> = if h.kind.managed() {
+                Vec::new()
+            } else {
+                visible_members(Some(viewer), &h.state, &ctx).map(|m| m.iter().map(|(did, a)| json!({"did": did, "read": a.read, "write": a.write})).collect()).unwrap_or_default()
+            };
+            let mut v = json!({"uri": h.space.to_string(), "kind": h.kind.word(), "author": h.space.authority(), "members": members, "canWrite": can_write(viewer, &self.seen_state(viewer, h), &ctx)});
             if let Some(g) = group {
                 v["name"] = g["name"].clone();
                 if let Some(d) = g.get("description") {
@@ -524,6 +558,10 @@ impl Umbrae {
             .into_iter()
             .collect();
         let profiles = if owners.is_empty() { HashMap::new() } else { self.profiles(viewer, &owners).await? };
+        // The feeds a community post shows in now (umbrae-communities §11),
+        // each by a creator who still writes there.
+        let community_posts: Vec<String> = shown.iter().filter(|(row, ..)| self.held(row.space_id).is_some_and(|h| h.kind == Kind::Community)).map(|(row, ..)| row.uri.clone()).collect();
+        let mut feeds = self.feeds_of(&community_posts).await?;
         let mut out = Vec::new();
         for (row, _, post_labels, record) in shown {
             let t = tallies.get(&row.uri).cloned().unwrap_or_default();
@@ -595,6 +633,10 @@ impl Umbrae {
             });
             if let Some(e) = embed {
                 view["embed"] = e;
+            }
+            if let Some(h) = self.held(row.space_id).filter(|h| h.kind == Kind::Community) {
+                let shown: Vec<Value> = feeds.remove(&row.uri).unwrap_or_default().into_iter().filter(|(creator, _)| is_writer(creator, &h.state)).map(|(_, f)| f).collect();
+                view["feeds"] = Value::Array(shown);
             }
             if let Some(tg) = threadgate {
                 view["threadgate"] = tg;
@@ -802,7 +844,7 @@ impl Umbrae {
         for (kind, space_id, repo, uri, subject) in rows {
             let Some(held) = self.held(space_id) else { continue };
             let Ok(u) = SpaceRecordUri::parse(&uri) else { continue };
-            if !(self.may_see(viewer, &held, &ctx, now) && can_view_record(Some(viewer), &u, &held.state, &ctx)) {
+            if !(self.may_see(viewer, &held, &ctx, now) && can_view_record(Some(viewer), &u, &self.seen_state(viewer, &held), &ctx)) {
                 continue;
             }
             let e = out.entry(subject).or_default();
@@ -833,8 +875,23 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
+    #[cfg(test)]
     pub(crate) async fn feed(&self, viewer: &str, space: Option<&str>, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
-        let vis = self.visible(viewer, space, None).await?;
+        self.feed_with(viewer, space, false, limit, cursor).await
+    }
+
+    /// `getFeed`: without `space`, communities are left out unless
+    /// `communities` (umbrae-communities design §11).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn feed_with(&self, viewer: &str, space: Option<&str>, communities: bool, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
+        let mut vis = self.visible(viewer, space, None).await?;
+        if space.is_none() && !communities {
+            let held = self.all_held();
+            vis.retain(|id| held.get(&id).is_none_or(|h| h.kind != Kind::Community));
+        }
         self.post_list(viewer, &vis, None, limit, cursor).await
     }
 
@@ -1137,7 +1194,8 @@ impl Umbrae {
             .filter(|(uri, subject, ..)| {
                 // The subject's space state, from the held spaces; none, hidden.
                 let held = self.held_space(&subject.space().to_string()).filter(|h| self.may_see(viewer, h, &ctx, now));
-                self.may_see(viewer, own, &ctx, now) && can_view_bookmark(Some(viewer), uri, &own.state, subject, held.as_ref().map(|h| &h.state), &ctx)
+                let state = held.as_ref().map(|h| self.seen_state(viewer, h));
+                self.may_see(viewer, own, &ctx, now) && can_view_bookmark(Some(viewer), uri, &own.state, subject, state.as_deref(), &ctx)
             })
             .collect();
         // The posts, as getPosts gives them (held, not withheld, gated).

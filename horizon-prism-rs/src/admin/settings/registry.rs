@@ -396,6 +396,31 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             true,
             vec![Field { typed: Typed::Growing("VERIFY"), ..field("verification.trusted_verifiers", "Trusted verifiers", Kind::Verifiers) }],
         ),
+        // Modules: Communities (Umbrae).
+        one(
+            PageId::UmbraeCommunities,
+            "umbrae.communities.enabled",
+            "Communities",
+            "When on, Prism answers the PDS's access checks for the Umbrae communities it manages, takes joins and the other membership calls, and serves community posts and feeds to the members who may read them. Off, the PDS refuses every member of those communities. Needs hidden posts on, with APP_UMBRAE_STATE_KEY_HEX in .env. Changes apply at once.",
+            Kind::Switch,
+        ),
+        one(
+            PageId::UmbraeCommunities,
+            "umbrae.communities.everyone",
+            "Everyone with Umbrae",
+            "When on, Prism answers the access checks for its members' everyone spaces: every account Prism admits may read one, and only its owner writes. Changes apply at once.",
+            Kind::Switch,
+        ),
+        many(
+            PageId::UmbraeCommunities,
+            "Removals and re-syncs",
+            "How long Prism waits before it asks the community's PDS again to drop a removed member as a writer (the wait doubles on each failure), and how often each community is synced in full. Changes apply after a restart.",
+            vec![
+                field("umbrae.communities.removal_retry_mins", "Try a removal again after", whole(1, 1440, "minutes")),
+                field("umbrae.communities.full_sync_days", "Full re-sync every", whole(1, 365, "days")),
+            ],
+        )
+        .advanced(),
         // Modules: Music (Horizon Amp).
         one(
             PageId::Music,
@@ -1185,6 +1210,8 @@ mod tests {
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
         add(PageId::Music, false, &["music.sync", "music.share"]);
+        add(PageId::UmbraeCommunities, false, &["umbrae.communities.enabled", "umbrae.communities.everyone"]);
+        add(PageId::UmbraeCommunities, true, &["umbrae.communities.removal_retry_mins", "umbrae.communities.full_sync_days"]);
         add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.labeler_service", "umbrae.hidden_post_readers"]);
         add(
             PageId::Umbrae,
@@ -1282,7 +1309,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 143);
+        assert_eq!(want.len(), 147);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -1431,7 +1458,15 @@ mod tests {
         let all = keys(&ctx.networks);
         let fields = ["enabled", "labeler_service", "hidden_post_readers", "stale_days", "serve_stale_mins", "blob_max_bytes", "blob_concurrency", "repo_max_bytes", "sync_concurrency", "min_sync_gap_secs"];
         let file = overlay::json(&FileConfig::default());
-        assert_eq!(file["umbrae"].as_object().map(|o| o.len()), Some(fields.len()), "every [umbrae] key is registered");
+        assert_eq!(file["umbrae"].as_object().map(|o| o.keys().filter(|k| *k != "communities").count()), Some(fields.len()), "every [umbrae] key is registered");
+        // `[umbrae.communities]` lives on its own page: two live switches,
+        // two folded knobs.
+        assert_eq!(file["umbrae"]["communities"].as_object().map(|o| o.len()), Some(4));
+        for (f, live) in [("enabled", true), ("everyone", true), ("removal_retry_mins", false), ("full_sync_days", false)] {
+            let key = format!("umbrae.communities.{f}");
+            let (s, _) = lookup(&key, &ctx.networks).expect("key");
+            assert_eq!((s.home, s.live, s.advanced), (PageId::UmbraeCommunities, live, !live), "{key}");
+        }
         for f in fields {
             let key = format!("umbrae.{f}");
             assert!(all.contains(&key), "{key}");

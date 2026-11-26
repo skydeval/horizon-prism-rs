@@ -35,7 +35,7 @@ fn t16_the_image_check_covers_umbrae_tables() {
     let Some(pattern) = dockerfile_pattern() else {
         return;
     };
-    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items"] {
+    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_community_removals", "private_umbrae_space_readers", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions"] {
         assert!(pattern.is_match(table), "{table} is not in the pattern");
     }
     let fixture = "async fn leak(pool: &PgPool) { sqlx::query(\"DELETE FROM private_space_records\").execute(pool).await; }";
@@ -1014,6 +1014,10 @@ fn umbrae_is_pinned_at_v0_7_2() {
     let lines: Vec<&str> = pinned.lines().collect();
     assert_eq!(lines, ["tag v0.7.2", "commit 50b87533608b6ba555e853b475718a88d738c045"]);
 }
+
+/// Umbrae communities (umbrae-communities design).
+#[path = "communities_tests.rs"]
+mod communities;
 
 /// The hidden Following timeline (hidden-following-feed design).
 #[path = "following_tests.rs"]

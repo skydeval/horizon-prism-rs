@@ -604,6 +604,12 @@ pub fn router(state: AdminState) -> Router {
         .route("/modules/music/remove-song", route(post(pages::music::remove_song)))
         .route("/modules/music/sharing", route(post(pages::music::sharing)))
         .route("/modules/verification", route(get(pages::verification::page)))
+        .route("/modules/communities", route(get(pages::umbrae_communities::page)))
+        .route("/modules/communities/add", route(post(pages::umbrae_communities::add)))
+        .route("/modules/communities/{id}/link", route(post(pages::umbrae_communities::relink)))
+        .route("/modules/communities/{id}/edit", route(post(pages::umbrae_communities::edit)))
+        .route("/modules/communities/{id}/unlink", route(post(pages::umbrae_communities::unlink)))
+        .route("/umbrae/callback", route(get(pages::umbrae_communities::callback)))
         .route(
             "/modules/verification/badge-image",
             route(post(pages::verification::upload)).layer(axum::extract::DefaultBodyLimit::max(crate::verification::images::MAX_BYTES + 1)),
