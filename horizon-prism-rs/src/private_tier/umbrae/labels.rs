@@ -13,6 +13,9 @@
 //!   `Audiences` (`can_view_repost_label` for a hidden repost's, with the
 //!   post it reposts from its held row: none held, none shown). `labels_only` labelers' `!` values are dropped;
 //!   `!takedown` and `!suspend` are never shown.
+//! - A community labeler's labels, profile and images show only to the
+//!   members of the communities kept here that name it as their labeler
+//!   (`sees_labeler`), never to other members.
 //! - A labeler's id is never resolved: labels whose `src` is one are built
 //!   here and never pass through the public labels' hydration.
 
@@ -29,7 +32,7 @@ use umbrae_lexicons::{Label, LabelSubject, LabelerRecord, label_subject, validat
 
 use super::context::Ctx;
 use super::labelers::{Labeler, LabelerKind, Labelers};
-use super::{Held, Umbrae};
+use super::{Held, Kind, Umbrae};
 
 /// The DID a label is about: its account, or its hidden post's author or
 /// hidden repost's reposter. `None` for a public record's label.
@@ -146,6 +149,16 @@ impl Umbrae {
         l.live(self.cfg.serve_stale_mins, now).then(|| l.get(local))?
     }
 
+    /// Whether `viewer` (a ready member) may see labeler `lab` at all: any
+    /// ready member for a Horizon labeler; for a community labeler, only a
+    /// member of a community kept here whose labeler setting names it,
+    /// while communities are served. Its labels then still pass
+    /// `can_view_label` or `can_view_repost_label`.
+    pub(crate) fn sees_labeler(&self, viewer: &str, lab: &Labeler) -> bool {
+        !lab.community
+            || (self.kind_served(Kind::Community) && self.kept().by_labeler.get(&lab.id).is_some_and(|cs| cs.iter().any(|c| c.members.contains_key(viewer))))
+    }
+
     /// The Umbrae labels on `subjects` that `viewer` (a ready member, on a
     /// direct call) may see, by subject.
     ///
@@ -199,7 +212,7 @@ impl Umbrae {
         let audiences = self.audiences.load();
         let mut out: HashMap<String, Vec<Value>> = HashMap::new();
         for (space_id, uri, cid, val, cts, exp, audience) in rows {
-            let Some(lab) = self.serving_labeler(space_id, now) else { continue };
+            let Some(lab) = self.serving_labeler(space_id, now).filter(|lab| self.sees_labeler(viewer, lab)) else { continue };
             if exp.is_some_and(|e| e <= now) || val == "!takedown" || val == "!suspend" || (lab.kind == LabelerKind::LabelsOnly && val.starts_with('!')) {
                 continue;
             }
@@ -273,18 +286,19 @@ impl Umbrae {
     }
 
     /// `getLabelers` for a ready member: each held labeler (active or
-    /// retired) while the pull is live, by its id as opaque text, with its
-    /// kind, state, profile (images as bare CIDs), policies and reasons.
+    /// retired) `viewer` may see ([`Self::sees_labeler`]) while the pull is
+    /// live, by its id as opaque text, with its kind, state, profile
+    /// (images as bare CIDs), policies and reasons.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn labelers_view(&self) -> Result<Value, sqlx::Error> {
+    pub(crate) async fn labelers_view(&self, viewer: &str) -> Result<Value, sqlx::Error> {
         let now = Utc::now();
         let mut out = Vec::new();
         let Some(l) = self.labelers().filter(|l| l.live(self.cfg.serve_stale_mins, now)) else { return Ok(json!({"labelers": out})) };
         let mut conn = self.pool.acquire().await?;
-        for lab in l.all().values() {
+        for lab in l.all().values().filter(|lab| self.sees_labeler(viewer, lab)) {
             let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
                 "SELECT checked, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked IN ('labeler_profile', 'labeler_policies', 'labeler_reasons')",
             )
@@ -320,15 +334,17 @@ impl Umbrae {
     }
 
     /// For `getLabelerImage`: the held labeler of id `labeler` and the
-    /// image's declared type, when `cid` is its profile's avatar or banner
-    /// and the pull is live.
+    /// image's declared type, when `viewer` may see the labeler, `cid` is
+    /// its profile's avatar or banner and the pull is live.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn labeler_image(&self, labeler: &str, cid: &str) -> Result<Option<(Arc<Labeler>, Option<String>)>, sqlx::Error> {
+    pub(crate) async fn labeler_image(&self, viewer: &str, labeler: &str, cid: &str) -> Result<Option<(Arc<Labeler>, Option<String>)>, sqlx::Error> {
         let now = Utc::now();
-        let Some(lab) = self.labelers().filter(|l| l.live(self.cfg.serve_stale_mins, now)).and_then(|l| l.by_id(labeler)) else { return Ok(None) };
+        let Some(lab) = self.labelers().filter(|l| l.live(self.cfg.serve_stale_mins, now)).and_then(|l| l.by_id(labeler)).filter(|lab| self.sees_labeler(viewer, lab)) else {
+            return Ok(None);
+        };
         let value: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'labeler_profile'")
             .bind(lab.local)
             .bind(&lab.id)

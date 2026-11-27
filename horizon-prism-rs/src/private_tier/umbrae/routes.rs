@@ -992,7 +992,7 @@ async fn labeler_viewer(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, 
 /// gets an empty list with the same headers.
 async fn get_labelers(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
     let body = match labeler_viewer(&s, &headers, peer, GET_LABELERS).await? {
-        Some(_) => s.umbrae.labelers_view().await?,
+        Some(v) => s.umbrae.labelers_view(&v).await?,
         None => json!({"labelers": []}),
     };
     super::reads(GET_LABELERS, "ok");
@@ -1009,11 +1009,11 @@ struct LabelerImageIn {
 /// held labeler profile's avatar or banner, from cairn's `getImage`, to
 /// ready members only; CID-checked, never cached.
 async fn get_labeler_image(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
-    let Some(_viewer) = labeler_viewer(&s, &headers, peer, GET_LABELER_IMAGE).await? else {
+    let Some(viewer) = labeler_viewer(&s, &headers, peer, GET_LABELER_IMAGE).await? else {
         return Err(not_found());
     };
     let input: LabelerImageIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: labeler and cid are required"))?;
-    let Some((lab, mime)) = s.umbrae.labeler_image(&input.labeler, &input.cid).await? else {
+    let Some((lab, mime)) = s.umbrae.labeler_image(&viewer, &input.labeler, &input.cid).await? else {
         return Err(not_found());
     };
     let _permit = s.blobs.acquire().await.map_err(|_| XrpcError::internal())?;

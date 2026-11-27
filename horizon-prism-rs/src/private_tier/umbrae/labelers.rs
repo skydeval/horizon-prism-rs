@@ -20,6 +20,13 @@
 //! - Reveal for active moderation labelers: `getRevealHolders {labeler}`,
 //!   each list kept by the labeler's local id; a `400` is no holders.
 //! - Logs carry local ids and words, never an id.
+//! - A community labeler (Umbrae v0.8.0) is listed with `community`
+//!   (`{app, key}`) and `policy`. It is held only when `app` is this
+//!   Prism's own `#umbrae_app` ref and the policy passes
+//!   `check_labeler_policy` with `managingApp` exactly that ref; any other
+//!   entry carrying either field is left out (fail closed). Its labels show
+//!   only to members of the communities kept here that name it as their
+//!   labeler ([`Umbrae::sees_labeler`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,6 +41,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 use umbrae_core::Cid;
 use umbrae_core::drisl::{self, Value as D};
+use umbrae_core::policy::Policy;
 use umbrae_core::uri::SpaceRef;
 use umbrae_lexicons::validate_labeler_record;
 
@@ -127,6 +135,9 @@ pub(crate) struct Labeler {
     pub state: LabelerState,
     /// `labeler_space(id)`: records' validation keys come from it.
     pub space: SpaceRef,
+    /// A community labeler: shown only to the members of the communities
+    /// that name it.
+    pub community: bool,
 }
 
 /// One `listLabelers` entry.
@@ -135,6 +146,22 @@ pub(crate) struct Listed {
     pub id: String,
     pub kind: LabelerKind,
     pub state: LabelerState,
+    pub community: bool,
+}
+
+/// Whether a community labeler's entry is sound for this Prism (`own`, its
+/// `#umbrae_app` ref): `community.app` is `own` with a valid key, and
+/// `policy` passes `check_labeler_policy` for the labeler's space as a
+/// managed policy whose `managingApp` is exactly `own`.
+pub(crate) fn community_sound(id: &str, entry: &Value, own: &str) -> bool {
+    let (Some(c), Some(p)) = (entry.get("community"), entry.get("policy")) else { return false };
+    let (Some(app), Some(key)) = (c.get("app").and_then(Value::as_str), c.get("key").and_then(Value::as_str)) else { return false };
+    if app != own || umbrae_lexicons::CommunityRef::new(app, key).is_err() {
+        return false;
+    }
+    let Ok(space) = umbrae::labeler::labeler_space(id) else { return false };
+    let Some(policy) = umbrae_sync::json::to_map(p).ok().and_then(|m| Policy::from_map(&m).ok()) else { return false };
+    umbrae::labeler::check_labeler_policy(&space, &policy).is_ok() && matches!(&policy, Policy::Managed(m) if m.managing_app == own)
 }
 
 /// The kept pull state (`worker_state` [`CURSOR_KEY`]).
@@ -235,13 +262,14 @@ fn failure(answer: &Result<Answer, CallError>) -> String {
 }
 
 /// `listLabelers`' answer: each listed labeler, once. An entry whose id
-/// cannot key a labeler space, or whose kind or state is not known, is
-/// left out (not listed for Prism).
+/// cannot key a labeler space, whose kind or state is not known, or that
+/// carries `community` or `policy` without passing [`community_sound`] for
+/// `own`, is left out (not listed for Prism).
 ///
 /// # Errors
 ///
 /// Why it is no answer, in words.
-pub(crate) fn read_listed(answer: &Result<Answer, CallError>) -> Result<Vec<Listed>, String> {
+pub(crate) fn read_listed(answer: &Result<Answer, CallError>, own: &str) -> Result<Vec<Listed>, String> {
     let a = match answer {
         Ok(a) if a.status == 200 => a,
         _ => return Err(failure(answer)),
@@ -257,8 +285,13 @@ pub(crate) fn read_listed(answer: &Result<Answer, CallError>) -> Result<Vec<List
         ) else {
             continue;
         };
+        let community = l.get("community").is_some() || l.get("policy").is_some();
+        if community && !community_sound(id, l, own) {
+            tracing::warn!(event = "umbrae_community_labeler_refused", "a community labeler's entry does not name this Prism or its policy fails the check; it is left out");
+            continue;
+        }
         if !out.iter().any(|o| o.id == id) {
-            out.push(Listed { id: id.to_string(), kind, state });
+            out.push(Listed { id: id.to_string(), kind, state, community });
         }
     }
     Ok(out)
@@ -368,15 +401,18 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn load_labelers(&self, l: &Labelers) -> Result<usize, sqlx::Error> {
-        let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
-            "SELECT id, authority, labeler_kind, labeler_state FROM private_spaces WHERE kind = 'labeler' AND labeler_kind IS NOT NULL AND labeler_state IS NOT NULL",
+        // A row from before community labelers (no `labeler_community`) is
+        // not held until cairn lists it again (fail closed).
+        let rows: Vec<(i64, String, String, String, bool)> = sqlx::query_as(
+            "SELECT id, authority, labeler_kind, labeler_state, labeler_community FROM private_spaces \
+             WHERE kind = 'labeler' AND labeler_kind IS NOT NULL AND labeler_state IS NOT NULL AND labeler_community IS NOT NULL",
         )
         .fetch_all(&self.pool)
         .await?;
         let mut set = BTreeMap::new();
-        for (local, id, kind, state) in rows {
+        for (local, id, kind, state, community) in rows {
             let (Ok(space), Some(kind), Some(state)) = (umbrae::labeler::labeler_space(&id), LabelerKind::parse(&kind), LabelerState::parse(&state)) else { continue };
-            set.insert(local, Arc::new(Labeler { local, id, kind, state, space }));
+            set.insert(local, Arc::new(Labeler { local, id, kind, state, space, community }));
         }
         let n = set.len();
         l.set.store(Arc::new(set));
@@ -418,20 +454,21 @@ impl Umbrae {
         for e in listed {
             let Ok(space) = umbrae::labeler::labeler_space(&e.id) else { continue };
             let (local, created): (i64, bool) = sqlx::query_as(
-                "INSERT INTO private_spaces (uri, authority, kind, labeler_kind, labeler_state) VALUES ($1, $2, 'labeler', $3, $4) \
-                 ON CONFLICT (uri) DO UPDATE SET labeler_kind = EXCLUDED.labeler_kind, labeler_state = EXCLUDED.labeler_state \
+                "INSERT INTO private_spaces (uri, authority, kind, labeler_kind, labeler_state, labeler_community) VALUES ($1, $2, 'labeler', $3, $4, $5) \
+                 ON CONFLICT (uri) DO UPDATE SET labeler_kind = EXCLUDED.labeler_kind, labeler_state = EXCLUDED.labeler_state, labeler_community = EXCLUDED.labeler_community \
                  RETURNING id, (xmax = 0)",
             )
             .bind(space.to_string())
             .bind(&e.id)
             .bind(e.kind.as_str())
             .bind(e.state.as_str())
+            .bind(e.community)
             .fetch_one(&mut *tx)
             .await?;
             // A row Prism held but had not listed (an earlier start's) is new too.
             new |= created || l.get(local).is_none();
             uris.push(space.to_string());
-            set.insert(local, Arc::new(Labeler { local, id: e.id.clone(), kind: e.kind, state: e.state, space }));
+            set.insert(local, Arc::new(Labeler { local, id: e.id.clone(), kind: e.kind, state: e.state, space, community: e.community }));
         }
         let gone: Vec<(i64, String)> = sqlx::query_as("DELETE FROM private_spaces WHERE kind = 'labeler' AND NOT (uri = ANY($1)) RETURNING id, authority").bind(&uris).fetch_all(&mut *tx).await?;
         for (local, _) in &gone {
@@ -610,7 +647,7 @@ impl Umbrae {
             }
         };
         let answer = service.calls.call(Call::get(&service.key, &service.did, &base, LIST_LABELERS, &[], TIMEOUT, LIST_CAP)).await;
-        let listed = read_listed(&answer);
+        let listed = read_listed(&answer, &self.own_ref());
         let new = match listed {
             Ok(listed) => match self.apply_listed(l, &listed).await {
                 Ok(new) => {
@@ -743,13 +780,62 @@ mod tests {
                 {"id": "did:web:cairn.example:labeler:ccc", "kind": "other", "state": "active"},
                 {"id": "nope", "kind": "moderation", "state": "active"},
             ]}),
-        ))
+        ), OWN)
         .expect("answer");
         assert_eq!(got.len(), 2);
-        assert_eq!((got[0].kind, got[0].state), (LabelerKind::Moderation, LabelerState::Active));
+        assert_eq!((got[0].kind, got[0].state, got[0].community), (LabelerKind::Moderation, LabelerState::Active, false));
         assert_eq!((got[1].kind, got[1].state), (LabelerKind::LabelsOnly, LabelerState::Retired));
-        assert!(read_listed(&testing::error(401, "AuthenticationRequired", "x")).is_err());
+        assert!(read_listed(&testing::error(401, "AuthenticationRequired", "x"), OWN).is_err());
         assert_eq!(read_page(&testing::error(400, "CursorAhead", "x")), Page::CursorAhead);
         assert!(matches!(read_page(&testing::error(400, "InvalidRequest", "x")), Page::Failed(_)));
+    }
+
+    const OWN: &str = "did:web:prism.example#umbrae_app";
+
+    fn managed(app: &str, publish: bool) -> Value {
+        json!({"$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": publish})
+    }
+
+    /// A community labeler is held only when its community names this
+    /// Prism and its policy passes `check_labeler_policy` with
+    /// `managingApp` exactly this Prism's ref; anything else carrying
+    /// either field is left out.
+    #[test]
+    fn community_labelers_fail_closed() {
+        const OTHER: &str = "did:web:other.example#umbrae_app";
+        let id = |c: char| format!("did:web:cairn.example:labeler:{c}{c}{c}");
+        let entry = |c: char, community: Option<Value>, policy: Option<Value>| {
+            let mut e = json!({"id": id(c), "kind": "labels_only", "state": "active"});
+            if let Some(v) = community {
+                e["community"] = v;
+            }
+            if let Some(v) = policy {
+                e["policy"] = v;
+            }
+            e
+        };
+        let art = |app: &str| Some(json!({"app": app, "key": "art"}));
+        let member = json!({"$type": "com.atproto.memberspace.policy", "publicRead": false, "publicWrite": false, "allowedApps": ["https://prism.example/client-metadata.json"], "publishPolicy": true, "publishMembers": false});
+        let got = read_listed(
+            &testing::json(
+                200,
+                &json!({"labelers": [
+                    entry('a', art(OWN), Some(managed(OWN, true))),
+                    entry('b', art(OWN), Some(managed(OTHER, true))),
+                    entry('c', art(OTHER), Some(managed(OTHER, true))),
+                    entry('d', art(OWN), Some(managed(OWN, false))),
+                    entry('e', art(OWN), None),
+                    entry('f', None, Some(managed(OWN, true))),
+                    entry('g', art(OWN), Some(member)),
+                    entry('h', Some(json!({"app": OWN, "key": "Not A Key"})), Some(managed(OWN, true))),
+                    entry('i', art(OWN), Some(json!({"managingApp": OWN}))),
+                    entry('j', None, None),
+                ]}),
+            ),
+            OWN,
+        )
+        .expect("answer");
+        let ids: Vec<(&str, bool)> = got.iter().map(|l| (l.id.as_str(), l.community)).collect();
+        assert_eq!(ids, [(id('a').as_str(), true), (id('j').as_str(), false)]);
     }
 }

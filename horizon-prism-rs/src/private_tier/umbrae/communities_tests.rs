@@ -202,6 +202,26 @@ async fn a_lookalike_fails_the_policy_check() {
     w.db.drop_db().await;
 }
 
+/// The moderation reads cover community posts and reposts in members' own spaces: the
+/// moderation reads find them by URI and by author, as any hidden post.
+#[tokio::test]
+async fn e5_reads_members_community_spaces() {
+    let Some(w) = world("umbrae_cv2_e5").await else { return };
+    let (a, b) = (w.make(ALICE, OWN), w.make(BOB, OWN));
+    let pc = w.host.put(&a, ALICE, POST, &tid(100), &post("for the moderators"));
+    let p = a.record(ALICE, POST, &tid(100)).expect("u");
+    w.host.put(&b, BOB, "tools.umbrae.repost", &tid(101), &json!({"$type": "tools.umbrae.repost", "subject": {"uri": p.to_string(), "cid": pc.to_string()}, "createdAt": AT}));
+    let r = b.record(BOB, "tools.umbrae.repost", &tid(101)).expect("u");
+    w.u.renew_communities().await.expect("renew");
+    let same = |x: &str, y: &str| x == y;
+    let body = w.u.record_versions(&p, "post", None, same).await.expect("read").expect("held");
+    assert_eq!(body["versions"][0]["cid"], pc.to_string().as_str());
+    assert!(w.u.record_versions(&r, "repost", None, same).await.expect("read").is_ok(), "the repost in Bob's space");
+    let listed = w.u.list_hidden(crate::private_tier::umbrae::duty::ListBy::Author(ALICE), ("infinity", ""), 25).await.expect("list");
+    assert!(listed.iter().any(|(_, uri, _)| *uri == p.to_string()));
+    w.db.drop_db().await;
+}
+
 /// The membership methods by key: join modes, decisions, invitations with
 /// a role, removals (not of a moderator), listMembers, getCommunity for an
 /// unlisted community, listMyCommunities and getCommunities.

@@ -833,7 +833,7 @@ mod labelers {
         assert_eq!(vals(&other), ["rude"], "the attach filters the same");
         assert!(carol[POST].iter().all(|x| x.get("sig").is_none() && x.get("cid").is_none()));
         assert!(carol[POST].iter().any(|x| x["src"] == A));
-        let view = u.labelers_view().await.expect("view");
+        let view = u.labelers_view(CAROL).await.expect("view");
         let ls = view["labelers"].as_array().expect("list");
         assert_eq!(ls.len(), 2);
         assert_eq!((ls[0]["did"].as_str(), ls[0]["kind"].as_str(), ls[0]["state"].as_str()), (Some(A), Some("moderation"), Some("active")));
@@ -852,7 +852,7 @@ mod labelers {
         p.complete_at = Some(chrono::Utc::now() - chrono::TimeDelta::hours(2));
         l.set_pull(p);
         assert!(u.labels_for(CAROL, &[POST.to_string()]).await.expect("labels").is_empty());
-        assert!(u.labelers_view().await.expect("view")["labelers"].as_array().expect("a").is_empty());
+        assert!(u.labelers_view(CAROL).await.expect("view")["labelers"].as_array().expect("a").is_empty());
         // The source never resolves an id: the module names no resolver.
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/private_tier/umbrae");
         for f in ["labelers.rs", "labels.rs"] {
@@ -955,9 +955,9 @@ mod labelers {
         stub.answer(PULL_RECORDS, page(vec![], "1"));
         u.labeler_round(&l).await;
         let cid = Cid::for_raw(&image()).to_string();
-        assert!(u.labeler_image(A, &Cid::for_raw(b"other").to_string()).await.expect("q").is_none(), "not its profile's");
-        assert!(u.labeler_image(B, &cid).await.expect("q").is_none(), "not held");
-        let (lab, mime) = u.labeler_image(A, &cid).await.expect("q").expect("found");
+        assert!(u.labeler_image(CAROL, A, &Cid::for_raw(b"other").to_string()).await.expect("q").is_none(), "not its profile's");
+        assert!(u.labeler_image(CAROL, B, &cid).await.expect("q").is_none(), "not held");
+        let (lab, mime) = u.labeler_image(CAROL, A, &cid).await.expect("q").expect("found");
         assert_eq!(mime.as_deref(), Some("image/png"));
         stub.answer(GET_IMAGE, Ok(Answer { status: 200, body: b"not the image".to_vec() }));
         assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Err(BlobError::Mismatch));
@@ -967,6 +967,78 @@ mod labelers {
         assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Err(BlobError::NotFound));
         let asked = stub.calls_of(GET_IMAGE);
         assert!(asked.iter().all(|c| c.post && c.body == Some(json!({"labeler": A, "cid": cid}))));
+        db.drop_db().await;
+    }
+
+    /// A community labeler (Umbrae v0.8.0): held when its policy names this
+    /// Prism; its labels, its getLabelers entry and its images reach only
+    /// the members of the communities whose labeler setting names it, and
+    /// nobody while no community does or communities are off; a removal is
+    /// at once; the flag survives a restart; a policy naming another app
+    /// drops it.
+    #[tokio::test]
+    async fn community_labelers_show_to_their_members_only() {
+        use super::super::communities::Settings;
+        use umbrae::community::Role;
+        const OWN: &str = "did:web:prism.example#umbrae_app";
+        const DAN: &str = "did:plc:umbraedanddddddddddddddddd";
+        const OP: &str = "did:plc:operator";
+        let Some((db, u, l, stub)) = setup("umbrae_labelers_community").await else { return };
+        let _ = u.live.set(crate::admin::settings::LiveSettings::default());
+        let live = u.live.get().expect("live");
+        live.update(|v| v.umbrae_communities_enabled = true);
+        super::serving::people(&u.pool, &[CAROL, DAN]).await;
+        let entries = |app: &str| {
+            answer(
+                200,
+                &json!({"labelers": [
+                    {"id": A, "kind": "labels_only", "state": "active"},
+                    {"id": B, "kind": "labels_only", "state": "active", "community": {"app": OWN, "key": "art"},
+                     "policy": {"$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": true}},
+                ]}),
+            )
+        };
+        stub.answer(LIST_LABELERS, entries(OWN));
+        stub.answer(PULL_RECORDS, page(vec![label(A, "3mbaaaaaaacc2", "rude", None), label(B, "3mbaaaaaaacc3", "spoiler", None), profile(B)], "3"));
+        stub.answer(PULL_RECORDS, page(vec![], "3"));
+        u.labeler_round(&l).await;
+        assert!(l.by_id(B).expect("held").community && !l.by_id(A).expect("held").community);
+        let seen = |v: &'static str| {
+            let u = Arc::clone(&u);
+            async move { vals(&u.labels_for(v, &[POST.to_string()]).await.expect("labels")) }
+        };
+        assert_eq!(seen(CAROL).await, ["rude"], "no community names it yet");
+        let settings = Settings { name: "Art".into(), description: None, join_mode: "request".into(), default_role: Role::Reader, labeler: Some(B.into()), listed: true, moderators: vec![] };
+        let id = u.create_community("art", &settings, OP).await.expect("db").expect("made");
+        assert!(u.admin_set_member(id, CAROL, Role::Reader, OP).await.expect("db"));
+        assert_eq!(seen(CAROL).await, ["rude", "spoiler"], "a member");
+        assert_eq!(seen(DAN).await, ["rude"], "not a member");
+        assert_eq!(vals(&routes::Attach(Arc::clone(&u)).labels(DAN, &[POST.to_string()]).await), ["rude"], "the attach filters the same");
+        let dids = |view: Value| view["labelers"].as_array().map(|a| a.iter().filter_map(|x| x["did"].as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(dids(u.labelers_view(CAROL).await.expect("view")), [A, B]);
+        assert_eq!(dids(u.labelers_view(DAN).await.expect("view")), [A]);
+        let cid = Cid::for_raw(&image()).to_string();
+        assert!(u.labeler_image(CAROL, B, &cid).await.expect("q").is_some());
+        assert!(u.labeler_image(DAN, B, &cid).await.expect("q").is_none());
+        // Communities off: nobody.
+        live.update(|v| v.umbrae_communities_enabled = false);
+        assert_eq!(seen(CAROL).await, ["rude"]);
+        live.update(|v| v.umbrae_communities_enabled = true);
+        // A removal is at once.
+        u.admin_remove_member(id, CAROL, OP).await.expect("db");
+        assert_eq!(seen(CAROL).await, ["rude"]);
+        // The flag survives a restart.
+        let again = Labelers::new(None, RevealHolders::new(None, None));
+        assert_eq!(u.load_labelers(&again).await.expect("load"), 2);
+        assert!(again.by_id(B).expect("held").community && !again.by_id(A).expect("held").community);
+        // A policy naming another app: left out, so dropped with its records.
+        assert!(u.admin_set_member(id, CAROL, Role::Reader, OP).await.expect("db"));
+        assert_eq!(seen(CAROL).await, ["rude", "spoiler"]);
+        stub.answer(LIST_LABELERS, entries("did:web:other.example#umbrae_app"));
+        stub.answer(PULL_RECORDS, page(vec![], "3"));
+        u.labeler_round(&l).await;
+        assert!(l.by_id(B).is_none());
+        assert_eq!(seen(CAROL).await, ["rude"]);
         db.drop_db().await;
     }
     /// Hidden-post readers come from the same cairn as the labelers: with

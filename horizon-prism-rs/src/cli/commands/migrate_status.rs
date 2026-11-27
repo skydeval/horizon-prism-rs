@@ -228,6 +228,8 @@ mod tests {
             // Umbrae v0.8.0: communities kept here by key; roles reader and
             // writer; the account model's tables gone.
             "0097_umbrae_communities_v2",
+            // Umbrae v0.8.0: community labelers, shown to their members only.
+            "0098_umbrae_community_labelers",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
