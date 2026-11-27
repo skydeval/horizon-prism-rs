@@ -155,8 +155,14 @@ impl Umbrae {
     /// while communities are served. Its labels then still pass
     /// `can_view_label` or `can_view_repost_label`.
     pub(crate) fn sees_labeler(&self, viewer: &str, lab: &Labeler) -> bool {
-        !lab.community
-            || (self.kind_served(Kind::Community) && self.kept().by_labeler.get(&lab.id).is_some_and(|cs| cs.iter().any(|c| c.members.contains_key(viewer))))
+        !lab.community || self.community_labeler_member(&lab.id, viewer)
+    }
+
+    /// Whether `did` is a member, in any role, of a community kept here
+    /// whose labeler setting names `labeler`, while communities are served.
+    /// `checkCommunityMembership` answers this.
+    pub(crate) fn community_labeler_member(&self, labeler: &str, did: &str) -> bool {
+        self.kind_served(Kind::Community) && self.kept().by_labeler.get(labeler).is_some_and(|cs| cs.iter().any(|c| c.members.contains_key(did)))
     }
 
     /// The Umbrae labels on `subjects` that `viewer` (a ready member, on a

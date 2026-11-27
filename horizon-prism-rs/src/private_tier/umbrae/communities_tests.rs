@@ -336,3 +336,118 @@ async fn the_community_audience_is_served_here() {
     assert!(!sees(BOB).await, "the owner is no longer a member");
     w.db.drop_db().await;
 }
+
+/// `tools.cairn.appview.checkCommunityMembership` over HTTP: the same
+/// moderation-service auth as the other cairn methods, first; then
+/// `{member}` for a member in any role of a community naming the labeler,
+/// false for a non-member, an unknown labeler, a malformed DID, a removed
+/// member and while communities are off; a bad body is 400.
+#[tokio::test]
+async fn cairn_appview_check_community_membership() {
+    use std::net::SocketAddr;
+
+    use super::super::{readers, routes};
+    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::xrpc::handlers::membership::MembershipSettings;
+
+    const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
+    const STRANGER: &str = "did:plc:ssssssssssssssssssssssss";
+    const LAB: &str = "did:web:cairn.example:labeler:art";
+    let method = routes::CHECK_COMMUNITY_MEMBERSHIP;
+    let Some(w) = world("umbrae_cv2_check_membership").await else { return };
+    let mut s = settings("request");
+    s.moderators = vec![BOB.to_string()];
+    s.labeler = Some(LAB.into());
+    assert!(w.u.save_community(w.id, &s, "did:plc:operator").await.expect("db"));
+    let fetcher = StubFetcher::default();
+    for did in [SERVICE, STRANGER] {
+        fetcher.set_key(did, signing_key(20));
+        fetcher.set_label_key(did, signing_key(21));
+    }
+    let (auth, _drainer) = verifier(fetcher, 100, 16);
+    let app = crate::xrpc::AppState {
+        hydrator: crate::hydration::testing::hydrator(&w.u.pool, crate::aggregations::ScopeSets::default()),
+        auth: Arc::new(auth),
+        limits: crate::xrpc::RateLimits::new(),
+        enroller: None,
+        trusted_proxy: "172.30.0.10".parse().expect("ip"),
+        did_document: Arc::new(json!({})),
+        membership: MembershipSettings::default().with_moderation_services(&[SERVICE.to_string()]).with_kryphocron_services(&[STRANGER.to_string()]),
+    };
+    let state = routes::UmbraeState {
+        app: app.clone(),
+        umbrae: Arc::clone(&w.u),
+        window: Arc::default(),
+        floors: crate::config::PrivateReadFloors::default(),
+        blobs: Arc::new(tokio::sync::Semaphore::new(1)),
+        blob_viewers: Arc::default(),
+        readers: readers::Readers::new(None, Vec::new(), None),
+    };
+    let cfg = crate::xrpc::router::FinalConfig { not_ready_retry_secs: 7, public: crate::honest_501::PublicMessages::default() };
+    let router = crate::xrpc::router::finalize(routes::router(state, true), app, cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve") });
+    let aud = format!("did:web:{AUDIENCE_HOST}");
+    let labeler_token = |iss: &str, lxm: &str| mint(&signing_key(21), &format!("{iss}#atproto_labeler"), &aud, Some(lxm));
+    let good = labeler_token(SERVICE, method);
+    let call = |token: Option<String>, body: Vec<u8>| async move {
+        let mut r = reqwest::Client::new().post(format!("http://{addr}/xrpc/{method}")).header("content-type", "application/json").body(body);
+        if let Some(t) = token {
+            r = r.header("authorization", format!("Bearer {t}"));
+        }
+        let r = r.send().await.expect("request");
+        let cache = r.headers().get("cache-control").and_then(|v| v.to_str().ok()).map(str::to_string);
+        (r.status().as_u16(), cache, r.json::<Value>().await.unwrap_or(Value::Null))
+    };
+    let ask = |labeler: &str, did: &str| {
+        let (good, body) = (good.clone(), serde_json::to_vec(&json!({"labeler": labeler, "did": did})).expect("json"));
+        async move {
+            let (status, cache, v) = call(Some(good), body).await;
+            assert_eq!((status, cache.as_deref()), (200, Some("private, no-store")), "{v}");
+            v["member"].as_bool().expect("member")
+        }
+    };
+    // Members in any role; not a non-member, an unknown labeler or a
+    // malformed DID.
+    for who in [ALICE, BOB, DAN] {
+        assert!(ask(LAB, who).await, "{who}");
+    }
+    assert!(!ask(LAB, CAROL).await, "not a member");
+    assert!(!ask("did:web:cairn.example:labeler:other", ALICE).await, "an unknown labeler");
+    assert!(!ask(LAB, "nope").await, "a malformed DID");
+    // A bare-issuer token signed with the repo key works as well.
+    let bare = mint(&signing_key(20), SERVICE, &aud, Some(method));
+    let (status, _, v) = call(Some(bare), serde_json::to_vec(&json!({"labeler": LAB, "did": ALICE})).expect("json")).await;
+    assert_eq!((status, v["member"].as_bool()), (200, Some(true)));
+    // A bad body.
+    for bad in [b"{}".to_vec(), b"not json".to_vec(), br#"{"labeler": 1, "did": "did:plc:x"}"#.to_vec(), br#"{"labeler": "x"}"#.to_vec()] {
+        let (status, _, v) = call(Some(good.clone()), bad).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{v}");
+    }
+    // Bad auth, before the body is read: none, a caller not in
+    // `moderation.services` (a kryphocron service included), another
+    // method's token, another key, an `#atproto_labeler` audience.
+    let (status, _, v) = call(None, b"{}".to_vec()).await;
+    assert_eq!((status, v["error"].as_str()), (401, Some("AuthRequired")));
+    let refused = [
+        labeler_token(STRANGER, method),
+        labeler_token(SERVICE, "tools.cairn.appview.getMemberships"),
+        mint(&signing_key(9), &format!("{SERVICE}#atproto_labeler"), &aud, Some(method)),
+        mint(&signing_key(21), &format!("{SERVICE}#atproto_labeler"), &format!("{aud}#atproto_labeler"), Some(method)),
+    ];
+    for t in refused {
+        let (status, _, v) = call(Some(t), b"{}".to_vec()).await;
+        assert_eq!(status, 401, "{v}");
+    }
+    // A removed member.
+    w.u.admin_remove_member(w.id, DAN, "did:plc:operator").await.expect("db");
+    assert!(!ask(LAB, DAN).await, "removed");
+    // Communities off: nobody.
+    let live = w.u.live.get().expect("live");
+    live.update(|v| v.umbrae_communities_enabled = false);
+    assert!(!ask(LAB, ALICE).await, "communities off");
+    live.update(|v| v.umbrae_communities_enabled = true);
+    assert!(ask(LAB, ALICE).await, "on again");
+    w.db.drop_db().await;
+}

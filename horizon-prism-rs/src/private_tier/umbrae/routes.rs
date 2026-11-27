@@ -58,6 +58,7 @@ pub const GET_LABELS: &str = "app.nearhorizon.umbrae.getLabels";
 /// `getLabels`' subjects at most.
 pub const MAX_SUBJECTS: usize = 100;
 pub const GET_HIDDEN_BLOB: &str = "tools.cairn.appview.getHiddenBlob";
+pub const CHECK_COMMUNITY_MEMBERSHIP: &str = "tools.cairn.appview.checkCommunityMembership";
 /// The header that marks a direct call.
 pub const DIRECT_HEADER: &str = "atproto-umbrae-direct";
 /// The notify routes' paths.
@@ -167,6 +168,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", UPDATE_SEEN), post(update_seen))
         .route(&crate::admin::usage::path("aster", GET_HIDDEN_POST), post(get_hidden_post))
         .route(&crate::admin::usage::path("private", GET_HIDDEN_BLOB), post(get_hidden_blob))
+        .route(&crate::admin::usage::path("private", CHECK_COMMUNITY_MEMBERSHIP), post(check_community_membership))
         .route(super::client::METADATA_PATH, axum::routing::get(client_metadata))
         .with_state(state)
 }
@@ -909,6 +911,28 @@ async fn get_hidden_blob(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
         Err(super::blob::BlobError::TooLarge) => Err(XrpcError::new(StatusCode::PAYLOAD_TOO_LARGE, "BlobTooLarge", "The blob is over this Prism's limit")),
         Err(_) => Err(XrpcError::new(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", "Temporarily unavailable; try again")),
     }
+}
+
+#[derive(Deserialize)]
+struct MembershipIn {
+    labeler: String,
+    did: String,
+}
+
+/// `tools.cairn.appview.checkCommunityMembership` (a moderation service
+/// only): `{labeler, did}` → `{member}`, true when `did` is a member, in
+/// any role, of a community kept here whose labeler setting names
+/// `labeler` ([`Umbrae::community_labeler_member`]). False while
+/// communities are off, and for an unknown labeler or a malformed DID.
+/// Neither value is logged.
+async fn check_community_membership(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let caller = crate::xrpc::auth::authenticate_moderation(&s.app, authorization, CHECK_COMMUNITY_MEMBERSHIP).await?;
+    let ip = crate::xrpc::auth::request_ip(&s.app, &headers, peer);
+    s.app.limits.charge(CHECK_COMMUNITY_MEMBERSHIP, crate::xrpc::rate_limit::Family::Moderation, Some(&caller.did), ip)?;
+    let input: MembershipIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: labeler and did are required"))?;
+    let member = proto_blue::syntax::Did::is_valid(&input.did) && s.umbrae.community_labeler_member(&input.labeler, &input.did);
+    Ok(private_json(StatusCode::OK, &json!({"member": member})))
 }
 
 #[derive(Deserialize)]
