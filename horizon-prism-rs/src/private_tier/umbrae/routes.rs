@@ -395,6 +395,9 @@ async fn get_spaces(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo
 #[derive(Deserialize, Default)]
 struct FeedIn {
     space: Option<String>,
+    /// One community's timeline, across its members' spaces, by key
+    /// (umbrae-communities v2 §10).
+    community: Option<String>,
     limit: Option<u32>,
     cursor: Option<String>,
     /// Without `space`, communities only when true (umbrae-communities §11).
@@ -406,13 +409,14 @@ async fn feed_for(s: &UmbraeState, viewer: &str, headers: &HeaderMap, peer: Sock
     let start = std::time::Instant::now();
     // The cursor's scope names the community choice, so a page of one
     // never continues the other.
-    let scope = match (&input.space, input.communities) {
-        (Some(s), _) => s.clone(),
-        (None, true) => "communities".to_string(),
-        (None, false) => String::new(),
+    let scope = match (&input.space, &input.community, input.communities) {
+        (Some(s), _, _) => s.clone(),
+        (None, Some(k), _) => format!("community\n{k}"),
+        (None, None, true) => "communities".to_string(),
+        (None, None, false) => String::new(),
     };
     let cursor = keyset_of(s, GET_FEED, viewer, &scope, input.cursor.as_ref())?;
-    let page = s.umbrae.feed_with(viewer, input.space.as_deref(), input.communities, input.limit.unwrap_or(super::serve::DEFAULT_LIMIT), cursor).await?;
+    let page = s.umbrae.feed_with(viewer, input.space.as_deref(), input.community.as_deref(), input.communities, input.limit.unwrap_or(super::serve::DEFAULT_LIMIT), cursor).await?;
     let mut body = page_body(s, GET_FEED, viewer, &scope, "feed", page);
     public_quotes(s, viewer, headers, peer, &mut body).await?;
     floor(start, s.floors.get_timeline).await;

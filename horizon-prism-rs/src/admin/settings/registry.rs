@@ -413,10 +413,10 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         ),
         many(
             PageId::UmbraeCommunities,
-            "Removals and re-syncs",
-            "How long Prism waits before it asks the community's PDS again to drop a removed member as a writer (the wait doubles on each failure), and how often each community is synced in full. Changes apply after a restart.",
+            "Missing spaces and re-syncs",
+            "How long Prism waits before it tries a writer's community space again when the writer's PDS says it doesn't exist yet (registering the space tries at once), and how often each writer's space is synced in full. Changes apply after a restart.",
             vec![
-                field("umbrae.communities.removal_retry_mins", "Try a removal again after", whole(1, 1440, "minutes")),
+                field("umbrae.communities.removal_retry_mins", "Try a missing space again after", whole(1, 1440, "minutes")),
                 field("umbrae.communities.full_sync_days", "Full re-sync every", whole(1, 365, "days")),
             ],
         )

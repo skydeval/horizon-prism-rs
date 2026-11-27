@@ -219,9 +219,10 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
             }
             if let Some(q) = &p.quote {
                 // A hidden quote is of a post in the quoting post's own
-                // space; `validate_record` refuses any other, and
-                // this holds it again.
-                if umbrae::placement::quote_space(&q.target).is_some_and(|s| &s != record.uri.space()) {
+                // space, or in a community, the quoting author's
+                // own space for it (Umbrae v0.8.0); `validate_record`
+                // refuses any other, and this holds it again.
+                if umbrae::placement::quote_space(&author, &q.target).ok().flatten().is_some_and(|s| &s != record.uri.space()) {
                     checked = "invalid";
                     (created_at, reply_root, reply_parent) = (None, None, None);
                 } else {
@@ -235,10 +236,11 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
             reply_parent = Some(target_text(&l.subject.target));
         }
         Checked::Hidden(Record::Repost(r)) => {
-            // A repost lives in its subject's space and keeps its subject
-            // where a like does.
+            // A repost lives in its subject's space, or in a community the
+            // reposter's own space for it, and keeps its subject where a
+            // like does (Umbrae v0.8.0).
             match &r.subject.target {
-                umbrae_lexicons::Target::Hidden(s) if &umbrae::placement::repost_space(s) == record.uri.space() => {
+                umbrae_lexicons::Target::Hidden(s) if umbrae::placement::repost_space(&author, s).is_ok_and(|p| &p == record.uri.space()) => {
                     created_at = datetime(&r.created_at);
                     reply_parent = Some(s.to_string());
                 }
@@ -274,16 +276,16 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
             }
         }
         Checked::Hidden(Record::Profile(p)) => {
-            // One copy per audience, at `self` (Umbrae v0.7.0): the
-            // authority's own in its followers space, a group or its
-            // everyone space, or a member's own in a community; never in
-            // only-me. `validate_record` refuses any other, and this holds
-            // it again.
+            // At `self`, by the authority: its profile space, or a legacy
+            // copy in its followers space, a group or its everyone space;
+            // never in only-me or a community space (Umbrae v0.8.0).
+            // `validate_record` refuses any other, and this holds it again.
             let space = record.uri.space();
             let placed = record.uri.rkey() == umbrae_lexicons::SELF_RKEY
                 && space.space_type() == umbrae::SPACE_TYPE
                 && !umbrae::space::is_only_me(space)
-                && (space.skey() == umbrae_lexicons::COMMUNITY_SKEY || author == space.authority());
+                && !umbrae::space::is_community_space(space)
+                && author == space.authority();
             if placed {
                 created_at = datetime(&p.created_at);
             } else {
@@ -291,8 +293,9 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
             }
         }
         Checked::Hidden(Record::Feed(f)) => {
-            // In a community only; `validate_record` refuses any other.
-            if record.uri.space().skey() == umbrae_lexicons::COMMUNITY_SKEY && record.uri.space().space_type() == umbrae::SPACE_TYPE {
+            // In a community space, by its authority; `validate_record`
+            // refuses any other.
+            if umbrae::space::is_community_space(record.uri.space()) && author == record.uri.space().authority() {
                 created_at = datetime(&f.created_at);
             } else {
                 checked = "invalid";
@@ -559,13 +562,12 @@ impl Umbrae {
             sqlx::query_as("SELECT id, uri, kind, synced_at FROM private_spaces WHERE NOT deleted AND NOT pending AND kind <> 'labeler'").fetch_all(&self.pool).await?;
         let mut conn = self.pool.acquire().await?;
         let mut n = 0;
-        let own = self.own_ref();
         for (id, uri, kind, synced_at) in rows {
             let (Ok(space), Some(kind)) = (SpaceRef::parse(&uri), Kind::parse(&kind)) else { continue };
             let records = authority_records(&mut conn, id, space.authority()).await?;
             let (mut state, _) = derive_state(&space, kind, &records);
             if kind.managed() {
-                state.members = super::communities::managed_members(&mut conn, id, &space, kind, state.policy.as_ref(), &own).await?;
+                self.managed_state(&mut state, kind);
             }
             self.set_held(Held { id, space, kind, state, synced_at });
             n += 1;
@@ -870,10 +872,10 @@ impl Umbrae {
     async fn derive(&self, tx: &mut PgConnection, id: i64, space: &SpaceRef, kind: Kind) -> Result<Held, sqlx::Error> {
         let records = authority_records(tx, id, space.authority()).await?;
         let (mut state, policy_ok) = derive_state(space, kind, &records);
-        // A managed space's members come from its managing app
-        // (umbrae-communities design §6).
+        // A managed space's members come from its managing app: for a
+        // community space, the table kept here (umbrae-communities v2 §5).
         if kind.managed() {
-            state.members = super::communities::managed_members(tx, id, space, kind, state.policy.as_ref(), &self.own_ref()).await?;
+            self.managed_state(&mut state, kind);
         }
         sqlx::query("UPDATE private_spaces SET policy_ok = $2 WHERE id = $1").bind(id).bind(policy_ok).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_members WHERE space_id = $1").bind(id).execute(&mut *tx).await?;

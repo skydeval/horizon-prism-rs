@@ -35,7 +35,7 @@ fn t16_the_image_check_covers_umbrae_tables() {
     let Some(pattern) = dockerfile_pattern() else {
         return;
     };
-    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_community_removals", "private_umbrae_space_readers", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions"] {
+    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions"] {
         assert!(pattern.is_match(table), "{table} is not in the pattern");
     }
     let fixture = "async fn leak(pool: &PgPool) { sqlx::query(\"DELETE FROM private_space_records\").execute(pool).await; }";
@@ -1007,12 +1007,12 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.7.4` (one hidden profile for every audience, in the owner's profile space, and its review fixes).
+/// The pin: the vendored export is Umbrae `v0.8.0` (communities as memberships kept by a managing app).
 #[test]
-fn umbrae_is_pinned_at_v0_7_4() {
+fn umbrae_is_pinned_at_v0_8_0() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.7.4", "commit 30452794da54edc658acfa9b73ab405a94d628ed"]);
+    assert_eq!(lines, ["tag v0.8.0", "commit 8635cfc100ca9c5f346492e038ce0bbda8ac6dc4"]);
 }
 
 /// Umbrae v0.7.4: the one hidden profile in the owner's profile space.

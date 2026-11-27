@@ -17,6 +17,11 @@
 //! - **Postgates**: a quote the gate detaches, or any quote by another
 //!   account when quoting is disabled, is `#viewDetached` for everyone but
 //!   its own author, and leaves the quoted post's count and notifications.
+//! - **In a community space** (umbrae-communities v2 §7) a root's gate
+//!   governs replies in every member's space (gate rows are keyed by the
+//!   root's URI). `followerRule`, `listRule` and hidden follows admit
+//!   nobody there: the row is derived with no follower flag and no lists,
+//!   and `community` limits `followingRule` to public follows.
 //! - Gate rows, list items and lists are never served; a served threadgate
 //!   keeps only the `$type` of a `#listRule`, and a served postgate names
 //!   only the viewer's own detached quotes unless the viewer is its author.
@@ -59,6 +64,8 @@ pub(crate) struct Gate {
     pub lists: Vec<String>,
     /// `hiddenReplies`.
     pub hidden: Vec<String>,
+    /// In a community space: hidden follows admit nobody.
+    pub community: bool,
 }
 
 /// One postgate, as derived.
@@ -123,14 +130,21 @@ pub(crate) async fn write_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
         .await?;
     let Some((uri, post)) = gated_post(r) else { return Ok(()) };
     if table == "private_umbrae_threadgates" {
-        let gate = match (r.checked, record_of(&uri, &r.value)) {
+        let mut gate = match (r.checked, record_of(&uri, &r.value)) {
             ("threadgate", Some(Record::Threadgate(g))) => rules_of(post, r.repo.clone(), &g),
             // Malformed, misplaced or unreadable: nobody may reply.
             _ => Gate { post_uri: post, repo: r.repo.clone(), has_allow: true, ..Gate::default() },
         };
+        // The app holds no followers space or lists for a community: those
+        // rules admit nobody (fail closed).
+        if umbrae::space::is_community_space(uri.space()) {
+            gate.community = true;
+            gate.follower = false;
+            gate.lists.clear();
+        }
         sqlx::query(
-            "INSERT INTO private_umbrae_threadgates (space_id, repo, collection, rkey, post_uri, has_allow, mention, following, follower, lists, hidden) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING",
+            "INSERT INTO private_umbrae_threadgates (space_id, repo, collection, rkey, post_uri, has_allow, mention, following, follower, lists, hidden, community) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING",
         )
         .bind(space_id)
         .bind(&r.repo)
@@ -143,6 +157,7 @@ pub(crate) async fn write_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
         .bind(gate.follower)
         .bind(&gate.lists)
         .bind(&gate.hidden)
+        .bind(gate.community)
         .execute(&mut *conn)
         .await?;
     } else {
@@ -187,9 +202,9 @@ fn admits_sql(g: &str, r: &str, stale_mins: u32) -> String {
     let followers = format!("'{}' || {g}.repo || '/{}/{FOLLOWERS_SKEY}'", umbrae_core::uri::SPACE_URI_PREFIX, umbrae::SPACE_TYPE);
     format!(
         "(({g}.mention AND EXISTS (SELECT 1 FROM private_space_mentions gm WHERE gm.mentioned_did = {r} AND gm.uri = {g}.post_uri)) \
-          OR ({g}.following AND (EXISTS (SELECT 1 FROM private_spaces gs JOIN private_space_records gf ON gf.space_id = gs.id \
+          OR ({g}.following AND ((NOT {g}.community AND EXISTS (SELECT 1 FROM private_spaces gs JOIN private_space_records gf ON gf.space_id = gs.id \
                WHERE gs.authority = {g}.repo AND gs.kind = 'only_me' AND {} \
-                 AND gf.checked = 'follow' AND gf.repo = {g}.repo AND gf.reply_parent = {r}) \
+                 AND gf.checked = 'follow' AND gf.repo = {g}.repo AND gf.reply_parent = {r})) \
              OR {})) \
           OR ({g}.follower AND EXISTS (SELECT 1 FROM private_spaces gs JOIN private_space_members gsm ON gsm.space_id = gs.id \
                WHERE gs.uri = {followers} AND gs.authority = {g}.repo AND gs.policy_ok AND {} AND gsm.did = {r} AND gsm.can_read)) \
@@ -229,8 +244,10 @@ pub(crate) fn detached_sql(repo: &str, uri: &str, quote: &str, viewer: &str) -> 
 pub(crate) struct Inputs {
     /// `(post, did)`: the root mentions the account.
     mentions: HashSet<(String, String)>,
-    /// `(author, did)`: the author follows the account, hidden or public.
+    /// `(author, did)`: the author follows the account in public.
     follows: HashSet<(String, String)>,
+    /// `(author, did)`: the author follows the account in hidden.
+    hidden_follows: HashSet<(String, String)>,
     /// `(author, did)`: a reading member of the author's followers space.
     followers: HashSet<(String, String)>,
     /// `(author, list rkey, did)`: on one of the author's personal lists.
@@ -279,7 +296,7 @@ impl Inputs {
             .bind(stale)
             .fetch_all(pool)
             .await?;
-            out.follows.extend(hidden);
+            out.hidden_follows.extend(hidden);
             let (a, b): (Vec<String>, Vec<String>) = authors.iter().flat_map(|a| actors.iter().map(move |r| (a.clone(), r.clone()))).unzip();
             let public: Vec<(String, String)> = sqlx::query_as(&format!(
                 "SELECT p.a, p.b FROM unnest($1::text[], $2::text[]) AS p (a, b) WHERE {}",
@@ -328,7 +345,7 @@ pub(crate) fn admits(r: &str, g: &Gate, i: &Inputs) -> bool {
     }
     let pair = (g.repo.clone(), r.to_string());
     (g.mention && i.mentions.contains(&(g.post_uri.clone(), r.to_string())))
-        || (g.following && i.follows.contains(&pair))
+        || (g.following && (i.follows.contains(&pair) || (!g.community && i.hidden_follows.contains(&pair))))
         || (g.follower && i.followers.contains(&pair))
         || g.lists.iter().any(|l| i.lists.contains(&(g.repo.clone(), l.clone(), r.to_string())))
 }
@@ -355,9 +372,9 @@ pub(crate) async fn gates_for(pool: &PgPool, posts: &[String]) -> Result<HashMap
     if posts.is_empty() {
         return Ok(HashMap::new());
     }
-    type GateRow = (String, String, bool, bool, bool, bool, Vec<String>, Vec<String>);
+    type GateRow = (String, String, bool, bool, bool, bool, Vec<String>, Vec<String>, bool);
     let rows: Vec<GateRow> = sqlx::query_as(&format!(
-        "SELECT g.post_uri, g.repo, g.has_allow, g.mention, g.following, g.follower, g.lists, g.hidden FROM private_umbrae_threadgates g \
+        "SELECT g.post_uri, g.repo, g.has_allow, g.mention, g.following, g.follower, g.lists, g.hidden, g.community FROM private_umbrae_threadgates g \
          WHERE g.post_uri = ANY($1) AND {}",
         on_root("g")
     ))
@@ -366,7 +383,7 @@ pub(crate) async fn gates_for(pool: &PgPool, posts: &[String]) -> Result<HashMap
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(post_uri, repo, has_allow, mention, following, follower, lists, hidden)| (post_uri.clone(), Gate { post_uri, repo, has_allow, mention, following, follower, lists, hidden }))
+        .map(|(post_uri, repo, has_allow, mention, following, follower, lists, hidden, community)| (post_uri.clone(), Gate { post_uri, repo, has_allow, mention, following, follower, lists, hidden, community }))
         .collect())
 }
 

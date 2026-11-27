@@ -223,7 +223,13 @@ impl Umbrae {
             let seen = match hidden {
                 // Umbrae v0.4.3: `can_view_label` never shows a repost's
                 // label; it needs the reposted post as well.
-                Some((_, "repost")) => reposted.get(&uri).is_some_and(|subject| can_view_repost_label(Some(viewer), &label, subject, space, aud, &ctx)),
+                // Umbrae v0.8.0: with the subject's own state, another
+                // member's space in a community.
+                Some((_, "repost")) => reposted.get(&uri).is_some_and(|subject| {
+                    let subject_held = self.held_space(&subject.space().to_string());
+                    let subject_space = subject_held.as_ref().map(|h| self.seen_state(viewer, h));
+                    can_view_repost_label(Some(viewer), &label, subject, space, subject_space.as_deref(), aud, &ctx)
+                }),
                 _ => can_view_label(Some(viewer), &label, space, aud, &ctx),
             };
             if !seen {

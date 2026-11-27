@@ -40,7 +40,6 @@ pub(crate) mod retention;
 pub(crate) mod routes;
 pub(crate) mod seal;
 pub(crate) mod serve;
-pub(crate) mod session;
 pub(crate) mod space_uri;
 pub(crate) mod takedown;
 pub(crate) mod transport;
@@ -86,8 +85,8 @@ pub(crate) enum Kind {
     Group,
     OnlyMe,
     Labeler,
-    /// A community (key `community`): a managed space whose authority is
-    /// the community's own account (umbrae-communities design §6).
+    /// One writer's space for a community this Prism keeps (a `c-` key,
+    /// Umbrae v0.8.0; umbrae-communities v2 §5): read only by Prism.
     Community,
     /// An account's "everyone with Umbrae" space (key `everyone`).
     Everyone,
@@ -100,7 +99,7 @@ impl Kind {
     pub(crate) fn of(space: &SpaceRef) -> Option<Self> {
         match space.space_type() {
             umbrae::SPACE_TYPE if umbrae::space::is_only_me(space) => Some(Self::OnlyMe),
-            umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::COMMUNITY_SKEY => Some(Self::Community),
+            umbrae::SPACE_TYPE if umbrae::space::is_community_space(space) => Some(Self::Community),
             umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::EVERYONE_SKEY => Some(Self::Everyone),
             umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::PROFILE_SKEY => Some(Self::Profile),
             umbrae::SPACE_TYPE => Some(Self::Group),
@@ -194,13 +193,13 @@ pub(crate) struct Umbrae {
     pub(crate) hydrator: std::sync::OnceLock<crate::hydration::Hydrator>,
     /// The live settings, once started: the communities' switches.
     pub(crate) live: std::sync::OnceLock<crate::admin::settings::LiveSettings>,
-    /// The communities managed here, by their account's DID: the access
-    /// answers, in memory.
-    pub(crate) communities: ArcSwap<HashMap<String, Arc<communities::Access>>>,
-    /// Community sign-ins in progress, by OAuth state.
-    pub(crate) pending_links: std::sync::Mutex<HashMap<String, session::Pending>>,
-    /// The guarded fetcher OAuth and the community calls go through.
-    pub(crate) oauth_fetch: std::sync::OnceLock<Arc<dyn proto_blue::common::fetch::FetchHandler>>,
+    /// The communities kept here, in memory: the access answers, the
+    /// mapping from a space key, and the roles.
+    pub(crate) communities: ArcSwap<communities::Kept>,
+    /// When each missing writer's space was last tried, by its URI.
+    pub(crate) tried: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// Wakes the community renewal round after a change.
+    pub(crate) community_kick: tokio::sync::Notify,
 }
 
 impl Umbrae {
@@ -231,9 +230,9 @@ impl Umbrae {
             mentions_ready: std::sync::atomic::AtomicBool::new(false),
             hydrator: std::sync::OnceLock::new(),
             live: std::sync::OnceLock::new(),
-            communities: ArcSwap::from_pointee(HashMap::new()),
-            pending_links: std::sync::Mutex::new(HashMap::new()),
-            oauth_fetch: std::sync::OnceLock::new(),
+            communities: ArcSwap::from_pointee(communities::Kept::default()),
+            tried: std::sync::Mutex::new(HashMap::new()),
+            community_kick: tokio::sync::Notify::new(),
         })
     }
 
@@ -324,12 +323,12 @@ pub(crate) async fn start(
     let keys = ClientKeys::from_secrets(cfg.env.umbrae_client_key.as_ref(), cfg.env.umbrae_client_key_previous.as_ref(), cfg.env.umbrae_client_key_next.as_ref());
     let writers = writers::Writers::new(Some(resolver), Some(client.clone()));
     let umbrae = Umbrae::new(pool.clone(), u.clone(), &cfg.env.public_hostname, state_key.map(|k| StateKey::new(k.expose())), wire, dir, keys, writers);
-    let _ = umbrae.oauth_fetch.set(Arc::new(crate::admin::oauth::NetFetch(client.clone())));
     let hidden = umbrae.hidden;
     let _ = umbrae.hydrator.set(app.hydrator.clone());
     let _ = umbrae.live.set(app.membership.live.clone());
-    let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
+    // The communities first: a held community space's state reads them.
     let communities = umbrae.load_communities().await.map_err(|e| format!("loading the Umbrae communities: {e}"))?;
+    let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
     // Data kept from an earlier run never reaches a reader untaken-down.
     let withheld = umbrae.reconcile_withheld().await.map_err(|e| format!("reconciling Umbrae takedowns: {e}"))?;
     if withheld > 0 {

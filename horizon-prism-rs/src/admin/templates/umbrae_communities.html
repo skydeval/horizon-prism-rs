@@ -1,13 +1,14 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ title }}</h1>
-<p class="muted">Umbrae communities this Prism manages: who may read and write each one, as the community's PDS asks.
-Membership is kept here, not in records.</p>
+<p class="muted">Umbrae communities this Prism keeps. A community is a membership kept here, not an account: each writer keeps its posts in their own space, and only this Prism reads those spaces.</p>
 
 <h2>Managing app</h2>
-<p class="muted">A community managed here names this ref in its space's policy. Copy it as it is.</p>
+<p class="muted">Each writer's community space names this ref in its policy, and this Prism reads it with this client. Copy them as they are.</p>
 <label for="umbrae-app-ref">Managing-app ref</label>
 <input type="text" id="umbrae-app-ref" value="{{ app_ref }}" readonly spellcheck="false">
+<label for="umbrae-client-id">Client ID</label>
+<input type="text" id="umbrae-client-id" value="{{ client_id }}" readonly spellcheck="false">
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}
@@ -16,48 +17,72 @@ Membership is kept here, not in records.</p>
 {% if running %}
 <div class="card">
 <h3>Add community</h3>
-<p class="muted">The community's own account, made on any PDS. You sign in as it next; Prism makes its space, or adopts one that already names this Prism.</p>
 <form class="stack" method="post" action="/admin/modules/communities/add">
 <input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
-<label for="community-input">Community account: handle or DID</label>
-<input type="text" id="community-input" name="input" spellcheck="false" required>
-<div class="row"><button type="submit">Sign in as the community</button></div>
+<label for="community-key">Key: lowercase letters, digits and hyphens (fixed once made)</label>
+<input type="text" id="community-key" name="key" spellcheck="false" required>
+<label for="community-name">Name</label>
+<input type="text" id="community-name" name="name" required>
+<label for="community-description">Description</label>
+<textarea id="community-description" name="description" rows="2"></textarea>
+<label for="community-join">How one joins: open, request or invite</label>
+<input type="text" id="community-join" name="join_mode" value="request" spellcheck="false" required>
+<label for="community-role">Default role: reader or writer</label>
+<input type="text" id="community-role" name="default_role" value="reader" spellcheck="false" required>
+<label for="community-mods">Moderators: handles or DIDs, one per line (kept as DIDs)</label>
+<textarea id="community-mods" name="moderators" rows="3" spellcheck="false"></textarea>
+<label for="community-labeler">Labeler: handle or DID (empty for none)</label>
+<input type="text" id="community-labeler" name="labeler" spellcheck="false">
+<label><input type="checkbox" name="listed" value="on" checked> Listed: shown to anyone this Prism admits</label>
+<div class="row"><button type="submit">Add community</button></div>
 </form>
 </div>
 <div class="scroll">
 <table>
-<thead><tr><th class="name">Community</th><th class="text">Joining</th><th class="text">Members</th><th class="text">Requests</th><th class="text">Removals waiting</th><th class="text">Session</th><th class="text">State</th><th class="when">Added</th></tr></thead>
+<thead><tr><th class="name">Community</th><th class="text">Key</th><th class="text">Joining</th><th class="text">Members</th><th class="text">Writers</th><th class="text">Requests</th><th class="text">Listed</th><th class="when">Added</th></tr></thead>
 <tbody>
 {% for (r, since) in rows %}
-<tr><td class="name">{{ r.who() }}</td><td class="text">{{ r.join_mode }}</td><td class="text">{{ r.members }}</td><td class="text">{{ r.requests }}</td><td class="text">{{ r.removals }}</td><td class="text">{% if r.signed_in %}signed in{% else %}no session: removals wait{% endif %}</td><td class="text"><div class="cell-text">{{ r.state }}{% if let Some(p) = r.problem %}: {{ p }}{% endif %}</div></td><td class="when">{{ since }}</td></tr>
+<tr><td class="name">{{ r.name }}</td><td class="text">{{ r.key }}</td><td class="text">{{ r.join_mode }}</td><td class="text">{{ r.members }}</td><td class="text">{{ r.writers }}</td><td class="text">{{ r.requests }}</td><td class="text">{% if r.listed %}listed{% else %}unlisted{% endif %}</td><td class="when">{{ since }}</td></tr>
 {% else %}
-<tr><td colspan="8" class="muted">No community is managed here.</td></tr>
+<tr><td colspan="8" class="muted">No community is kept here.</td></tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
 {% for (r, _) in rows %}
 <div class="card">
-<h3>{{ r.who() }}</h3>
+<h3>{{ r.name }} ({{ r.key }})</h3>
 <form class="stack" method="post" action="/admin/modules/communities/{{ r.id }}/edit">
 <input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
+<label for="name-{{ r.id }}">Name</label>
+<input type="text" id="name-{{ r.id }}" name="name" value="{{ r.name }}" required>
+<label for="desc-{{ r.id }}">Description</label>
+<textarea id="desc-{{ r.id }}" name="description" rows="2">{% if let Some(d) = r.description %}{{ d }}{% endif %}</textarea>
 <label for="join-{{ r.id }}">How one joins: open, request or invite</label>
 <input type="text" id="join-{{ r.id }}" name="join_mode" value="{{ r.join_mode }}" spellcheck="false" required>
+<label for="role-{{ r.id }}">Default role: reader or writer</label>
+<input type="text" id="role-{{ r.id }}" name="default_role" value="{{ r.default_role }}" spellcheck="false" required>
 <label for="mods-{{ r.id }}">Moderators: handles or DIDs, one per line (kept as DIDs)</label>
 <textarea id="mods-{{ r.id }}" name="moderators" rows="3" spellcheck="false">{% if let Some(m) = r.moderators %}{{ m }}{% endif %}</textarea>
 <label for="labeler-{{ r.id }}">Labeler: handle or DID (empty for none)</label>
 <input type="text" id="labeler-{{ r.id }}" name="labeler" value="{% if let Some(l) = r.labeler %}{{ l }}{% endif %}" spellcheck="false">
-<label><input type="checkbox" name="listed" value="on"{% if r.listed %} checked{% endif %}> Listed: its declaration names this Prism in its public repo</label>
+<label><input type="checkbox" name="listed" value="on"{% if r.listed %} checked{% endif %}> Listed: shown to anyone this Prism admits</label>
 <div class="row"><button type="submit">Save</button></div>
 </form>
-<form class="row" method="post" action="/admin/modules/communities/{{ r.id }}/link">
+<form class="stack" method="post" action="/admin/modules/communities/{{ r.id }}/member">
 <input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
-<button class="secondary" type="submit">Sign in again</button>
+<label for="member-{{ r.id }}">Add a member, or change one's role: handle or DID</label>
+<input type="text" id="member-{{ r.id }}" name="member" spellcheck="false" required>
+<label for="member-role-{{ r.id }}">Role: reader or writer</label>
+<input type="text" id="member-role-{{ r.id }}" name="role" value="{{ r.default_role }}" spellcheck="false" required>
+<div class="row"><button type="submit">Save member</button></div>
 </form>
-<form class="row" method="post" action="/admin/modules/communities/{{ r.id }}/unlink">
+<form class="stack" method="post" action="/admin/modules/communities/{{ r.id }}/remove">
 <input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
-<button class="secondary" type="submit">Unlink</button>
-<span class="muted">Unlinked, membership answers keep working, but removals can't reach the community's PDS.</span>
+<label for="remove-{{ r.id }}">Remove a member: handle or DID</label>
+<input type="text" id="remove-{{ r.id }}" name="member" spellcheck="false" required>
+<div class="row"><button class="secondary" type="submit">Remove</button></div>
+<span class="muted">At once: the community no longer shows to them, nor their posts to it. They can't rejoin until invited.</span>
 </form>
 </div>
 {% endfor %}

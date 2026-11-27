@@ -1,9 +1,13 @@
-//! Community feeds (umbrae-communities design §7, §11).
+//! Community feeds (umbrae-communities v2 §6, §10).
 //!
-//! - A held `tools.umbrae.feed` derives its current authors; the rows go
-//!   with the record (foreign keys), and are replaced on every change.
+//! - A held `tools.umbrae.feed`, in its builder's own community space,
+//!   derives its current authors; the rows go with the record (foreign
+//!   keys), and are replaced on every change.
 //! - A thread's first post derives one row per feed it names (at most 3,
-//!   in its own community); `feeds` on a reply is ignored.
+//!   each in any member's space of its own community: the same type and
+//!   key); `feeds` on a reply is ignored. Only spaces of communities kept
+//!   here are held, and one shows only while its policy passes, so a feed
+//!   and a post shown together are one community's.
 //! - Serving joins a feed's posts to its current authors in SQL before the
 //!   limit, so an author taken off the list leaves the feed at once; each
 //!   post then passes the views' own checks. Every member may read every
@@ -61,7 +65,7 @@ pub(crate) async fn write_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
         // A thread's first post only (design §7).
         "post" if r.reply_root.is_none() => {
             let (Ok(post), Some(at)) = (SpaceRecordUri::parse(&r.uri), r.created_at) else { return Ok(()) };
-            if post.space().skey() != umbrae_lexicons::COMMUNITY_SKEY {
+            if !umbrae::space::is_community_space(post.space()) {
                 return Ok(());
             }
             let feeds: Vec<String> = value
@@ -71,7 +75,7 @@ pub(crate) async fn write_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
                 .flatten()
                 .filter_map(|f| f.get("uri").and_then(Value::as_str))
                 .filter_map(|u| super::space_uri::record(u).ok())
-                .filter(|f| f.space() == post.space() && f.collection() == umbrae_lexicons::FEED)
+                .filter(|f| f.space().space_type() == post.space().space_type() && f.space().skey() == post.space().skey() && f.collection() == umbrae_lexicons::FEED)
                 .map(|f| f.to_string())
                 .collect::<HashSet<_>>()
                 .into_iter()
@@ -148,7 +152,9 @@ impl Umbrae {
             }
             let Some(v) = super::json::block_to_json(&r.value) else { continue };
             let (n, me) = counts.get(&r.uri).copied().unwrap_or((0, false));
-            let space = self.held(r.space_id).map(|h| h.space.to_string()).unwrap_or_default();
+            let held = self.held(r.space_id);
+            let space = held.as_ref().map(|h| h.space.to_string()).unwrap_or_default();
+            let community = held.as_ref().and_then(|h| h.state.community.as_ref()).map(|c| json!({"app": c.app(), "key": c.key()}));
             let mut view = json!({
                 "uri": r.uri,
                 "cid": r.cid,
@@ -162,6 +168,9 @@ impl Umbrae {
             if let Some(d) = v.get("description").filter(|d| d.is_string()) {
                 view["description"] = d.clone();
             }
+            if let Some(c) = community {
+                view["community"] = c;
+            }
             if let Some(cid) = v.pointer("/avatar/ref/$link").and_then(Value::as_str) {
                 view["avatar"] = json!(cid);
             }
@@ -170,18 +179,19 @@ impl Umbrae {
         Ok(out)
     }
 
-    /// `getCommunityFeeds` (design §11): the feeds of one community, or of
-    /// every community the viewer may read; `as_author` keeps the feeds the
-    /// viewer is on the author list of. Newest first by `(createdAt, uri)`.
+    /// `getCommunityFeeds` (v2 §10): the feeds of the community at `key`
+    /// (across its members' spaces), or of every community the viewer
+    /// reads; `as_author` keeps the feeds the viewer is on the author list
+    /// of. Newest first by `(createdAt, uri)`.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn community_feeds(&self, viewer: &str, space: Option<&str>, as_author: bool, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
+    pub(crate) async fn community_feeds(&self, viewer: &str, key: Option<&str>, as_author: bool, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
         let mut page = Page::default();
-        let mut vis = self.visible(viewer, space, None).await?;
+        let mut vis = self.visible(viewer, None, None).await?;
         let held = self.all_held();
-        vis.retain(|id| held.get(&id).is_some_and(|h| h.kind == Kind::Community));
+        vis.retain(|id| held.get(&id).is_some_and(|h| h.kind == Kind::Community && key.is_none_or(|k| h.state.community.as_ref().is_some_and(|c| c.key() == k))));
         if vis.none_allowed() {
             return Ok(page);
         }

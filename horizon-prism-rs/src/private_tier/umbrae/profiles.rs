@@ -67,12 +67,15 @@ pub(in crate::private_tier) enum Origin {
 }
 
 /// The audiences as Prism holds them, for `can_view_profile`: a group (the
-/// followers space among them) or community held here, live and served;
-/// "everyone with Umbrae" while the everyone switch is on and the viewer
-/// is a Prism member. A space not held grants nothing.
+/// followers space among them) held here, live and served; a community
+/// kept here, by its table, while the communities switch is on
+/// (umbrae-communities v2 §8); "everyone with Umbrae" while the everyone
+/// switch is on and the viewer is a Prism member. Anything else grants
+/// nothing.
 struct Audiences {
     by_uri: HashMap<String, Arc<Held>>,
     everyone: bool,
+    communities: Option<Arc<super::communities::Kept>>,
 }
 
 impl AudienceSource for Audiences {
@@ -82,6 +85,10 @@ impl AudienceSource for Audiences {
 
     fn admits(&self, _viewer: &str) -> bool {
         self.everyone
+    }
+
+    fn community_member(&self, community: &umbrae_lexicons::CommunityRef, did: &str) -> Option<umbrae::community::Role> {
+        self.communities.as_ref()?.role(community, did)
     }
 }
 
@@ -94,7 +101,7 @@ fn audiences_view(p: &Profile) -> Value {
         .filter_map(|a| match a {
             Audience::Followers => Some(json!({"kind": "followers"})),
             Audience::Group(g) => Some(json!({"kind": "group", "space": g.to_string()})),
-            Audience::Community(c) => Some(json!({"kind": "community", "space": c.to_string()})),
+            Audience::Community(c) => Some(json!({"kind": "community", "community": {"app": c.app(), "key": c.key()}})),
             Audience::Everyone => Some(json!({"kind": "everyone"})),
             _ => None,
         })
@@ -192,9 +199,9 @@ fn audience(held: &Held) -> Option<(u8, &'static str)> {
     match held.kind {
         Kind::Group if held.space.skey() == umbrae_lexicons::FOLLOWERS_SKEY => Some((1, "followers")),
         Kind::Group => Some((0, "group")),
-        Kind::Community => Some((2, "community")),
         Kind::Everyone => Some((3, "everyone")),
-        Kind::OnlyMe | Kind::Labeler | Kind::Profile => None,
+        // A 0.7 community copy is never shown (Umbrae v0.8.0).
+        Kind::Community | Kind::OnlyMe | Kind::Labeler | Kind::Profile => None,
     }
 }
 
@@ -323,24 +330,24 @@ impl Umbrae {
         if found.is_empty() {
             return Ok((seen, moved));
         }
-        // The audiences as held: groups (followers among them) and
-        // communities, live and served.
+        // The audiences as held: groups (followers among them), live and
+        // served; communities by the table kept here.
         let by_uri: HashMap<String, Arc<Held>> = self
             .all_held()
             .values()
-            .filter(|h| matches!(h.kind, Kind::Group | Kind::Community) && self.kind_served(h.kind) && h.live(self.cfg.serve_stale_mins, now))
+            .filter(|h| h.kind == Kind::Group && h.live(self.cfg.serve_stale_mins, now))
             .map(|h| (h.space.to_string(), Arc::clone(h)))
             .collect();
         let mut dids: Vec<String> = found.iter().map(|(_, row, ..)| row.repo.clone()).collect();
         for (_, _, _, p, _) in &found {
             for a in p.audiences.iter().flatten() {
-                if let Audience::Group(s) | Audience::Community(s) = a {
+                if let Audience::Group(s) = a {
                     dids.push(s.authority().to_string());
                 }
             }
         }
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
-        let source = Audiences { by_uri, everyone: self.switches().everyone && ctx.is_member(viewer) };
+        let source = Audiences { by_uri, everyone: self.switches().everyone && ctx.is_member(viewer), communities: self.switches().communities.then(|| self.kept()) };
         let shown: Vec<_> = found
             .into_iter()
             .filter(|(h, _, uri, p, _)| match blob {

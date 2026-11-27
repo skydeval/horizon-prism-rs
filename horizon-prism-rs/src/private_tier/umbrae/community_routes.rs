@@ -1,5 +1,6 @@
-//! The managing app's HTTP surface (umbrae-communities design §3, §11):
-//! `com.atproto.managedspace.checkAccess` for the PDS.
+//! The managing app's HTTP surface (umbrae-communities v2 §4, §9):
+//! `com.atproto.managedspace.checkAccess` for the PDS, and the
+//! `tools.umbrae.community.*` methods, each naming its community by `key`.
 
 use std::net::SocketAddr;
 
@@ -34,13 +35,15 @@ fn unavailable() -> XrpcError {
 }
 
 /// `GET com.atproto.managedspace.checkAccess?space&repo&clientId`:
-/// `{read, write}` (design §3).
+/// `{read, write}` (v2 §4).
 ///
 /// - Off (both switches, or the one for the space's kind): 503, and the
 ///   PDS fails closed.
 /// - A service-auth token from the space's authority for this method,
 ///   `aud` this Prism bare or `#umbrae_app`; anything else is 401.
-/// - The answer from memory; `clientId` is accepted and ignored.
+/// - The answer from memory: for a writer's community space or a
+///   community's labeler space, nothing for any account, and read for
+///   Prism's own attested client only.
 async fn check_access(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
     let switches = s.umbrae.switches();
     if !switches.communities && !switches.everyone {
@@ -63,7 +66,8 @@ async fn check_access(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectIn
         return Err(XrpcError::new(StatusCode::UNAUTHORIZED, "AuthRequired", "The token is not the space's authority's"));
     }
     let repo = params.one("repo").filter(|r| !r.is_empty());
-    let (answer, outcome, local) = s.umbrae.check_access(&space, repo).await;
+    let client_id = params.one("clientId").filter(|c| !c.is_empty());
+    let (answer, outcome, local) = s.umbrae.check_access(&space, repo, client_id).await;
     tracing::debug!(event = "umbrae_check_access", community = local, outcome, "an access check was answered");
     super::reads(CHECK_ACCESS, outcome);
     Ok(private_json(StatusCode::OK, &json!({"read": answer.read, "write": answer.write})))
@@ -76,6 +80,9 @@ pub const LIST_MEMBERS: &str = umbrae_lexicons::COMMUNITY_LIST_MEMBERS;
 pub const DECIDE: &str = umbrae_lexicons::COMMUNITY_DECIDE;
 pub const INVITE: &str = umbrae_lexicons::COMMUNITY_INVITE;
 pub const REMOVE: &str = umbrae_lexicons::COMMUNITY_REMOVE;
+pub const LIST_MINE: &str = umbrae_lexicons::COMMUNITY_LIST_MINE;
+pub const REGISTER_SPACE: &str = umbrae_lexicons::COMMUNITY_REGISTER_SPACE;
+pub const REGISTER_PROFILE: &str = umbrae_lexicons::COMMUNITY_REGISTER_PROFILE;
 pub const GET_COMMUNITIES: &str = "app.nearhorizon.umbrae.getCommunities";
 
 /// The membership methods and `getCommunities`, on the hidden-post side.
@@ -84,6 +91,9 @@ pub(crate) fn membership_routes(router: Router<UmbraeState>) -> Router<UmbraeSta
     router
         .route(&crate::admin::usage::path("private", GET_COMMUNITY), get(get_community))
         .route(&crate::admin::usage::path("private", LIST_MEMBERS), get(list_members))
+        .route(&crate::admin::usage::path("private", LIST_MINE), get(list_mine))
+        .route(&crate::admin::usage::path("private", REGISTER_SPACE), post(register_space))
+        .route(&crate::admin::usage::path("private", REGISTER_PROFILE), post(register_profile))
         .route(&crate::admin::usage::path("private", JOIN), post(join))
         .route(&crate::admin::usage::path("private", LEAVE), post(leave))
         .route(&crate::admin::usage::path("private", DECIDE), post(decide))
@@ -95,12 +105,14 @@ pub(crate) fn membership_routes(router: Router<UmbraeState>) -> Router<UmbraeSta
 fn refusal(r: super::membership::Refusal) -> XrpcError {
     use super::membership::Refusal;
     let message = match r {
-        Refusal::CommunityNotFound => "The community is not managed here",
+        Refusal::CommunityNotFound => "The community is not kept here",
         Refusal::NotAllowed => "The caller lacks the role",
         Refusal::JoinClosed => "The community takes members by invitation only",
         Refusal::Removed => "The account was removed from the community",
         Refusal::NoRequest => "There is no request to decide",
         Refusal::InvalidRequest => "Invalid request",
+        Refusal::SpaceNotFound => "The caller's community space does not exist, or fails the policy check",
+        Refusal::ProfileNotFound => "The profile space could not be synced",
     };
     let status = if r == Refusal::NotAllowed { StatusCode::FORBIDDEN } else { StatusCode::BAD_REQUEST };
     XrpcError::new(status, r.word(), message)
@@ -132,6 +144,11 @@ async fn service_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, 
     }
 }
 
+/// A community key: 1 to 63 characters; whether one is kept here decides.
+fn key_of(v: Option<&str>) -> Result<String, XrpcError> {
+    v.filter(|k| (1..=63).contains(&k.len())).map(str::to_string).ok_or_else(|| XrpcError::invalid("Error: key is required"))
+}
+
 /// A DID parameter or field.
 fn did_of(v: Option<&str>, name: &str) -> Result<String, XrpcError> {
     v.filter(|d| umbrae_core::uri::is_valid_did(d)).map(str::to_string).ok_or_else(|| XrpcError::invalid(format!("Error: {name} must be a DID")))
@@ -157,82 +174,109 @@ fn settle<T>(method: &'static str, got: super::membership::Outcome<T>) -> Result
 async fn get_community(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
     let caller = app_caller(&s, &headers, peer, GET_COMMUNITY).await?;
     let params = Params::parse(query.as_deref());
-    let community = did_of(params.one("community"), "community")?;
-    Ok(answer(&settle(GET_COMMUNITY, s.umbrae.get_community(&caller, &community).await)?))
+    let key = key_of(params.one("key"))?;
+    Ok(answer(&settle(GET_COMMUNITY, s.umbrae.get_community(&caller, &key).await)?))
+}
+
+async fn list_mine(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, LIST_MINE).await?;
+    let params = Params::parse(query.as_deref());
+    let cursor = params.one("cursor").filter(|c| !c.is_empty());
+    super::reads(LIST_MINE, "ok");
+    Ok(answer(&s.umbrae.my_communities(&caller, cursor)))
 }
 
 async fn list_members(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
     let caller = app_caller(&s, &headers, peer, LIST_MEMBERS).await?;
     let params = Params::parse(query.as_deref());
-    let community = did_of(params.one("community"), "community")?;
+    let key = key_of(params.one("key"))?;
     let limit = params.u32("limit")?.unwrap_or(super::membership::DEFAULT_MEMBERS);
     if !(1..=super::membership::MAX_MEMBERS).contains(&limit) {
         return Err(XrpcError::invalid("Error: limit must be 1 to 100"));
     }
     let cursor = params.one("cursor").filter(|c| !c.is_empty());
-    Ok(answer(&settle(LIST_MEMBERS, s.umbrae.list_members(&caller, &community, params.one("state"), limit, cursor).await)?))
+    Ok(answer(&settle(LIST_MEMBERS, s.umbrae.list_members(&caller, &key, params.one("state"), limit, cursor).await)?))
 }
 
 #[derive(serde::Deserialize)]
 struct CommunityIn {
-    community: String,
+    key: String,
     did: Option<String>,
     accept: Option<bool>,
+    role: Option<String>,
+    #[serde(rename = "delegationToken")]
+    delegation_token: Option<String>,
 }
 
 fn body_of(body: &[u8]) -> Result<CommunityIn, XrpcError> {
-    serde_json::from_slice(body).map_err(|_| XrpcError::invalid("Error: community is required"))
+    let input: CommunityIn = serde_json::from_slice(body).map_err(|_| XrpcError::invalid("Error: key is required"))?;
+    key_of(Some(&input.key))?;
+    Ok(input)
 }
 
 async fn join(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
     let caller = app_caller(&s, &headers, peer, JOIN).await?;
     let input = body_of(&body)?;
-    let community = did_of(Some(&input.community), "community")?;
-    let state = settle(JOIN, s.umbrae.join(&caller, &community).await)?;
+    let state = settle(JOIN, s.umbrae.join(&caller, &input.key).await)?;
     Ok(answer(&json!({"state": state})))
 }
 
 async fn leave(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
     let caller = app_caller(&s, &headers, peer, LEAVE).await?;
     let input = body_of(&body)?;
-    let community = did_of(Some(&input.community), "community")?;
-    settle(LEAVE, s.umbrae.leave(&caller, &community).await)?;
+    settle(LEAVE, s.umbrae.leave(&caller, &input.key).await)?;
+    Ok(answer(&json!({})))
+}
+
+async fn register_space(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, REGISTER_SPACE).await?;
+    let input = body_of(&body)?;
+    settle(REGISTER_SPACE, s.umbrae.register_space(&caller, &input.key).await)?;
+    Ok(answer(&json!({})))
+}
+
+async fn register_profile(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, REGISTER_PROFILE).await?;
+    let input = body_of(&body)?;
+    let token = input.delegation_token.filter(|t| !t.is_empty()).ok_or_else(|| XrpcError::invalid("Error: delegationToken is required"))?;
+    settle(REGISTER_PROFILE, s.umbrae.register_profile(&caller, &input.key, &token).await)?;
     Ok(answer(&json!({})))
 }
 
 async fn decide(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
     let caller = app_caller(&s, &headers, peer, DECIDE).await?;
     let input = body_of(&body)?;
-    let community = did_of(Some(&input.community), "community")?;
     let did = did_of(input.did.as_deref(), "did")?;
     let accept = input.accept.ok_or_else(|| XrpcError::invalid("Error: accept is required"))?;
-    let state = settle(DECIDE, s.umbrae.decide(&caller, &community, &did, accept).await)?;
+    let state = settle(DECIDE, s.umbrae.decide(&caller, &input.key, &did, accept).await)?;
     Ok(answer(&json!({"state": state})))
 }
 
 async fn invite(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
     let caller = app_caller(&s, &headers, peer, INVITE).await?;
     let input = body_of(&body)?;
-    let community = did_of(Some(&input.community), "community")?;
     let did = did_of(input.did.as_deref(), "did")?;
-    let state = settle(INVITE, s.umbrae.invite(&caller, &community, &did).await)?;
+    let role = match input.role.as_deref() {
+        None => None,
+        Some(r) => Some(super::communities::role_of(r).ok_or_else(|| XrpcError::invalid("Error: role must be reader or writer"))?),
+    };
+    let state = settle(INVITE, s.umbrae.invite(&caller, &input.key, &did, role).await)?;
     Ok(answer(&json!({"state": state})))
 }
 
 async fn remove(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
     let caller = app_caller(&s, &headers, peer, REMOVE).await?;
     let input = body_of(&body)?;
-    let community = did_of(Some(&input.community), "community")?;
     let did = did_of(input.did.as_deref(), "did")?;
-    settle(REMOVE, s.umbrae.remove(&caller, &community, &did).await)?;
+    settle(REMOVE, s.umbrae.remove(&caller, &input.key, &did).await)?;
     Ok(answer(&json!({})))
 }
 
-/// `app.nearhorizon.umbrae.getCommunities {}`: the member gate, every
-/// community space the caller may read.
+/// `app.nearhorizon.umbrae.getCommunities {}`: the member gate, the
+/// communities here the caller belongs to (v2 §10); none while off.
 async fn get_communities(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
     let viewer = super::routes::member(&s, &headers, peer, GET_COMMUNITIES).await?;
-    let body = s.umbrae.communities_view(&viewer).await?;
+    let body = if communities_on(&s) { s.umbrae.communities_view(&viewer) } else { json!({"communities": []}) };
     super::reads(GET_COMMUNITIES, "ok");
     Ok(super::routes::private_vary(&body))
 }
@@ -252,7 +296,8 @@ pub(crate) fn feed_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
 
 #[derive(serde::Deserialize, Default)]
 struct FeedsIn {
-    space: Option<String>,
+    /// A community kept here, by key.
+    community: Option<String>,
     #[serde(rename = "asAuthor", default)]
     as_author: bool,
     feed: Option<String>,
@@ -271,9 +316,9 @@ async fn get_community_feeds(State(s): State<UmbraeState>, ConnectInfo(peer): Co
     let start = std::time::Instant::now();
     let input: FeedsIn = super::routes::input(&body)?;
     let limit = super::routes::limit_of(input.limit, super::serve::DEFAULT_LIMIT)?;
-    let scope = format!("{}\n{}", input.space.as_deref().unwrap_or_default(), input.as_author);
+    let scope = format!("{}\n{}", input.community.as_deref().unwrap_or_default(), input.as_author);
     let cursor = super::routes::keyset_of(&s, GET_COMMUNITY_FEEDS, &viewer, &scope, input.cursor.as_ref())?;
-    let page = if communities_on(&s) { s.umbrae.community_feeds(&viewer, input.space.as_deref(), input.as_author, limit, cursor).await? } else { super::serve::Page::default() };
+    let page = if communities_on(&s) { s.umbrae.community_feeds(&viewer, input.community.as_deref(), input.as_author, limit, cursor).await? } else { super::serve::Page::default() };
     let body = super::routes::page_body(&s, GET_COMMUNITY_FEEDS, &viewer, &scope, "feeds", page);
     super::routes::floor(start, s.floors.get_posts).await;
     super::reads(GET_COMMUNITY_FEEDS, "ok");

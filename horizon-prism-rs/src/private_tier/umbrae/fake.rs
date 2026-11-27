@@ -60,6 +60,8 @@ pub(crate) struct State {
     pub refuse_list: Option<&'static str>,
     /// Refuse `authorizeSpaceSync` with this error.
     pub refuse_authorize: Option<&'static str>,
+    /// Every `authorizeSpaceSync` body, in order.
+    pub authorized: Vec<Value>,
     /// Credentials' lifetime.
     pub ttl: i64,
     /// Notify registrations: space → (endpoint, token).
@@ -218,6 +220,7 @@ impl Host {
                     return reply(400, &json!({"error": "SpaceDeleted"}));
                 }
                 let body = req.body.clone().unwrap_or_default();
+                s.authorized.push(body.clone());
                 let key = body["credentialKey"].as_str().unwrap_or_default().to_string();
                 if let (Some(e), Some(t)) = (body["notify"]["endpoint"].as_str(), body["notify"]["token"].as_str()) {
                     s.registrations.insert(space_s.clone(), (e.to_string(), t.to_string()));

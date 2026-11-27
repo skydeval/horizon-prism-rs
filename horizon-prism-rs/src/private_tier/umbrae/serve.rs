@@ -83,6 +83,12 @@ struct Tally {
     quotes: i64,
 }
 
+/// `tools.umbrae.community.defs#unavailablePost`: no URI, author, text or
+/// reason, so a removal looks like a deletion.
+pub(crate) fn unavailable_post() -> Value {
+    json!({"$type": umbrae_lexicons::UNAVAILABLE_POST})
+}
+
 /// `app.bsky.embed.record#viewNotFound`, the same for missing and unseeable.
 pub(crate) fn quote_not_found(uri: &str) -> Value {
     json!({"$type": "app.bsky.embed.record#viewNotFound", "uri": uri, "notFound": true})
@@ -329,8 +335,10 @@ impl Umbrae {
             if !seen_reposts.contains(&r.uri) {
                 continue;
             }
+            // `can_view_repost`: the subject in the repost's own space, or in
+            // a community in another member's space of it.
             let space = self.held(r.space_id).map(|h| h.space.to_string());
-            let Some(post) = r.reply_parent.as_ref().and_then(|s| views.get(s)).filter(|v| space.as_deref().is_some_and(|sp| v["space"] == sp)) else { continue };
+            let Some(post) = r.reply_parent.as_ref().and_then(|s| views.get(s)).filter(|v| space.as_deref().is_some_and(|sp| v["space"].as_str().is_some_and(|vs| self.linked(sp, vs)))) else { continue };
             let Some(at) = r.created_at else { continue };
             out.push(json!({
                 "post": post,
@@ -563,8 +571,25 @@ impl Umbrae {
         // each by a creator who still writes there.
         let community_posts: Vec<String> = shown.iter().filter(|(row, ..)| self.held(row.space_id).is_some_and(|h| h.kind == Kind::Community)).map(|(row, ..)| row.uri.clone()).collect();
         let mut feeds = self.feeds_of(&community_posts).await?;
+        // In a community, a parent, root or quoted post the viewer can't see
+        // is the placeholder, and its raw reference is not passed on
+        // (umbrae-communities v2 §6).
+        let referenced: Vec<String> = shown
+            .iter()
+            .filter(|(row, ..)| community_posts.contains(&row.uri))
+            .flat_map(|(_, _, _, record)| {
+                let mut v: Vec<String> = ["/reply/parent/uri", "/reply/root/uri"].iter().filter_map(|p| record.pointer(p).and_then(Value::as_str).map(str::to_string)).collect();
+                v.extend(quote_of(record).map(|q| q.0));
+                v
+            })
+            .collect();
+        let gone = self.unavailable(viewer, &referenced).await?;
         let mut out = Vec::new();
-        for (row, _, post_labels, record) in shown {
+        for (row, _, post_labels, mut record) in shown {
+            let reply_gone = ["/reply/parent/uri", "/reply/root/uri"].iter().any(|p| record.pointer(p).and_then(Value::as_str).is_some_and(|u| gone.contains(u)));
+            if reply_gone && let Some(m) = record.as_object_mut() {
+                m.remove("reply");
+            }
             let t = tallies.get(&row.uri).cloned().unwrap_or_default();
             let mut viewer_state = json!({});
             if quotes {
@@ -587,7 +612,13 @@ impl Umbrae {
             let threadgate = tg_views.remove(&row.uri);
             let postgate = pg_views.remove(&row.uri);
             let space = self.held(row.space_id).map(|h| h.space.to_string()).unwrap_or_default();
-            let embed = if quotes {
+            let quote_gone = quote_of(&record).is_some_and(|q| gone.contains(&q.0));
+            let embed = if quote_gone {
+                if let Some(m) = record.as_object_mut() {
+                    m.remove("embed");
+                }
+                Some(quote_embed(unavailable_post(), None))
+            } else if quotes {
                 quote_of(&record).map(|(target, media)| {
                     let inner = if let Some(author) = blocked_quote(&row, &target) {
                         blocklists::view_blocked(&target, &author)
@@ -600,7 +631,7 @@ impl Umbrae {
                     } else if pgates.get(&target).is_some_and(|p| gates::detached(&row.repo, &row.uri, p, viewer)) {
                         gates::view_detached(&target)
                     } else {
-                        match quoted.get(&target).filter(|q| q["space"] == space.as_str()) {
+                        match quoted.get(&target).filter(|q| q["space"].as_str().is_some_and(|qs| self.linked(&space, qs))) {
                             Some(q) => json!({
                                 "$type": "app.bsky.embed.record#viewRecord",
                                 "uri": q["uri"],
@@ -636,8 +667,15 @@ impl Umbrae {
                 view["embed"] = e;
             }
             if let Some(h) = self.held(row.space_id).filter(|h| h.kind == Kind::Community) {
-                let shown: Vec<Value> = feeds.remove(&row.uri).unwrap_or_default().into_iter().filter(|(creator, _)| is_writer(creator, &h.state)).map(|(_, f)| f).collect();
+                // A feed shows while its creator is still a writer (the
+                // authority of its own space).
+                let kept = self.kept();
+                let c = kept.of_space(&h.space);
+                let shown: Vec<Value> = feeds.remove(&row.uri).unwrap_or_default().into_iter().filter(|(creator, _)| c.is_some_and(|c| c.is_writer(creator))).map(|(_, f)| f).collect();
                 view["feeds"] = Value::Array(shown);
+                if let Some(c) = &h.state.community {
+                    view["community"] = json!({"app": c.app(), "key": c.key()});
+                }
             }
             if let Some(tg) = threadgate {
                 view["threadgate"] = tg;
@@ -878,22 +916,82 @@ impl Umbrae {
     /// Database errors.
     #[cfg(test)]
     pub(crate) async fn feed(&self, viewer: &str, space: Option<&str>, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
-        self.feed_with(viewer, space, false, limit, cursor).await
+        self.feed_with(viewer, space, None, false, limit, cursor).await
     }
 
-    /// `getFeed`: without `space`, communities are left out unless
-    /// `communities` (umbrae-communities design §11).
+    /// `getFeed`: one space, or one community by `key` across its
+    /// members' spaces; with neither, communities are left out unless
+    /// `communities` (umbrae-communities v2 §10).
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn feed_with(&self, viewer: &str, space: Option<&str>, communities: bool, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
+    pub(crate) async fn feed_with(&self, viewer: &str, space: Option<&str>, key: Option<&str>, communities: bool, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
         let mut vis = self.visible(viewer, space, None).await?;
-        if space.is_none() && !communities {
-            let held = self.all_held();
+        let held = self.all_held();
+        if let Some(k) = key.filter(|_| space.is_none()) {
+            vis.retain(|id| held.get(&id).is_some_and(|h| h.kind == Kind::Community && h.state.community.as_ref().is_some_and(|c| c.key() == k)));
+        } else if space.is_none() && !communities {
             vis.retain(|id| held.get(&id).is_none_or(|h| h.kind != Kind::Community));
         }
         self.post_list(viewer, &vis, None, limit, cursor).await
+    }
+
+    /// The spaces a thread's replies are read from: the post's own space,
+    /// or, for a community space, every held space of that community
+    /// (`in_same_community`), since each member replies in their own.
+    pub(crate) async fn thread_visible(&self, viewer: &str, space: Option<&str>) -> Result<Visible, sqlx::Error> {
+        let Some(h) = space.and_then(|s| self.held_space(s)).filter(|h| h.kind == Kind::Community) else {
+            return self.visible(viewer, space, None).await;
+        };
+        let mut vis = self.visible(viewer, None, None).await?;
+        let held = self.all_held();
+        vis.retain(|id| held.get(&id).is_some_and(|o| o.kind == Kind::Community && umbrae::access::in_same_community(&h.state, &o.state)));
+        Ok(vis)
+    }
+
+    /// Whether two held spaces' records may refer to each other: the same
+    /// space, or two spaces of one community.
+    pub(crate) fn linked(&self, a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        match (self.held_space(a), self.held_space(b)) {
+            (Some(x), Some(y)) => x.kind == Kind::Community && y.kind == Kind::Community && umbrae::access::in_same_community(&x.state, &y.state),
+            _ => false,
+        }
+    }
+
+    /// Of `uris`, the posts in community spaces the viewer gets the
+    /// placeholder for (`referenced_post` says `Unavailable`): deleted, not
+    /// held, its author no longer a writer, or its space failing the
+    /// policy check. A block is never one.
+    pub(crate) async fn unavailable(&self, viewer: &str, uris: &[String]) -> Result<HashSet<String>, sqlx::Error> {
+        let wanted: Vec<String> = uris.iter().filter(|u| SpaceRecordUri::parse(u).is_ok_and(|p| umbrae::space::is_community_space(p.space()))).cloned().collect::<HashSet<_>>().into_iter().collect();
+        let mut out = HashSet::new();
+        if wanted.is_empty() {
+            return Ok(out);
+        }
+        let rows = self.post_rows(&wanted).await?;
+        let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
+        dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
+        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let now = Utc::now();
+        let have: HashMap<String, i64> = rows.iter().map(|r| (r.uri.clone(), r.space_id)).collect();
+        for u in wanted {
+            let Ok(p) = SpaceRecordUri::parse(&u) else { continue };
+            let held = have.get(&u).and_then(|id| self.held(*id)).filter(|h| self.kind_served(h.kind) && (h.live(self.cfg.serve_stale_mins, now) || viewer == h.space.authority()));
+            let state = held.as_ref().map(|h| self.seen_state(viewer, h));
+            if umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx) == umbrae::community::ReferencedPost::Unavailable {
+                out.insert(u);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A post's stored parent (`reply_parent`), whatever the viewer sees.
+    async fn stored_parent(&self, uri: &str) -> Result<Option<String>, sqlx::Error> {
+        Ok(sqlx::query_scalar::<_, Option<String>>("SELECT reply_parent FROM private_space_records WHERE uri = $1 AND checked = 'post' LIMIT 1").bind(uri).fetch_optional(&self.pool).await?.flatten())
     }
 
     /// The stored posts of `uris`.
@@ -930,10 +1028,13 @@ impl Umbrae {
         };
         let not_found = |u: &str| json!({"$type": "app.nearhorizon.umbrae.defs#notFoundPost", "uri": u, "notFound": true});
         let mut node = json!({"$type": "app.nearhorizon.umbrae.defs#threadViewPost", "post": anchor});
-        // Parents, within the space.
+        // Parents, within the space, or in a community across its members'
+        // spaces, where one the viewer can't see is the placeholder and the
+        // chain goes on above it (umbrae-communities v2 §6).
+        let in_community = |u: &str| SpaceRecordUri::parse(u).is_ok_and(|p| umbrae::space::is_community_space(p.space()));
         let mut public_parent = None;
         let mut chain = Vec::new();
-        let mut cursor = parent_of(&node["post"]["record"]);
+        let mut cursor = if in_community(uri) { self.stored_parent(uri).await? } else { parent_of(&node["post"]["record"]) };
         for _ in 0..height {
             let Some(p) = cursor.take() else { break };
             if !umbrae_core::uri::is_space_uri(&p) {
@@ -942,8 +1043,12 @@ impl Umbrae {
             }
             match self.views(viewer, self.post_rows(&one(&p)).await?, false).await?.pop() {
                 Some(v) => {
-                    cursor = parent_of(&v["record"]);
+                    cursor = if in_community(&p) { self.stored_parent(&p).await? } else { parent_of(&v["record"]) };
                     chain.push(json!({"$type": "app.nearhorizon.umbrae.defs#threadViewPost", "post": v}));
+                }
+                None if in_community(&p) && self.unavailable(viewer, &one(&p)).await?.contains(&p) => {
+                    cursor = self.stored_parent(&p).await?;
+                    chain.push(unavailable_post());
                 }
                 None => {
                     chain.push(not_found(&p));
@@ -962,8 +1067,9 @@ impl Umbrae {
         if let Some(p) = parent {
             node["parent"] = p;
         }
-        // A hidden post's replies live in its own space (`reply_space`).
-        let vis = self.visible(viewer, node["post"]["space"].as_str(), None).await?;
+        // A hidden post's replies live in its own space (`reply_space`), or
+        // in a community in each replier's own space for it.
+        let vis = self.thread_visible(viewer, node["post"]["space"].as_str()).await?;
         node["replies"] = Value::Array(self.replies(viewer, &vis, uri, depth).await?);
         Ok(Some((node, public_parent)))
     }
@@ -1022,7 +1128,7 @@ impl Umbrae {
                 return Ok(Vec::new());
             }
             let Ok(p) = SpaceRecordUri::parse(parent) else { return Ok(Vec::new()) };
-            self.visible(viewer, Some(&p.space().to_string()), None).await?
+            self.thread_visible(viewer, Some(&p.space().to_string())).await?
         } else {
             // A hidden reply to a public post follows its group's rules, not
             // the public parent's threadgate or its author's blocks.

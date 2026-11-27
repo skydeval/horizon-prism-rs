@@ -3126,9 +3126,10 @@ pub struct UmbraeCommunitiesConfig {
     pub enabled: bool,
     /// The everyone-space answers.
     pub everyone: bool,
-    /// Minutes before a failed `removeWriter` is tried again (doubling).
+    /// Minutes before a writer's missing community space is tried again
+    /// (the key is kept from v1, where it timed removals).
     pub removal_retry_mins: u32,
-    /// Days between a community's full re-syncs.
+    /// Days between a writer's community space's full re-syncs.
     pub full_sync_days: u32,
 }
 

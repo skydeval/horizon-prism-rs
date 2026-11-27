@@ -225,6 +225,9 @@ mod tests {
             "0095_umbrae_list_subscriptions",
             // Umbrae v0.7.3: profile spaces are their own kind.
             "0096_umbrae_profile_spaces",
+            // Umbrae v0.8.0: communities kept here by key; roles reader and
+            // writer; the account model's tables gone.
+            "0097_umbrae_communities_v2",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

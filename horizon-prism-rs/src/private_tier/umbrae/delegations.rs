@@ -153,6 +153,12 @@ impl Umbrae {
             return Status::Invalid;
         }
         let kind = Kind::of(&space).unwrap_or(Kind::Group);
+        // A community space is read by Prism's own client alone, and only
+        // for a community kept here (umbrae-communities v2 §1): never on a
+        // member's delegation.
+        if kind == Kind::Community {
+            return Status::Invalid;
+        }
         let claimed = async {
             let mut conn = self.pool.acquire().await?;
             let (id, _created, sealed) = claim_row(&mut conn, &entry.space, space.authority(), kind).await?;
@@ -172,15 +178,6 @@ impl Umbrae {
         let status = match result {
             Ok(cred) => match self.store_credential(id, &entry.space, space.authority(), kind, &cred, &token).await {
                 Ok(id) => {
-                    // A managed space reads to whoever delegated it
-                    // (umbrae-communities design §6).
-                    if kind.managed() {
-                        let _ = sqlx::query("INSERT INTO private_umbrae_space_readers (space_id, did) VALUES ($1, $2) ON CONFLICT (space_id, did) DO UPDATE SET at = now()")
-                            .bind(id)
-                            .bind(&caller)
-                            .execute(&self.pool)
-                            .await;
-                    }
                     if kind == Kind::Profile {
                         // The owner's profile space (Umbrae v0.7.4): known
                         // from now on, and synced before this answers, so
@@ -212,7 +209,7 @@ impl Umbrae {
     /// A success: the credential sealed into the row (recreated if a
     /// refusal deleted it meanwhile), the row no longer pending, its ask
     /// cleared.
-    async fn store_credential(&self, id: i64, uri: &str, authority: &str, kind: Kind, cred: &umbrae_sync::Credential, token: &str) -> Result<i64, sqlx::Error> {
+    pub(crate) async fn store_credential(&self, id: i64, uri: &str, authority: &str, kind: Kind, cred: &umbrae_sync::Credential, token: &str) -> Result<i64, sqlx::Error> {
         let expires = DateTime::from_timestamp(cred.expires_at(), 0);
         let row: i64 = sqlx::query_scalar(
             "INSERT INTO private_spaces (uri, authority, kind, pending, in_flight) VALUES ($1, $2, $3, false, 0) \
@@ -297,7 +294,7 @@ impl Umbrae {
         let candidates: Vec<Candidate> = sqlx::query_as(
             "SELECT s.id, s.uri, s.sealed_cred, s.cred_expires, s.cred_issued, a.asked, a.until_at \
              FROM private_spaces s LEFT JOIN private_space_asks a ON a.space_id = s.id \
-             WHERE NOT s.deleted AND NOT s.pending AND s.kind <> 'labeler' \
+             WHERE NOT s.deleted AND NOT s.pending AND s.kind NOT IN ('labeler', 'community') \
                AND (s.authority = $1 OR EXISTS (SELECT 1 FROM private_space_members m WHERE m.space_id = s.id AND m.did = $1 AND m.can_read)) \
              ORDER BY s.cred_expires NULLS FIRST, s.id",
         )
@@ -360,7 +357,7 @@ impl Umbrae {
         let now = Utc::now();
         let rows: Vec<(DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
             "SELECT s.cred_expires, s.cred_issued FROM private_spaces s \
-             WHERE NOT s.deleted AND s.kind <> 'labeler' AND s.cred_expires IS NOT NULL \
+             WHERE NOT s.deleted AND s.kind NOT IN ('labeler', 'community') AND s.cred_expires IS NOT NULL \
                AND (s.authority = $1 OR EXISTS (SELECT 1 FROM private_space_members m WHERE m.space_id = s.id AND m.did = $1 AND m.can_read))",
         )
         .bind(caller)
