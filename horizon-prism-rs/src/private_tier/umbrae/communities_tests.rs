@@ -304,6 +304,47 @@ async fn register_space_syncs_at_once() {
     w.db.drop_db().await;
 }
 
+/// `registerSpace` refreshes a writer Prism hasn't indexed: an identity
+/// refresh is queued for an admitted account (the refresher writes its
+/// `actors` row), and the status is read at once, so the writer shows once
+/// that row answers; with nothing to read it still answers. A writer Prism
+/// doesn't admit gets nothing queued and stays hidden: its blocks aren't
+/// known.
+#[tokio::test]
+async fn register_space_refreshes_a_new_writer() {
+    const FRAN: &str = "did:plc:umbraefranfffffffffffffff";
+    const GUS: &str = "did:plc:umbraegusggggggggggggggggg";
+    let Some(w) = world("umbrae_cv2_register_refresh").await else { return };
+    let queued = |did: &'static str| {
+        let pool = w.u.pool.clone();
+        async move { sqlx::query_scalar::<_, i16>("SELECT reasons FROM identity_refresh WHERE did = $1").bind(did).fetch_optional(&pool).await.expect("queue") }
+    };
+    let both = crate::identity::refresher::RefreshReason::IDENTITY | crate::identity::refresher::RefreshReason::ACCOUNT;
+    // An admitted account, not indexed yet.
+    sqlx::query("INSERT INTO members (did, source, ready_at) VALUES ($1, 'admin', now())").bind(FRAN).execute(&w.u.pool).await.expect("member");
+    assert!(w.u.admin_set_member(w.id, FRAN, Role::Writer, "did:plc:operator").await.expect("db"));
+    let f = w.make(FRAN, OWN);
+    w.host.put(&f, FRAN, POST, &tid(100), &post("new here"));
+    let fp = f.record(FRAN, POST, &tid(100)).expect("u").to_string();
+    assert_eq!(w.u.register_space(FRAN, "art").await.expect("db"), Ok(()), "answers with no status to read");
+    assert_eq!(queued(FRAN).await, Some(both), "the identity refresh is queued");
+    assert!(!w.sees(DAN, &fp).await, "no status yet");
+    // The refresher's answer lands in `actors`; the next registration reads it.
+    crate::test_support::actors::put(&w.u.pool, FRAN, &[("account_status", "'active'"), ("status_checked_at", "now()")]).await;
+    assert_eq!(w.u.register_space(FRAN, "art").await.expect("db"), Ok(()));
+    assert!(w.sees(DAN, &fp).await, "a fresh status from the actors row");
+    // A community writer Prism doesn't admit (the route refuses it
+    // `NotAdmitted`): nothing queued, hidden even with an active status.
+    assert!(w.u.admin_set_member(w.id, GUS, Role::Writer, "did:plc:operator").await.expect("db"));
+    let g = w.make(GUS, OWN);
+    w.host.put(&g, GUS, POST, &tid(100), &post("outside"));
+    w.u.put_status(GUS, "active", chrono::Utc::now(), true).await.expect("status");
+    assert_eq!(w.u.register_space(GUS, "art").await.expect("db"), Ok(()));
+    assert_eq!(queued(GUS).await, None);
+    assert!(!w.sees(DAN, &g.record(GUS, POST, &tid(100)).expect("u").to_string()).await, "blocks unknown, fail closed");
+    w.db.drop_db().await;
+}
+
 /// A threadgate in a community: followerRule, listRule and hidden follows
 /// admit nobody; a mention admits.
 #[tokio::test]

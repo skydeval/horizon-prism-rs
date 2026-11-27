@@ -20,6 +20,9 @@ use umbrae::community::Role;
 use super::Umbrae;
 use super::communities::{Community, role_of, role_word};
 
+/// How long `registerSpace` waits on a writer's status read.
+pub(crate) const REFRESH_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// What a membership call can refuse with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -203,7 +206,10 @@ impl Umbrae {
 
     /// `registerSpace`: a writer's own space exists, so Prism gets its own
     /// credential and syncs it at once (v2 §5). `SpaceNotFound` when the
-    /// host refuses: no space, or one failing the policy check.
+    /// host refuses: no space, or one failing the policy check. The
+    /// writer's status and `actors` row are refreshed first
+    /// ([`Self::refresh_writer`]), so a writer Prism hasn't indexed yet
+    /// shows to members without waiting on the relay.
     ///
     /// # Errors
     ///
@@ -213,10 +219,47 @@ impl Umbrae {
         if !c.is_writer(caller) {
             return Ok(Err(Refusal::NotAllowed));
         }
+        self.refresh_writer(caller).await;
         if let Ok(space) = umbrae::space::community_space(caller, &c.r#ref) {
             self.tried.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&space.to_string());
         }
         if self.sync_writer(&c, caller).await? { Ok(Ok(())) } else { Ok(Err(Refusal::SpaceNotFound)) }
+    }
+
+    /// A registering writer, on the paths Prism already has: its status
+    /// read now ([`Self::check_status`]: the `actors` answer when it is
+    /// indexed, else its PDS), bounded by [`REFRESH_BOUND`]; then, for an
+    /// account Prism admits or indexes, an identity refresh queued
+    /// (identity and account), which creates or refreshes its `actors` row
+    /// (endpoint, verified handle, status) as a relay event would.
+    /// Fail-soft: a failure is a warning and `registerSpace` answers as
+    /// before. A writer Prism doesn't admit gets no `actors` row: its
+    /// blocks aren't known, so its posts stay hidden (fail closed).
+    async fn refresh_writer(&self, did: &str) {
+        match tokio::time::timeout(REFRESH_BOUND, self.check_status(did)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(event = "umbrae_writer_refresh_failed", %error, "a registering writer's status could not be read");
+            }
+            Err(_) => {
+                tracing::warn!(event = "umbrae_writer_refresh_failed", error = "timeout", "a registering writer's status could not be read");
+            }
+        }
+        let reasons = crate::identity::refresher::RefreshReason::IDENTITY | crate::identity::refresher::RefreshReason::ACCOUNT;
+        let queued = sqlx::query(
+            "INSERT INTO identity_refresh (did, reasons, not_before) \
+             SELECT $1, $2, now() \
+             WHERE EXISTS (SELECT 1 FROM members WHERE did = $1) \
+                OR EXISTS (SELECT 1 FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1)) \
+             ON CONFLICT (did) DO UPDATE SET reasons = identity_refresh.reasons | EXCLUDED.reasons",
+        )
+        .bind(did)
+        .bind(reasons)
+        .execute(&self.pool)
+        .await;
+        if let Err(error) = queued {
+            tracing::warn!(event = "umbrae_writer_refresh_failed", %error, "a registering writer's identity refresh could not be queued");
+        }
     }
 
     /// `registerProfile`: a member hands over a fresh delegation for its
