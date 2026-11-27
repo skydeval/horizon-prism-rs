@@ -224,8 +224,8 @@ impl ServiceProxyClient {
         if refused_literal {
             tracing::warn!(event = "service_proxy_target_refused", "the proxy target's address is in a blocked range");
         }
-        let http = reqwest::Client::builder()
-            .use_rustls_tls()
+        let http = super::extra_ca::trust_extra(reqwest::Client::builder().use_rustls_tls())
+            .map_err(NetError::Build)?
             .no_proxy()
             .dns_resolver(Arc::new(ServiceResolver {
                 lookup: Arc::new(lookup),

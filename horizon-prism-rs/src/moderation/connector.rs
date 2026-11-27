@@ -50,8 +50,7 @@ impl GuardedConnector {
     ///
     /// TLS setup failed.
     pub fn new(transport: Transport, user_agent: &str) -> Result<Self, String> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let roots = crate::net::extra_ca::root_store()?;
         let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?

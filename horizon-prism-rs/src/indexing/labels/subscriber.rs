@@ -59,8 +59,7 @@ pub struct Subscriber {
 /// The TLS of every labeler connection: ring and the webpki roots, as the
 /// HTTP clients use.
 fn tls() -> Option<Arc<rustls::ClientConfig>> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let roots = crate::net::extra_ca::root_store().ok()?;
     let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .ok()?

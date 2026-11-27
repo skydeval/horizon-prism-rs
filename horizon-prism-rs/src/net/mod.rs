@@ -3,6 +3,7 @@
 //! `service_proxy` client per proxied service ([`service_proxy`]).
 
 pub mod client;
+pub mod extra_ca;
 pub mod resolver;
 pub mod service_proxy;
 #[cfg(feature = "standin-hosts")]

@@ -25,6 +25,10 @@ bench-heads = []
 # docker/Dockerfile refuses a binary that carries it, and serve refuses to
 # start without a [standin] section.
 standin-hosts = []
+# An interop harness's private CA: only a build with it reads
+# APP_TEST_EXTRA_CA_PEM and trusts that file's certificates beside the
+# webpki roots (net/extra_ca.rs). Never in a deploy build.
+test-extra-ca = []
 
 [profile.standin]
 inherits = "release"

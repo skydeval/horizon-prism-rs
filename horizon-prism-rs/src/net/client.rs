@@ -385,8 +385,7 @@ pub struct NetClient {
 /// own settings (ring, the webpki roots, HTTP/1.1), with session resumption
 /// disabled, so no ticket or session ID outlives its connection.
 fn no_resumption_tls() -> Result<rustls::ClientConfig, NetError> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let roots = super::extra_ca::root_store().map_err(NetError::Build)?;
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|e| NetError::Build(e.to_string()))?
@@ -449,7 +448,7 @@ impl NetClient {
         let builder = reqwest::Client::builder();
         let builder = match intent {
             Intent::ViewerPrivate => builder.use_preconfigured_tls(no_resumption_tls()?).pool_max_idle_per_host(0),
-            Intent::Public | Intent::Internal => builder.use_rustls_tls(),
+            Intent::Public | Intent::Internal => super::extra_ca::trust_extra(builder.use_rustls_tls()).map_err(NetError::Build)?,
         };
         let http = builder
             .no_proxy()
