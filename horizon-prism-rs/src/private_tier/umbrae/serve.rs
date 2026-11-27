@@ -358,9 +358,10 @@ impl Umbrae {
     }
 
     /// Whether `viewer` may see `held` now: a hidden-post space, live (or
-    /// the viewer is its authority), and `can_view_space`.
+    /// the viewer is its authority), and `can_view_space`. A profile space
+    /// is no hidden-post space: its profile is served by its audiences.
     pub(crate) fn may_see(&self, viewer: &str, held: &Held, ctx: &Ctx, now: DateTime<Utc>) -> bool {
-        held.kind != Kind::Labeler
+        !matches!(held.kind, Kind::Labeler | Kind::Profile)
             && self.kind_served(held.kind)
             && (held.live(self.cfg.serve_stale_mins, now) || viewer == held.space.authority())
             && can_view_space(Some(viewer), &self.seen_state(viewer, held), ctx)
@@ -401,7 +402,7 @@ impl Umbrae {
         let everyone = self.switches().everyone;
         self.all_held()
             .values()
-            .filter(|h| h.kind != Kind::Labeler && (h.space.authority() == viewer || readable.contains(&h.id) || (h.kind == Kind::Everyone && everyone)))
+            .filter(|h| !matches!(h.kind, Kind::Labeler | Kind::Profile) && (h.space.authority() == viewer || readable.contains(&h.id) || (h.kind == Kind::Everyone && everyone)))
             .cloned()
             .collect()
     }

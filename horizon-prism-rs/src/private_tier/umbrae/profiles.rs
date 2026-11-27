@@ -1,10 +1,23 @@
 //! The hidden profile and hidden follows (umbrae-sync §32.5, §32.6).
 //!
-//! - **The hidden profile** has one copy per audience (Umbrae v0.7.0): its
-//!   owner's `tools.umbrae.profile` at `self` in a group, its followers
-//!   space, a community or its everyone space. A viewer is shown the
-//!   narrowest copy they may see (the space and the record),
-//!   and passes the moderation gate; every other case leaves the actor
+//! - **The hidden profile** (Umbrae v0.7.3, v0.7.4) is one record, the owner's
+//!   `tools.umbrae.profile` at `self` in its profile space, synced on the
+//!   owner's delegation. It is shown to anyone in an audience it lists
+//!   (`umbrae::profile::can_view_profile`): the owner's followers or one
+//!   of its groups, as held and live; a community, while served, live and
+//!   the owner still writes there; everyone with Umbrae, while the
+//!   everyone switch is on and the viewer is a Prism member. The profile
+//!   space must be sound (its synced policy passing `check_policy`, no
+//!   members). The audience list goes to the owner only (and to
+//!   moderation). Once the owner has, or has deleted, a profile space
+//!   (`private_umbrae_profile_owners`), the legacy copies are ignored,
+//!   with or without a record (Umbrae v0.7.4).
+//! - **Legacy copies** (Umbrae v0.7.0 to v0.7.2), only for an owner who
+//!   never had a profile space: its owner's `tools.umbrae.profile` at `self` in
+//!   a group, its followers space, a community or its everyone space. A
+//!   viewer is shown the narrowest copy they may see (the space and the
+//!   record).
+//! - Either passes the moderation gate; every other case leaves the actor
 //!   out, alike. Images (the avatar, the banner, link icons) are bare
 //!   CIDs; the bytes come only through `getProfileImage`, CID-checked,
 //!   never public. No space or record URI is sent. Umbrae v0.6.0's fields
@@ -21,7 +34,10 @@ use std::sync::Arc;
 use chrono::Utc;
 use proto_blue::common::strings::grapheme_len;
 use serde_json::{Value, json};
-use umbrae_lexicons::{FOLLOW, MAX_LINK_TITLE, MAX_PROFILE_LINKS, MAX_PRONOUN_FORMS, MAX_PRONOUN_SETS, PROFILE, SELF_RKEY};
+use umbrae::SpaceState;
+use umbrae::profile::{AudienceSource, can_view_profile, can_view_profile_blob};
+use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
+use umbrae_lexicons::{Audience, FOLLOW, MAX_LINK_TITLE, MAX_PROFILE_LINKS, MAX_PRONOUN_FORMS, MAX_PRONOUN_SETS, PROFILE, Profile, Record, SELF_RKEY};
 
 use super::context::Ctx;
 use super::serve::{Admitted, MAX_LIMIT, Page, PostRow};
@@ -33,14 +49,63 @@ pub(crate) const MAX_ACTORS: usize = 25;
 /// `getFollows`' default page.
 pub(crate) const DEFAULT_FOLLOWS: u32 = 100;
 
-/// One profile the viewer may see: its row, witness and value.
+/// One profile the viewer may see: its row, value and source.
 pub(in crate::private_tier) struct Seen {
     pub actor: String,
     pub held: Arc<Held>,
     pub row: PostRow,
-    pub admitted: Admitted,
     pub value: Value,
+    pub from: Origin,
 }
+
+/// Where a seen profile comes from.
+pub(in crate::private_tier) enum Origin {
+    /// A legacy copy, with its witness.
+    Copy(Admitted),
+    /// The one profile in the owner's profile space, as Umbrae reads it.
+    One(Box<Profile>),
+}
+
+/// The audiences as Prism holds them, for `can_view_profile`: a group (the
+/// followers space among them) or community held here, live and served;
+/// "everyone with Umbrae" while the everyone switch is on and the viewer
+/// is a Prism member. A space not held grants nothing.
+struct Audiences {
+    by_uri: HashMap<String, Arc<Held>>,
+    everyone: bool,
+}
+
+impl AudienceSource for Audiences {
+    fn state(&self, space: &SpaceRef) -> Option<&SpaceState> {
+        self.by_uri.get(&space.to_string()).map(|h| &h.state)
+    }
+
+    fn admits(&self, _viewer: &str) -> bool {
+        self.everyone
+    }
+}
+
+/// The audience list as its owner sees it: `{kind, space?}` each.
+fn audiences_view(p: &Profile) -> Value {
+    let list: Vec<Value> = p
+        .audiences
+        .iter()
+        .flatten()
+        .filter_map(|a| match a {
+            Audience::Followers => Some(json!({"kind": "followers"})),
+            Audience::Group(g) => Some(json!({"kind": "group", "space": g.to_string()})),
+            Audience::Community(c) => Some(json!({"kind": "community", "space": c.to_string()})),
+            Audience::Everyone => Some(json!({"kind": "everyone"})),
+            _ => None,
+        })
+        .collect();
+    Value::Array(list)
+}
+
+/// A one profile read: its space, row, URI, record and value.
+type Found = (Arc<Held>, PostRow, SpaceRecordUri, Box<Profile>, Value);
+/// A profile-space row: space, repo, URI, CID, `cid_at`, value, checked.
+type OneRow = (i64, String, String, String, chrono::DateTime<Utc>, Vec<u8>, String);
 
 /// A blob ref's CID as stored JSON: `{"ref": {"$link": cid}}`.
 fn blob_cid(v: Option<&Value>) -> Option<String> {
@@ -129,11 +194,45 @@ fn audience(held: &Held) -> Option<(u8, &'static str)> {
         Kind::Group => Some((0, "group")),
         Kind::Community => Some((2, "community")),
         Kind::Everyone => Some((3, "everyone")),
-        Kind::OnlyMe | Kind::Labeler => None,
+        Kind::OnlyMe | Kind::Labeler | Kind::Profile => None,
     }
 }
 
+/// Record that `did` has a profile space, or (`deleted`) had one: either
+/// way its legacy copies are never read again (Umbrae v0.7.4).
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn mark_profile_owner(pool: &sqlx::PgPool, did: &str, deleted: bool) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO private_umbrae_profile_owners (did, deleted) VALUES ($1, $2) ON CONFLICT (did) DO UPDATE SET deleted = EXCLUDED.deleted, at = now()")
+        .bind(did)
+        .bind(deleted)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 impl Umbrae {
+    /// `tools.umbrae.actor.getProfile` (Umbrae v0.7.4): `actor`'s hidden
+    /// profile as the viewer may see it, the record value with its blob
+    /// refs; `audiences` only for its owner. `None` alike for no profile,
+    /// not allowed and not held.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn profile_record(&self, viewer: &str, actor: &str) -> Result<Option<Value>, sqlx::Error> {
+        let Some(s) = self.seen(viewer, &[actor.to_string()], false, None).await?.pop() else { return Ok(None) };
+        let mut v = s.value;
+        if viewer != actor
+            && let Some(o) = v.as_object_mut()
+        {
+            o.remove("audiences");
+        }
+        Ok(Some(v))
+    }
+
     /// The hidden profiles of `actors` the viewer may see, one copy each
     /// (Umbrae v0.7.0, umbrae-communities design §11): of the actor's own
     /// copies at `self` in the held spaces the viewer may see and may see
@@ -146,7 +245,119 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(in crate::private_tier) async fn seen_profiles(&self, viewer: &str, actors: &[String]) -> Result<Vec<Seen>, sqlx::Error> {
-        self.seen_profile_copies(viewer, actors, false).await
+        self.seen(viewer, actors, false, None).await
+    }
+
+    /// Per actor, in order: the one profile when it has a profile-space
+    /// record, else the legacy copies ([`Self::seen_profile_copies`]).
+    async fn seen(&self, viewer: &str, actors: &[String], every: bool, blob: Option<&umbrae_core::Cid>) -> Result<Vec<Seen>, sqlx::Error> {
+        let mut wanted: Vec<String> = Vec::new();
+        for a in actors {
+            if !wanted.contains(a) {
+                wanted.push(a.clone());
+            }
+        }
+        let (mut ones, moved) = self.one_profiles(viewer, &wanted, blob).await?;
+        let legacy: Vec<String> = wanted.iter().filter(|a| !moved.contains(*a)).cloned().collect();
+        let mut copies = self.seen_profile_copies(viewer, &legacy, every).await?;
+        let mut out = Vec::new();
+        for actor in &wanted {
+            if let Some(s) = ones.remove(actor) {
+                out.push(s);
+                continue;
+            }
+            let (mine, rest): (Vec<Seen>, Vec<Seen>) = copies.into_iter().partition(|s| &s.actor == actor);
+            copies = rest;
+            out.extend(mine);
+        }
+        Ok(out)
+    }
+
+    /// The one profiles of `wanted` the viewer may see (Umbrae v0.7.4), and
+    /// every actor known to have, or to have deleted, a profile space: their
+    /// copies are never read, whether or not a record is there. With
+    /// `blob`, only a profile whose blob it is (`can_view_profile_blob`).
+    async fn one_profiles(&self, viewer: &str, wanted: &[String], blob: Option<&umbrae_core::Cid>) -> Result<(HashMap<String, Seen>, std::collections::HashSet<String>), sqlx::Error> {
+        let mut moved: std::collections::HashSet<String> =
+            sqlx::query_scalar::<_, String>("SELECT did FROM private_umbrae_profile_owners WHERE did = ANY($1)").bind(wanted).fetch_all(&self.pool).await?.into_iter().collect();
+        let mut seen = HashMap::new();
+        let held: Vec<Arc<Held>> = wanted
+            .iter()
+            .filter_map(|a| umbrae::space::profile_space(a).ok())
+            .filter_map(|s| self.held_space(&s.to_string()))
+            .filter(|h| h.kind == Kind::Profile)
+            .collect();
+        moved.extend(held.iter().map(|h| h.space.authority().to_string()));
+        if held.is_empty() {
+            return Ok((seen, moved));
+        }
+        let ids: Vec<i64> = held.iter().map(|h| h.id).collect();
+        let rows: Vec<OneRow> = sqlx::query_as(
+            "SELECT space_id, repo, uri, cid, cid_at, value, checked FROM private_space_records WHERE space_id = ANY($1) AND collection = $2 AND rkey = $3",
+        )
+        .bind(&ids)
+        .bind(PROFILE)
+        .bind(SELF_RKEY)
+        .fetch_all(&self.pool)
+        .await?;
+        let now = Utc::now();
+        let mut found: Vec<Found> = Vec::new();
+        for (space_id, repo, uri, cid, cid_at, value, checked) in rows {
+            let Some(h) = held.iter().find(|h| h.id == space_id) else { continue };
+            if repo != h.space.authority() {
+                continue;
+            }
+            moved.insert(repo.clone());
+            if checked != "profile" || !(h.live(self.cfg.serve_stale_mins, now) || viewer == repo) {
+                continue;
+            }
+            let Ok(parsed) = SpaceRecordUri::parse(&uri) else { continue };
+            let Some(m) = super::space_uri::decode_readable(&value) else { continue };
+            let Ok(Some(Record::Profile(p))) = umbrae_lexicons::validate_record(&parsed, &m) else { continue };
+            if p.audiences.is_none() {
+                continue;
+            }
+            let Some(v) = super::json::block_to_json(&value) else { continue };
+            found.push((Arc::clone(h), PostRow { space_id, repo, uri, cid, cid_at }, parsed, p, v));
+        }
+        if found.is_empty() {
+            return Ok((seen, moved));
+        }
+        // The audiences as held: groups (followers among them) and
+        // communities, live and served.
+        let by_uri: HashMap<String, Arc<Held>> = self
+            .all_held()
+            .values()
+            .filter(|h| matches!(h.kind, Kind::Group | Kind::Community) && self.kind_served(h.kind) && h.live(self.cfg.serve_stale_mins, now))
+            .map(|h| (h.space.to_string(), Arc::clone(h)))
+            .collect();
+        let mut dids: Vec<String> = found.iter().map(|(_, row, ..)| row.repo.clone()).collect();
+        for (_, _, _, p, _) in &found {
+            for a in p.audiences.iter().flatten() {
+                if let Audience::Group(s) | Audience::Community(s) = a {
+                    dids.push(s.authority().to_string());
+                }
+            }
+        }
+        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let source = Audiences { by_uri, everyone: self.switches().everyone && ctx.is_member(viewer) };
+        let shown: Vec<_> = found
+            .into_iter()
+            .filter(|(h, _, uri, p, _)| match blob {
+                Some(cid) => can_view_profile_blob(Some(viewer), cid, uri, p, &h.state, &source, &ctx),
+                None => can_view_profile(Some(viewer), uri, p, &h.state, &source, &ctx),
+            })
+            .collect();
+        let items: Vec<(String, String)> = shown.iter().map(|(_, row, ..)| (row.uri.clone(), row.repo.clone())).collect();
+        let gate = crate::moderation::gate_hidden(&self.pool, &items).await?;
+        for (held, row, _, p, value) in shown {
+            if gate.get(&row.uri).is_some_and(|g| g.is_hidden()) {
+                continue;
+            }
+            let actor = row.repo.clone();
+            seen.insert(actor.clone(), Seen { actor, held, row, value, from: Origin::One(p) });
+        }
+        Ok((seen, moved))
     }
 
     /// The copies behind [`Self::seen_profiles`]: the best one per actor,
@@ -154,12 +365,7 @@ impl Umbrae {
     /// `getProfileImage`, so an image in any visible copy is served, not
     /// only the chosen one's).
     async fn seen_profile_copies(&self, viewer: &str, actors: &[String], every: bool) -> Result<Vec<Seen>, sqlx::Error> {
-        let mut wanted: Vec<String> = Vec::new();
-        for a in actors {
-            if !wanted.contains(a) {
-                wanted.push(a.clone());
-            }
-        }
+        let wanted: Vec<String> = actors.to_vec();
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
@@ -200,7 +406,7 @@ impl Umbrae {
             return Ok(all
                 .into_iter()
                 .filter(|(_, (_, _, row, ..))| !gate.get(&row.uri).is_some_and(|g| g.is_hidden()))
-                .map(|(actor, (_, _, row, held, admitted, value))| Seen { actor, held, row, admitted, value })
+                .map(|(actor, (_, _, row, held, admitted, value))| Seen { actor, held, row, value, from: Origin::Copy(admitted) })
                 .collect());
         }
         let items: Vec<(String, String)> = best.iter().map(|(a, (_, _, row, ..))| (row.uri.clone(), a.clone())).collect();
@@ -211,13 +417,15 @@ impl Umbrae {
             if gate.get(&row.uri).is_some_and(|g| g.is_hidden()) {
                 continue;
             }
-            out.push(Seen { actor, held, row, admitted, value });
+            out.push(Seen { actor, held, row, value, from: Origin::Copy(admitted) });
         }
         Ok(out)
     }
 
-    /// `getMyProfileCopies` (design §11): the caller's own profile copies,
-    /// one per audience space it wrote one in, as held.
+    /// `getMyProfileCopies` (design §11): the caller's own legacy profile
+    /// copies, one per audience space it wrote one in, as held. The one
+    /// profile is no copy: its audiences come with the owner's own
+    /// `getProfiles`.
     ///
     /// # Errors
     ///
@@ -253,7 +461,9 @@ impl Umbrae {
     }
 
     /// `getProfiles` (§32.5): the views of the hidden profiles of
-    /// `actors` the viewer may see, by DID.
+    /// `actors` the viewer may see, by DID. A legacy copy carries its
+    /// `audience`; the one profile carries none, and its `audiences` only
+    /// for its owner.
     ///
     /// # Errors
     ///
@@ -273,8 +483,14 @@ impl Umbrae {
                 "createdAt": v.get("createdAt").cloned().unwrap_or(Value::Null),
                 "indexedAt": ts(s.row.cid_at),
             });
-            if let Some((_, kind)) = audience(&s.held) {
-                view["audience"] = json!({"kind": kind, "space": s.held.space.to_string()});
+            match &s.from {
+                Origin::Copy(_) => {
+                    if let Some((_, kind)) = audience(&s.held) {
+                        view["audience"] = json!({"kind": kind, "space": s.held.space.to_string()});
+                    }
+                }
+                Origin::One(p) if s.actor == viewer => view["audiences"] = audiences_view(p),
+                Origin::One(_) => {}
             }
             if let Some(u) = v.get("updatedAt").filter(|u| u.is_string()) {
                 view["updatedAt"] = u.clone();
@@ -322,19 +538,32 @@ impl Umbrae {
         Ok(out)
     }
 
-    /// For `getProfileImage`: the followers space's id and the image's
-    /// `mimeType`, when the viewer may see `actor`'s hidden profile and
-    /// `cid` is its avatar, its banner or a served link's icon.
+    /// For `getProfileImage`: the id of the space to fetch from and the
+    /// image's `mimeType`, when the viewer may see `actor`'s hidden profile
+    /// and `cid` is its avatar, its banner or a link's icon: of the one
+    /// profile (`Profile::blobs`, fetched through the profile space), else
+    /// of any legacy copy the viewer may see.
     ///
     /// # Errors
     ///
     /// Database errors.
     pub(crate) async fn profile_image(&self, viewer: &str, actor: &str, cid: &str) -> Result<Option<(i64, Option<String>)>, sqlx::Error> {
-        for s in self.seen_profile_copies(viewer, &[actor.to_string()], true).await? {
+        // A CID that doesn't parse names no blob of a profile.
+        let parsed = umbrae_core::Cid::parse(cid).ok();
+        for s in self.seen(viewer, &[actor.to_string()], true, parsed.as_ref()).await? {
+            let admitted = match &s.from {
+                Origin::One(p) => {
+                    if let Some(b) = p.blobs().find(|b| b.cid.to_string() == cid) {
+                        return Ok(Some((s.held.id, Some(b.mime_type.clone()))));
+                    }
+                    continue;
+                }
+                Origin::Copy(a) => a,
+            };
             if let Some((_, mime)) = links(&s.value).into_iter().filter_map(|l| l.icon).find(|(c, _)| c == cid) {
                 return Ok(Some((s.held.id, Some(mime))));
             }
-            if let Some(mime) = self.referenced_blob(&s.admitted, "profile", cid).await? {
+            if let Some(mime) = self.referenced_blob(admitted, "profile", cid).await? {
                 return Ok(Some((s.held.id, mime)));
             }
         }

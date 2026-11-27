@@ -223,6 +223,8 @@ mod tests {
             "0094_umbrae_feeds",
             // List subscriptions, for their blocks.
             "0095_umbrae_list_subscriptions",
+            // Umbrae v0.7.3: profile spaces are their own kind.
+            "0096_umbrae_profile_spaces",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

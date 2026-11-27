@@ -26,7 +26,7 @@ pub(crate) fn app_fragments() -> Vec<String> {
 
 /// The routes, on the hidden-post side only.
 pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
-    list_routes(feed_routes(membership_routes(router.route(CHECK_ACCESS_PATH, axum::routing::get(check_access)))))
+    actor_routes(list_routes(feed_routes(membership_routes(router.route(CHECK_ACCESS_PATH, axum::routing::get(check_access))))))
 }
 
 fn unavailable() -> XrpcError {
@@ -114,6 +114,14 @@ async fn app_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, meth
     if !s.umbrae.switches().communities {
         return Err(unavailable());
     }
+    service_caller(s, headers, peer, method).await
+}
+
+/// A serving-app call's caller, whatever the switches: a service-auth
+/// token for `method` (`iss` the caller, `aud` this Prism bare or
+/// `#umbrae_app`, `lxm` the method); the `private` bucket by the caller;
+/// an account Prism admits, else 403 `NotAdmitted`.
+async fn service_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
     let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
     let caller = crate::xrpc::auth::authenticate_for(&s.app, authorization, method, Some(&app_fragments())).await?;
     let ip = crate::xrpc::auth::request_ip(&s.app, headers, peer);
@@ -378,4 +386,73 @@ async fn get_list_subscriptions(State(s): State<UmbraeState>, ConnectInfo(peer):
     }
     super::reads(GET_LIST_SUBSCRIPTIONS, "ok");
     Ok(super::routes::private_vary(&body))
+}
+
+pub const ACTOR_GET_PROFILE: &str = umbrae_lexicons::ACTOR_GET_PROFILE;
+pub const ACTOR_GET_PROFILE_BLOB: &str = umbrae_lexicons::ACTOR_GET_PROFILE_BLOB;
+
+/// `tools.umbrae.actor.*` (Umbrae v0.7.4): a hidden profile and its blobs
+/// for a viewer's serving app, with the community methods' service auth.
+pub(crate) fn actor_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
+    use axum::routing::get;
+    router
+        .route(&crate::admin::usage::path("private", ACTOR_GET_PROFILE), get(actor_get_profile))
+        .route(&crate::admin::usage::path("private", ACTOR_GET_PROFILE_BLOB), get(actor_get_profile_blob))
+}
+
+/// The one answer for no profile, not allowed and not held.
+pub(crate) fn profile_not_found() -> XrpcError {
+    XrpcError::new(StatusCode::BAD_REQUEST, "ProfileNotFound", "Profile not found")
+}
+
+/// The one answer for a blob the profile doesn't name or that can't be had.
+pub(crate) fn blob_not_found() -> XrpcError {
+    XrpcError::new(StatusCode::BAD_REQUEST, "BlobNotFound", "Blob not found")
+}
+
+/// `GET tools.umbrae.actor.getProfile?actor`: `{did, profile}`, the record
+/// value with its blob refs, `audiences` only for its owner.
+async fn actor_get_profile(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let viewer = service_caller(&s, &headers, peer, ACTOR_GET_PROFILE).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let actor = did_of(params.one("actor"), "actor")?;
+    let found = s.umbrae.profile_record(&viewer, &actor).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    let Some(profile) = found else {
+        super::reads(ACTOR_GET_PROFILE, "not_found");
+        return Err(profile_not_found());
+    };
+    super::reads(ACTOR_GET_PROFILE, "ok");
+    Ok(super::routes::private_vary(&json!({"did": actor, "profile": profile})))
+}
+
+/// `GET tools.umbrae.actor.getProfileBlob?actor&cid`: the bytes of a blob
+/// the profile names, for a viewer who may see it (`can_view_profile_blob`),
+/// fetched through the space it's held in, CID-checked.
+async fn actor_get_profile_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let viewer = service_caller(&s, &headers, peer, ACTOR_GET_PROFILE_BLOB).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let actor = did_of(params.one("actor"), "actor")?;
+    let cid = params.required("cid")?.to_string();
+    let visible = s.umbrae.profile_record(&viewer, &actor).await?.is_some();
+    let found = if visible { s.umbrae.profile_image(&viewer, &actor, &cid).await? } else { None };
+    super::routes::floor(start, s.floors.get_posts).await;
+    if !visible {
+        super::reads(ACTOR_GET_PROFILE_BLOB, "not_found");
+        return Err(profile_not_found());
+    }
+    let Some((space_id, mime)) = found else {
+        super::reads(ACTOR_GET_PROFILE_BLOB, "not_found");
+        return Err(blob_not_found());
+    };
+    let _permit = s.blobs.acquire().await.map_err(|_| XrpcError::internal())?;
+    match s.umbrae.fetch_blob(space_id, &actor, &cid, "member").await? {
+        Ok(bytes) => {
+            super::reads(ACTOR_GET_PROFILE_BLOB, "ok");
+            Ok(super::blob::blob_response(bytes, mime.as_deref().filter(|m| m.starts_with("image/"))))
+        }
+        Err(_) => Err(blob_not_found()),
+    }
 }

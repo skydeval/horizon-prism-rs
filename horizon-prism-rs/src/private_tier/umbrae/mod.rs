@@ -91,6 +91,9 @@ pub(crate) enum Kind {
     Community,
     /// An account's "everyone with Umbrae" space (key `everyone`).
     Everyone,
+    /// An account's profile space (key `profile`, Umbrae v0.7.3): its one
+    /// hidden profile, read on the owner's delegation; no hidden posts.
+    Profile,
 }
 
 impl Kind {
@@ -99,6 +102,7 @@ impl Kind {
             umbrae::SPACE_TYPE if umbrae::space::is_only_me(space) => Some(Self::OnlyMe),
             umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::COMMUNITY_SKEY => Some(Self::Community),
             umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::EVERYONE_SKEY => Some(Self::Everyone),
+            umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::PROFILE_SKEY => Some(Self::Profile),
             umbrae::SPACE_TYPE => Some(Self::Group),
             umbrae::LABELER_SPACE_TYPE => Some(Self::Labeler),
             _ => None,
@@ -112,6 +116,7 @@ impl Kind {
             Self::Labeler => "labeler",
             Self::Community => "community",
             Self::Everyone => "everyone",
+            Self::Profile => "profile",
         }
     }
 
@@ -122,6 +127,7 @@ impl Kind {
             "labeler" => Some(Self::Labeler),
             "community" => Some(Self::Community),
             "everyone" => Some(Self::Everyone),
+            "profile" => Some(Self::Profile),
             _ => None,
         }
     }
@@ -361,6 +367,11 @@ pub(crate) async fn start(
         let resync = umbrae.resync_v070().await.map_err(|e| format!("queueing the Umbrae v0.7.0 re-sync: {e}"))?;
         if !resync.is_empty() {
             tracing::info!(event = "umbrae_v070_resync", spaces = resync.len(), "every held group and only-me space is synced in full once for v0.7.0");
+        }
+        // Umbrae v0.7.3's one profile, once: every held profile space.
+        let resync = umbrae.resync_v073().await.map_err(|e| format!("queueing the Umbrae v0.7.3 re-sync: {e}"))?;
+        if !resync.is_empty() {
+            tracing::info!(event = "umbrae_v073_resync", spaces = resync.len(), "every held profile space is synced in full once for v0.7.3");
         }
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));

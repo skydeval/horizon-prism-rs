@@ -233,6 +233,8 @@ impl Umbrae {
         // space's lock: the gone set keeps them out of every read and of
         // the next recompute (§32.E).
         sqlx::query("DELETE FROM private_umbrae_list_items WHERE owner = $1").bind(did).execute(&mut *tx).await?;
+        // Umbrae v0.7.4: whether it had a profile space.
+        sqlx::query("DELETE FROM private_umbrae_profile_owners WHERE did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("UPDATE private_spaces SET pending_by = NULL WHERE pending_by = $1").bind(did).execute(&mut *tx).await?;
         // Labels on its account or its hidden posts: told apart here, not in SQL.
         let labels: Vec<(i64, String, String)> = sqlx::query_as("SELECT space_id, rkey, uri FROM private_space_labels").fetch_all(&mut *tx).await?;

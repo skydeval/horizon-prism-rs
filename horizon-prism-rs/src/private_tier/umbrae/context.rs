@@ -96,6 +96,12 @@ impl Ctx {
         out
     }
 
+    /// Whether `did` is a Prism member (loaded with the snapshot): an
+    /// account Prism admits.
+    pub(crate) fn is_member(&self, did: &str) -> bool {
+        self.members.contains(did)
+    }
+
     /// One direction: `Some(blocks)` when known.
     fn direction(&self, x: &str, y: &str) -> Option<bool> {
         match self.blocks.get(&(x.to_string(), y.to_string())) {

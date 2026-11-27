@@ -1015,6 +1015,10 @@ fn umbrae_is_pinned_at_v0_7_4() {
     assert_eq!(lines, ["tag v0.7.4", "commit 30452794da54edc658acfa9b73ab405a94d628ed"]);
 }
 
+/// Umbrae v0.7.4: the one hidden profile in the owner's profile space.
+#[path = "profile_space_tests.rs"]
+mod profile_space;
+
 /// Umbrae communities (umbrae-communities design).
 #[path = "communities_tests.rs"]
 mod communities;

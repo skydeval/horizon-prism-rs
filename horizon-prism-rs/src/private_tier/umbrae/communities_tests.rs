@@ -250,3 +250,40 @@ async fn lists_subscriptions_and_profile_copies() {
     assert_eq!(copies["copies"][0]["audience"]["kind"], "community");
     w.db.drop_db().await;
 }
+
+async fn sees_profile(u: &Umbrae, viewer: &str) -> bool {
+    !u.profiles(viewer, &[ALICE.to_string()]).await.expect("profiles").is_empty()
+}
+
+/// Umbrae v0.7.3: the one profile to a community counts while its owner
+/// still writes there; to everyone with Umbrae, any Prism member while the
+/// everyone switch is on.
+#[tokio::test]
+async fn the_one_profile_to_a_community_and_everyone() {
+    let Some(w) = world("umbrae_v073_community_profile", OWN).await else { return };
+    sqlx::query("UPDATE private_umbrae_communities SET join_mode = 'open'").execute(&w.u.pool).await.expect("mode");
+    for who in [ALICE, BOB] {
+        assert_eq!(w.u.join(who, COMM).await.expect("db"), Ok("member"));
+    }
+    const PROFILE: &str = "tools.umbrae.profile";
+    let at = "2026-11-27T10:00:00.000Z";
+    let profile = |aud: serde_json::Value| serde_json::json!({"$type": PROFILE, "displayName": "Alice", "audiences": [aud], "createdAt": at});
+    let ps = umbrae::space::profile_space(ALICE).expect("profile space");
+    w.host.group(&ps, &umbrae::space::group_policy(None), &[]);
+    w.host.put(&ps, ALICE, PROFILE, "self", &profile(serde_json::json!({"$type": format!("{PROFILE}#communityAudience"), "space": w.c.to_string()})));
+    let (_, id) = delegate(&w.host, &w.u, ALICE, &ps).await;
+    let id = id.expect("id");
+    assert_eq!(w.u.sync_one(id, false).await.expect("sync"), Synced::Done);
+    assert!(sees_profile(&w.u, BOB).await, "a member");
+    assert!(!sees_profile(&w.u, CAROL).await, "not a member");
+    // Alice leaves: the community no longer sees it.
+    assert_eq!(w.u.leave(ALICE, COMM).await.expect("db"), Ok(()));
+    assert!(!sees_profile(&w.u, BOB).await, "the owner left");
+    // Everyone with Umbrae.
+    w.host.put(&ps, ALICE, PROFILE, "self", &profile(serde_json::json!({"$type": format!("{PROFILE}#everyoneAudience")})));
+    assert_eq!(w.u.sync_one(id, false).await.expect("sync"), Synced::Done);
+    assert!(sees_profile(&w.u, CAROL).await, "a Prism member");
+    w.u.live.get().expect("live").update(|v| v.umbrae_communities_everyone = false);
+    assert!(!sees_profile(&w.u, CAROL).await, "the everyone switch is off");
+    w.db.drop_db().await;
+}

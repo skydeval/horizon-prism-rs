@@ -24,9 +24,11 @@ pub fn hidden_post(uri: &str) -> Option<SpaceRecordUri> {
     (u.space().space_type() == umbrae::SPACE_TYPE && u.collection() == umbrae_lexicons::POST).then_some(u)
 }
 
-/// Whether `uri` is a hidden post's or a hidden repost's URI (a
-/// `tools.umbrae.post` or `tools.umbrae.repost` in a `tools.umbrae.space`),
-/// with the `checked` word its held row carries.
+/// Whether `uri` is a hidden post's, a hidden repost's or a hidden
+/// profile's URI (a `tools.umbrae.post`, `tools.umbrae.repost` or
+/// `tools.umbrae.profile` in a `tools.umbrae.space`), with the `checked`
+/// word its held row carries. A hidden profile reaches moderation as a
+/// hidden post does (Umbrae v0.7.4), its audiences in its value.
 #[must_use]
 pub fn hidden_record(uri: &str) -> Option<(SpaceRecordUri, &'static str)> {
     let u = super::space_uri::record(uri).ok()?;
@@ -36,6 +38,7 @@ pub fn hidden_record(uri: &str) -> Option<(SpaceRecordUri, &'static str)> {
     let checked = match u.collection() {
         umbrae_lexicons::POST => "post",
         umbrae_lexicons::REPOST => "repost",
+        umbrae_lexicons::PROFILE => "profile",
         _ => return None,
     };
     Some((u, checked))
@@ -161,15 +164,15 @@ impl Umbrae {
             .collect())
     }
 
-    /// For `getHiddenBlob`: the held post's space, author and the blob's
-    /// `mimeType`, when it references the blob.
+    /// For `getHiddenBlob`: the held post's or profile's space, author and
+    /// the blob's `mimeType`, when it references the blob.
     ///
     /// # Errors
     ///
     /// Database errors.
     pub(crate) async fn duty_blob(&self, uri: &str, cid: &str) -> Result<Option<(i64, String, Option<String>)>, sqlx::Error> {
-        let Some(u) = hidden_post(uri) else { return Ok(None) };
-        let Some(row) = self.held_post(uri).await? else { return Ok(None) };
+        let Some((u, checked)) = hidden_record(uri).filter(|(_, c)| *c != "repost") else { return Ok(None) };
+        let Some(row) = self.held_record(uri, checked).await? else { return Ok(None) };
         let Some(value) = umbrae_core::drisl::decode(&row.value).ok() else { return Ok(None) };
         Ok(super::json::blob_refs(&value).into_iter().find(|(c, _)| c == cid).map(|(_, m)| (row.space_id, u.author().to_string(), m)))
     }

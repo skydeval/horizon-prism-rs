@@ -181,7 +181,17 @@ impl Umbrae {
                             .execute(&self.pool)
                             .await;
                     }
-                    self.queue_sync(id);
+                    if kind == Kind::Profile {
+                        // The owner's profile space (Umbrae v0.7.4): known
+                        // from now on, and synced before this answers, so
+                        // a fresh delegation after a write is served at once.
+                        if let Err(error) = super::profiles::mark_profile_owner(&self.pool, space.authority(), false).await {
+                            tracing::warn!(event = "umbrae_profile_owner_failed", space_id = id, %error, "a profile space's owner could not be recorded; its held space still hides the copies");
+                        }
+                        self.sync_now(id).await;
+                    } else {
+                        self.queue_sync(id);
+                    }
                     Status::Ok
                 }
                 Err(_) => Status::Unavailable,

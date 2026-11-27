@@ -41,6 +41,8 @@ pub(crate) const V041_RESYNC_KEY: &str = "umbrae_v041_resync";
 pub(crate) const V042_RESYNC_KEY: &str = "umbrae_v042_resync";
 /// The one-time v0.7.0 re-sync's `worker_state` key (umbrae-communities §6).
 pub(crate) const V070_RESYNC_KEY: &str = "umbrae_v070_resync";
+/// The one-time v0.7.3 profile-space re-sync's `worker_state` key.
+pub(crate) const V073_RESYNC_KEY: &str = "umbrae_v073_resync";
 /// A space synced with no notification at least this often.
 pub(crate) const TIMER: Duration = Duration::from_secs(600);
 /// The worker's backoff after a failed sync: 30 s doubling to 10 min.
@@ -625,6 +627,24 @@ impl Umbrae {
         Ok(outcome)
     }
 
+    /// Sync `id` now, outside the worker: queued instead while the worker
+    /// runs it, and queued again when it doesn't finish.
+    pub(crate) async fn sync_now(&self, id: i64) {
+        if !self.hidden {
+            return;
+        }
+        let mine = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id);
+        if !mine {
+            self.queue_sync(id);
+            return;
+        }
+        let outcome = self.sync_one(id, false).await;
+        self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+        if !matches!(outcome, Ok(Synced::Done)) {
+            self.queue_sync(id);
+        }
+    }
+
     async fn mark_failing(&self, id: i64) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE private_spaces SET failing_since = COALESCE(failing_since, now()) WHERE id = $1").bind(id).execute(&self.pool).await?;
         Ok(())
@@ -658,7 +678,14 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn delete_space(&self, id: i64) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM private_spaces WHERE id = $1").bind(id).execute(&self.pool).await?;
+        // A profile space leaves a tombstone: its owner's legacy copies
+        // stay ignored (Umbrae v0.7.4).
+        let gone: Option<(String, String)> = sqlx::query_as("DELETE FROM private_spaces WHERE id = $1 RETURNING authority, kind").bind(id).fetch_optional(&self.pool).await?;
+        if let Some((owner, kind)) = gone
+            && kind == Kind::Profile.word()
+        {
+            super::profiles::mark_profile_owner(&self.pool, &owner, true).await?;
+        }
         self.drop_held(id);
         Ok(())
     }
@@ -932,6 +959,18 @@ impl Umbrae {
     /// Database errors.
     pub(crate) async fn resync_v070(&self) -> Result<Vec<i64>, sqlx::Error> {
         self.resync_once(V070_RESYNC_KEY, |k| matches!(k, Kind::Group | Kind::OnlyMe)).await
+    }
+
+    /// At the first start on Umbrae v0.7.3: one full sync of every held
+    /// profile space (held as a group before), so its one profile, which
+    /// lists audiences, is checked by v0.7.3's rules. Recorded once in
+    /// `worker_state`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn resync_v073(&self) -> Result<Vec<i64>, sqlx::Error> {
+        self.resync_once(V073_RESYNC_KEY, |k| k == Kind::Profile).await
     }
 
     /// Queue one full sync of every held space of a kind `of` accepts,
