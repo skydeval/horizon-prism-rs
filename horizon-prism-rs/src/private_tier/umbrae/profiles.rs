@@ -146,6 +146,14 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(in crate::private_tier) async fn seen_profiles(&self, viewer: &str, actors: &[String]) -> Result<Vec<Seen>, sqlx::Error> {
+        self.seen_profile_copies(viewer, actors, false).await
+    }
+
+    /// The copies behind [`Self::seen_profiles`]: the best one per actor,
+    /// or with `every` all of them the viewer may see (for
+    /// `getProfileImage`, so an image in any visible copy is served, not
+    /// only the chosen one's).
+    async fn seen_profile_copies(&self, viewer: &str, actors: &[String], every: bool) -> Result<Vec<Seen>, sqlx::Error> {
         let mut wanted: Vec<String> = Vec::new();
         for a in actors {
             if !wanted.contains(a) {
@@ -169,6 +177,7 @@ impl Umbrae {
         let now = Utc::now();
         // Per actor: (rank, change time, row, held, witness, value).
         let mut best: HashMap<String, Best> = HashMap::new();
+        let mut all: Vec<(String, Best)> = Vec::new();
         for (space_id, repo, uri, cid, cid_at, value) in rows {
             let Some(held) = self.held(space_id) else { continue };
             let Some(rank) = audience(&held).map(|(r, _)| r) else { continue };
@@ -176,10 +185,23 @@ impl Umbrae {
             let Some(adm) = self.admit(viewer, &row, &ctx, now) else { continue };
             let Some(v) = super::json::block_to_json(&value) else { continue };
             let changed = v.get("updatedAt").or_else(|| v.get("createdAt")).and_then(Value::as_str).unwrap_or_default().to_string();
+            if every {
+                all.push((repo, (rank, changed, row, held, adm, v)));
+                continue;
+            }
             let better = best.get(&repo).is_none_or(|(r, at, ..)| rank < *r || (rank == *r && changed > *at));
             if better {
                 best.insert(repo, (rank, changed, row, held, adm, v));
             }
+        }
+        if every {
+            let items: Vec<(String, String)> = all.iter().map(|(a, (_, _, row, ..))| (row.uri.clone(), a.clone())).collect();
+            let gate = crate::moderation::gate_hidden(&self.pool, &items).await?;
+            return Ok(all
+                .into_iter()
+                .filter(|(_, (_, _, row, ..))| !gate.get(&row.uri).is_some_and(|g| g.is_hidden()))
+                .map(|(actor, (_, _, row, held, admitted, value))| Seen { actor, held, row, admitted, value })
+                .collect());
         }
         let items: Vec<(String, String)> = best.iter().map(|(a, (_, _, row, ..))| (row.uri.clone(), a.clone())).collect();
         let gate = crate::moderation::gate_hidden(&self.pool, &items).await?;
@@ -308,11 +330,15 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn profile_image(&self, viewer: &str, actor: &str, cid: &str) -> Result<Option<(i64, Option<String>)>, sqlx::Error> {
-        let Some(s) = self.seen_profiles(viewer, &[actor.to_string()]).await?.pop() else { return Ok(None) };
-        if let Some((_, mime)) = links(&s.value).into_iter().filter_map(|l| l.icon).find(|(c, _)| c == cid) {
-            return Ok(Some((s.held.id, Some(mime))));
+        for s in self.seen_profile_copies(viewer, &[actor.to_string()], true).await? {
+            if let Some((_, mime)) = links(&s.value).into_iter().filter_map(|l| l.icon).find(|(c, _)| c == cid) {
+                return Ok(Some((s.held.id, Some(mime))));
+            }
+            if let Some(mime) = self.referenced_blob(&s.admitted, "profile", cid).await? {
+                return Ok(Some((s.held.id, mime)));
+            }
         }
-        Ok(self.referenced_blob(&s.admitted, "profile", cid).await?.map(|mime| (s.held.id, mime)))
+        Ok(None)
     }
 
     /// The subjects of the viewer's own hidden follows, from their live
