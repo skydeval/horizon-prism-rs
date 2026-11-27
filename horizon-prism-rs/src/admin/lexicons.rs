@@ -59,7 +59,8 @@ mod tests {
     /// The moderation lexicons, vendored from their publisher: each file's
     /// SHA-256 as committed here. A change to a vendored file fails the pin
     /// below; the copy must stay byte for byte what was published.
-    const VENDORED_MODERATION_SHA256: [(&str, &str); 8] = [
+    const VENDORED_MODERATION_SHA256: [(&str, &str); 9] = [
+        ("tools/cairn/appview/checkCommunityMembership.json", "7e4b726c7c4f64eff61cb790afd39c680dc32ce83861765b54293b71e2f6166d"),
         ("tools/cairn/appview/defs.json", "497a3e16595c3e6c6a6b4791e3e0a4c19168465c7cb54a18c39882d8c486d0f2"),
         ("tools/cairn/appview/getMemberships.json", "940f8cf5c60b4d5dab7f4f982fb4117b8fefb9146ea5578063f3a5f174c7d2e7"),
         ("tools/cairn/appview/getRecordVersions.json", "d1cd1e172712b3de6088bef101f92eb738d738c1e929193adf29e4b480d5e834"),
@@ -71,9 +72,10 @@ mod tests {
     ];
 
     /// The SHA-256 of each lexicon file as cairn publishes it (cairn-mod
-    /// commits f5d8967, 15ef761, 539c410 and 413ebfc). `None` is not yet
+    /// commits f5d8967, 15ef761, 539c410, 413ebfc and 406040d). `None` is not yet
     /// published; each `Some` must equal the vendored copy's hash.
-    const CAIRN_PUBLISHED_SHA256: [(&str, Option<&str>); 8] = [
+    const CAIRN_PUBLISHED_SHA256: [(&str, Option<&str>); 9] = [
+        ("tools/cairn/appview/checkCommunityMembership.json", Some("7e4b726c7c4f64eff61cb790afd39c680dc32ce83861765b54293b71e2f6166d")),
         ("tools/cairn/appview/defs.json", Some("497a3e16595c3e6c6a6b4791e3e0a4c19168465c7cb54a18c39882d8c486d0f2")),
         ("tools/cairn/appview/getMemberships.json", Some("940f8cf5c60b4d5dab7f4f982fb4117b8fefb9146ea5578063f3a5f174c7d2e7")),
         ("tools/cairn/appview/getRecordVersions.json", Some("d1cd1e172712b3de6088bef101f92eb738d738c1e929193adf29e4b480d5e834")),

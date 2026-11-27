@@ -1,0 +1,36 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.appview.checkCommunityMembership",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "For a moderation service this AppView names: whether an account is a member of the community a community labeler serves, by this AppView's own membership answer. Same service auth as getMemberships.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler", "did"],
+          "properties": {
+            "labeler": { "type": "string", "description": "The community labeler's Umbrae id, as listLabelers gives it." },
+            "did": { "type": "string", "format": "did" }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["member"],
+          "properties": {
+            "member": { "type": "boolean", "description": "False when communities are off, the labeler is unknown, the did is malformed, or the account is not (or no longer) a member." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "A body without both strings." },
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" }
+      ]
+    }
+  }
+}

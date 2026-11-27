@@ -331,6 +331,7 @@ pub const SERVED: &[Served] = &[
     served("tools.cairn.appview.getRestoreStates", Family::Moderation, false),
     served("tools.cairn.appview.getRecordVersions", Family::Moderation, false),
     served("tools.cairn.appview.listPrivatePosts", Family::Moderation, false),
+    served("tools.cairn.appview.checkCommunityMembership", Family::Moderation, false),
     // A listed account only, per DID.
     served("app.nearhorizon.aster.getPost", Family::Aster, false),
 ];
