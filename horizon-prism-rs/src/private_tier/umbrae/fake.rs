@@ -71,7 +71,14 @@ pub(crate) struct State {
     pub next_rev: u64,
     /// Blobs: cid → bytes.
     pub blobs: HashMap<String, Vec<u8>>,
+    /// When set, `authorizeSpaceSync` first sends its notify registration's
+    /// `confirmRegistration` body here, as the reference PDS does, and is
+    /// refused `RegistrationNotConfirmed` unless it answers true.
+    pub confirm: Option<ConfirmHook>,
 }
+
+/// A `confirmRegistration` receiver: the body in, matched out.
+pub(crate) type ConfirmHook = Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, bool> + Send + Sync>;
 
 /// The fake. Cheap to clone.
 #[derive(Clone, Default)]
@@ -291,8 +298,19 @@ impl Host {
 
 impl Net for Host {
     fn send(&self, req: Request, cap: usize) -> BoxFuture<'_, Result<Response, TransportError>> {
-        let r = self.answer(&req);
-        Box::pin(async move { if r.body.len() > cap { Err(TransportError::TooLarge) } else { Ok(r) } })
+        let hook = if req.nsid == "com.atproto.space.authorizeSpaceSync" { self.0.lock().expect("lock").confirm.clone() } else { None };
+        Box::pin(async move {
+            if let Some(hook) = hook
+                && let Some(body) = req.body.as_ref().filter(|b| b["notify"].is_object())
+            {
+                let confirmation = json!({"space": body["space"], "token": body["notify"]["token"], "challenge": "fake-challenge"});
+                if !hook(serde_json::to_vec(&confirmation).expect("json")).await {
+                    return Ok(reply(400, &json!({"error": "RegistrationNotConfirmed"})));
+                }
+            }
+            let r = self.answer(&req);
+            if r.body.len() > cap { Err(TransportError::TooLarge) } else { Ok(r) }
+        })
     }
 }
 

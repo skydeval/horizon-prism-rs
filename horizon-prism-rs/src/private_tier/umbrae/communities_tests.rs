@@ -77,6 +77,24 @@ impl World {
     }
 }
 
+/// Prism's notify registration is confirmed while its `authorizeSpaceSync`
+/// is in flight, as the reference PDS does it: the token is sealed on the
+/// space's row before the call, so a first authorize succeeds.
+#[tokio::test]
+async fn the_registration_confirms_during_a_first_authorize() {
+    let Some(w) = world("umbrae_cv2_confirm_in_flight").await else { return };
+    let u = Arc::clone(&w.u);
+    let hook: super::super::fake::ConfirmHook = Arc::new(move |body| {
+        let u = Arc::clone(&u);
+        Box::pin(async move { matches!(u.confirm(&body).await, Ok(super::super::notify::Confirmed::Reply(_))) })
+    });
+    w.host.0.lock().expect("lock").confirm = Some(hook);
+    w.make(ALICE, OWN);
+    w.make(BOB, OWN);
+    assert_eq!(w.u.renew_communities().await.expect("renew"), 2, "both first authorizes confirmed");
+    assert_eq!(w.host.0.lock().expect("lock").authorized.len(), 2);
+}
+
 /// The community `art` (by request), kept here; Alice and Bob writers,
 /// Dan a reader, Bob a moderator; Carol outside; both switches on.
 async fn world(name: &str) -> Option<World> {

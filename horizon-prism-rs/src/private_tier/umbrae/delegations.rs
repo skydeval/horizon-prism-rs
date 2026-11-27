@@ -131,8 +131,9 @@ impl Umbrae {
     }
 
     /// The notify token of a space's row: the sealed one when it opens,
-    /// else a fresh one, written now.
-    async fn notify_token(&self, id: i64, sealed: Option<&[u8]>) -> Result<String, sqlx::Error> {
+    /// else a fresh one, written now: the host's `confirmRegistration`
+    /// arrives during `authorizeSpaceSync`, before any credential is stored.
+    pub(crate) async fn notify_token(&self, id: i64, sealed: Option<&[u8]>) -> Result<String, sqlx::Error> {
         if let Some(t) = sealed.and_then(|s| self.key.open_str(&seal::notify_aad(id), s)) {
             return Ok(t);
         }

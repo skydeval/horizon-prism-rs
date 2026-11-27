@@ -30,7 +30,7 @@ use umbrae_core::uri::SpaceRef;
 use umbrae_lexicons::{CommunityRef, community_skey};
 use umbrae_sync::{Credential, Notify, SyncError, XrpcName};
 
-use super::{Kind, Umbrae, seal, unix_now};
+use super::{Kind, Umbrae, unix_now};
 
 /// The DID document's service id for the managing app.
 pub const APP_SERVICE_ID: &str = "umbrae_app";
@@ -441,10 +441,9 @@ impl Umbrae {
         let mut conn = self.pool.acquire().await?;
         let (id, _, sealed) = super::engine::claim_row(&mut conn, &uri, author, Kind::Community).await?;
         drop(conn);
-        let token = match sealed.as_deref().and_then(|s| self.key.open_str(&seal::notify_aad(id), s)) {
-            Some(t) => t,
-            None => umbrae_sync::notify::new_token(),
-        };
+        // Sealed before the call: the host confirms the registration while
+        // `authorizeSpaceSync` is in flight.
+        let token = self.notify_token(id, sealed.as_deref()).await?;
         let notify = Notify { endpoint: self.notify_endpoint(), token: token.clone() };
         match self.authorize_app(&space, &notify).await {
             Ok(cred) => {
