@@ -25,8 +25,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The Umbrae commit the vendored export must be (its tag `v0.7.2`).
-const UMBRAE_PIN: &str = "50b87533608b6ba555e853b475718a88d738c045";
+/// The Umbrae commit the vendored export must be (its tag `v0.7.4`).
+const UMBRAE_PIN: &str = "30452794da54edc658acfa9b73ab405a94d628ed";
 
 /// Fail the build when `vendor/umbrae/PINNED` is missing or names another
 /// commit, so a stale export never builds silently.

@@ -1007,12 +1007,12 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.7.2` (communities, feeds, profile copies per audience, shareable lists, the community declaration).
+/// The pin: the vendored export is Umbrae `v0.7.4` (one hidden profile for every audience, in the owner's profile space, and its review fixes).
 #[test]
-fn umbrae_is_pinned_at_v0_7_2() {
+fn umbrae_is_pinned_at_v0_7_4() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.7.2", "commit 50b87533608b6ba555e853b475718a88d738c045"]);
+    assert_eq!(lines, ["tag v0.7.4", "commit 30452794da54edc658acfa9b73ab405a94d628ed"]);
 }
 
 /// Umbrae communities (umbrae-communities design).
