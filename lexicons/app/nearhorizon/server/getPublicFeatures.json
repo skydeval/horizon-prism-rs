@@ -1,0 +1,35 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.server.getPublicFeatures",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The features a signed-out visitor may use on this AppView. No authentication and no parameters. Always answers 200, with an empty list when there is nothing; never 404 or 501. A feature missing from a 200 answer is not available; no answer at all means an older AppView. Listed today: 'amp' (Horizon Amp), while it is open to everyone. Signed-in callers read their own features from app.nearhorizon.actor.getMembership. Public; cacheable for a minute.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [
+            "features"
+          ],
+          "properties": {
+            "features": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "knownValues": [
+                  "amp"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "RateLimitExceeded"
+        }
+      ]
+    }
+  }
+}
