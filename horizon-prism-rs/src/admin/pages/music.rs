@@ -1,7 +1,8 @@
-//! Music · Horizon Amp (`/admin/modules/music`): the two modules'
-//! switches, the operator's two actions on shared songs (remove one song,
-//! turn one member's sharing off or on), and the marks in force. Both
-//! actions are admin commands, so the Audit page logs them.
+//! Music · Horizon Amp (`/admin/modules/music`): who gets Amp and the two
+//! modules' switches, the Amp list (a people list: add by handle, remove
+//! per row), the operator's two actions on shared songs (remove one song,
+//! turn one member's sharing off or on), and the marks in force. Every
+//! action is an admin command, so the Audit page logs it.
 
 use std::net::SocketAddr;
 
@@ -17,6 +18,7 @@ use super::{Nav, Return, css, draft_back, enqueue_back, fields, problem_with, re
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::menu::PageId;
+use crate::admin::people::{PeopleList, Person};
 use crate::admin::pages::settings::OpenQuery;
 use crate::admin::settings::view::{self, Place, SettingsBlock};
 use crate::admin_executor::AdminCommand;
@@ -53,7 +55,38 @@ struct MusicPage {
     nav: Option<Nav>,
     title: String,
     settings: SettingsBlock,
+    /// The Amp list.
+    people: PeopleList,
     marks: Vec<Mark>,
+}
+
+/// The Amp list section's id.
+const AMP_LIST: &str = "amp-list";
+
+/// A grant's tag: a plan's source and its end; an operator's row only its
+/// end, if any.
+fn note(g: &crate::xrpc::handlers::music::Grant, now: DateTime<Utc>) -> String {
+    let source = (g.source != "operator").then(|| g.source.clone());
+    let end = g.expires_at.map(|at| format!("{} {}", if at > now { "until" } else { "ended" }, at.format("%Y-%m-%d")));
+    source.into_iter().chain(end).collect::<Vec<_>>().join(" · ")
+}
+
+/// The Amp list, by current handle, oldest grant first.
+async fn amp_list(state: &AdminState) -> Result<PeopleList, sqlx::Error> {
+    let grants = crate::xrpc::handlers::music::grants(&state.pool).await?;
+    let dids: Vec<String> = grants.iter().map(|g| g.did.clone()).collect();
+    let handles = crate::admin::people::handles(state, &dids).await?;
+    let now = Utc::now();
+    let rows = grants.iter().map(|g| Person { did: g.did.clone(), handle: handles.get(&g.did).cloned(), note: note(g, now) }).collect();
+    Ok(PeopleList {
+        id: AMP_LIST,
+        title: "Amp list".to_string(),
+        help: "People who get Horizon Amp whatever 'Who gets Horizon Amp' says, except when it says 'Nobody', which ignores this list without emptying it. Music lists sync and Shared songs still need them to be members. Each add and remove is in the Audit log.".to_string(),
+        empty: "Nobody is on the Amp list.".to_string(),
+        add_action: "/admin/modules/music/amp/add",
+        remove_action: "/admin/modules/music/amp/remove",
+        rows,
+    })
 }
 
 /// `GET /admin/modules/music`.
@@ -71,7 +104,11 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(m) => m,
         Err(e) => return super::internal_error(&state, &e),
     };
-    render(StatusCode::OK, &MusicPage { css: css(), nav: Some(Nav::page(&op, PageId::Music)), title: PageId::Music.page().name.to_string(), settings, marks })
+    let people = match amp_list(&state).await {
+        Ok(p) => p,
+        Err(e) => return super::internal_error(&state, &e),
+    };
+    render(StatusCode::OK, &MusicPage { css: css(), nav: Some(Nav::page(&op, PageId::Music)), title: PageId::Music.page().name.to_string(), settings, people, marks })
 }
 
 /// A music action's form: the member (handle or DID), and the song or
@@ -125,4 +162,48 @@ pub async fn sharing(State(state): State<AdminState>, ConnectInfo(peer): Connect
         Ok(did) => enqueue_back(&state, &op, &AdminCommand::MusicSharing { did, off }, ret(&state, &headers, &form)).await,
         Err(text) => draft_back(&state, &op, &ret(&state, &headers, &form), fields(&[("input", &form.input)]), problem_with("input", &text)),
     }
+}
+
+/// An Amp list form: a handle to add, or a row's DID to remove.
+#[derive(Debug, Deserialize)]
+pub struct AmpForm {
+    #[serde(default)]
+    pub csrf: String,
+    #[serde(default)]
+    pub input: String,
+    #[serde(default)]
+    pub did: String,
+    pub back: Option<String>,
+    pub at: Option<String>,
+}
+
+fn amp_ret(state: &AdminState, headers: &HeaderMap, form: &AmpForm) -> Return {
+    Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), "/admin/modules/music")
+}
+
+/// `POST /admin/modules/music/amp/add`: one person on the Amp list, by
+/// handle (a DID is taken too); kept as the account's DID.
+pub async fn amp_add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(form): Form<AmpForm>) -> Response {
+    let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
+        Ok(op) => op,
+        Err(response) => return response,
+    };
+    match super::members::account(&state, &form.input).await {
+        Ok(did) => enqueue_back(&state, &op, &AdminCommand::MusicGrant { did }, amp_ret(&state, &headers, &form)).await,
+        Err(text) => draft_back(&state, &op, &amp_ret(&state, &headers, &form), fields(&[("input", &form.input)]), problem_with("input", &text)),
+    }
+}
+
+/// `POST /admin/modules/music/amp/remove`: one row off the Amp list,
+/// whatever wrote it.
+pub async fn amp_remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(form): Form<AmpForm>) -> Response {
+    let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
+        Ok(op) => op,
+        Err(response) => return response,
+    };
+    let did = form.did.trim().to_string();
+    if !proto_blue::syntax::Did::is_valid(&did) {
+        return draft_back(&state, &op, &amp_ret(&state, &headers, &form), fields(&[("did", &form.did)]), problem_with("input", "That row is not an account; reload the page."));
+    }
+    enqueue_back(&state, &op, &AdminCommand::MusicRevoke { did }, amp_ret(&state, &headers, &form)).await
 }

@@ -74,6 +74,10 @@ pub enum AdminCommand {
     MusicRemoveSong { did: String, song: String },
     /// `music sharing`: one member's sharing turned off, or on again.
     MusicSharing { did: String, off: bool },
+    /// `music grant`: one account put on the Amp list.
+    MusicGrant { did: String },
+    /// `music revoke`: one account taken off the Amp list.
+    MusicRevoke { did: String },
     /// `lists sync <list-uri>`: sync a subscribed list's owner now.
     ListsSync { uri: String },
     /// `lists purge <did>`: delete the DID's list mutes and the list
@@ -177,6 +181,8 @@ impl AdminCommand {
             Self::FarsightForget { did } => ("farsight forget", json!({ "did": did })),
             Self::MusicRemoveSong { did, song } => ("music remove-song", json!({ "did": did, "song": song })),
             Self::MusicSharing { did, off } => ("music sharing", json!({ "did": did, "off": off })),
+            Self::MusicGrant { did } => ("music grant", json!({ "did": did })),
+            Self::MusicRevoke { did } => ("music revoke", json!({ "did": did })),
             Self::ListsSync { uri } => ("lists sync", json!({ "uri": uri })),
             Self::ListsPurge { did } => ("lists purge", json!({ "did": did })),
             Self::IndexingPublicScope { value } => ("indexing public-scope", json!({ "value": value.as_str() })),
@@ -315,6 +321,8 @@ impl AdminCommand {
                 did: did()?,
                 off: args.get("off").and_then(Value::as_bool).ok_or_else(|| InvalidCommand(format!("{command}: off must be true or false")))?,
             },
+            "music grant" => Self::MusicGrant { did: did()? },
+            "music revoke" => Self::MusicRevoke { did: did()? },
             "lists sync" => {
                 let uri = s("uri")?;
                 let is_list = uri_author(&uri).is_some_and(is_did) && uri.split('/').nth(3) == Some("app.bsky.graph.list");
@@ -444,6 +452,8 @@ impl AdminCommand {
             | Self::RefractEnd { did, .. }
             | Self::MusicRemoveSong { did, .. }
             | Self::MusicSharing { did, .. }
+            | Self::MusicGrant { did }
+            | Self::MusicRevoke { did }
             | Self::ListsPurge { did } => Some(did),
             Self::LabelAdd { subject, .. } | Self::LabelRemove { subject, .. } => {
                 if is_did(subject) { Some(subject) } else { uri_author(subject) }
@@ -643,6 +653,14 @@ impl Handlers {
             AdminCommand::MusicSharing { did, off } => crate::xrpc::handlers::music::set_sharing(&self.pool, did, *off, actor.label())
                 .await
                 .map(|n| Outcome::Done(json!({ "did": did, "off": off, "changed": n })))
+                .map_err(|e| e.to_string()),
+            AdminCommand::MusicGrant { did } => crate::xrpc::handlers::music::grant(&self.pool, did, actor.label())
+                .await
+                .map(|n| Outcome::Done(json!({ "did": did, "added": n })))
+                .map_err(|e| e.to_string()),
+            AdminCommand::MusicRevoke { did } => crate::xrpc::handlers::music::revoke(&self.pool, did)
+                .await
+                .map(|n| Outcome::Done(json!({ "did": did, "removed": n })))
                 .map_err(|e| e.to_string()),
             AdminCommand::ListsSync { uri } => self.lists_sync(uri).await,
             AdminCommand::ListsPurge { did } => self.lists_purge(did).await,
@@ -1392,6 +1410,8 @@ mod tests {
             AdminCommand::FirehoseForgetCap { label: "bsky".into() },
             AdminCommand::MusicRemoveSong { did: DID.into(), song: "s1".into() },
             AdminCommand::MusicSharing { did: DID.into(), off: true },
+            AdminCommand::MusicGrant { did: DID.into() },
+            AdminCommand::MusicRevoke { did: DID.into() },
         ] {
             let (command, args) = cmd.to_row();
             assert_eq!(AdminCommand::parse(command, &args), Ok(cmd));

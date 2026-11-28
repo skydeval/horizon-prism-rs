@@ -167,6 +167,19 @@
     send(section, form.action, { method: 'POST', body: body }, true, submitter);
   });
 
+  // A people list's filter (`data-filter` names its rows' list): rows
+  // whose `data-name` lacks the typed text are hidden, in the page.
+  document.addEventListener('input', function (event) {
+    var box = event.target;
+    if (!box || !box.getAttribute || !box.hasAttribute('data-filter')) return;
+    var rows = document.getElementById(box.getAttribute('data-filter'));
+    if (!rows) return;
+    var want = box.value.trim().replace(/^@/, '').toLowerCase();
+    Array.prototype.forEach.call(rows.querySelectorAll('li[data-name]'), function (li) {
+      li.hidden = want !== '' && li.getAttribute('data-name').indexOf(want) === -1;
+    });
+  });
+
   document.addEventListener('click', function (event) {
     var link = event.target && event.target.closest ? event.target.closest('a[data-get]') : null;
     if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

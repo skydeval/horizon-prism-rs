@@ -390,6 +390,21 @@ td.actions button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 
 .row { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 1.25rem; }
 
+/* A people list (the Amp list): the add field, then a fold with a filter
+   and one row per person with its Remove beside it. */
+form.add { display: flex; gap: 0.5rem 0.75rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 0; }
+form.add label { font-weight: 600; font-size: 0.92rem; color: var(--fg-strong); }
+form.add input[type=text] { flex: 1 1 14rem; width: auto; }
+details.people > summary { font-size: 0.92rem; font-weight: 600; }
+details.people .filter { margin: 0.75rem 0 0; }
+input[type=search] { width: 100%; max-width: 24rem; padding: 0.45rem 0.75rem; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); color: var(--fg); font: inherit; font-size: 0.92rem; }
+input[type=search]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-subtle); outline: none; }
+ul.people { list-style: none; padding: 0; margin: 0.75rem 0 0; border: 1px solid var(--line); border-radius: var(--radius); }
+ul.people li { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; padding: 0.45rem 0.85rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+ul.people li:last-child { border-bottom: none; }
+ul.people .who { min-width: 0; }
+ul.people button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
+
 /* Home's live feed (admin-ui-live-feed design §5). The script sets classes
    and the hidden attribute only, never a style. */
 [hidden] { display: none !important; }

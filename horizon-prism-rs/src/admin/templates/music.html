@@ -2,12 +2,18 @@
 {% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
-<p class="muted">Horizon Amp's music, in two modules, both off until you turn them on. <strong>Music lists sync</strong> keeps a
+<p class="muted">Horizon Amp's music. <strong>Who gets Horizon Amp</strong> and the <strong>Amp list</strong> decide who may use it;
+the two modules are off until you turn them on. <strong>Music lists sync</strong> keeps a
 member's own lists in step between their devices; only they see them. <strong>Shared songs</strong> lets other members
 play the songs a member ticked "plays for others". Prism keeps links only, never audio.</p>
 
 <h2>Settings</h2>
 {% include "settings_block.html" %}
+
+<h2>Amp list</h2>
+<div class="card">
+{% include "people_list.html" %}
+</div>
 
 <h2>Shared songs</h2>
 {% call m::section(nav, "music-actions") %}{% endcall %}<div class="grid">

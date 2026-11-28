@@ -710,6 +710,8 @@ pub fn describe(command: &str, args: &Value) -> String {
             if args.get("off").and_then(Value::as_bool) == Some(true) { "off" } else { "on" },
             arg(args, "did")
         ),
+        "music grant" => format!("Put {} on the Amp list", arg(args, "did")),
+        "music revoke" => format!("Take {} off the Amp list", arg(args, "did")),
         "lists sync" => format!("Sync list {}", arg(args, "uri")),
         "lists purge" => format!("Clean up the lists of {}", arg(args, "did")),
         "indexing public-scope" => format!(
@@ -860,6 +862,10 @@ pub fn outcome(command: &str, state: &str, result: Option<&Value>) -> String {
         ("music sharing", _) if r.get("changed") == Some(&Value::Bool(false)) => "Nothing changed.".to_string(),
         ("music sharing", _) if r.get("off") == Some(&Value::Bool(true)) => "Sharing is off for this member: nobody sees their songs, whatever they tick.".to_string(),
         ("music sharing", _) => "Sharing is on again for this member.".to_string(),
+        ("music grant", _) if r.get("added") == Some(&Value::Bool(false)) => "Already on the Amp list; nothing changed.".to_string(),
+        ("music grant", _) => "Added to the Amp list.".to_string(),
+        ("music revoke", _) if r.get("removed") == Some(&Value::Bool(false)) => "Not on the Amp list; nothing changed.".to_string(),
+        ("music revoke", _) => "Taken off the Amp list. Their music lists are kept.".to_string(),
         ("lists purge", _) => {
             let n = |k: &str| r.get("deleted").and_then(|d| d.get(k)).and_then(Value::as_u64).unwrap_or(0);
             format!(

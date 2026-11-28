@@ -31,6 +31,7 @@ pub mod live;
 pub mod menu;
 pub mod oauth;
 pub mod operators;
+pub mod people;
 pub mod pages;
 pub mod settings;
 pub mod setup_code;
@@ -603,6 +604,8 @@ pub fn router(state: AdminState) -> Router {
         .route("/modules/music", route(get(pages::music::page)))
         .route("/modules/music/remove-song", route(post(pages::music::remove_song)))
         .route("/modules/music/sharing", route(post(pages::music::sharing)))
+        .route("/modules/music/amp/add", route(post(pages::music::amp_add)))
+        .route("/modules/music/amp/remove", route(post(pages::music::amp_remove)))
         .route("/modules/verification", route(get(pages::verification::page)))
         .route("/modules/communities", route(get(pages::umbrae_communities::page)))
         .route("/modules/communities/add", route(post(pages::umbrae_communities::add)))

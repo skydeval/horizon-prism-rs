@@ -1,0 +1,21 @@
+{#- A people list (`admin::people::PeopleList`, as `people`): the add field
+    first, outside the fold; then the fold with the count, a filter that
+    narrows the rows in the page, and one row per person by handle with its
+    own Remove. Each add and each remove is its own form. -#}
+{% import "macros.html" as m %}
+{% call m::section(nav, people.id) %}{% endcall %}
+<p class="muted">{{ people.help }}</p>
+<form class="add" method="post" action="{{ people.add_action }}">
+{% call m::meta(nav, people.id) %}{% endcall %}
+<label for="{{ people.id }}-add">Add by handle</label>
+<input type="text" id="{{ people.id }}-add" name="input" value="{% call m::typed(nav, people.id, "input", "") %}{% endcall %}"{% call m::invalid(nav, people.id, "input") %}{% endcall %} placeholder="alice.example.com" spellcheck="false" autocomplete="off" required>
+<button type="submit">Add</button>
+</form>
+<details class="people" id="{{ people.id }}-fold"{% if people.open() %} open{% endif %}>
+<summary>{{ people.title }} · {{ people.count() }}</summary>
+{% if !people.rows.is_empty() %}<p class="filter"><label for="{{ people.id }}-filter">Filter by handle</label> <input type="search" id="{{ people.id }}-filter" data-filter="{{ people.id }}-rows" spellcheck="false" autocomplete="off"></p>{% endif %}
+<ul class="people" id="{{ people.id }}-rows">
+{% for p in people.rows %}<li data-name="{{ p.filter_text() }}"><span class="who">{% if let Some(h) = p.handle %}@{{ h }}{% else %}<span class="muted">Handle not found</span> <small class="tech">{{ p.did }}</small>{% endif %}{% if !p.note.is_empty() %} <span class="pill">{{ p.note }}</span>{% endif %}</span><form class="inline" method="post" action="{{ people.remove_action }}">{% call m::meta(nav, people.id) %}{% endcall %}<input type="hidden" name="did" value="{{ p.did }}"><button class="secondary" type="submit">Remove</button></form></li>
+{% else %}<li class="muted">{{ people.empty }}</li>
+{% endfor %}</ul>
+</details>{% call m::end_section(people.id) %}{% endcall %}

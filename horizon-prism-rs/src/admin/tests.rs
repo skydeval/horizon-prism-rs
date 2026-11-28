@@ -33,6 +33,8 @@ mod definitions_pages;
 mod lookup_labels_pages;
 // Verification's badge designer.
 mod badge_pages;
+// Music's Amp list.
+mod music_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
