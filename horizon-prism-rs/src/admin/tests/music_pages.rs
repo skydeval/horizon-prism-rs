@@ -84,7 +84,7 @@ async fn the_amp_list_works_by_handle_one_row_at_a_time() {
         sqlx::query("INSERT INTO music_access_grants (did, source, granted_by) VALUES ($1, 'operator', 'cli')").bind(format!("did:plc:many{i:020}")).execute(p).await.expect("grant");
     }
     let page = get(&alice, &url("/admin/modules/music")).await;
-    assert!(page.body.contains("<details class=\"people\" id=\"amp-list-fold\"><summary>Amp list · 24 people</summary>"), "{}", page.body);
+    assert!(page.body.contains("<details class=\"people\" id=\"amp-list-fold\">\n<summary>Amp list · 24 people</summary>"), "{}", page.body);
     assert!(page.body.contains("id=\"amp-list-add\""), "the add field stays outside the fold");
     h.db.drop_db().await;
 }
