@@ -361,6 +361,7 @@ fn umbrae(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
         ("blob_concurrency", u64::from(u.blob_concurrency)),
         ("repo_max_bytes", u.repo_max_bytes),
         ("sync_concurrency", u64::from(u.sync_concurrency)),
+        ("private_accounts.followers_stale_hours", u64::from(u.private_accounts.followers_stale_hours)),
     ] {
         if value == 0 {
             out.push(format!("umbrae.{key} must be at least 1"));

@@ -420,6 +420,13 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         ),
         many(
             PageId::UmbraeCommunities,
+            "Private accounts' approved followers",
+            "How long Prism keeps using a private account's approved followers when it can't sync the account's followers space. Past this, approved followers see nothing until a sync succeeds; the account's other rules still apply. Changes apply after a restart.",
+            vec![field("umbrae.private_accounts.followers_stale_hours", "Stop using them after", whole(1, 720, "hours"))],
+        )
+        .advanced(),
+        many(
+            PageId::UmbraeCommunities,
             "Missing spaces and re-syncs",
             "How long Prism waits before it tries a writer's community space again when the writer's PDS says it doesn't exist yet (registering the space tries at once), and how often each writer's space is synced in full. Changes apply after a restart.",
             vec![
@@ -1218,7 +1225,7 @@ mod tests {
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
         add(PageId::Music, false, &["music.sync", "music.share"]);
         add(PageId::UmbraeCommunities, false, &["umbrae.communities.enabled", "umbrae.communities.everyone", "umbrae.private_accounts.enabled"]);
-        add(PageId::UmbraeCommunities, true, &["umbrae.communities.removal_retry_mins", "umbrae.communities.full_sync_days"]);
+        add(PageId::UmbraeCommunities, true, &["umbrae.private_accounts.followers_stale_hours", "umbrae.communities.removal_retry_mins", "umbrae.communities.full_sync_days"]);
         add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.labeler_service", "umbrae.hidden_post_readers"]);
         add(
             PageId::Umbrae,
@@ -1316,7 +1323,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 148);
+        assert_eq!(want.len(), 149);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -1471,6 +1478,13 @@ mod tests {
         assert_eq!(file["umbrae"]["communities"].as_object().map(|o| o.len()), Some(4));
         for (f, live) in [("enabled", true), ("everyone", true), ("removal_retry_mins", false), ("full_sync_days", false)] {
             let key = format!("umbrae.communities.{f}");
+            let (s, _) = lookup(&key, &ctx.networks).expect("key");
+            assert_eq!((s.home, s.live, s.advanced), (PageId::UmbraeCommunities, live, !live), "{key}");
+        }
+        // `[umbrae.private_accounts]`: the live switch and one folded knob.
+        assert_eq!(file["umbrae"]["private_accounts"].as_object().map(|o| o.len()), Some(2));
+        for (f, live) in [("enabled", true), ("followers_stale_hours", false)] {
+            let key = format!("umbrae.private_accounts.{f}");
             let (s, _) = lookup(&key, &ctx.networks).expect("key");
             assert_eq!((s.home, s.live, s.advanced), (PageId::UmbraeCommunities, live, !live), "{key}");
         }

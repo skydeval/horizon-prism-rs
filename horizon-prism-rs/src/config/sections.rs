@@ -3121,12 +3121,21 @@ pub struct UmbraeConfig {
 
 /// `[umbrae.private_accounts]`: Prism as the serving app of Umbrae private
 /// accounts. The switch is a live admin setting, off by default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UmbraePrivateAccountsConfig {
     /// `checkAccess` on private spaces, `tools.umbrae.private.*`, and the
     /// private audience on hidden profiles.
     pub enabled: bool,
+    /// Hours an owner's followers space may go without a successful sync
+    /// before `#approvedFollowers` admits nobody.
+    pub followers_stale_hours: u32,
+}
+
+impl Default for UmbraePrivateAccountsConfig {
+    fn default() -> Self {
+        Self { enabled: false, followers_stale_hours: 24 }
+    }
 }
 
 /// `[umbrae.communities]`: Prism as a managing app of Umbrae communities.

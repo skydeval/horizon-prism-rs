@@ -283,10 +283,15 @@ impl Umbrae {
     }
 
     /// Whether `viewer` is an approved follower of `owner`: a reading member
-    /// of the owner's followers space, held, live and sound.
+    /// of the owner's followers space, held and sound. The last synced list
+    /// counts while a successful sync confirmed it within
+    /// `private_accounts.followers_stale_hours` (the owner's client renews
+    /// Prism's credential); past that it admits nobody, in `checkAccess`
+    /// and every read alike.
     fn approved(&self, owner: &str, viewer: &str) -> Tri {
         let Ok(space) = SpaceRef::new(owner, umbrae::SPACE_TYPE, umbrae_lexicons::FOLLOWERS_SKEY) else { return Tri::Unknown };
-        let held = self.held_space(&space.to_string()).filter(|h| h.kind == Kind::Group && h.live(self.cfg.serve_stale_mins, Utc::now()));
+        let window = self.cfg.private_accounts.followers_stale_hours.saturating_mul(60);
+        let held = self.held_space(&space.to_string()).filter(|h| h.kind == Kind::Group && h.live(window, Utc::now()));
         let Some(h) = held.filter(|h| h.state.policy.as_ref().is_some_and(|p| umbrae::space::check_policy(&h.space, p).is_ok())) else { return Tri::Unknown };
         if h.state.members.get(viewer).is_some_and(|a| a.read) { Tri::Yes } else { Tri::No }
     }

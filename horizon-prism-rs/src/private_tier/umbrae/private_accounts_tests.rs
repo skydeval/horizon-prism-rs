@@ -154,6 +154,53 @@ async fn the_rules_apply_live_and_answers_match() {
     w.db.drop_db().await;
 }
 
+/// The followers space unsynced: its last list keeps counting within
+/// `followers_stale_hours`; past that `#approvedFollowers` admits nobody in
+/// `checkAccess` and every read, while the other rules still apply; a sync
+/// brings it back.
+#[tokio::test]
+async fn stale_followers_admit_nobody() {
+    let Some(w) = world("umbrae_pa_stale_followers").await else { return };
+    let rules = json!({"$type": RULES, "allow": [{"$type": umbrae_lexicons::PRIVATE_RULE_APPROVED_FOLLOWERS}, {"$type": RULE_FOLLOWING}], "createdAt": AT});
+    w.host.put(&w.space, ALICE, RULES, "self", &rules);
+    w.sync_all().await;
+    crate::test_support::graph::follow(&w.u.pool, ALICE, CAROL, "3kfollowccc2").await;
+    let fid: i64 = sqlx::query_scalar("SELECT id FROM private_spaces WHERE uri = $1").bind(w.followers.to_string()).fetch_one(&w.u.pool).await.expect("followers");
+    let age = |hours: i32| {
+        let pool = w.u.pool.clone();
+        let u = Arc::clone(&w.u);
+        async move {
+            sqlx::query("UPDATE private_spaces SET synced_at = now() - make_interval(hours => $2) WHERE id = $1").bind(fid).bind(hours).execute(&pool).await.expect("age");
+            u.load().await.expect("load");
+        }
+    };
+    let public = format!("at://{ALICE}/{POST}/{}", tid(1));
+    let write = |who: &'static str| {
+        let u = Arc::clone(&w.u);
+        let space = w.space.clone();
+        async move { u.check_access(&space, Some(who), None).await.0 }
+    };
+    // Past serve_stale_mins but within the window: the last list counts.
+    age(2).await;
+    assert_eq!(write(BOB).await, Answer { read: false, write: true });
+    assert_eq!(w.records(BOB).await.len(), 2);
+    // Past the window: approved followers admit nobody, everywhere.
+    age(25).await;
+    assert_eq!(write(BOB).await, Answer::NONE);
+    assert!(w.records(BOB).await.is_empty());
+    assert_eq!(w.u.get_private_records(BOB, std::slice::from_ref(&public)).await.expect("get")["records"][0]["$type"], json!(pa::NOT_FOUND_DEF));
+    assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db"), Ok("none"));
+    assert!(w.u.private_audience(BOB, &[ALICE.to_string()]).await.expect("db").is_empty());
+    // The following rule still admits Carol.
+    assert_eq!(write(CAROL).await, Answer { read: false, write: true });
+    assert_eq!(w.records(CAROL).await.len(), 2);
+    // A successful sync confirms the list again.
+    w.sync_all().await;
+    assert_eq!(write(BOB).await, Answer { read: false, write: true });
+    assert_eq!(w.records(BOB).await.len(), 2);
+    w.db.drop_db().await;
+}
+
 /// The authors of `subject`'s interactions `viewer` sees.
 async fn authors(u: &Umbrae, viewer: &str, subject: &str) -> Vec<String> {
     match u.list_private_interactions(viewer, subject, None, 50, None).await.expect("db") {
