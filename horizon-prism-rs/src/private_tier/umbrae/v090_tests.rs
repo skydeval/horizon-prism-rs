@@ -132,3 +132,43 @@ async fn missing_after_a_move_is_unserved_then_dropped() {
     assert_eq!(left, 0);
     w.db.drop_db().await;
 }
+
+/// Umbrae v0.10.1: a gallery post is held and served as stored, its images
+/// fetchable through `getBlob`; a like whose `via` names a hidden record
+/// that isn't a repost in its space is refused.
+#[tokio::test]
+async fn gallery_posts_pass_through_as_stored() {
+    let Some(w) = world("umbrae_v0101_gallery").await else { return };
+    let image = b"\x89PNG\r\n\x1a\ngallery image".to_vec();
+    let cid = umbrae_core::Cid::for_raw(&image);
+    w.host.0.lock().expect("l").blobs.insert(cid.to_string(), image);
+    let embed = serde_json::json!({
+        "$type": "app.bsky.embed.gallery",
+        "items": [{
+            "$type": "app.bsky.embed.gallery#image",
+            "image": {"$type": "blob", "ref": {"$link": cid.to_string()}, "mimeType": "image/png", "size": 21},
+            "alt": "a cat",
+            "aspectRatio": {"width": 4, "height": 3},
+        }],
+    });
+    let mut value = post("look");
+    value["embed"] = embed.clone();
+    let pc = w.host.put(&w.g, BOB, POST, &tid(110), &value);
+    assert_eq!(w.u.sync_one(w.gid, false).await.expect("sync"), Synced::Done);
+    let uri = w.g.record(BOB, POST, &tid(110)).expect("u").to_string();
+    let checked: String = sqlx::query_scalar("SELECT checked FROM private_space_records WHERE uri = $1").bind(&uri).fetch_one(&w.u.pool).await.expect("row");
+    assert_eq!(checked, "post", "a gallery post is held");
+    super::serving::people(&w.u.pool, &[ALICE, BOB, super::engine::CAROL]).await;
+    let views = w.u.posts(super::engine::CAROL, std::slice::from_ref(&uri)).await.expect("posts");
+    assert_eq!(views["posts"][0]["record"]["embed"], embed, "served as stored");
+    let blob = w.u.member_blob(super::engine::CAROL, &uri, &cid.to_string()).await.expect("blob").expect("its image");
+    assert_eq!(blob.2.as_deref(), Some("image/png"));
+    // A like `via` a post (not a repost) in the space is refused.
+    let like = serde_json::json!({"$type": "tools.umbrae.like", "subject": {"uri": uri, "cid": pc.to_string()}, "via": {"uri": uri, "cid": pc.to_string()}, "createdAt": "2026-11-28T10:00:00.000Z"});
+    w.host.put(&w.g, ALICE, "tools.umbrae.like", &tid(111), &like);
+    assert_eq!(w.u.sync_one(w.gid, false).await.expect("sync"), Synced::Done);
+    let like_uri = w.g.record(ALICE, "tools.umbrae.like", &tid(111)).expect("u").to_string();
+    let checked: String = sqlx::query_scalar("SELECT checked FROM private_space_records WHERE uri = $1").bind(&like_uri).fetch_one(&w.u.pool).await.expect("row");
+    assert_eq!(checked, "invalid");
+    w.db.drop_db().await;
+}

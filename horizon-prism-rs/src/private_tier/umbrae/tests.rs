@@ -1079,12 +1079,12 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.10.0` (mod and curate lists, list pictures, webp).
+/// The pin: the vendored export is Umbrae `v0.10.1` (gallery embeds, `via` on likes and reposts).
 #[test]
-fn umbrae_is_pinned_at_v0_10_0() {
+fn umbrae_is_pinned_at_v0_10_1() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.10.0", "commit 2ad3b0aceb42b1ee94a79d8c117aaffe40ad4bfd"]);
+    assert_eq!(lines, ["tag v0.10.1", "commit 13a589c4fdc3a6a50501f2dd3ebc49057aea6ccb"]);
 }
 
 /// Umbrae v0.7.4: the one hidden profile in the owner's profile space.
