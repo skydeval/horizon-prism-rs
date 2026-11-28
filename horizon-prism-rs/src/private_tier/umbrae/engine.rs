@@ -105,6 +105,8 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         Checked::Hidden(Record::Feed(_)) => "feed",
         Checked::Hidden(Record::ListSubscription(_)) => "list_subscription",
         Checked::Labeler(l) => labeler_word(l),
+        // Umbrae v0.9.0: an in-space label, in a group or private space.
+        Checked::SpaceLabel(_) => "space_label",
         Checked::Other => "other",
         // A record type or outcome added later fails closed (§29.1).
         _ => "invalid",
@@ -346,6 +348,9 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
                 (checked, created_at) = ("invalid", None);
             }
         }
+        // Its subject where a like keeps its own; an ignored one (another
+        // space, `neg`) has none and never applies.
+        Checked::SpaceLabel(l) => reply_parent = l.record().map(ToString::to_string),
         _ => {}
     }
     let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();
@@ -585,6 +590,7 @@ impl Umbrae {
             if kind.managed() {
                 self.managed_state(&mut state, kind);
             }
+            self.in_space(&mut conn, id, kind, &mut state, false).await?;
             state.deleted |= unserved;
             self.set_held(Held { id, space, kind, state, synced_at });
             n += 1;
@@ -831,6 +837,10 @@ impl Umbrae {
         }
         let gone = gone(&mut tx, &lookup.into_iter().collect::<Vec<_>>()).await?;
         let mut failed: HashSet<String> = HashSet::new();
+        // A label writer's last-synced labels outlive its repo leaving the
+        // writer set (Umbrae v0.9.0), so a writer can't lift a takedown with
+        // `removeWriter`; a sync that carries their deletion drops them.
+        let kept_labels = self.kept_label_writers(id);
         for change in &changes {
             match change {
                 RepoChange::Replaced { repo, records } => {
@@ -879,7 +889,12 @@ impl Umbrae {
                     }
                 }
                 RepoChange::Removed { repo } => {
-                    sqlx::query("DELETE FROM private_space_records WHERE space_id = $1 AND repo = $2").bind(id).bind(repo).execute(&mut *tx).await?;
+                    sqlx::query("DELETE FROM private_space_records WHERE space_id = $1 AND repo = $2 AND NOT (checked = 'space_label' AND repo = ANY($3))")
+                        .bind(id)
+                        .bind(repo)
+                        .bind(&kept_labels)
+                        .execute(&mut *tx)
+                        .await?;
                 }
                 RepoChange::Failed { repo, error } => {
                     failed.insert(repo.clone());
@@ -922,7 +937,12 @@ impl Umbrae {
         }
         // Orphans: repos in neither the returned cursor nor a failed change.
         let keep: Vec<String> = next.repos.keys().cloned().chain(failed.iter().cloned()).collect();
-        sqlx::query("DELETE FROM private_space_records WHERE space_id = $1 AND NOT (repo = ANY($2))").bind(id).bind(&keep).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM private_space_records WHERE space_id = $1 AND NOT (repo = ANY($2)) AND NOT (checked = 'space_label' AND repo = ANY($3))")
+            .bind(id)
+            .bind(&keep)
+            .bind(&kept_labels)
+            .execute(&mut *tx)
+            .await?;
         // Refetch from state: a repo whose withheld rows nothing refuses now
         // is left out of the cursor, so the next sync fetches it in full.
         let mut cursor = next;
@@ -992,6 +1012,8 @@ impl Umbrae {
         if kind.managed() {
             self.managed_state(&mut state, kind);
         }
+        // Umbrae v0.9.0: label writers, takedowns and in-space labels.
+        self.in_space(tx, id, kind, &mut state, true).await?;
         sqlx::query("UPDATE private_spaces SET policy_ok = $2 WHERE id = $1").bind(id).bind(policy_ok).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_members WHERE space_id = $1").bind(id).execute(&mut *tx).await?;
         if kind != Kind::Labeler {

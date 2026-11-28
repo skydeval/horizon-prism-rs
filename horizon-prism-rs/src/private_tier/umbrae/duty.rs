@@ -5,6 +5,11 @@
 //! - Only what is held now; a `withheld` row (taken down) is not held.
 //! - `degraded`: the space's last sync is older than 15 minutes, or it has
 //!   no live credential.
+//! - `getRecordVersions` of a hidden post or repost carries `spaceLabels`
+//!   (Umbrae v0.9.0): every writer's in-space labels in effect on it,
+//!   `{space, writer, uri, cid?, val, cts, exp?, isLabelWriter, trusted}`.
+//! - A record an Umbrae `!takedown` hides is still held, so still served
+//!   here: the takedown is the community's or owner's, not Prism's.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -125,11 +130,15 @@ impl Umbrae {
             Some(v) if asked.is_none_or(|a| same(a, &row.cid)) => vec![json!({"cid": row.cid, "indexedAt": ts(row.cid_at), "value": v})],
             _ => Vec::new(),
         };
+        // Umbrae v0.9.0: every writer's in-space labels on it, each marked
+        // whether its writer counts there and whether Prism trusts it.
+        let space_labels = self.duty_space_labels(&text).await?;
         Ok(Ok(json!({
             "uri": text,
             "versions": versions,
             "live": {"cid": row.cid, "at": ts(row.cid_at)},
             "degraded": degraded.unwrap_or(true),
+            "spaceLabels": space_labels,
         })))
     }
 

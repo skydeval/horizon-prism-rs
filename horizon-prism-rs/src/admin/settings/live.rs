@@ -20,7 +20,7 @@ use crate::config::{FileConfig, MusicAccess, RefractCommunity, SuggestedTopic, T
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 27] = [
+pub const LIVE_KEYS: [&str; 28] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -56,6 +56,7 @@ pub const LIVE_KEYS: [&str; 27] = [
     "umbrae.communities.everyone",
     // Umbrae private accounts: Prism as a serving app.
     "umbrae.private_accounts.enabled",
+    "umbrae.private_accounts.takedowns",
 ];
 
 /// Whether `key` applies at once.
@@ -117,6 +118,9 @@ pub struct LiveValues {
     /// `umbrae.private_accounts.enabled`: private spaces' `checkAccess`,
     /// `tools.umbrae.private.*` and the private audience.
     pub umbrae_private_accounts_enabled: bool,
+    /// `umbrae.private_accounts.takedowns`: an owner's `!takedown` in its
+    /// private space hides the record.
+    pub umbrae_private_takedowns: bool,
 }
 
 impl LiveValues {
@@ -150,6 +154,7 @@ impl LiveValues {
             umbrae_communities_enabled: f.umbrae.communities.enabled,
             umbrae_communities_everyone: f.umbrae.communities.everyone,
             umbrae_private_accounts_enabled: f.umbrae.private_accounts.enabled,
+            umbrae_private_takedowns: f.umbrae.private_accounts.takedowns,
         }
     }
 }

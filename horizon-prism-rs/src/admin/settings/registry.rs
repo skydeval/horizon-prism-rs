@@ -409,7 +409,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             PageId::UmbraeCommunities,
             "umbrae.communities.everyone",
             "Everyone with Umbrae",
-            "When on, Prism answers the access checks for its members' everyone spaces: every account Prism admits may read one, and only its owner writes. Changes apply at once.",
+            "When on, Prism answers the access checks for its members' everyone spaces: every account Prism admits may read one and reply in it, and the everyone-space labelers below may write labels into it. Changes apply at once.",
             Kind::Switch,
         ),
         one(
@@ -417,6 +417,13 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             "umbrae.private_accounts.enabled",
             "Private accounts",
             "When on, Prism is a serving app for Umbrae private accounts: it answers the PDS's access checks for the private spaces registered here, and serves their posts only to the people who pass each owner's rules. This Prism's moderators still see them through the moderation tools. Off, the PDS refuses every reader of those spaces. Needs hidden posts on, with APP_UMBRAE_STATE_KEY_HEX and APP_UMBRAE_CLIENT_KEY_HEX in .env. Changes apply at once.",
+            Kind::Switch,
+        ),
+        one(
+            PageId::UmbraeCommunities,
+            "umbrae.private_accounts.takedowns",
+            "Private accounts' takedowns",
+            "When on, a private account's own !takedown label on a record in its private space hides that record from everyone, the record's author included, until the label is deleted. Off, those labels are ignored. Changes apply at once.",
             Kind::Switch,
         ),
         many(
@@ -1232,7 +1239,7 @@ mod tests {
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
         add(PageId::Music, false, &["music.access", "music.sync", "music.share"]);
-        add(PageId::UmbraeCommunities, false, &["umbrae.communities.enabled", "umbrae.communities.everyone", "umbrae.private_accounts.enabled"]);
+        add(PageId::UmbraeCommunities, false, &["umbrae.communities.enabled", "umbrae.communities.everyone", "umbrae.private_accounts.enabled", "umbrae.private_accounts.takedowns"]);
         add(PageId::UmbraeCommunities, true, &["umbrae.private_accounts.followers_stale_hours", "umbrae.communities.removal_retry_mins", "umbrae.communities.full_sync_days"]);
         add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.labeler_service", "umbrae.hidden_post_readers"]);
         add(
@@ -1489,9 +1496,9 @@ mod tests {
             let (s, _) = lookup(&key, &ctx.networks).expect("key");
             assert_eq!((s.home, s.live, s.advanced), (PageId::UmbraeCommunities, live, !live), "{key}");
         }
-        // `[umbrae.private_accounts]`: the live switch and one folded knob.
-        assert_eq!(file["umbrae"]["private_accounts"].as_object().map(|o| o.len()), Some(2));
-        for (f, live) in [("enabled", true), ("followers_stale_hours", false)] {
+        // `[umbrae.private_accounts]`: two live switches and one folded knob.
+        assert_eq!(file["umbrae"]["private_accounts"].as_object().map(|o| o.len()), Some(3));
+        for (f, live) in [("enabled", true), ("takedowns", true), ("followers_stale_hours", false)] {
             let key = format!("umbrae.private_accounts.{f}");
             let (s, _) = lookup(&key, &ctx.networks).expect("key");
             assert_eq!((s.home, s.live, s.advanced), (PageId::UmbraeCommunities, live, !live), "{key}");

@@ -3161,11 +3161,14 @@ pub struct UmbraePrivateAccountsConfig {
     /// Hours an owner's followers space may go without a successful sync
     /// before `#approvedFollowers` admits nobody.
     pub followers_stale_hours: u32,
+    /// Whether an owner's `!takedown` in its private space hides the record
+    /// from everyone (Umbrae v0.9.0: per space type, on by default).
+    pub takedowns: bool,
 }
 
 impl Default for UmbraePrivateAccountsConfig {
     fn default() -> Self {
-        Self { enabled: false, followers_stale_hours: 24 }
+        Self { enabled: false, followers_stale_hours: 24, takedowns: true }
     }
 }
 

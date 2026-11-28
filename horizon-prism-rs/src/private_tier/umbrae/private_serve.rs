@@ -113,6 +113,8 @@ pub(crate) fn private_row(record: &SyncedRecord, refused: &Refused) -> RowOut {
     let author = record.uri.author().to_string();
     let (mut checked, mut reply_root, mut reply_parent, mut quote) = match &record.checked {
         Checked::Private(r) => pa::word_of(r),
+        // Umbrae v0.9.0: an in-space label, its subject kept as a like's.
+        Checked::SpaceLabel(l) => ("space_label", None, l.record().map(ToString::to_string), None),
         Checked::Other => ("other", None, None, None),
         _ => ("invalid", None, None, None),
     };
@@ -818,6 +820,10 @@ impl Umbrae {
     /// The held row at `uri` in its owner's served private space.
     async fn held_row(&self, uri: &SpaceRecordUri) -> Result<Option<PaRow>, sqlx::Error> {
         let Some(h) = self.private_held(uri.space().authority()) else { return Ok(None) };
+        // The owner's `!takedown` hides it from everyone (Umbrae v0.9.0).
+        if h.state.is_taken_down(uri) {
+            return Ok(None);
+        }
         sqlx::query_as(&format!("SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND uri = $2 AND checked = ANY($3)"))
             .bind(h.id)
             .bind(uri.to_string())
@@ -862,6 +868,9 @@ impl Umbrae {
         let mut last = None;
         for row in rows.iter().take(limit as usize) {
             last = Some(row.rkey.clone());
+            if SpaceRecordUri::parse(&row.uri).is_ok_and(|u| h.state.is_taken_down(&u)) {
+                continue;
+            }
             out.extend(self.item(row, viewer, &mut memo).await?);
         }
         Ok(Ok((out, if more { last } else { None })))
@@ -1007,6 +1016,12 @@ impl Umbrae {
     /// left to the held one.
     async fn interaction(&self, owner: &str, forms: &[String], c: Cand, viewer: &str, memo: &mut Memo) -> Result<Option<Value>, sqlx::Error> {
         let Some(value) = c.value else { return Ok(None) };
+        if !c.public
+            && let Some(u) = pa::as_private(&c.uri)
+            && self.private_held(owner).is_some_and(|h| h.state.is_taken_down(&u))
+        {
+            return Ok(None);
+        }
         if !self.sees(owner, &c.author, viewer, memo).await? {
             return Ok(None);
         }

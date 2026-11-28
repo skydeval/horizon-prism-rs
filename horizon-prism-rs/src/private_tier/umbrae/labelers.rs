@@ -138,6 +138,12 @@ pub(crate) struct Labeler {
     /// A community labeler: shown only to the members of the communities
     /// that name it.
     pub community: bool,
+    /// A community labeler's account, when cairn has one signed in
+    /// (`writer`, cairn d5322e9): it writes the labeler's labels into
+    /// community posts, and is the community's labeler in `getCommunity`
+    /// and `checkAccess` rule 4a. Its in-space labels and this labeler's
+    /// direct ones are one labeler's.
+    pub writer: Option<String>,
 }
 
 /// One `listLabelers` entry.
@@ -147,6 +153,7 @@ pub(crate) struct Listed {
     pub kind: LabelerKind,
     pub state: LabelerState,
     pub community: bool,
+    pub writer: Option<String>,
 }
 
 /// Whether a community labeler's entry is sound for this Prism (`own`, its
@@ -290,8 +297,11 @@ pub(crate) fn read_listed(answer: &Result<Answer, CallError>, own: &str) -> Resu
             tracing::warn!(event = "umbrae_community_labeler_refused", "a community labeler's entry does not name this Prism or its policy fails the check; it is left out");
             continue;
         }
+        // The account only for a sound community labeler, and only a DID
+        // that isn't the labeler's own id (fail closed: none).
+        let writer = l.get("writer").and_then(Value::as_str).filter(|w| community && umbrae_core::uri::is_valid_did(w) && *w != id).map(str::to_string);
         if !out.iter().any(|o| o.id == id) {
-            out.push(Listed { id: id.to_string(), kind, state, community });
+            out.push(Listed { id: id.to_string(), kind, state, community, writer });
         }
     }
     Ok(out)
@@ -403,16 +413,16 @@ impl Umbrae {
     pub(crate) async fn load_labelers(&self, l: &Labelers) -> Result<usize, sqlx::Error> {
         // A row from before community labelers (no `labeler_community`) is
         // not held until cairn lists it again (fail closed).
-        let rows: Vec<(i64, String, String, String, bool)> = sqlx::query_as(
-            "SELECT id, authority, labeler_kind, labeler_state, labeler_community FROM private_spaces \
+        let rows: Vec<(i64, String, String, String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT id, authority, labeler_kind, labeler_state, labeler_community, labeler_writer FROM private_spaces \
              WHERE kind = 'labeler' AND labeler_kind IS NOT NULL AND labeler_state IS NOT NULL AND labeler_community IS NOT NULL",
         )
         .fetch_all(&self.pool)
         .await?;
         let mut set = BTreeMap::new();
-        for (local, id, kind, state, community) in rows {
+        for (local, id, kind, state, community, writer) in rows {
             let (Ok(space), Some(kind), Some(state)) = (umbrae::labeler::labeler_space(&id), LabelerKind::parse(&kind), LabelerState::parse(&state)) else { continue };
-            set.insert(local, Arc::new(Labeler { local, id, kind, state, space, community }));
+            set.insert(local, Arc::new(Labeler { local, id, kind, state, space, community, writer: writer.filter(|_| community) }));
         }
         let n = set.len();
         l.set.store(Arc::new(set));
@@ -451,11 +461,15 @@ impl Umbrae {
         let mut set = BTreeMap::new();
         let mut new = false;
         let mut uris = Vec::with_capacity(listed.len());
+        // Labelers whose account changed: their communities' spaces derive
+        // their label writers and takedowns again.
+        let mut rewritten: Vec<String> = Vec::new();
         for e in listed {
             let Ok(space) = umbrae::labeler::labeler_space(&e.id) else { continue };
             let (local, created): (i64, bool) = sqlx::query_as(
-                "INSERT INTO private_spaces (uri, authority, kind, labeler_kind, labeler_state, labeler_community) VALUES ($1, $2, 'labeler', $3, $4, $5) \
-                 ON CONFLICT (uri) DO UPDATE SET labeler_kind = EXCLUDED.labeler_kind, labeler_state = EXCLUDED.labeler_state, labeler_community = EXCLUDED.labeler_community \
+                "INSERT INTO private_spaces (uri, authority, kind, labeler_kind, labeler_state, labeler_community, labeler_writer) VALUES ($1, $2, 'labeler', $3, $4, $5, $6) \
+                 ON CONFLICT (uri) DO UPDATE SET labeler_kind = EXCLUDED.labeler_kind, labeler_state = EXCLUDED.labeler_state, labeler_community = EXCLUDED.labeler_community, \
+                   labeler_writer = EXCLUDED.labeler_writer \
                  RETURNING id, (xmax = 0)",
             )
             .bind(space.to_string())
@@ -463,12 +477,16 @@ impl Umbrae {
             .bind(e.kind.as_str())
             .bind(e.state.as_str())
             .bind(e.community)
+            .bind(e.writer.as_deref())
             .fetch_one(&mut *tx)
             .await?;
             // A row Prism held but had not listed (an earlier start's) is new too.
             new |= created || l.get(local).is_none();
+            if l.get(local).is_none_or(|old| old.writer != e.writer) {
+                rewritten.push(e.id.clone());
+            }
             uris.push(space.to_string());
-            set.insert(local, Arc::new(Labeler { local, id: e.id.clone(), kind: e.kind, state: e.state, space, community: e.community }));
+            set.insert(local, Arc::new(Labeler { local, id: e.id.clone(), kind: e.kind, state: e.state, space, community: e.community, writer: e.writer.clone() }));
         }
         let gone: Vec<(i64, String)> = sqlx::query_as("DELETE FROM private_spaces WHERE kind = 'labeler' AND NOT (uri = ANY($1)) RETURNING id, authority").bind(&uris).fetch_all(&mut *tx).await?;
         for (local, _) in &gone {
@@ -476,6 +494,8 @@ impl Umbrae {
         }
         tx.commit().await?;
         l.set.store(Arc::new(set));
+        rewritten.extend(gone.iter().map(|(_, id)| id.clone()));
+        self.rederive_labeled(&rewritten).await?;
         if !gone.is_empty() {
             for (local, _) in &gone {
                 l.reveal.set_extra(*local, None);
@@ -543,13 +563,35 @@ impl Umbrae {
         Ok(dropped)
     }
 
-    /// Re-derive each touched labeler's labels and audiences.
+    /// Re-derive each touched labeler's labels and audiences, then the
+    /// spaces of the communities naming a touched community labeler: its
+    /// direct `!takedown`s are the community's (Umbrae v0.9.0).
     async fn derive_touched(&self, l: &Labelers, touched: &BTreeSet<i64>) -> Result<(), sqlx::Error> {
+        let mut labeled = Vec::new();
         for local in touched {
             let Some(lab) = l.get(*local) else { continue };
             let mut tx = self.pool.begin().await?;
             self.derive_labels(&mut tx, &lab).await?;
             tx.commit().await?;
+            if lab.community {
+                labeled.push(lab.id.clone());
+            }
+        }
+        self.rederive_labeled(&labeled).await
+    }
+
+    /// Re-derive the held spaces of every community whose labeler is one
+    /// of `labelers` (Umbrae ids).
+    pub(crate) async fn rederive_labeled(&self, labelers: &[String]) -> Result<(), sqlx::Error> {
+        let kept = self.kept();
+        let mut ids: BTreeSet<i64> = BTreeSet::new();
+        for lab in labelers {
+            for c in kept.by_labeler.get(lab).map(Vec::as_slice).unwrap_or_default() {
+                ids.extend(self.held_of(c.id).iter().map(|h| h.id));
+            }
+        }
+        for id in ids {
+            self.rederive(id).await?;
         }
         Ok(())
     }

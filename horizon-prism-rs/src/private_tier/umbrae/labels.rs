@@ -18,6 +18,10 @@
 //!   (`sees_labeler`), never to other members.
 //! - A labeler's id is never resolved: labels whose `src` is one are built
 //!   here and never pass through the public labels' hydration.
+//! - Umbrae v0.9.0: in-space labels on hidden posts and reposts
+//!   (`space_labels`) join them, from a label writer the viewer or Prism
+//!   trusts, merged with the direct ones (`merge_label_homes`); a community
+//!   labeler's account is that labeler, named by its Umbrae id.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -25,7 +29,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use umbrae::labeler::{Audiences, can_view_label, can_view_repost_label, current_labels};
+use umbrae::labeler::{Audiences, can_view_label, can_view_repost_label, can_view_space_label, can_view_space_repost_label, current_labels, merge_label_homes};
 use umbrae_core::drisl;
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae_lexicons::{Label, LabelSubject, LabelerRecord, label_subject, validate_labeler_record};
@@ -98,6 +102,13 @@ fn datetime(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
 }
 
+/// A value never shown as a label: `!takedown` and `!suspend` (a takedown
+/// hides its subject instead); another `!` value unless from a held
+/// moderation labeler (`kind`).
+pub(crate) fn hidden_value(val: &str, kind: Option<LabelerKind>) -> bool {
+    val == "!takedown" || val == "!suspend" || (val.starts_with('!') && kind != Some(LabelerKind::Moderation))
+}
+
 impl Umbrae {
     /// Re-derive a labeler's labels and audiences.
     pub(crate) async fn derive_labels(&self, tx: &mut PgConnection, lab: &Labeler) -> Result<(), sqlx::Error> {
@@ -166,24 +177,33 @@ impl Umbrae {
     }
 
     /// The Umbrae labels on `subjects` that `viewer` (a ready member, on a
-    /// direct call) may see, by subject.
+    /// direct call) may see, by subject: the labelers' direct labels and,
+    /// on hidden posts and reposts, the in-space ones (Umbrae v0.9.0), as
+    /// one list (`merge_label_homes`).
     ///
     /// # Errors
     ///
     /// Database errors.
     pub(crate) async fn labels_for(&self, viewer: &str, subjects: &[String]) -> Result<HashMap<String, Vec<Value>>, sqlx::Error> {
         let now = Utc::now();
-        if subjects.is_empty() || !self.labelers().is_some_and(|l| !l.all().is_empty() && l.live(self.cfg.serve_stale_mins, now)) {
+        if subjects.is_empty() {
             return Ok(HashMap::new());
         }
+        let direct_on = self.labelers().is_some_and(|l| !l.all().is_empty() && l.live(self.cfg.serve_stale_mins, now));
         type Row = (i64, String, Option<String>, String, DateTime<Utc>, Option<DateTime<Utc>>, Option<String>);
-        let rows: Vec<Row> = sqlx::query_as("SELECT space_id, uri, cid, val, cts, exp, audience FROM private_space_labels WHERE verified AND uri = ANY($1)")
-            .bind(subjects)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows: Vec<Row> = if direct_on {
+            sqlx::query_as("SELECT space_id, uri, cid, val, cts, exp, audience FROM private_space_labels WHERE verified AND uri = ANY($1)").bind(subjects).fetch_all(&self.pool).await?
+        } else {
+            Vec::new()
+        };
+        let in_space = self.kept_space_labels(subjects).await?;
+        if rows.is_empty() && in_space.is_empty() {
+            return Ok(HashMap::new());
+        }
         // A hidden repost's label needs the post it reposts: its held,
         // not withheld, row's subject (a withheld row's is nulled).
-        let reposts: Vec<String> = rows.iter().filter(|r| super::duty::hidden_record(&r.1).is_some_and(|(_, c)| c == "repost")).map(|r| r.1.clone()).collect();
+        let reposts: Vec<String> =
+            rows.iter().map(|r| &r.1).chain(in_space.iter().map(|k| &k.uri)).filter(|u| super::duty::hidden_record(u).is_some_and(|(_, c)| c == "repost")).cloned().collect();
         let mut reposted: HashMap<String, SpaceRecordUri> = HashMap::new();
         if !reposts.is_empty() {
             let held: Vec<(String, Option<String>)> = sqlx::query_as("SELECT uri, reply_parent FROM private_space_records WHERE uri = ANY($1) AND checked = 'repost'")
@@ -200,15 +220,15 @@ impl Umbrae {
         // spaces' context.
         let mut hidden_spaces: BTreeMap<String, Arc<Held>> = BTreeMap::new();
         let mut dids: Vec<String> = Vec::new();
-        for (_, uri, ..) in &rows {
+        for uri in rows.iter().map(|r| &r.1).chain(in_space.iter().map(|k| &k.uri)) {
             if let Some((u, _)) = super::duty::hidden_record(uri) {
                 dids.push(u.author().to_string());
                 dids.push(u.space().authority().to_string());
                 if let Some(subject) = reposted.get(uri) {
                     dids.push(subject.author().to_string());
                 }
-                if let Some(h) = self.all_held().values().find(|h| h.space == *u.space()) {
-                    hidden_spaces.insert(u.space().to_string(), Arc::clone(h));
+                if let Some(h) = self.held_space(&u.space().to_string()) {
+                    hidden_spaces.insert(u.space().to_string(), h);
                 }
             }
         }
@@ -216,10 +236,10 @@ impl Umbrae {
         dids.dedup();
         let ctx = if dids.is_empty() { Ctx::default() } else { Ctx::load(&self.pool, Some(viewer), &dids, false).await? };
         let audiences = self.audiences.load();
-        let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+        let mut direct: Vec<Label> = Vec::new();
         for (space_id, uri, cid, val, cts, exp, audience) in rows {
             let Some(lab) = self.serving_labeler(space_id, now).filter(|lab| self.sees_labeler(viewer, lab)) else { continue };
-            if exp.is_some_and(|e| e <= now) || val == "!takedown" || val == "!suspend" || (lab.kind == LabelerKind::LabelsOnly && val.starts_with('!')) {
+            if exp.is_some_and(|e| e <= now) || hidden_value(&val, Some(lab.kind)) {
                 continue;
             }
             let src = lab.id.clone();
@@ -251,17 +271,61 @@ impl Umbrae {
                 }),
                 _ => can_view_label(Some(viewer), &label, space, aud, &ctx),
             };
-            if !seen {
+            if seen {
+                direct.push(label);
+            }
+        }
+        // The in-space labels the viewer may see: from a label writer there
+        // whom the viewer or Prism trusts, on a post (or a repost and its
+        // post) the viewer may see.
+        let mut moved: Vec<(SpaceRecordUri, umbrae_lexicons::SpaceLabel)> = Vec::new();
+        for k in &in_space {
+            let Some(held) = self.held(k.space_id).filter(|h| self.kind_served(h.kind)) else { continue };
+            let lab = self.labeler_of_account(&k.writer);
+            if k.exp.is_some_and(|e| e <= now) || hidden_value(&k.val, lab.as_ref().map(|l| l.kind)) {
                 continue;
             }
-            let mut v = json!({"src": src, "uri": uri, "val": val, "cts": label.cts});
-            if let Some(c) = cid {
-                v["cid"] = json!(c);
+            // A community labeler's account counts as that labeler, which
+            // the viewer must see at all.
+            if lab.as_ref().is_some_and(|l| !self.sees_labeler(viewer, l)) {
+                continue;
             }
-            if let Some(e) = &label.exp {
+            let (Some(label), Some(record)) = (k.label(), k.record_uri(&held)) else { continue };
+            let trusted = self.trusted(&held);
+            let state = self.seen_state(viewer, &held);
+            let seen = match label.record().map(SpaceRecordUri::collection) {
+                Some(umbrae_lexicons::REPOST) => reposted.get(&k.uri).is_some_and(|subject| {
+                    let Some(subject_held) = self.held_space(&subject.space().to_string()) else { return false };
+                    let subject_state = self.seen_state(viewer, &subject_held);
+                    can_view_space_repost_label(Some(viewer), &label, &k.writer, subject, &state, &subject_state, &trusted, &ctx)
+                }),
+                _ => can_view_space_label(Some(viewer), &label, &k.writer, &state, &trusted, &ctx),
+            };
+            if seen {
+                moved.push((record, label));
+            }
+        }
+        // One labeler, two homes: a community labeler's direct labels are
+        // merged under its account, then named by its Umbrae id again.
+        let alias = super::space_labels::aliases(&self.labelers().map(|l| l.all().values().cloned().collect::<Vec<_>>()).unwrap_or_default());
+        let back: HashMap<&String, &String> = alias.iter().map(|(w, id)| (id, w)).collect();
+        for l in &mut direct {
+            if let Some(w) = back.get(&l.src) {
+                l.src = (*w).clone();
+            }
+        }
+        let merged = merge_label_homes(direct.iter(), moved.iter().map(|(u, l)| (u, l)));
+        let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+        for l in merged {
+            let src = alias.get(&l.src).cloned().unwrap_or_else(|| l.src.clone());
+            let mut v = json!({"src": src, "uri": l.uri, "val": l.val, "cts": l.cts});
+            if let Some(c) = l.cid {
+                v["cid"] = json!(c.to_string());
+            }
+            if let Some(e) = &l.exp {
                 v["exp"] = json!(e);
             }
-            out.entry(uri).or_default().push(v);
+            out.entry(l.uri.clone()).or_default().push(v);
         }
         Ok(out)
     }

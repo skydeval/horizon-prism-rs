@@ -117,7 +117,10 @@ impl Umbrae {
         let Some(c) = self.kept_community(key) else { return Ok(Err(Refusal::CommunityNotFound)) };
         let row = self.member_row(c.id, caller).await?;
         let member = row.as_ref().is_some_and(|r| r.state == "member");
-        if !c.listed && !member {
+        // The community's labeler account reads it to learn it is named
+        // (cairn writes in-space labels only while it is).
+        let labeler = self.labeler_account(&c);
+        if !c.listed && !member && labeler.as_deref() != Some(caller) {
             return Ok(Err(Refusal::CommunityNotFound));
         }
         let mut viewer = json!({"state": row.as_ref().map_or("none", |r| r.state.as_str()), "moderator": member && c.moderates(caller)});
@@ -135,7 +138,9 @@ impl Umbrae {
         if let Some(d) = &c.description {
             out["description"] = json!(d);
         }
-        if let Some(l) = &c.labeler {
+        // Umbrae v0.9.0: the labeler is the account that writes its labels
+        // (cairn's `writer`); none while cairn names none.
+        if let Some(l) = labeler {
             out["labeler"] = json!(l);
         }
         Ok(Ok(out))
@@ -426,7 +431,7 @@ impl Umbrae {
                 if let Some(d) = &c.description {
                     v["description"] = json!(d);
                 }
-                if let Some(l) = &c.labeler {
+                if let Some(l) = self.labeler_account(c) {
                     v["labeler"] = json!(l);
                 }
                 Some(v)

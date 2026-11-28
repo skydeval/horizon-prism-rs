@@ -510,3 +510,158 @@ async fn cairn_appview_check_community_membership() {
     assert!(ask(LAB, ALICE).await, "on again");
     w.db.drop_db().await;
 }
+
+/// The community labeler `LABELER`, held from cairn with its account
+/// `ACCOUNT` signed in, named by the community `art`.
+const LABELER: &str = "did:web:cairn.example:labeler:artlabels";
+const ACCOUNT: &str = "did:plc:umbraeartlabelsaccountaaa";
+const SPACE_LABEL: &str = "com.atproto.label.record";
+
+async fn with_labeler(w: &World, listed: bool) -> Arc<super::super::labelers::Labeler> {
+    let space = umbrae::labeler::labeler_space(LABELER).expect("space");
+    sqlx::query(
+        "INSERT INTO private_spaces (uri, authority, kind, labeler_kind, labeler_state, labeler_community, labeler_writer) \
+         VALUES ($1, $2, 'labeler', 'moderation', 'active', true, $3)",
+    )
+    .bind(space.to_string())
+    .bind(LABELER)
+    .bind(ACCOUNT)
+    .execute(&w.u.pool)
+    .await
+    .expect("labeler row");
+    let l = Arc::new(super::super::labelers::Labelers::new(None, crate::aster::holders::RevealHolders::new(None, None)));
+    let _ = w.u.labelers.set(Arc::clone(&l));
+    w.u.load_labelers(&l).await.expect("load");
+    let mut s = settings("request");
+    s.moderators = vec![BOB.to_string()];
+    s.labeler = Some(LABELER.to_string());
+    s.listed = listed;
+    assert!(w.u.save_community(w.id, &s, "did:plc:operator").await.expect("db"));
+    l.by_id(LABELER).expect("held")
+}
+
+fn space_label(subject: &str, val: &str, cts: &str) -> Value {
+    json!({"$type": SPACE_LABEL, "uri": subject, "val": val, "cts": cts})
+}
+
+/// Rule 4a (Umbrae v0.9.0): the community's labeler account, with no
+/// client ID, writes; with one, or any other account, nothing. It is the
+/// community's labeler in `getCommunity`, which it may read unlisted.
+#[tokio::test]
+async fn the_labeler_account_writes_and_is_named() {
+    let Some(w) = world("umbrae_v090_rule_4a").await else { return };
+    let own = client_id("prism.example");
+    let a = w.space(ALICE);
+    assert_eq!(w.u.check_access(&a, Some(ACCOUNT), None).await.0, Answer::NONE, "no labeler named yet");
+    with_labeler(&w, false).await;
+    assert_eq!(w.u.check_access(&a, Some(ACCOUNT), None).await, (Answer::WRITE, "labeler", Some(w.id)));
+    assert_eq!(w.u.check_access(&a, Some(ACCOUNT), Some(&own)).await.0, Answer::NONE, "with a client ID");
+    assert_eq!(w.u.check_access(&a, Some(LABELER), None).await.0, Answer::NONE, "the labeler's Umbrae id is no account");
+    assert_eq!(w.u.check_access(&a, Some(BOB), None).await.0, Answer::NONE);
+    assert_eq!(w.u.check_access(&w.space(DAN), Some(ACCOUNT), None).await.0, Answer::NONE, "a reader's space");
+    let got = w.u.get_community(ACCOUNT, "art").await.expect("db").expect("the labeler reads it unlisted");
+    assert_eq!(got["labeler"], json!(ACCOUNT));
+    assert!(w.u.get_community(CAROL, "art").await.expect("db").is_err(), "unlisted to others");
+    assert_eq!(w.u.get_community(DAN, "art").await.expect("db").expect("a member")["labeler"], json!(ACCOUNT));
+    w.db.drop_db().await;
+}
+
+/// Takedowns (Umbrae v0.9.0): the labeler account's in-space `!takedown`
+/// hides a post from everyone, its author included, until deleted; the
+/// labels outlive a `removeWriter`; a direct untimed `!takedown` from the
+/// labeler counts too, a timed one doesn't; the authority's own counts.
+#[tokio::test]
+async fn community_takedowns_hide_and_come_back() {
+    let Some(w) = world("umbrae_v090_community_takedowns").await else { return };
+    let lab = with_labeler(&w, true).await;
+    let a = w.make(ALICE, OWN);
+    w.host.put(&a, ALICE, POST, &tid(100), &post("hello art"));
+    w.host.put(&a, ALICE, POST, &tid(101), &post("second"));
+    let p = a.record(ALICE, POST, &tid(100)).expect("u").to_string();
+    let q = a.record(ALICE, POST, &tid(101)).expect("u").to_string();
+    assert_eq!(w.u.renew_communities().await.expect("renew"), 1);
+    assert!(w.sees(DAN, &p).await && w.sees(ALICE, &p).await);
+    w.host.put(&a, ACCOUNT, SPACE_LABEL, &tid(200), &space_label(&p, "!takedown", AT));
+    w.sync_all().await;
+    for who in [ALICE, BOB, DAN] {
+        assert!(!w.sees(who, &p).await, "{who}: hidden");
+    }
+    assert!(w.sees(DAN, &q).await, "only that post");
+    // Another member's !takedown is an ordinary label: nothing hidden.
+    w.host.put(&a, BOB, SPACE_LABEL, &tid(201), &space_label(&q, "!takedown", AT));
+    w.sync_all().await;
+    assert!(w.sees(DAN, &q).await);
+    // The writer removes the labeler from the writer set: kept.
+    w.host.remove_repo(&a, ACCOUNT);
+    w.sync_all().await;
+    assert!(!w.sees(DAN, &p).await, "a removeWriter doesn't lift it");
+    // Its next write brings the repo back whole, without the label.
+    w.host.put(&a, ACCOUNT, SPACE_LABEL, &tid(202), &space_label(&q, "spoiler", AT));
+    w.u.sync_one(w.u.held_space(&a.to_string()).expect("held").id, true).await.expect("sync");
+    assert!(w.sees(DAN, &p).await, "deleting the label brings it back");
+    // A direct `!takedown` from the labeler: untimed counts, timed doesn't.
+    for (rkey, exp) in [("3mbaaaaaaatd2", Some("2099-01-01T00:00:00Z")), ("3mbaaaaaaatd3", None)] {
+        sqlx::query("INSERT INTO private_space_labels (space_id, rkey, uri, val, cts, exp, verified) VALUES ($1, $2, $3, '!takedown', now(), $4::timestamptz, true)")
+            .bind(lab.local)
+            .bind(rkey)
+            .bind(&p)
+            .bind(exp)
+            .execute(&w.u.pool)
+            .await
+            .expect("label");
+        w.u.rederive_labeled(&[LABELER.to_string()]).await.expect("rederive");
+        assert_eq!(w.sees(DAN, &p).await, exp.is_some(), "{exp:?}");
+    }
+    // Negated (removed from the kept labels): back.
+    sqlx::query("DELETE FROM private_space_labels WHERE space_id = $1").bind(lab.local).execute(&w.u.pool).await.expect("neg");
+    w.u.rederive_labeled(&[LABELER.to_string()]).await.expect("rederive");
+    assert!(w.sees(DAN, &p).await);
+    // The authority's own !takedown counts.
+    w.host.put(&a, ALICE, SPACE_LABEL, &tid(203), &space_label(&q, "!takedown", AT));
+    w.sync_all().await;
+    assert!(!w.sees(DAN, &q).await && !w.sees(ALICE, &q).await);
+    w.db.drop_db().await;
+}
+
+/// Label trust (Umbrae v0.9.0): the labeler account's in-space label shows
+/// to members, merged with the labeler's direct copy as one label under its
+/// Umbrae id; a member's label in the space is no label; cairn sees every
+/// writer's, marked.
+#[tokio::test]
+async fn in_space_labels_merge_with_the_labelers() {
+    let Some(w) = world("umbrae_v090_label_trust").await else { return };
+    let lab = with_labeler(&w, true).await;
+    let a = w.make(ALICE, OWN);
+    w.host.put(&a, ALICE, POST, &tid(100), &post("hello art"));
+    let p = a.record(ALICE, POST, &tid(100)).expect("u").to_string();
+    w.host.put(&a, ACCOUNT, SPACE_LABEL, &tid(200), &space_label(&p, "spoiler", "2026-11-27T10:00:00Z"));
+    w.host.put(&a, BOB, SPACE_LABEL, &tid(201), &space_label(&p, "rude", "2026-11-27T10:00:00Z"));
+    // Bob has an account on the host now, so his (empty) space is authorized too.
+    assert!(w.u.renew_communities().await.expect("renew") >= 1);
+    let vals = |m: &std::collections::HashMap<String, Vec<Value>>| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = m.get(&p).map(|l| l.iter().map(|x| (x["src"].as_str().unwrap_or_default().to_string(), x["val"].as_str().unwrap_or_default().to_string())).collect()).unwrap_or_default();
+        v.sort();
+        v
+    };
+    let got = w.u.labels_for(DAN, std::slice::from_ref(&p)).await.expect("labels");
+    assert_eq!(vals(&got), [(LABELER.to_string(), "spoiler".to_string())], "the account is the labeler; Bob's counts for nothing");
+    assert!(vals(&w.u.labels_for(CAROL, std::slice::from_ref(&p)).await.expect("labels")).is_empty(), "not a member");
+    // The same label over the direct path: one label.
+    sqlx::query("INSERT INTO private_space_labels (space_id, rkey, uri, val, cts, verified) VALUES ($1, '3mbaaaaaaasp2', $2, 'spoiler', '2026-11-27T10:00:00Z', true)")
+        .bind(lab.local)
+        .bind(&p)
+        .execute(&w.u.pool)
+        .await
+        .expect("direct");
+    w.u.labelers().expect("l").set_pull(super::super::labelers::PullState { complete_at: Some(chrono::Utc::now()), ..Default::default() });
+    let got = w.u.labels_for(DAN, std::slice::from_ref(&p)).await.expect("labels");
+    assert_eq!(vals(&got), [(LABELER.to_string(), "spoiler".to_string())], "both homes merge");
+    // cairn gets both writers', marked.
+    let duty = w.u.duty_space_labels(&p).await.expect("duty");
+    let mut marks: Vec<(String, bool, bool)> = duty.iter().map(|d| (d["writer"].as_str().unwrap_or_default().to_string(), d["isLabelWriter"].as_bool().unwrap_or_default(), d["trusted"].as_bool().unwrap_or_default())).collect();
+    marks.sort();
+    let mut want = vec![(ACCOUNT.to_string(), true, true), (BOB.to_string(), false, false)];
+    want.sort();
+    assert_eq!(marks, want);
+    w.db.drop_db().await;
+}

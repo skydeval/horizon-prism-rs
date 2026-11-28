@@ -44,6 +44,7 @@ pub(crate) mod retention;
 pub(crate) mod routes;
 pub(crate) mod seal;
 pub(crate) mod serve;
+pub(crate) mod space_labels;
 pub(crate) mod space_uri;
 pub(crate) mod takedown;
 pub(crate) mod transport;
@@ -54,7 +55,7 @@ pub(crate) mod fake;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -216,6 +217,8 @@ pub(crate) struct Umbrae {
     pub(crate) community_kick: tokio::sync::Notify,
     /// The private accounts registered here, by DID.
     pub(crate) private_owners: ArcSwap<HashSet<String>>,
+    /// The labelers Prism configures for everyone spaces (Umbrae v0.9.0).
+    pub(crate) everyone_labelers: ArcSwap<BTreeSet<String>>,
 }
 
 impl Umbrae {
@@ -251,6 +254,7 @@ impl Umbrae {
             renew_backoff: std::sync::Mutex::new(HashMap::new()),
             community_kick: tokio::sync::Notify::new(),
             private_owners: ArcSwap::from_pointee(HashSet::new()),
+            everyone_labelers: ArcSwap::from_pointee(BTreeSet::new()),
         })
     }
 
@@ -347,19 +351,21 @@ pub(crate) async fn start(
     // The communities first: a held community space's state reads them.
     let communities = umbrae.load_communities().await.map_err(|e| format!("loading the Umbrae communities: {e}"))?;
     let private = umbrae.load_private().await.map_err(|e| format!("loading the Umbrae private accounts: {e}"))?;
-    let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
-    // Data kept from an earlier run never reaches a reader untaken-down.
-    let withheld = umbrae.reconcile_withheld().await.map_err(|e| format!("reconciling Umbrae takedowns: {e}"))?;
-    if withheld > 0 {
-        tracing::info!(event = "umbrae_withheld_at_start", rows = withheld, "Umbrae rows taken down while off were withheld");
-    }
-    // The labelers from cairn.
+    umbrae.load_everyone_labelers().await.map_err(|e| format!("loading the everyone-space labelers: {e}"))?;
+    // The labelers from cairn, before the spaces: a community space's
+    // label writer is its labeler's account (Umbrae v0.9.0).
     // Who may read hidden posts comes from the same cairn: the label
     // service, else the Umbrae labeler service.
     let readers_service = readers::source(label_service.as_ref(), labeler_service.as_ref());
     let labelers = Arc::new(labelers::Labelers::new(labeler_service, app.membership.aster_holders.clone()));
     let _ = umbrae.labelers.set(Arc::clone(&labelers));
     let held_labelers = umbrae.load_labelers(&labelers).await.map_err(|e| format!("loading the Umbrae labelers: {e}"))?;
+    let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
+    // Data kept from an earlier run never reaches a reader untaken-down.
+    let withheld = umbrae.reconcile_withheld().await.map_err(|e| format!("reconciling Umbrae takedowns: {e}"))?;
+    if withheld > 0 {
+        tracing::info!(event = "umbrae_withheld_at_start", rows = withheld, "Umbrae rows taken down while off were withheld");
+    }
     if labelers.service.is_some() {
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_labelers(Arc::clone(&labelers), connected)));
     }

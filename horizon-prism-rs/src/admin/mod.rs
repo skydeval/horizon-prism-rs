@@ -612,6 +612,8 @@ pub fn router(state: AdminState) -> Router {
         .route("/modules/communities/{id}/edit", route(post(pages::umbrae_communities::edit)))
         .route("/modules/communities/{id}/member", route(post(pages::umbrae_communities::member)))
         .route("/modules/communities/{id}/remove", route(post(pages::umbrae_communities::remove)))
+        .route("/modules/communities/everyone-labelers/add", route(post(pages::umbrae_communities::labeler_add)))
+        .route("/modules/communities/everyone-labelers/remove", route(post(pages::umbrae_communities::labeler_remove)))
         .route(
             "/modules/verification/badge-image",
             route(post(pages::verification::upload)).layer(axum::extract::DefaultBodyLimit::max(crate::verification::images::MAX_BYTES + 1)),

@@ -239,6 +239,8 @@ mod tests {
             "0101_music_access_grants",
             // Umbrae v0.9.0: RecordsTakendown repos, host moves, missing spaces.
             "0102_umbrae_sync_v090",
+            // Umbrae v0.9.0: in-space labels, labeler accounts, everyone-space labelers.
+            "0103_umbrae_space_labels",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

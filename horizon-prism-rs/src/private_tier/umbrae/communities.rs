@@ -6,9 +6,10 @@
 //! - **Kept in memory** ([`Kept`], replaced whole on every change): each
 //!   community's ref, space key and members, so `checkAccess` and serving
 //!   never call out.
-//! - **`checkAccess`** (v2 §4): nothing for any account; with no account,
-//!   read for Prism's own attested client only, while the authority is a
-//!   writer; never write.
+//! - **`checkAccess`** (v2 §4): nothing for any account but the
+//!   community's labeler account, which writes with no client ID (rule 4a,
+//!   Umbrae v0.9.0); with no account, read for Prism's own attested client
+//!   only, while the authority is a writer.
 //! - **Sync** (v2 §5): Prism's own credential for each writer's space, with
 //!   its client attestation and no delegation, renewed by
 //!   [`Umbrae::run_communities`]. A space whose policy fails
@@ -161,6 +162,8 @@ impl Answer {
     pub(crate) const NONE: Self = Self { read: false, write: false };
     pub(crate) const FULL: Self = Self { read: true, write: true };
     pub(crate) const READ: Self = Self { read: true, write: false };
+    /// Rule 4a: a labeler writes labels, and reads through the app.
+    pub(crate) const WRITE: Self = Self { read: false, write: true };
 }
 
 /// A held space's credential: sealed, expiry, issue time, id.
@@ -346,8 +349,11 @@ impl Umbrae {
                 if !c.is_writer(space.authority()) {
                     return (Answer::NONE, "not_writer", Some(c.id));
                 }
-                if repo.is_some() {
-                    return (Answer::NONE, "account", Some(c.id));
+                // Rule 4a (Umbrae v0.9.0): the community's named labeler,
+                // with no client ID, writes its labels; anyone else nothing.
+                if let Some(r) = repo {
+                    let labeler = self.labeler_account(c).is_some_and(|w| w == r);
+                    return if labeler && client_id.is_none() { (Answer::WRITE, "labeler", Some(c.id)) } else { (Answer::NONE, "account", Some(c.id)) };
                 }
                 if own_client(client_id) { (Answer::READ, "own_client", Some(c.id)) } else { (Answer::NONE, "other_client", Some(c.id)) }
             }
@@ -366,10 +372,15 @@ impl Umbrae {
                 if !sets.is_member(space.authority()) {
                     return (Answer::NONE, "owner_not_admitted", None);
                 }
+                // Umbrae v0.9.0: replies, likes and reposts of an everyone
+                // post go into its space, so an admitted account reads and
+                // writes; Prism's everyone-space labelers write only.
                 if repo == space.authority() {
                     (Answer::FULL, "owner", None)
+                } else if self.everyone_labelers().contains(repo) {
+                    (Answer::WRITE, "labeler", None)
                 } else if sets.is_member(repo) {
-                    (Answer::READ, "admitted", None)
+                    (Answer::FULL, "admitted", None)
                 } else {
                     (Answer::NONE, "not_admitted", None)
                 }

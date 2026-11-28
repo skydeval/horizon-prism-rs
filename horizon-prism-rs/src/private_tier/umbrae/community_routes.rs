@@ -174,10 +174,28 @@ fn settle<T>(method: &'static str, got: super::membership::Outcome<T>) -> Result
     }
 }
 
+/// `getCommunity`: as every membership method, except that the
+/// community's labeler account (Umbrae v0.9.0) may ask about its own
+/// community without being an account Prism admits.
 async fn get_community(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
-    let caller = app_caller(&s, &headers, peer, GET_COMMUNITY).await?;
+    if !s.umbrae.switches().communities {
+        return Err(unavailable());
+    }
     let params = Params::parse(query.as_deref());
     let key = key_of(params.one("key"))?;
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let token = crate::xrpc::auth::authenticate_for(&s.app, authorization, GET_COMMUNITY, Some(&app_fragments())).await?;
+    let ip = crate::xrpc::auth::request_ip(&s.app, &headers, peer);
+    s.app.limits.charge(GET_COMMUNITY, crate::xrpc::rate_limit::Family::Private, Some(&token.did), ip)?;
+    let labeler = s.umbrae.kept_community(&key).and_then(|c| s.umbrae.labeler_account(&c)).is_some_and(|w| w == token.did);
+    let caller = if labeler {
+        token.did
+    } else {
+        match crate::xrpc::auth::member_state(&s.app, &token.did).await? {
+            crate::aggregations::enroll::Enrollment::Member { .. } => token.did,
+            _ => return Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This managing app does not admit the account")),
+        }
+    };
     Ok(answer(&settle(GET_COMMUNITY, s.umbrae.get_community(&caller, &key).await)?))
 }
 

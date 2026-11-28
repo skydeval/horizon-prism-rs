@@ -2,7 +2,9 @@
 //! communities this Prism keeps (umbrae-communities v2 §3). The two
 //! switches, the managing-app ref and client ID members' spaces name, and
 //! the communities: their settings, and members added, changed or removed
-//! by hand. Counts only, never a member list.
+//! by hand. Counts only, never a member list. The everyone-space labelers
+//! (Umbrae v0.9.0) are a people list: write access in members' everyone
+//! spaces, and their labels there trusted for every viewer.
 
 use std::net::SocketAddr;
 
@@ -20,6 +22,7 @@ use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::menu::PageId;
 use crate::admin::pages::settings::OpenQuery;
+use crate::admin::people::{PeopleList, Person};
 use crate::admin::settings::view::{self, Place, SettingsBlock};
 
 #[derive(Template)]
@@ -36,6 +39,27 @@ struct CommunitiesPage {
     /// Whether Umbrae's hidden-post side runs here.
     running: bool,
     rows: Vec<(crate::private_tier::umbrae::communities::AdminRow, String)>,
+    /// The everyone-space labelers.
+    people: PeopleList,
+}
+
+/// The everyone-space labelers' section id.
+const EVERYONE_LABELERS: &str = "everyone-labelers";
+
+/// The everyone-space labelers, by current handle.
+async fn everyone_labelers(state: &AdminState) -> Result<PeopleList, sqlx::Error> {
+    let dids: Vec<String> = sqlx::query_scalar("SELECT did FROM private_umbrae_everyone_labelers ORDER BY added_at, did").fetch_all(&state.pool).await?;
+    let handles = crate::admin::people::handles(state, &dids).await?;
+    let rows = dids.iter().map(|d| Person { did: d.clone(), handle: handles.get(d).cloned(), note: String::new() }).collect();
+    Ok(PeopleList {
+        id: EVERYONE_LABELERS,
+        title: "Everyone-space labelers".to_string(),
+        help: "Labeler accounts that may write labels into members' everyone spaces, while 'Everyone with Umbrae' is on. Their labels there show to every viewer who may see the post; another labeler's show only to viewers who accept it. Changes apply at once; each add and remove is in the Audit log.".to_string(),
+        empty: "No everyone-space labelers.".to_string(),
+        add_action: "/admin/modules/communities/everyone-labelers/add",
+        remove_action: "/admin/modules/communities/everyone-labelers/remove",
+        rows,
+    })
 }
 
 /// The running Umbrae, when its hidden-post side runs.
@@ -76,6 +100,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),
     };
+    let people = match everyone_labelers(&state).await {
+        Ok(p) => p,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     render(
         StatusCode::OK,
         &CommunitiesPage {
@@ -87,6 +115,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             client_id: crate::private_tier::umbrae::client::client_id(&state.public_hostname),
             running: umbrae(&state).is_some(),
             rows,
+            people,
         },
     )
 }
@@ -252,5 +281,61 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         return super::internal_error(&state, &e);
     }
     audit(&state, &op.did, "umbrae community remove", serde_json::json!({"community": id, "did": did})).await;
+    see_other("/admin/modules/communities", &[], None)
+}
+
+/// An everyone-space labeler form: a handle to add, or a row's DID to
+/// remove.
+#[derive(Debug, Deserialize)]
+pub struct LabelerForm {
+    #[serde(default)]
+    pub csrf: String,
+    #[serde(default)]
+    pub input: String,
+    #[serde(default)]
+    pub did: String,
+}
+
+/// `POST /admin/modules/communities/everyone-labelers/add`: by handle (a
+/// DID is taken too), kept as the account's DID.
+pub async fn labeler_add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(form): Form<LabelerForm>) -> Response {
+    let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
+        Ok(op) => op,
+        Err(response) => return response,
+    };
+    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Everyone spaces need hidden posts on.") };
+    let did = match super::members::account(&state, &form.input).await {
+        Ok(d) => d,
+        Err(text) => return problem(&state, &op, "Labeler not added", &text),
+    };
+    match u.set_everyone_labeler(&did, true, &op.did).await {
+        Ok(_) => {}
+        Err(e) => return super::internal_error(&state, &e),
+    }
+    if let Err(e) = u.rederive_kind(crate::private_tier::umbrae::Kind::Everyone).await {
+        return super::internal_error(&state, &e);
+    }
+    audit(&state, &op.did, "umbrae everyone labeler add", serde_json::json!({"did": did})).await;
+    see_other("/admin/modules/communities", &[], None)
+}
+
+/// `POST /admin/modules/communities/everyone-labelers/remove`: one row off.
+pub async fn labeler_remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(form): Form<LabelerForm>) -> Response {
+    let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
+        Ok(op) => op,
+        Err(response) => return response,
+    };
+    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Everyone spaces need hidden posts on.") };
+    let did = form.did.trim().to_string();
+    if !proto_blue::syntax::Did::is_valid(&did) {
+        return problem(&state, &op, "Labeler not removed", "That row is not an account; reload the page.");
+    }
+    if let Err(e) = u.set_everyone_labeler(&did, false, &op.did).await {
+        return super::internal_error(&state, &e);
+    }
+    if let Err(e) = u.rederive_kind(crate::private_tier::umbrae::Kind::Everyone).await {
+        return super::internal_error(&state, &e);
+    }
+    audit(&state, &op.did, "umbrae everyone labeler remove", serde_json::json!({"did": did})).await;
     see_other("/admin/modules/communities", &[], None)
 }
