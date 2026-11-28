@@ -113,7 +113,8 @@ mod tests {
             }
         };
         let public = Some(CACHE_CONTROL.to_string());
-        assert_eq!(ask(None).await, (200, public.clone(), json!({"features": ["amp"]})), "everyone by default");
+        live.update(|v| v.music_access = MusicAccess::Everyone);
+        assert_eq!(ask(None).await, (200, public.clone(), json!({"features": ["amp"]})), "everyone");
         assert_eq!(ask(Some("not-a-token")).await, (200, public.clone(), json!({"features": ["amp"]})), "no authentication");
         for access in [MusicAccess::Off, MusicAccess::SignedIn, MusicAccess::Members, MusicAccess::List] {
             live.update(|v| {

@@ -214,5 +214,5 @@ fn levels_decide_or_leave_it_to_the_list() {
     }
     assert_eq!(level_allows(Members, true), Some(true));
     assert_eq!(level_allows(Members, false), None);
-    assert_eq!(MusicAccess::default(), Everyone);
+    assert_eq!(MusicAccess::default(), crate::config::DEFAULT_MUSIC_ACCESS);
 }

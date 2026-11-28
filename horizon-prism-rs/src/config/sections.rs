@@ -2831,14 +2831,13 @@ impl Default for TrustedVerifier {
 /// `music.access`: who gets Horizon Amp (`amp` in `getMembership`). The
 /// Amp list (`music_access_grants`) adds its accounts at every level but
 /// `off`. Sync and share stay members-only whatever the level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MusicAccess {
     /// Nobody; the list is kept but not used.
     Off,
     /// Every caller, and signed-out visitors through
     /// `app.nearhorizon.server.getPublicFeatures`.
-    #[default]
     Everyone,
     /// Every signed-in caller.
     SignedIn,
@@ -2846,6 +2845,15 @@ pub enum MusicAccess {
     Members,
     /// Only the accounts on the list.
     List,
+}
+
+/// `music.access`'s default: the one place it is set.
+pub const DEFAULT_MUSIC_ACCESS: MusicAccess = MusicAccess::Members;
+
+impl Default for MusicAccess {
+    fn default() -> Self {
+        DEFAULT_MUSIC_ACCESS
+    }
 }
 
 /// `[music]`: Horizon Amp's music modules, both off by default, and who

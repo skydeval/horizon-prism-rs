@@ -495,6 +495,12 @@ mod tests {
         AppConfig::from_parts(toml, &lookup).expect("config")
     }
 
+    /// `music.access = everyone`, so `amp` is listed for every caller
+    /// whatever the default.
+    fn amp_for_all(m: &MembershipSettings) {
+        m.live.update(|v| v.music_access = crate::config::MusicAccess::Everyone);
+    }
+
     async fn serve(state: AppState) -> String {
         let app: Router = finalize(router(state.clone()), state, FinalConfig { not_ready_retry_secs: 7, public: PublicMessages::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -555,6 +561,8 @@ mod tests {
         };
         let mut disabled = state.clone();
         disabled.membership = MembershipSettings::default();
+        amp_for_all(&state.membership);
+        amp_for_all(&disabled.membership);
         let base = serve(state).await;
         let disabled_base = serve(disabled).await;
         let client = reqwest::Client::new();
@@ -779,6 +787,7 @@ mod tests {
             did_document: Arc::new(json!({})),
             membership: MembershipSettings::new(&KryphocronPrivateTier, &cfg.file.private_read).with_reindex_retry(30),
         };
+        amp_for_all(&without.membership);
         let mut with = without.clone();
         with.enroller = Some(enroller);
         let bases = [serve(without).await, serve(with).await];
@@ -913,6 +922,8 @@ mod tests {
         };
         let mut disabled = state.clone();
         disabled.membership = MembershipSettings::default().with_live(live.clone());
+        amp_for_all(&state.membership);
+        amp_for_all(&disabled.membership);
         let base = serve(state).await;
         let disabled_base = serve(disabled).await;
         let client = reqwest::Client::new();
@@ -973,7 +984,8 @@ mod tests {
                 v["features"].as_array().expect("features").iter().any(|f| f == FEATURE_AMP)
             }
         };
-        assert!(amp().await, "everyone by default");
+        live.update(|v| v.music_access = MusicAccess::Everyone);
+        assert!(amp().await, "everyone");
         live.update(|v| v.music_access = MusicAccess::SignedIn);
         assert!(amp().await);
         live.update(|v| v.music_access = MusicAccess::Members);
@@ -1187,6 +1199,7 @@ mod tests {
             did_document: Arc::new(json!({})),
             membership: MembershipSettings::default(),
         };
+        amp_for_all(&state.membership);
         let base = serve(state).await;
         let token = mint(&signing_key(3), ALICE, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
         let (status, _, v) = call(&reqwest::Client::new(), &base, Some(&token)).await;
