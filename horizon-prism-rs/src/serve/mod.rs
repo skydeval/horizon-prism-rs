@@ -1635,6 +1635,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(crate::verification::images::router(app.clone()))
         // Horizon Amp's music modules (`app.nearhorizon.music.*`).
         .merge(crate::xrpc::handlers::music::router(app.clone()))
+        // What a signed-out visitor may use (`app.nearhorizon.server.getPublicFeatures`).
+        .merge(crate::xrpc::handlers::server::router(app.clone()))
         .merge(health::router(state));
     // Umbrae's marker layer, inside the global limit: authenticated
     // answers uncacheable, a ready member's direct call marked.

@@ -279,6 +279,7 @@ pub const SERVED: &[Served] = &[
     served("app.nearhorizon.music.getLists", Family::Private, false),
     served("app.nearhorizon.music.putLists", Family::Private, false),
     served("app.nearhorizon.music.getSharedSongs", Family::Private, false),
+    served("app.nearhorizon.server.getPublicFeatures", Family::Read, true),
     served("app.nearhorizon.private.createBookmark", Family::Private, false),
     served("app.nearhorizon.private.deleteBookmark", Family::Private, false),
     served("app.nearhorizon.private.getBookmarks", Family::Private, false),

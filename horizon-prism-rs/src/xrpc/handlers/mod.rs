@@ -16,6 +16,7 @@ pub mod mutes;
 pub mod notifications;
 pub mod repo;
 pub mod search;
+pub mod server;
 pub mod music;
 pub mod settings;
 pub mod timeline;
