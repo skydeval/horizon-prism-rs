@@ -1079,12 +1079,12 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.8.1` (private accounts).
+/// The pin: the vendored export is Umbrae `v0.9.1` (private-account approvals in the private space).
 #[test]
-fn umbrae_is_pinned_at_v0_8_1() {
+fn umbrae_is_pinned_at_v0_9_1() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.8.1", "commit 17badd241766a333d1ac622d8741443e6710c43c"]);
+    assert_eq!(lines, ["tag v0.9.1", "commit f81030259f16a85da7cc4cc3f6eca2cfb8687ab0"]);
 }
 
 /// Umbrae v0.7.4: the one hidden profile in the owner's profile space.
