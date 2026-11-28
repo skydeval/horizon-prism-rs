@@ -75,6 +75,12 @@ pub(crate) struct State {
     /// `confirmRegistration` body here, as the reference PDS does, and is
     /// refused `RegistrationNotConfirmed` unless it answers true.
     pub confirm: Option<ConfirmHook>,
+    /// Records the host took down, as `(repo, collection, rkey)`: their
+    /// repo's `getRepo` and `listRepoOps` answer `RecordsTakendown`, and
+    /// `listRecords` lists the rest (atproto-pds, Umbrae v0.9.0).
+    pub taken: std::collections::HashSet<(String, String, String)>,
+    /// Accounts whose `#atproto_pds` is not [`PDS`]: they moved.
+    pub moved: HashMap<String, String>,
 }
 
 /// A `confirmRegistration` receiver: the body in, matched out.
@@ -256,6 +262,9 @@ impl Host {
                 if let Some(e) = s.refused.get(&repo) {
                     return reply(400, &json!({"error": e}));
                 }
+                if s.taken.iter().any(|(r, ..)| *r == repo) {
+                    return reply(400, &json!({"error": "RecordsTakendown"}));
+                }
                 let Some(r) = s.spaces.get(&space_s).and_then(|d| d.repos.get(&repo)).cloned() else {
                     return reply(400, &json!({"error": "RepoNotFound"}));
                 };
@@ -283,6 +292,17 @@ impl Host {
                     .collect();
                 let body = json!({"ops": ops, "commit": {"ver": 1, "repo": repo, "space": space_s, "rev": commit.rev(), "data": {"$bytes": STANDARD.encode(commit.data())}}});
                 Response { status: 200, headers, body: body.to_string().into_bytes() }
+            }
+            "com.atproto.space.listRecords" => {
+                let repo = query(req, "repo").unwrap_or_default().to_string();
+                let r = s.spaces.get(&space_s).and_then(|d| d.repos.get(&repo)).cloned().unwrap_or_default();
+                let records: Vec<Value> = r
+                    .records
+                    .iter()
+                    .filter(|((c, k), _)| !s.taken.contains(&(repo.clone(), c.clone(), k.clone())))
+                    .map(|((c, k), b)| json!({"collection": c, "rkey": k, "cid": Cid::for_drisl(b).to_string()}))
+                    .collect();
+                reply(200, &json!({"records": records}))
             }
             "com.atproto.space.getBlob" => {
                 let cid = query(req, "cid").unwrap_or_default();
@@ -316,10 +336,13 @@ impl Net for Host {
 
 impl Resolve for Host {
     fn resolve(&self, did: &str, _refresh: bool) -> BoxFuture<'_, Result<Identity, ResolveError>> {
-        let a = self.0.lock().expect("lock").accounts.get(did).cloned();
+        let (a, pds) = {
+            let s = self.0.lock().expect("lock");
+            (s.accounts.get(did).cloned(), s.moved.get(did).cloned().unwrap_or_else(|| PDS.to_string()))
+        };
         Box::pin(async move {
             let a = a.ok_or(ResolveError::NotFound)?;
-            Ok(Identity { pds: PDS.to_string(), signing_key: Some(a.signer.did_key()), kem_key: Some(didkey::format_p256(&a.kem.public_key())), label_key: None })
+            Ok(Identity { pds, signing_key: Some(a.signer.did_key()), kem_key: Some(didkey::format_p256(&a.kem.public_key())), label_key: None })
         })
     }
 }

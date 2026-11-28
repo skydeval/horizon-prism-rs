@@ -277,7 +277,7 @@ impl Umbrae {
         let h = self.held_space(&space.to_string()).filter(|h| h.kind == Kind::Private)?;
         let own = self.own_ref();
         let sound = h.state.policy.as_ref().is_some_and(|p| umbrae::space::check_private_policy(&h.space, &own, p).is_ok());
-        (sound && h.live(self.cfg.serve_stale_mins, Utc::now())).then_some(h)
+        (sound && !h.state.deleted && h.live(self.cfg.serve_stale_mins, Utc::now())).then_some(h)
     }
 
     /// The owner's rules record, `None` with none; one that fails

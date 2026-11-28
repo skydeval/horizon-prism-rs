@@ -9,6 +9,8 @@
 //!   `refresh_failing_since`.
 //! - Pending rows with no success for a day go, as do expired asks and
 //!   writer rows nothing names.
+//! - A space unserved since a `SpaceNotFound` after its authority moved
+//!   (Umbrae v0.9.0) goes 72 hours later.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +46,16 @@ impl Umbrae {
         )
         .execute(&self.pool)
         .await?;
+        // Umbrae v0.9.0: missing since its authority moved, and not back
+        // within `MISSING_AFTER_MOVE` (72 hours): its copy goes.
+        let missing: Vec<i64> = sqlx::query_scalar("SELECT id FROM private_spaces WHERE unserved_since < now() - make_interval(secs => $1)")
+            .bind(f64::from(u32::try_from(umbrae_sync::MISSING_AFTER_MOVE).unwrap_or(u32::MAX)))
+            .fetch_all(&self.pool)
+            .await?;
+        for id in missing {
+            self.delete_space(id).await?;
+            out.dropped += 1;
+        }
         if self.cfg.stale_days == 0 {
             return Ok(out);
         }

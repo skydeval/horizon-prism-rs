@@ -1103,6 +1103,10 @@ mod private_accounts;
 #[path = "following_tests.rs"]
 mod following;
 
+/// Umbrae v0.9.0 and v0.10.0.
+#[path = "v090_tests.rs"]
+mod v090;
+
 /// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.
 #[path = "twin_reposts_tests.rs"]
 mod twin_reposts;

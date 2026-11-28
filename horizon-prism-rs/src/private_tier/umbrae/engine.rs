@@ -16,6 +16,12 @@
 //!   out of the cursor written, so the next sync fetches it in full.
 //! - A repo in neither the returned cursor nor a failed change is an
 //!   orphan: its rows are deleted.
+//! - Umbrae v0.9.0: a repo the host refuses with `RecordsTakendown` keeps
+//!   only the rows `listRecords` still lists, its cursor kept, and its
+//!   space is synced in full daily until a full sync has none. A repo whose
+//!   host changed is fetched whole; the authority's move clears the
+//!   credential and makes the next sync full. `SpaceNotFound` after a move
+//!   leaves the copy unserved, dropped after 72 hours (`missing_space`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -479,7 +485,7 @@ pub(crate) async fn insert_mentions(conn: &mut PgConnection, space_id: i64, repo
 pub(crate) fn known_changes(changes: Vec<RepoChange>) -> Option<Vec<RepoChange>> {
     changes
         .iter()
-        .all(|c| matches!(c, RepoChange::Replaced { .. } | RepoChange::Ops { .. } | RepoChange::Removed { .. } | RepoChange::Failed { .. }))
+        .all(|c| matches!(c, RepoChange::Replaced { .. } | RepoChange::Ops { .. } | RepoChange::Removed { .. } | RepoChange::Failed { .. } | RepoChange::TakenDown { .. }))
         .then_some(changes)
 }
 
@@ -515,6 +521,8 @@ struct SpaceRow {
     cursor: Option<serde_json::Value>,
     sealed_cred: Option<Vec<u8>>,
     deleted: bool,
+    moved_at: Option<DateTime<Utc>>,
+    unserved_since: Option<DateTime<Utc>>,
 }
 
 /// The authority's policy and member rows of a space, decoded.
@@ -565,17 +573,19 @@ impl Umbrae {
     /// Database errors.
     pub(crate) async fn load(&self) -> Result<usize, sqlx::Error> {
         sqlx::query("UPDATE private_spaces SET in_flight = 0 WHERE in_flight <> 0").execute(&self.pool).await?;
-        let rows: Vec<(i64, String, String, Option<DateTime<Utc>>)> =
-            sqlx::query_as("SELECT id, uri, kind, synced_at FROM private_spaces WHERE NOT deleted AND NOT pending AND kind <> 'labeler'").fetch_all(&self.pool).await?;
+        type Row = (i64, String, String, Option<DateTime<Utc>>, bool);
+        let rows: Vec<Row> =
+            sqlx::query_as("SELECT id, uri, kind, synced_at, unserved_since IS NOT NULL FROM private_spaces WHERE NOT deleted AND NOT pending AND kind <> 'labeler'").fetch_all(&self.pool).await?;
         let mut conn = self.pool.acquire().await?;
         let mut n = 0;
-        for (id, uri, kind, synced_at) in rows {
+        for (id, uri, kind, synced_at, unserved) in rows {
             let (Ok(space), Some(kind)) = (SpaceRef::parse(&uri), Kind::parse(&kind)) else { continue };
             let records = authority_records(&mut conn, id, space.authority()).await?;
             let (mut state, _) = derive_state(&space, kind, &records);
             if kind.managed() {
                 self.managed_state(&mut state, kind);
             }
+            state.deleted |= unserved;
             self.set_held(Held { id, space, kind, state, synced_at });
             n += 1;
         }
@@ -589,8 +599,10 @@ impl Umbrae {
     /// Database errors.
     pub(crate) async fn sync_one(&self, id: i64, full: bool) -> Result<Synced, sqlx::Error> {
         let started = Instant::now();
-        let row: Option<SpaceRow> =
-            sqlx::query_as("SELECT uri, kind, cursor, sealed_cred, deleted FROM private_spaces WHERE id = $1 AND NOT pending").bind(id).fetch_optional(&self.pool).await?;
+        let row: Option<SpaceRow> = sqlx::query_as("SELECT uri, kind, cursor, sealed_cred, deleted, moved_at, unserved_since FROM private_spaces WHERE id = $1 AND NOT pending")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
         let Some(row) = row.filter(|r| !r.deleted) else {
             return Ok(Synced::Unknown);
         };
@@ -606,22 +618,53 @@ impl Umbrae {
                 sqlx::query_as("SELECT repo, collection, rkey, cid FROM private_space_records WHERE space_id = $1").bind(id).fetch_all(&self.pool).await?;
             rows.into_iter().filter_map(|(r, c, k, cid)| Some(((r, c, k), Cid::parse(&cid).ok()?))).collect()
         };
-        let cursor: SpaceCursor = if full { SpaceCursor::default() } else { row.cursor.and_then(|c| serde_json::from_value(c).ok()).unwrap_or_default() };
+        // After the authority moved, the next sync is full (Umbrae v0.9.0).
+        let full = full || row.moved_at.is_some();
+        let mut cursor: SpaceCursor = if full { SpaceCursor::default() } else { row.cursor.and_then(|c| serde_json::from_value(c).ok()).unwrap_or_default() };
+        // An account that moved hosts is fetched whole; the authority's move
+        // needs a credential from its new host first.
+        if self.hosts_changed(id, &space, &mut cursor).await? {
+            sqlx::query("UPDATE private_spaces SET moved_at = now(), cursor = $2 WHERE id = $1").bind(id).bind(serde_json::to_value(&cursor).unwrap_or_default()).execute(&self.pool).await?;
+            self.clear_credential(id).await?;
+            metrics::counter!(metric::SYNCS, "kind" => kind.word(), "outcome" => "moved").increment(1);
+            return Ok(Synced::CredentialCleared);
+        }
         let lookup = |r: &str, c: &str, k: &str| held.get(&(r.to_string(), c.to_string(), k.to_string())).copied();
         let result = umbrae_sync::sync_space(&self.wire, &self.dir, &cred, &cursor, &lookup, now).await;
         let outcome = match result {
-            Ok((next, changes)) => self.settle(id, &space, kind, next, known_changes(changes)).await?,
+            Ok((next, changes)) => {
+                let takendown = changes.iter().any(|c| matches!(c, RepoChange::TakenDown { .. }));
+                let done = self.settle(id, &space, kind, next, known_changes(changes)).await?;
+                if done == Synced::Done {
+                    // A full sync settles the daily retry; any sync may start it.
+                    sqlx::query("UPDATE private_spaces SET takendown_repos = $2 OR (takendown_repos AND NOT $3) WHERE id = $1").bind(id).bind(takendown).bind(full).execute(&self.pool).await?;
+                }
+                done
+            }
             Err(SyncError::CredentialExpired) => {
                 self.clear_credential(id).await?;
                 Synced::CredentialCleared
             }
-            Err(e) if e.is_space_not_found() => {
-                self.clear_credential(id).await?;
-                Synced::CredentialCleared
-            }
-            Err(SyncError::Xrpc { ref error, .. }) if error.as_str() == "SpaceDeleted" => {
-                self.delete_space(id).await?;
-                Synced::Deleted
+            Err(ref e) if e.is_space_not_found() || e.is_space_deleted() => {
+                let since = row.unserved_since.map_or(now, |t| t.timestamp());
+                match umbrae_sync::missing_space(e, row.moved_at.is_some(), since, now) {
+                    umbrae_sync::MissingSpace::Drop => {
+                        self.delete_space(id).await?;
+                        Synced::Deleted
+                    }
+                    umbrae_sync::MissingSpace::Unserved => {
+                        sqlx::query("UPDATE private_spaces SET unserved_since = COALESCE(unserved_since, now()) WHERE id = $1").bind(id).execute(&self.pool).await?;
+                        self.clear_credential(id).await?;
+                        self.rederive(id).await?;
+                        Synced::CredentialCleared
+                    }
+                    // Not found without a move, or a kind added later: as
+                    // before, the credential goes and a new one is awaited.
+                    _ => {
+                        self.clear_credential(id).await?;
+                        Synced::CredentialCleared
+                    }
+                }
             }
             Err(e) => {
                 self.mark_failing(id).await?;
@@ -652,6 +695,45 @@ impl Umbrae {
         if !matches!(outcome, Ok(Synced::Done)) {
             self.queue_sync(id);
         }
+    }
+
+    /// Umbrae v0.9.0's moves: each repo of `cursor` and the authority, by
+    /// its `#atproto_pds` now (the cached resolve), against the host it last
+    /// synced from. A repo whose host changed loses its cursor
+    /// (`host_changed`), so this sync fetches it whole. `true` when the
+    /// authority moved: its credential was the old host's. The hosts are
+    /// stored as seen; one that doesn't resolve now is left as it was.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn hosts_changed(&self, id: i64, space: &SpaceRef, cursor: &mut SpaceCursor) -> Result<bool, sqlx::Error> {
+        use umbrae_sync::Directory as _;
+        let stored: HashMap<String, String> = sqlx::query_as::<_, (String, String)>("SELECT did, pds FROM private_umbrae_hosts WHERE space_id = $1").bind(id).fetch_all(&self.pool).await?.into_iter().collect();
+        let mut dids: Vec<String> = cursor.repos.keys().cloned().collect();
+        if !dids.iter().any(|d| d == space.authority()) {
+            dids.push(space.authority().to_string());
+        }
+        let (mut seen_d, mut seen_p) = (Vec::new(), Vec::new());
+        let mut authority_moved = false;
+        for did in dids {
+            let Ok(identity) = self.dir.resolve(&did, false).await else { continue };
+            if stored.get(&did).is_some_and(|p| *p != identity.pds) {
+                authority_moved |= umbrae_sync::host_changed(cursor, space, &did);
+            }
+            seen_d.push(did);
+            seen_p.push(identity.pds);
+        }
+        sqlx::query(
+            "INSERT INTO private_umbrae_hosts (space_id, did, pds) SELECT $1, d, p FROM unnest($2::text[], $3::text[]) AS u (d, p) \
+             ON CONFLICT (space_id, did) DO UPDATE SET pds = EXCLUDED.pds",
+        )
+        .bind(id)
+        .bind(&seen_d)
+        .bind(&seen_p)
+        .execute(&self.pool)
+        .await?;
+        Ok(authority_moved)
     }
 
     async fn mark_failing(&self, id: i64) -> Result<(), sqlx::Error> {
@@ -718,7 +800,7 @@ impl Umbrae {
                     subjects.insert(repo.clone());
                     subjects.extend(ops.iter().filter_map(|o| o.record.as_ref()).map(|r| r.uri.to_string()));
                 }
-                RepoChange::Removed { repo } | RepoChange::Failed { repo, .. } => {
+                RepoChange::Removed { repo } | RepoChange::Failed { repo, .. } | RepoChange::TakenDown { repo, .. } => {
                     repos.insert(repo.clone());
                 }
                 // `settle` refuses an unknown change before any apply.
@@ -809,6 +891,31 @@ impl Umbrae {
                     };
                     metrics::counter!(metric::REPO_FAILURES, "reason" => reason).increment(1);
                 }
+                // Umbrae v0.9.0: the host refused the whole repo for a record
+                // it took down. Only what `listRecords` still lists, at the
+                // same CID, stays; nothing is added from the listing. The
+                // repo is kept like a failed one, its cursor as returned.
+                RepoChange::TakenDown { repo, listed } => {
+                    failed.insert(repo.clone());
+                    let (mut cs, mut ks, mut ids) = (Vec::new(), Vec::new(), Vec::new());
+                    for (c, k, cid) in listed {
+                        cs.push(c.clone());
+                        ks.push(k.clone());
+                        ids.push(cid.to_string());
+                    }
+                    sqlx::query(
+                        "DELETE FROM private_space_records WHERE space_id = $1 AND repo = $2 \
+                         AND (collection, rkey, cid) NOT IN (SELECT c, k, d FROM unnest($3::text[], $4::text[], $5::text[]) AS u (c, k, d))",
+                    )
+                    .bind(id)
+                    .bind(repo)
+                    .bind(&cs)
+                    .bind(&ks)
+                    .bind(&ids)
+                    .execute(&mut *tx)
+                    .await?;
+                    metrics::counter!(metric::REPO_FAILURES, "reason" => "records_takendown").increment(1);
+                }
                 // `settle` refuses an unknown change before any apply.
                 _ => {}
             }
@@ -830,7 +937,8 @@ impl Umbrae {
                 }
             }
         }
-        sqlx::query("UPDATE private_spaces SET cursor = $2, synced_at = now(), failing_since = NULL, refresh_failing_since = NULL WHERE id = $1")
+        // A space that answered is served again, and its move is settled.
+        sqlx::query("UPDATE private_spaces SET cursor = $2, synced_at = now(), failing_since = NULL, refresh_failing_since = NULL, moved_at = NULL, unserved_since = NULL WHERE id = $1")
             .bind(id)
             .bind(serde_json::to_value(&cursor).unwrap_or_default())
             .execute(&mut *tx)
@@ -915,7 +1023,11 @@ impl Umbrae {
                 }
             }
         }
-        let synced_at: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT synced_at FROM private_spaces WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
+        let (synced_at, unserved): (Option<DateTime<Utc>>, bool) =
+            sqlx::query_as("SELECT synced_at, unserved_since IS NOT NULL FROM private_spaces WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
+        // Umbrae v0.9.0: missing after its authority moved, it shows to
+        // nobody until it answers again or is dropped.
+        state.deleted |= unserved;
         Ok(Held { id, space: space.clone(), kind, state, synced_at })
     }
 
@@ -1084,8 +1196,9 @@ impl Umbrae {
     /// The spaces the timer makes due: every space with a live credential
     /// not synced for 10 minutes, and the day's full re-syncs.
     async fn timer_due(&self, full_on: &mut HashMap<i64, chrono::NaiveDate>) -> Result<Vec<Job>, sqlx::Error> {
-        let rows: Vec<(i64, Option<DateTime<Utc>>, String)> = sqlx::query_as(
-            "SELECT id, synced_at, kind FROM private_spaces WHERE NOT deleted AND NOT pending AND sealed_cred IS NOT NULL AND cred_expires > now()",
+        type Row = (i64, Option<DateTime<Utc>>, String, bool);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT id, synced_at, kind, takendown_repos FROM private_spaces WHERE NOT deleted AND NOT pending AND sealed_cred IS NOT NULL AND cred_expires > now()",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -1095,13 +1208,15 @@ impl Umbrae {
         let mut out = Vec::new();
         let every = i64::from(self.cfg.communities.full_sync_days.max(1));
         let day = i64::from(chrono::Datelike::num_days_from_ce(&today));
-        for (id, synced_at, kind) in rows {
+        for (id, synced_at, kind, takendown) in rows {
             // Each space's slot in the day, from its id.
             let hash = u64::from_le_bytes(blake3::hash(&id.to_le_bytes()).as_bytes()[..8].try_into().unwrap_or([0; 8]));
             let slot = i64::try_from(hash % 86_400).unwrap_or(0);
             // A community's full re-sync every `full_sync_days`, on its own
-            // day (umbrae-communities design §10).
-            let its_day = kind != "community" || (day + i64::try_from(hash % 1024).unwrap_or(0)) % every == 0;
+            // day (umbrae-communities design §10); a space whose host took
+            // a record down, every day until a full sync has none (Umbrae
+            // v0.9.0: op replay never learns of one).
+            let its_day = takendown || kind != "community" || (day + i64::try_from(hash % 1024).unwrap_or(0)) % every == 0;
             let full = its_day && secs_today >= slot && full_on.get(&id) != Some(&today);
             if full {
                 full_on.insert(id, today);
