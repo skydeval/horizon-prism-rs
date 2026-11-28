@@ -267,6 +267,20 @@ async fn approvals_in_the_private_space() {
     w.db.drop_db().await;
 }
 
+/// A failed renewal of Prism's own credential waits out its backoff before
+/// the next try; a success clears it.
+#[tokio::test]
+async fn failed_renewals_back_off() {
+    let Some(w) = world("umbrae_pa_renew_backoff").await else { return };
+    let uri = w.space.to_string();
+    assert!(w.u.renew_ready(&uri));
+    w.u.renew_settled(&uri, false, Some(chrono::Utc::now() + chrono::TimeDelta::minutes(1)), "private");
+    assert!(!w.u.renew_ready(&uri), "backing off");
+    w.u.renew_settled(&uri, true, None, "private");
+    assert!(w.u.renew_ready(&uri));
+    w.db.drop_db().await;
+}
+
 /// The authors of `subject`'s interactions `viewer` sees.
 async fn authors(u: &Umbrae, viewer: &str, subject: &str) -> Vec<String> {
     match u.list_private_interactions(viewer, subject, None, 50, None).await.expect("db") {

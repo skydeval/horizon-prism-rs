@@ -616,11 +616,11 @@ impl Umbrae {
             let due = match &row {
                 Some((sealed, expires, issued, id)) => {
                     let live = self.credential(*id, sealed.as_deref()).is_some_and(|c| !c.needs_renewal(unix_now(), 0));
-                    super::delegations::due(live, *expires, *issued, now)
+                    super::communities::app_due(live, *expires, *issued, now)
                 }
                 None => true,
             };
-            if !due {
+            if !due || (row.is_some() && !self.renew_ready(&uri)) {
                 continue;
             }
             {
@@ -630,7 +630,11 @@ impl Umbrae {
                 }
                 tried.insert(uri.clone(), Instant::now());
             }
-            if self.sync_private(&owner).await? {
+            let ok = self.sync_private(&owner).await?;
+            if row.is_some() {
+                self.renew_settled(&uri, ok, row.as_ref().and_then(|r| r.1), "private");
+            }
+            if ok {
                 n += 1;
             }
         }

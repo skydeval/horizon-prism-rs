@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use umbrae::Members;
 use umbrae::community::Role;
 use umbrae_core::policy::MemberAccess;
@@ -169,6 +169,34 @@ type CredRow = (Option<Vec<u8>>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, i
 /// A missing writer's space is tried again after this long (v2 §5).
 pub(crate) fn retry_after(mins: u32) -> Duration {
     Duration::from_secs(u64::from(mins.max(1)) * 60)
+}
+
+/// Prism's own attested credentials (community and private spaces) are
+/// renewed once this share of their lifetime has passed: half, so about 5
+/// minutes into a 10-minute credential.
+pub(crate) const APP_RENEW_AT: (i64, i64) = (1, 2);
+/// How often the renewal round runs, and the first retry after a failed
+/// renewal; each further failure doubles the wait, up to [`APP_RETRY_MAX`].
+pub(crate) const APP_ROUND: Duration = Duration::from_secs(15);
+pub(crate) const APP_RETRY_MAX: Duration = Duration::from_secs(60);
+/// A renewal still failing with less than this left is warned about.
+pub(crate) const APP_WARN_LEFT: TimeDelta = TimeDelta::minutes(2);
+
+/// Whether one of Prism's own credentials is due for renewal: missing, not
+/// usable, expired, or past [`APP_RENEW_AT`] of its lifetime. One with no
+/// issue time is due at once.
+pub(crate) fn app_due(live: bool, expires: Option<DateTime<Utc>>, issued: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    let (true, Some(exp), Some(issued)) = (live, expires, issued) else { return true };
+    if now >= exp {
+        return true;
+    }
+    let life = (exp - issued).num_seconds().max(0);
+    now - issued >= TimeDelta::seconds(life * APP_RENEW_AT.0 / APP_RENEW_AT.1)
+}
+
+/// The wait before retrying after the `failures`th failed renewal in a row.
+pub(crate) fn app_retry_after(failures: u32) -> Duration {
+    APP_ROUND.saturating_mul(1u32 << failures.saturating_sub(1).min(8)).min(APP_RETRY_MAX)
 }
 
 impl Umbrae {
@@ -478,6 +506,30 @@ impl Umbrae {
         Ok(())
     }
 
+    /// Whether a renewal of `uri` may be tried now: no failed one waiting out
+    /// its backoff.
+    pub(crate) fn renew_ready(&self, uri: &str) -> bool {
+        let backoff = self.renew_backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        backoff.get(uri).is_none_or(|(_, next)| Instant::now() >= *next)
+    }
+
+    /// A renewal of `uri` settled: a success clears its backoff; a failure
+    /// waits [`app_retry_after`] before the next try, and one with less than
+    /// [`APP_WARN_LEFT`] left on the held credential is warned about.
+    pub(crate) fn renew_settled(&self, uri: &str, ok: bool, expires: Option<DateTime<Utc>>, kind: &'static str) {
+        let mut backoff = self.renew_backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ok {
+            backoff.remove(uri);
+            return;
+        }
+        let failures = backoff.get(uri).map_or(0, |(n, _)| *n).saturating_add(1);
+        backoff.insert(uri.to_string(), (failures, Instant::now() + app_retry_after(failures)));
+        drop(backoff);
+        if expires.is_some_and(|e| e - Utc::now() < APP_WARN_LEFT) {
+            tracing::warn!(event = "umbrae_app_renew_failing", kind, outcome = if expires.is_some_and(|e| e <= Utc::now()) { "expired" } else { "expiring" }, failures, "renewing Prism's own space credential keeps failing; retrying with backoff");
+        }
+    }
+
     /// One renewal round (v2 §5): every writer's space whose credential is
     /// due, and every missing one not tried within the retry window.
     ///
@@ -504,11 +556,11 @@ impl Umbrae {
                 let due = match &row {
                     Some((sealed, expires, issued, id)) => {
                         let live = self.credential(*id, sealed.as_deref()).is_some_and(|cr| !cr.needs_renewal(unix_now(), 0));
-                        super::delegations::due(live, *expires, *issued, now)
+                        app_due(live, *expires, *issued, now)
                     }
                     None => true,
                 };
-                if !due {
+                if !due || (row.is_some() && !self.renew_ready(&uri)) {
                     continue;
                 }
                 {
@@ -518,7 +570,11 @@ impl Umbrae {
                     }
                     tried.insert(uri.clone(), Instant::now());
                 }
-                if self.sync_writer(c, did).await? {
+                let ok = self.sync_writer(c, did).await?;
+                if row.is_some() {
+                    self.renew_settled(&uri, ok, row.as_ref().and_then(|r| r.1), "community");
+                }
+                if ok {
                     n += 1;
                 }
             }
@@ -526,10 +582,10 @@ impl Umbrae {
         Ok(n)
     }
 
-    /// Run the renewal rounds until aborted: each minute, and at once after
-    /// a change.
+    /// Run the renewal rounds until aborted: every [`APP_ROUND`], and at
+    /// once after a change.
     pub(crate) async fn run_communities(self: Arc<Self>) {
-        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        let mut tick = tokio::time::interval(APP_ROUND);
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
@@ -743,6 +799,28 @@ impl Umbrae {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prism's own credentials renew at half their life, not just before
+    /// they lapse: a 10-minute one at 5 minutes; missing, unusable, expired
+    /// or of no known issue time at once. Failed renewals back off from one
+    /// round, doubling, to the cap.
+    #[test]
+    fn app_credentials_renew_at_half_life() {
+        let issued = DateTime::from_timestamp(1_800_000_000, 0).expect("t");
+        let exp = issued + TimeDelta::minutes(10);
+        let at = |m: i64, s: i64| issued + TimeDelta::minutes(m) + TimeDelta::seconds(s);
+        assert!(!app_due(true, Some(exp), Some(issued), at(0, 0)));
+        assert!(!app_due(true, Some(exp), Some(issued), at(4, 59)));
+        assert!(app_due(true, Some(exp), Some(issued), at(5, 0)));
+        assert!(app_due(true, Some(exp), Some(issued), at(10, 0)));
+        assert!(app_due(false, Some(exp), Some(issued), at(1, 0)));
+        assert!(app_due(true, None, Some(issued), at(1, 0)));
+        assert!(app_due(true, Some(exp), None, at(1, 0)));
+        assert_eq!(app_retry_after(1), APP_ROUND);
+        assert_eq!(app_retry_after(2), APP_ROUND * 2);
+        assert_eq!(app_retry_after(3), APP_RETRY_MAX);
+        assert_eq!(app_retry_after(40), APP_RETRY_MAX);
+    }
 
     /// The DID document lists `#umbrae_app` only while on; a policy names
     /// this app only by its exact ref.

@@ -209,6 +209,9 @@ pub(crate) struct Umbrae {
     pub(crate) communities: ArcSwap<communities::Kept>,
     /// When each missing writer's space was last tried, by its URI.
     pub(crate) tried: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// Failed renewals of Prism's own credentials in a row, and when the
+    /// next may be tried, by space URI.
+    pub(crate) renew_backoff: std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>,
     /// Wakes the community renewal round after a change.
     pub(crate) community_kick: tokio::sync::Notify,
     /// The private accounts registered here, by DID.
@@ -245,6 +248,7 @@ impl Umbrae {
             live: std::sync::OnceLock::new(),
             communities: ArcSwap::from_pointee(communities::Kept::default()),
             tried: std::sync::Mutex::new(HashMap::new()),
+            renew_backoff: std::sync::Mutex::new(HashMap::new()),
             community_kick: tokio::sync::Notify::new(),
             private_owners: ArcSwap::from_pointee(HashSet::new()),
         })
