@@ -28,6 +28,7 @@ use super::context::{Ctx, SERVE_AGE};
 use super::delegations::Entry;
 use super::engine::{Refused, RowOut};
 use super::private_accounts as pa;
+use super::private_threads::{Batch, Cand, PaGate, PaPostgate};
 use super::{Held, Kind, Umbrae, unix_now};
 use crate::hydration::ts;
 
@@ -74,6 +75,9 @@ pub(crate) struct Memo {
     admits: HashMap<(String, String), bool>,
     blocks: HashMap<(String, String), Tri>,
     farsight: crate::private_tier::farsight_gate::Memo,
+    /// Threadgates and postgates read, by the gated post's private URI.
+    pub(super) threadgates: HashMap<String, Option<Arc<PaGate>>>,
+    pub(super) postgates: HashMap<String, Option<Arc<PaPostgate>>>,
 }
 
 /// One held private-space row as served.
@@ -297,7 +301,7 @@ impl Umbrae {
     }
 
     /// Public follows `(a follows b, b follows a)`.
-    async fn follows_between(&self, a: &str, b: &str) -> Result<(bool, bool), sqlx::Error> {
+    pub(crate) async fn follows_between(&self, a: &str, b: &str) -> Result<(bool, bool), sqlx::Error> {
         let sql = format!("SELECT {}, {}", crate::private_tier::schema::follow_edge("$1", "$2"), crate::private_tier::schema::follow_edge("$2", "$1"));
         sqlx::query_as(&sql).bind(a).bind(b).fetch_one(&self.pool).await
     }
@@ -691,8 +695,16 @@ impl Umbrae {
     /// held here that the viewer can't see.
     async fn item(&self, row: &PaRow, viewer: &str, memo: &mut Memo) -> Result<Option<Value>, sqlx::Error> {
         let Some(value) = super::json::block_to_json_exact(&row.value) else { return Ok(None) };
+        self.item_value(&row.uri, &row.cid, &row.repo, &row.collection, value, viewer, memo).await.map(Some)
+    }
+
+    /// [`Umbrae::item`] for a record's parts, in-boundary or public. A quote
+    /// the quoted private post's postgate detaches for the viewer carries
+    /// `detached: true`.
+    #[allow(clippy::too_many_arguments)]
+    async fn item_value(&self, uri: &str, cid: &str, author: &str, collection: &str, value: Value, viewer: &str, memo: &mut Memo) -> Result<Value, sqlx::Error> {
         let mut unavailable: Vec<&str> = Vec::new();
-        let slots: [(&str, Option<String>); 4] = match row.collection.as_str() {
+        let slots: [(&str, Option<String>); 4] = match collection {
             pa::POST => [
                 ("root", value.pointer("/reply/root/uri").and_then(Value::as_str).map(str::to_string)),
                 ("parent", value.pointer("/reply/parent/uri").and_then(Value::as_str).map(str::to_string)),
@@ -708,11 +720,18 @@ impl Umbrae {
                 unavailable.push(slot);
             }
         }
-        let mut out = json!({"uri": row.uri, "cid": row.cid, "author": row.repo, "value": value});
+        let detached = match pa::quoted(&value).filter(|_| collection == pa::POST && !unavailable.contains(&"quote")) {
+            Some(q) => self.quote_detached(uri, author, q, viewer, memo).await?,
+            None => false,
+        };
+        let mut out = json!({"uri": uri, "cid": cid, "author": author, "value": value});
         if !unavailable.is_empty() {
             out["unavailable"] = json!(unavailable);
         }
-        Ok(Some(out))
+        if detached {
+            out["detached"] = json!(true);
+        }
+        Ok(out)
     }
 
     /// Whether a reference is visible: anything outside a private space
@@ -810,9 +829,12 @@ impl Umbrae {
         Ok(json!({"records": records}))
     }
 
-    /// `listInteractions`: replies, quotes, likes and reposts of `subject`
-    /// in its owner's private space, newest first, each by an actor the
-    /// viewer may see there.
+    /// `listInteractions`: replies, quotes, likes and reposts of `subject`,
+    /// in its owner's private space and, for a record with a public alias,
+    /// the stored public ones naming that alias; merged newest first by
+    /// `(time, uri)`, each by an actor the viewer may see there. A reply its
+    /// root's threadgate gates for the viewer, and a quote the subject's
+    /// postgate detaches, are left out.
     ///
     /// # Errors
     ///
@@ -834,41 +856,111 @@ impl Umbrae {
             },
         };
         let forms = pa::forms(&p);
-        let (at, key) = after.and_then(cursor_parts).map_or((None, String::new()), |(a, k)| (Some(a), k));
+        // The public alias's key in the public index, when it has one.
+        let public = match umbrae::space::public_uri(&p) {
+            Some(u) => crate::db::ids::whole_key(&self.pool, &u.to_string()).await?,
+            None => None,
+        };
+        let n = limit as usize + 1;
+        let mut pos: Option<(DateTime<Utc>, String)> = after.and_then(cursor_parts);
         let mut out = Vec::new();
-        let mut last: Option<(DateTime<Utc>, String)> = at.map(|a| (a, key));
-        // Pages of rows until `limit` items show or the rows run out.
+        // Pages of the merged sources until `limit` items show or every
+        // source runs out.
         loop {
-            let (lat, lkey) = last.clone().map_or((None, String::new()), |(a, k)| (Some(a), k));
-            let rows: Vec<PaRow> = sqlx::query_as(&format!(
-                "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND checked = ANY($2) AND (reply_parent = ANY($3) OR quote = ANY($3)) \
-                   AND ($4::timestamptz IS NULL OR (first_at, uri COLLATE \"C\") < ($4, $5 COLLATE \"C\")) \
-                 ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT $6"
-            ))
-            .bind(h.id)
-            .bind(&words)
-            .bind(&forms)
-            .bind(lat)
-            .bind(&lkey)
-            .bind(i64::from(limit) + 1)
-            .fetch_all(&self.pool)
-            .await?;
-            let n = rows.len();
-            for row in rows {
-                if out.len() >= limit as usize {
-                    return Ok(Ok((out, last.map(|(a, k)| cursor_text(a, &k)))));
+            let mut batches: Vec<Batch> = vec![self.inboundary(h.id, &words, &forms, pos.as_ref(), n).await?];
+            if let Some(key) = public {
+                if words.iter().any(|w| w == "pa_post") {
+                    batches.push(self.public_posts(key, pos.as_ref(), n).await?);
                 }
-                last = Some((row.first_at, row.uri.clone()));
-                if self.sees(&owner, &row.repo, viewer, &mut memo).await?
-                    && let Some(v) = self.item(&row, viewer, &mut memo).await?
-                {
+                if words.iter().any(|w| w == "pa_like") {
+                    batches.push(self.public_marks(false, key, pos.as_ref(), n).await?);
+                }
+                if words.iter().any(|w| w == "pa_repost") {
+                    batches.push(self.public_marks(true, key, pos.as_ref(), n).await?);
+                }
+            }
+            let (cands, floor) = super::private_threads::merge(batches);
+            for c in cands {
+                if out.len() >= limit as usize {
+                    return Ok(Ok((out, pos.map(|(a, k)| cursor_text(a, &k)))));
+                }
+                pos = Some(c.pos());
+                if let Some(v) = self.interaction(&owner, &forms, c, viewer, &mut memo).await? {
                     out.push(v);
                 }
             }
-            if n <= limit as usize {
+            if floor.is_none() {
                 return Ok(Ok((out, None)));
             }
         }
+    }
+
+    /// The in-boundary interactions with a record of forms `forms` in the
+    /// private space `space_id`, after `pos`: up to `n`, newest first by
+    /// `(first_at, uri)`.
+    async fn inboundary(&self, space_id: i64, words: &[String], forms: &[String], pos: Option<&(DateTime<Utc>, String)>, n: usize) -> Result<Batch, sqlx::Error> {
+        let (at, key) = pos.map_or((None, String::new()), |(a, k)| (Some(*a), k.clone()));
+        let rows: Vec<PaRow> = sqlx::query_as(&format!(
+            "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND checked = ANY($2) AND (reply_parent = ANY($3) OR quote = ANY($3)) \
+               AND ($4::timestamptz IS NULL OR (first_at, uri COLLATE \"C\") < ($4, $5 COLLATE \"C\")) \
+             ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT $6"
+        ))
+        .bind(space_id)
+        .bind(words)
+        .bind(forms)
+        .bind(at)
+        .bind(&key)
+        .bind(i64::try_from(n).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        let last = rows.last().filter(|_| rows.len() >= n).map(|r| (r.first_at, r.uri.clone()));
+        let cands = rows
+            .into_iter()
+            .map(|r| Cand {
+                at: r.first_at,
+                collection: match r.collection.as_str() {
+                    pa::LIKE => pa::LIKE,
+                    pa::REPOST => pa::REPOST,
+                    _ => pa::POST,
+                },
+                value: super::json::block_to_json_exact(&r.value),
+                uri: r.uri,
+                author: r.repo,
+                cid: r.cid,
+                public: false,
+            })
+            .collect();
+        Ok((cands, last))
+    }
+
+    /// One interaction with the record of forms `forms`, served when the
+    /// viewer may see its author in `owner`'s space, its root's threadgate
+    /// doesn't gate it and the subject's postgate doesn't detach it. A public
+    /// copy of the owner's own record that is also held in its space is
+    /// left to the held one.
+    async fn interaction(&self, owner: &str, forms: &[String], c: Cand, viewer: &str, memo: &mut Memo) -> Result<Option<Value>, sqlx::Error> {
+        let Some(value) = c.value else { return Ok(None) };
+        if !self.sees(owner, &c.author, viewer, memo).await? {
+            return Ok(None);
+        }
+        if c.public
+            && c.author == owner
+            && let Some(own) = pa::as_private(&c.uri)
+            && self.held_row(&own).await?.is_some()
+        {
+            return Ok(None);
+        }
+        if c.collection == pa::POST {
+            if self.reply_gated(&c.uri, &c.author, &value, viewer, memo).await? {
+                return Ok(None);
+            }
+            if let Some(q) = pa::quoted(&value).filter(|q| forms.iter().any(|f| f == q))
+                && self.quote_detached(&c.uri, &c.author, q, viewer, memo).await?
+            {
+                return Ok(None);
+            }
+        }
+        self.item_value(&c.uri, &c.cid, &c.author, c.collection, value, viewer, memo).await.map(Some)
     }
 
     /// `getBlob`: the space and `mimeType` of blob `cid` of `actor`, when a

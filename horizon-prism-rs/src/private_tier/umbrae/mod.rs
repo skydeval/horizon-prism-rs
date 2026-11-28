@@ -37,6 +37,7 @@ pub(crate) mod notify;
 pub(crate) mod private_accounts;
 pub(crate) mod private_routes;
 pub(crate) mod private_serve;
+pub(crate) mod private_threads;
 pub(crate) mod profiles;
 pub(crate) mod readers;
 pub(crate) mod retention;

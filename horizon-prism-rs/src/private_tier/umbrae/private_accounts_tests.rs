@@ -235,6 +235,145 @@ async fn interactions_need_the_actor_to_pass() {
     w.db.drop_db().await;
 }
 
+fn quote(subject: &str, cid: &str) -> Value {
+    json!({"$type": POST, "text": "q", "createdAt": AT, "embed": {"$type": "app.bsky.embed.record", "record": {"uri": subject, "cid": cid}}})
+}
+
+/// Every item of `subject`'s interactions `viewer` sees, page by page.
+async fn pages(u: &Umbrae, viewer: &str, subject: &str, collection: Option<&str>, limit: u32) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..50 {
+        let (items, next) = u.list_private_interactions(viewer, subject, collection, limit, cursor.as_deref()).await.expect("db").expect("served");
+        assert!(items.len() <= limit as usize);
+        out.extend(items);
+        match next {
+            Some(c) => cursor = Some(c),
+            None => return out,
+        }
+    }
+    panic!("the pages never end");
+}
+
+/// Old public replies, quotes, likes and reposts of a private post's
+/// public alias are merged with the in-boundary ones in one stable order,
+/// each shown only while its author passes the owner's rules; a like's
+/// value is rebuilt with its own CID; nothing for a viewer who doesn't pass.
+#[tokio::test]
+async fn public_interactions_join_the_boundary() {
+    let Some(w) = world("umbrae_pa_public_interactions").await else { return };
+    w.host.group(&w.followers, &group_policy(None), &[(BOB, true, false), (CAROL, true, false)]);
+    let root = format!("at://{ALICE}/{POST}/{}", tid(1));
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    w.host.put(&w.space, BOB, POST, &tid(3), &reply(&root, &root, &cid));
+    w.sync_all().await;
+    let p = &w.u.pool;
+    let at = |mins: i64| Some(chrono::Utc::now() - chrono::TimeDelta::minutes(mins));
+    let carol_reply = crate::test_support::posts::put(p, CAROL, &tid(20), &reply(&root, &root, &cid), at(30)).await;
+    let bob_quote = crate::test_support::posts::put(p, BOB, &tid(21), &quote(&root, &cid), at(20)).await;
+    let dan_reply = crate::test_support::posts::put(p, DAN, &tid(22), &reply(&root, &root, &cid), at(10)).await;
+    let bob_like = crate::test_support::interactions::like(p, BOB, &tid(23), &root).await;
+    let dan_like = crate::test_support::interactions::like(p, DAN, &tid(24), &root).await;
+    let bob_repost = crate::test_support::interactions::repost(p, BOB, &tid(25), &root).await;
+    let uris = |items: &[Value]| items.iter().filter_map(|i| i["uri"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    let all = pages(&w.u, CAROL, &root, None, 50).await;
+    let mut got = uris(&all);
+    got.sort();
+    let mut want = vec![w.uri(BOB, 3), carol_reply.clone(), bob_quote.clone(), bob_like.clone(), bob_repost.clone()];
+    want.sort();
+    assert_eq!(got, want, "Dan never passed");
+    assert!(!got.contains(&dan_reply) && !got.contains(&dan_like));
+    // One stable order, page by page, whatever the page size.
+    for limit in [1, 2, 3] {
+        assert_eq!(uris(&pages(&w.u, CAROL, &root, None, limit).await), uris(&all), "limit {limit}");
+    }
+    // The same record shape: a like rebuilt from its row, its CID its own.
+    let like = all.iter().find(|i| i["uri"] == json!(bob_like)).expect("like");
+    assert_eq!(like["author"], json!(BOB));
+    assert_eq!(like["value"]["$type"], json!(pa::LIKE));
+    assert_eq!(like["value"]["subject"]["uri"], json!(root));
+    assert!(like["cid"].as_str().is_some_and(|c| c.starts_with("bafyrei")));
+    let reply_item = all.iter().find(|i| i["uri"] == json!(carol_reply)).expect("reply");
+    assert_eq!(reply_item["value"]["reply"]["parent"]["uri"], json!(root));
+    // The collection filter, and the in-boundary form of the subject.
+    assert_eq!(uris(&pages(&w.u, CAROL, &w.uri(ALICE, 1), Some(pa::LIKE), 50).await), std::slice::from_ref(&bob_like));
+    // Bob loses access: his public interactions hide with his in-boundary one.
+    w.host.group(&w.followers, &group_policy(None), &[(CAROL, true, false)]);
+    w.host.delete(&w.followers, ALICE, umbrae_core::policy::MEMBER_RECORD, &umbrae_core::policy::did_to_record_key(BOB));
+    w.sync_all().await;
+    assert_eq!(uris(&pages(&w.u, CAROL, &root, None, 50).await), [carol_reply]);
+    assert!(authors(&w.u, DAN, &root).await.is_empty());
+    w.db.drop_db().await;
+}
+
+/// The owner's threadgate and postgate in its space, enforced when serving:
+/// a hidden reply and one its `allow` doesn't admit leave the thread (but
+/// not for their own author), a detached quote leaves the quotes and is
+/// marked on a direct fetch, a malformed gate admits nobody; `checkAccess`
+/// still follows the rules alone.
+#[tokio::test]
+async fn gates_apply_to_the_boundary() {
+    let Some(w) = world("umbrae_pa_gates").await else { return };
+    w.host.group(&w.followers, &group_policy(None), &[(BOB, true, false), (CAROL, true, false), (DAN, true, false)]);
+    let root = w.uri(ALICE, 1);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    w.host.put(&w.space, BOB, POST, &tid(3), &reply(&root, &root, &cid));
+    w.host.put(&w.space, CAROL, POST, &tid(4), &reply(&root, &root, &cid));
+    w.host.put(&w.space, DAN, POST, &tid(5), &reply(&root, &root, &cid));
+    crate::test_support::graph::follow(&w.u.pool, ALICE, BOB, "3kfollowbbb2").await;
+    let gate = |allow: Value, hidden: Vec<String>| json!({"$type": umbrae_lexicons::BSKY_THREADGATE, "post": root, "allow": allow, "hiddenReplies": hidden, "createdAt": AT});
+    w.host.put(&w.space, ALICE, umbrae_lexicons::BSKY_THREADGATE, &tid(1), &gate(json!([{"$type": "app.bsky.feed.threadgate#followingRule"}]), vec![w.uri(CAROL, 4)]));
+    w.sync_all().await;
+    let replies = |viewer: &'static str| {
+        let u = Arc::clone(&w.u);
+        let root = root.clone();
+        async move { authors(&u, viewer, &root).await }
+    };
+    assert_eq!(replies(BOB).await, [BOB.to_string()], "Carol's is hidden, Dan's not allowed");
+    assert_eq!(replies(ALICE).await, [BOB.to_string()]);
+    let mut dan = replies(DAN).await;
+    dan.sort();
+    assert_eq!(dan, [BOB.to_string(), DAN.to_string()], "a viewer's own reply stays");
+    assert_eq!(replies(CAROL).await.len(), 2);
+    // A write is still the rules' alone.
+    assert_eq!(w.u.check_access(&w.space, Some(DAN), None).await.0, Answer { read: false, write: true });
+    // A malformed gate: nobody may reply.
+    w.host.put(&w.space, ALICE, umbrae_lexicons::BSKY_THREADGATE, &tid(1), &gate(json!("everyone"), Vec::new()));
+    w.sync_all().await;
+    assert!(replies(ALICE).await.is_empty());
+    assert_eq!(replies(BOB).await, [BOB.to_string()]);
+    assert_eq!(replies(CAROL).await, [CAROL.to_string()]);
+    w.host.delete(&w.space, ALICE, umbrae_lexicons::BSKY_THREADGATE, &tid(1));
+    // The postgate: Bob's quote detached; then quoting disabled.
+    let bob_quote = w.uri(BOB, 7);
+    w.host.put(&w.space, BOB, POST, &tid(7), &quote(&root, &cid));
+    w.host.put(&w.space, CAROL, POST, &tid(8), &quote(&root, &cid));
+    let postgate = |rules: Value, detached: Vec<String>| json!({"$type": umbrae_lexicons::BSKY_POSTGATE, "post": root, "embeddingRules": rules, "detachedEmbeddingUris": detached, "createdAt": AT});
+    w.host.put(&w.space, ALICE, umbrae_lexicons::BSKY_POSTGATE, &tid(1), &postgate(json!([]), vec![bob_quote.clone()]));
+    w.sync_all().await;
+    let quotes = |viewer: &'static str| {
+        let u = Arc::clone(&w.u);
+        let root = root.clone();
+        async move {
+            let items = pages(&u, viewer, &root, None, 50).await;
+            let mut q: Vec<String> = items.iter().filter(|i| i["value"]["embed"].is_object()).filter_map(|i| i["author"].as_str().map(str::to_string)).collect();
+            q.sort();
+            q
+        }
+    };
+    assert_eq!(quotes(CAROL).await, [CAROL.to_string()], "Bob's quote is detached");
+    assert_eq!(quotes(BOB).await, [BOB.to_string(), CAROL.to_string()], "not for its author");
+    let got = w.u.get_private_records(CAROL, std::slice::from_ref(&bob_quote)).await.expect("get");
+    assert_eq!(got["records"][0]["detached"], json!(true), "a direct fetch marks it");
+    let own = w.u.get_private_records(BOB, std::slice::from_ref(&bob_quote)).await.expect("get");
+    assert!(own["records"][0].get("detached").is_none());
+    w.host.put(&w.space, ALICE, umbrae_lexicons::BSKY_POSTGATE, &tid(1), &postgate(json!([{"$type": "app.bsky.feed.postgate#disableRule"}]), Vec::new()));
+    w.sync_all().await;
+    assert!(quotes(DAN).await.is_empty(), "quoting disabled");
+    assert_eq!(quotes(CAROL).await, [CAROL.to_string()]);
+    w.db.drop_db().await;
+}
+
 /// Requests: refused for an actor not private here; `requested` until
 /// approved, then dropped; `getAccess` follows; an owner dismisses with
 /// `withdrawRequest`.
