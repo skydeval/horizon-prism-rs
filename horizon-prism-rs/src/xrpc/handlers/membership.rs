@@ -21,6 +21,8 @@
 //!   `Retry-After: 60`. Every other refusal is `notEligible`, which can be
 //!   temporary: a cached refusal expires after
 //!   `community.enroll_refusal_cache_secs`.
+//! - `amp` is the one feature that depends on the caller: `music.access`
+//!   and the Amp list, the music gate's own test (`music::amp_allows`).
 //! - It reads no private table and renders no private view, so it has no
 //!   floor: the answer concerns only the caller.
 
@@ -79,6 +81,10 @@ pub const FEATURE_BLOCKS_CHECK: &str = "blocks.check";
 /// `app.nearhorizon.settings.get` and `put` are served: a member's client
 /// settings, synced between its clients. Always listed, last.
 pub const FEATURE_CLIENT_SETTINGS: &str = "client.settings";
+/// Horizon Amp is available to this caller (`music.access` and the Amp
+/// list): the one entry that depends on the caller, listed just before
+/// [`FEATURE_MUSIC_SYNC`] and [`FEATURE_MUSIC_SHARE`].
+pub const FEATURE_AMP: &str = "amp";
 /// `app.nearhorizon.music.getLists` and `putLists` are served: the
 /// `music.sync` module is on.
 pub const FEATURE_MUSIC_SYNC: &str = "music.sync";
@@ -305,6 +311,12 @@ impl MembershipSettings {
     /// the live `threadlens.access`.
     #[must_use]
     pub fn features(&self) -> Vec<&'static str> {
+        self.features_for(false)
+    }
+
+    /// [`Self::features`] for a caller, with [`FEATURE_AMP`] while `amp`.
+    #[must_use]
+    pub fn features_for(&self, amp: bool) -> Vec<&'static str> {
         let mut out = self.private_features.to_vec();
         if self.any_pds && !self.private_features.is_empty() {
             out.push(FEATURE_ANY_PDS);
@@ -349,7 +361,11 @@ impl MembershipSettings {
         // A member's client settings (`app.nearhorizon.settings.*`):
         // always served, so always listed.
         out.push(FEATURE_CLIENT_SETTINGS);
-        // Horizon Amp's music modules, each while it is on, last.
+        // Horizon Amp for this caller, then its music modules, each while
+        // it is on, last.
+        if amp {
+            out.push(FEATURE_AMP);
+        }
         if live.music_sync {
             out.push(FEATURE_MUSIC_SYNC);
         }
@@ -410,7 +426,11 @@ pub async fn get_membership(State(s): State<AppState>, ConnectInfo(peer): Connec
         metrics::counter!(crate::xrpc::errors::METRIC_REINDEXING, "site" => "membership").increment(1);
         headers.push((RETRY_AFTER, HeaderValue::from(s.membership.reindex_retry_secs)));
     }
-    let features = s.membership.features();
+    // Amp: the music gate's own test, a `members` row (ready or not) for
+    // a member.
+    let member = matches!(enrollment, Enrollment::Member { .. } | Enrollment::Enrolled);
+    let amp = crate::xrpc::handlers::music::amp_allows(s.hydrator.pool(), s.membership.live.load().music_access, &caller.did, member).await?;
+    let features = s.membership.features_for(amp);
     let permissions = s.membership.permissions(status, &features);
     let mut answer = json!({
         "privateRead": permissions.private_read,
@@ -543,7 +563,7 @@ mod tests {
         // The private values, then Thread Lens's (amendment 1 §0A).
         // `private.anyPds` follows them while `private_any_pds.enabled`
         // (private-encode design §7; on by default).
-        let features = json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS]).collect::<Vec<_>>());
+        let features = json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS, FEATURE_AMP]).collect::<Vec<_>>());
         assert_eq!(json!(FEATURES), json!(["private", "private.embeds", "private.bookmarks", "private.gates", "private.interactions", "private.notifications", "private.freshIndex", "private.paging", "private.crossPdsReplies", "private.following", "private.search", "private.threadAudience", "private.mediaFilters", "private.notificationPreferences", "private.unreadReasons", "private.replyContext", "private.notificationSubjects", "private.notServed", "private.degraded", "private.reindexing", "private.listBlocks", "private.activitySubscriptions", "private.publicRootGates", "private.appearance", "private.appearanceRetention", "private.audiences", "private.moderationLabels"]));
         // T-N9 (private notification preferences design §8): the
         // preferences' feature followed every value before it; the fast
@@ -596,7 +616,7 @@ mod tests {
 
         // The private tier disabled: no private features; Thread Lens's.
         let (status, _, v) = call(&client, &disabled_base, Some(&token(1, BOB))).await;
-        assert_eq!((status, &v), (200, &answer("member", &json!(["threadLens", "threadLens.signedIn", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings"]), [false, false, true], 3600)));
+        assert_eq!((status, &v), (200, &answer("member", &json!(["threadLens", "threadLens.signedIn", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings", "amp"]), [false, false, true], 3600)));
         db.drop_db().await;
     }
 
@@ -766,7 +786,7 @@ mod tests {
         exec(p, "INSERT INTO members (did, source) VALUES ('did:plc:bbbbbbbbbbbbbbbbbbbbbbbb', 'admin')").await;
         let aud = format!("did:web:{AUDIENCE_HOST}");
         let client = reqwest::Client::new();
-        let features = json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS]).collect::<Vec<_>>());
+        let features = json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS, FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ, FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS, FEATURE_AMP]).collect::<Vec<_>>());
         let timeline = |base: &str, i: u8, did: &str| {
             let token = mint(&signing_key(i + 3), did, &aud, Some("app.bsky.feed.getTimeline"));
             let req = client.get(format!("{base}/xrpc/app.bsky.feed.getTimeline")).header("authorization", format!("Bearer {token}"));
@@ -897,26 +917,83 @@ mod tests {
         let disabled_base = serve(disabled).await;
         let client = reqwest::Client::new();
         let token = mint(&signing_key(3), ALICE, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
-        let features = |extra: &[&str]| json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS]).chain(extra.iter().copied()).chain([FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS]).collect::<Vec<_>>());
+        let features = |extra: &[&str]| json!(FEATURES.iter().copied().chain([FEATURE_ANY_PDS]).chain(extra.iter().copied()).chain([FEATURE_BLOCKS_CHECK, FEATURE_CLIENT_SETTINGS, FEATURE_AMP]).collect::<Vec<_>>());
         let both = [FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_SIGNED_IN, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ];
 
         live.update(|v| v.threadlens_access = ThreadLensAccess::SignedIn);
         let (_, _, v) = call(&client, &base, Some(&token)).await;
         assert_eq!(v["features"], features(&both), "{v}");
         let (_, _, v) = call(&client, &disabled_base, Some(&token)).await;
-        assert_eq!(v["features"], json!(both.iter().copied().chain([FEATURE_CLIENT_SETTINGS]).collect::<Vec<_>>()), "{v}");
+        assert_eq!(v["features"], json!(both.iter().copied().chain([FEATURE_CLIENT_SETTINGS, FEATURE_AMP]).collect::<Vec<_>>()), "{v}");
 
         // Members only: Thread Lens is still served, to ready members.
         live.update(|v| v.threadlens_access = ThreadLensAccess::Members);
         let (_, _, v) = call(&client, &base, Some(&token)).await;
         assert_eq!(v["features"], features(&[FEATURE_THREAD_LENS, FEATURE_THREAD_LENS_HYDRATED, FEATURE_THREAD_LENS_LABELERS, FEATURE_THREAD_LENS_HANDLE_ANCHOR, crate::plural::FEATURE_FRONTERS, crate::plural::FEATURE_READ]), "{v}");
         let (_, _, v) = call(&client, &disabled_base, Some(&token)).await;
-        assert_eq!(v["features"], json!(["threadLens", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings"]), "{v}");
+        assert_eq!(v["features"], json!(["threadLens", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings", "amp"]), "{v}");
 
         // And back, still without a restart.
         live.update(|v| v.threadlens_access = ThreadLensAccess::SignedIn);
         let (_, _, v) = call(&client, &base, Some(&token)).await;
         assert_eq!(v["features"], features(&both), "{v}");
+        db.drop_db().await;
+    }
+
+    /// `amp` per caller: the level, a `members` row under `members`, and
+    /// the Amp list at every level but `off`; just before the music
+    /// modules' features.
+    #[tokio::test]
+    async fn amp_goes_to_the_callers_music_access_lets_in() {
+        use crate::config::MusicAccess;
+        let Some(db) = fresh_db("xrpc_get_membership_amp").await else {
+            return;
+        };
+        let p = &db.pool;
+        let fetcher = StubFetcher::default();
+        fetcher.set_key(ALICE, signing_key(3));
+        let (auth, _drainer) = verifier(fetcher, 10, 4);
+        let live = crate::admin::settings::LiveSettings::default();
+        let state = AppState {
+            hydrator: hydrator(p, ScopeSets::default()),
+            auth: Arc::new(auth),
+            limits: RateLimits::new(),
+            enroller: None,
+            trusted_proxy: "172.30.0.10".parse().expect("ip"),
+            did_document: Arc::new(json!({})),
+            membership: MembershipSettings::default().with_live(live.clone()),
+        };
+        let base = serve(state).await;
+        let client = reqwest::Client::new();
+        let token = mint(&signing_key(3), ALICE, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
+        let amp = || {
+            let (client, base, token) = (client.clone(), base.clone(), token.clone());
+            async move {
+                let (_, _, v) = call(&client, &base, Some(&token)).await;
+                v["features"].as_array().expect("features").iter().any(|f| f == FEATURE_AMP)
+            }
+        };
+        assert!(amp().await, "everyone by default");
+        live.update(|v| v.music_access = MusicAccess::SignedIn);
+        assert!(amp().await);
+        live.update(|v| v.music_access = MusicAccess::Members);
+        assert!(!amp().await, "no member");
+        exec(p, &format!("INSERT INTO members (did, source) VALUES ('{ALICE}', 'admin')")).await;
+        assert!(amp().await, "a member, ready or not");
+        live.update(|v| v.music_access = MusicAccess::List);
+        assert!(!amp().await, "a member off the list");
+        assert!(crate::xrpc::handlers::music::grant(p, ALICE, "op").await.expect("grant"));
+        assert!(amp().await);
+        live.update(|v| v.music_access = MusicAccess::Off);
+        assert!(!amp().await, "off ignores the list");
+        live.update(|v| {
+            v.music_access = MusicAccess::Everyone;
+            v.music_sync = true;
+            v.music_share = true;
+        });
+        let (_, _, v) = call(&client, &base, Some(&token)).await;
+        let f: Vec<&str> = v["features"].as_array().expect("features").iter().filter_map(Value::as_str).collect();
+        assert_eq!(&f[f.len() - 3..], [FEATURE_AMP, FEATURE_MUSIC_SYNC, FEATURE_MUSIC_SHARE]);
         db.drop_db().await;
     }
 
@@ -1113,7 +1190,7 @@ mod tests {
         let base = serve(state).await;
         let token = mint(&signing_key(3), ALICE, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
         let (status, _, v) = call(&reqwest::Client::new(), &base, Some(&token)).await;
-        assert_eq!((status, &v), (200, &answer("notEligible", &json!(["threadLens", "threadLens.signedIn", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings"]), [false, false, true], 3600)));
+        assert_eq!((status, &v), (200, &answer("notEligible", &json!(["threadLens", "threadLens.signedIn", "threadLens.hydrated", "threadLens.labelers", "threadLens.handleAnchor", "plural.fronters", "plural.read", "client.settings", "amp"]), [false, false, true], 3600)));
         db.drop_db().await;
     }
 }
