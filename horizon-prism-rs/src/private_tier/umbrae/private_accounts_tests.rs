@@ -201,6 +201,72 @@ async fn stale_followers_admit_nobody() {
     w.db.drop_db().await;
 }
 
+/// Umbrae v0.9.1 approvals: the owner's approval admits and drops the
+/// pending request; another account's approval grants nothing; without
+/// `approvalsInSpace` the followers space still counts, with it only the
+/// approvals do; deleting the approval removes the follower. Neither the
+/// rules nor approvals are ever served, to the owner neither.
+#[tokio::test]
+async fn approvals_in_the_private_space() {
+    let Some(w) = world("umbrae_pa_approvals").await else { return };
+    let approval = |subject: &str| json!({"$type": pa::APPROVAL, "subject": subject, "createdAt": AT});
+    let write = |who: &'static str| {
+        let u = Arc::clone(&w.u);
+        let space = w.space.clone();
+        async move { u.check_access(&space, Some(who), None).await.0 == Answer { read: false, write: true } }
+    };
+    let pending = |who: &'static str| {
+        let pool = w.u.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2)")
+                .bind(ALICE)
+                .bind(who)
+                .fetch_one(&pool)
+                .await
+                .expect("pending")
+        }
+    };
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db"), Ok("requested"));
+    assert!(!write(CAROL).await);
+    // The owner approves Carol: admitted, her request dropped.
+    w.host.put(&w.space, ALICE, pa::APPROVAL, &tid(30), &approval(CAROL));
+    // Bob, who passes, puts an approval of Dan there: it grants nothing.
+    w.host.put(&w.space, BOB, pa::APPROVAL, &tid(31), &approval(DAN));
+    w.sync_all().await;
+    assert!(write(CAROL).await);
+    assert!(!pending(CAROL).await);
+    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db"), Ok("allowed"));
+    assert_eq!(w.records(CAROL).await.len(), 2);
+    assert!(!write(DAN).await, "another account's approval");
+    // No marker: Bob, a followers-space member, still passes.
+    assert!(write(BOB).await);
+    // The marker: the followers space no longer counts.
+    let rules = json!({"$type": RULES, "allow": [{"$type": umbrae_lexicons::PRIVATE_RULE_APPROVED_FOLLOWERS}], "createdAt": AT, "approvalsInSpace": true});
+    w.host.put(&w.space, ALICE, RULES, "self", &rules);
+    w.sync_all().await;
+    assert!(!write(BOB).await, "the followers space is ignored");
+    assert!(w.records(BOB).await.is_empty());
+    assert!(write(CAROL).await);
+    // Removing the follower: her approval deleted.
+    w.host.delete(&w.space, ALICE, pa::APPROVAL, &tid(30));
+    w.sync_all().await;
+    assert!(!write(CAROL).await);
+    assert!(w.records(CAROL).await.is_empty());
+    // Never served: the rules and approvals, to the owner neither.
+    w.host.put(&w.space, ALICE, pa::APPROVAL, &tid(32), &approval(CAROL));
+    w.sync_all().await;
+    for collection in [RULES, pa::APPROVAL] {
+        let (items, _) = w.u.list_private_records(ALICE, ALICE, collection, 50, None).await.expect("db").expect("served");
+        assert!(items.is_empty(), "{collection}");
+    }
+    let uris = [w.space.record(ALICE, RULES, "self").expect("uri").to_string(), w.space.record(ALICE, pa::APPROVAL, &tid(32)).expect("uri").to_string()];
+    let got = w.u.get_private_records(ALICE, &uris).await.expect("get");
+    for r in got["records"].as_array().expect("records") {
+        assert_eq!(r["$type"], json!(pa::NOT_FOUND_DEF));
+    }
+    w.db.drop_db().await;
+}
+
 /// The authors of `subject`'s interactions `viewer` sees.
 async fn authors(u: &Umbrae, viewer: &str, subject: &str) -> Vec<String> {
     match u.list_private_interactions(viewer, subject, None, 50, None).await.expect("db") {

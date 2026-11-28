@@ -11,7 +11,7 @@ pub use umbrae_lexicons::{
     BSKY_LIKE as LIKE, BSKY_POST as POST, BSKY_REPOST as REPOST, PRIVATE_GET_ACCESS as GET_ACCESS, PRIVATE_GET_BLOB as GET_BLOB, PRIVATE_GET_RECORDS as GET_RECORDS,
     PRIVATE_LIST_INTERACTIONS as LIST_INTERACTIONS, PRIVATE_LIST_RECORDS as LIST_RECORDS, PRIVATE_LIST_REQUESTS as LIST_REQUESTS, PRIVATE_REGISTER as REGISTER,
     PRIVATE_REQUEST_FOLLOW as REQUEST_FOLLOW, PRIVATE_RULES as RULES, PRIVATE_SPACE_TYPE, PRIVATE_UNREGISTER as UNREGISTER, PRIVATE_WITHDRAW_REQUEST as WITHDRAW_REQUEST,
-    SELF_RKEY as PRIVATE_SKEY,
+    PRIVATE_APPROVAL as APPROVAL, SELF_RKEY as PRIVATE_SKEY,
 };
 
 /// Prism's own notifications read for owners.
@@ -20,8 +20,10 @@ pub const LIST_NOTIFICATIONS: &str = "app.nearhorizon.umbrae.listPrivateNotifica
 pub const RECORD_DEF: &str = "tools.umbrae.private.getRecords#record";
 pub const NOT_FOUND_DEF: &str = "tools.umbrae.private.getRecords#notFound";
 
-/// Every word a private-space record is held as when it counts.
-pub const WORDS: [&str; 6] = ["pa_post", "pa_repost", "pa_like", "pa_threadgate", "pa_postgate", "pa_rules"];
+/// The words of the records the read surface serves: the five native
+/// collections. The rules (`pa_rules`) and approvals (`pa_approval`) are
+/// held but never served, to the owner neither.
+pub const WORDS: [&str; 5] = ["pa_post", "pa_repost", "pa_like", "pa_threadgate", "pa_postgate"];
 
 /// Whether `space` is a private account's space: the type at `self`.
 #[must_use]
@@ -60,7 +62,7 @@ pub fn target_text(t: &Target) -> String {
 
 /// A held row's `checked` word for a record `validate_private_record`
 /// counts, with what it names: a post's reply root, parent and quote; a
-/// like's or repost's subject (as the parent).
+/// like's or repost's subject, or an approval's subject DID (as the parent).
 #[must_use]
 pub fn word_of(r: &PrivateRecord) -> (&'static str, Option<String>, Option<String>, Option<String>) {
     match r {
@@ -75,12 +77,14 @@ pub fn word_of(r: &PrivateRecord) -> (&'static str, Option<String>, Option<Strin
         PrivateRecord::Threadgate(_) => ("pa_threadgate", None, None, None),
         PrivateRecord::Postgate(_) => ("pa_postgate", None, None, None),
         PrivateRecord::Rules(_) => ("pa_rules", None, None, None),
+        PrivateRecord::Approval(a) => ("pa_approval", None, Some(a.subject.clone()), None),
         // A record type added later fails closed.
         _ => ("invalid", None, None, None),
     }
 }
 
-/// The word a collection's counted records are held as.
+/// The word a served collection's counted records are held as: the five
+/// native collections only.
 #[must_use]
 pub fn collection_word(collection: &str) -> Option<&'static str> {
     Some(match collection {
@@ -89,7 +93,6 @@ pub fn collection_word(collection: &str) -> Option<&'static str> {
         LIKE => "pa_like",
         umbrae_lexicons::BSKY_THREADGATE => "pa_threadgate",
         umbrae_lexicons::BSKY_POSTGATE => "pa_postgate",
-        RULES => "pa_rules",
         _ => return None,
     })
 }
@@ -128,7 +131,8 @@ mod tests {
         let group = format!("at:space/{O}/tools.umbrae.space/{K}/{O}/tools.umbrae.post/{K}");
         assert_eq!(as_private(&group), None);
         assert_eq!(as_private("not a uri"), None);
-        assert_eq!(collection_word(RULES), Some("pa_rules"));
+        assert_eq!(collection_word(RULES), None, "never served");
+        assert_eq!(collection_word(APPROVAL), None, "never served");
         assert_eq!(collection_word("app.bsky.graph.follow"), None);
     }
 

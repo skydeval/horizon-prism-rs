@@ -227,6 +227,22 @@ pub(crate) async fn write_blobs(conn: &mut sqlx::PgConnection, space_id: i64, r:
     Ok(())
 }
 
+/// An owner's approval, as written: the approved account's pending request
+/// to the owner goes. Approvals by anyone else drop nothing.
+pub(crate) async fn settle_approval(conn: &mut sqlx::PgConnection, r: &RowOut) -> Result<(), sqlx::Error> {
+    if r.checked != "pa_approval" {
+        return Ok(());
+    }
+    let Ok(uri) = SpaceRecordUri::parse(&r.uri) else { return Ok(()) };
+    let owner = uri.space().authority();
+    if !pa::is_private_space(uri.space()) || r.repo != owner {
+        return Ok(());
+    }
+    let Some(subject) = &r.reply_parent else { return Ok(()) };
+    sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(owner).bind(subject).execute(conn).await?;
+    Ok(())
+}
+
 impl Umbrae {
     /// The live switch `umbrae.private_accounts.enabled`; off until the
     /// live settings are handed over.
@@ -286,13 +302,53 @@ impl Umbrae {
         Ok(Some(rules))
     }
 
-    /// Whether `viewer` is an approved follower of `owner`: a reading member
-    /// of the owner's followers space, held and sound. The last synced list
-    /// counts while a successful sync confirmed it within
-    /// `private_accounts.followers_stale_hours` (the owner's client renews
-    /// Prism's credential); past that it admits nobody, in `checkAccess`
-    /// and every read alike.
-    fn approved(&self, owner: &str, viewer: &str) -> Tri {
+    /// Whether `viewer` is an approved follower of `owner` (Umbrae v0.9.1):
+    /// an approval naming it among the owner's approvals in its served
+    /// private space (`approved_followers`). While the rules lack
+    /// `approvalsInSpace`, a reading member of the owner's followers space
+    /// counts too ([`Umbrae::followers_member`]); with it, the followers
+    /// space is ignored.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    async fn approved(&self, h: &Held, viewer: &str, rules: Option<&Rules>) -> Result<Tri, sqlx::Error> {
+        let owner = h.space.authority();
+        let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+            "SELECT rkey, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND checked = 'pa_approval' AND reply_parent = $4",
+        )
+        .bind(h.id)
+        .bind(owner)
+        .bind(pa::APPROVAL)
+        .bind(viewer)
+        .fetch_all(&self.pool)
+        .await?;
+        let records: Vec<(SpaceRecordUri, std::collections::BTreeMap<String, drisl::Value>)> = rows
+            .into_iter()
+            .filter_map(|(rkey, value)| match drisl::decode(&value) {
+                Ok(drisl::Value::Map(m)) => Some((h.space.record(owner, pa::APPROVAL, &rkey).ok()?, m)),
+                _ => None,
+            })
+            .collect();
+        if umbrae::private::approved_followers(&h.space, records.iter().map(|(u, m)| (u, m))).contains(viewer) {
+            return Ok(Tri::Yes);
+        }
+        if rules.is_some_and(|r| r.approvals_in_space) {
+            return Ok(Tri::No);
+        }
+        Ok(match self.followers_member(owner, viewer) {
+            Tri::Yes => Tri::Yes,
+            _ => Tri::No,
+        })
+    }
+
+    /// Whether `viewer` is a reading member of `owner`'s followers space,
+    /// held and sound: the 0.8.1 approved followers, for owners whose rules
+    /// lack `approvalsInSpace`. The last synced list counts while a
+    /// successful sync confirmed it within
+    /// `private_accounts.followers_stale_hours`; past that it admits nobody,
+    /// in `checkAccess` and every read alike.
+    fn followers_member(&self, owner: &str, viewer: &str) -> Tri {
         let Ok(space) = SpaceRef::new(owner, umbrae::SPACE_TYPE, umbrae_lexicons::FOLLOWERS_SKEY) else { return Tri::Unknown };
         let window = self.cfg.private_accounts.followers_stale_hours.saturating_mul(60);
         let held = self.held_space(&space.to_string()).filter(|h| h.kind == Kind::Group && h.live(window, Utc::now()));
@@ -382,7 +438,7 @@ impl Umbrae {
         // are looked up only when a rule passes.
         let mut k = Known { viewer: viewer.to_string(), approved: Tri::Unknown, follows: HashMap::new(), lists: HashMap::new(), blocked: Tri::No, active: Tri::Yes };
         if allow.contains(&Rule::ApprovedFollowers) {
-            k.approved = self.approved(owner, viewer);
+            k.approved = self.approved(&h, viewer, rules.as_ref()).await?;
         }
         if allow.iter().any(|r| matches!(r, Rule::Following | Rule::Mutuals)) {
             let (ov, vo) = self.follows_between(owner, viewer).await?;
@@ -653,9 +709,18 @@ impl Umbrae {
         let mut out = Vec::new();
         let mut last = None;
         let mut approved = Vec::new();
+        let held = self.private_held(owner);
+        let rules = match &held {
+            Some(h) => self.rules_of(h).await?,
+            None => None,
+        };
         for (did, at, handle) in rows.into_iter().take(limit as usize) {
             last = Some(cursor_text(at, &did));
-            if self.approved(owner, &did) == Tri::Yes {
+            let yes = match &held {
+                Some(h) => self.approved(h, &did, rules.as_ref()).await? == Tri::Yes,
+                None => false,
+            };
+            if yes {
                 approved.push(did);
                 continue;
             }
@@ -758,8 +823,8 @@ impl Umbrae {
     }
 
     /// `listRecords`: the owner's records in one collection, newest first by
-    /// rkey; `rules` to the owner only. Empty alike for nothing there and
-    /// not allowed.
+    /// rkey; the five native collections only, never the rules or
+    /// approvals. Empty alike for nothing there and not allowed.
     ///
     /// # Errors
     ///
@@ -769,10 +834,8 @@ impl Umbrae {
             return Ok(Err(Refusal::AccountNotFound));
         }
         let empty = Ok(Ok((Vec::new(), None)));
+        // The five native collections only: never the rules or approvals.
         let Some(word) = pa::collection_word(collection) else { return empty };
-        if word == "pa_rules" && viewer != actor {
-            return empty;
-        }
         let Some(h) = self.private_held(actor) else { return empty };
         let mut memo = Memo::default();
         if !self.admits(actor, viewer, &mut memo).await? {
