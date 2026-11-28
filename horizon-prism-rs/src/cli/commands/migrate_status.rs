@@ -235,6 +235,8 @@ mod tests {
             "0099_umbrae_private_accounts",
             // Umbrae v0.9.1: private accounts' approvals.
             "0100_umbrae_private_approvals",
+            // Horizon Amp: the Amp list.
+            "0101_music_access_grants",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

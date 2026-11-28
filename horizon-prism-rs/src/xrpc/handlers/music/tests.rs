@@ -139,6 +139,37 @@ async fn lists_sync_and_shared_songs() {
     assert!(set_sharing(p, ALICE, false, "op").await.expect("on"));
     assert_eq!(shared_of(1, BOB).await.1["songs"].as_array().expect("songs").len(), 1);
 
+    // Amp under `list`: a member off the list is refused, its lists kept;
+    // an owner off the list shares nothing.
+    live.update(|v| v.music_access = MusicAccess::List);
+    let (status, v) = call(0, ALICE, GET_LISTS, String::new(), None).await;
+    assert_eq!((status, v["error"].as_str()), (403, Some("AmpNotAllowed")), "{v}");
+    assert_eq!(shared_of(1, BOB).await.0, 403);
+    assert!(grant(p, BOB, "op").await.expect("grant"));
+    assert!(!grant(p, BOB, "op").await.expect("again"), "already listed");
+    assert_eq!(shared_of(1, BOB).await.1["songs"], json!([]), "Alice is off the list");
+    // An ended grant counts for nothing, and an add replaces it.
+    exec(p, &format!("INSERT INTO music_access_grants (did, source, granted_by, expires_at) VALUES ('{ALICE}', 'plan', 'plan', now() - interval '1 day')")).await;
+    assert_eq!(call(0, ALICE, GET_LISTS, String::new(), None).await.0, 403);
+    assert!(grant(p, ALICE, "op").await.expect("renew"));
+    let (status, v) = call(0, ALICE, GET_LISTS, String::new(), None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["lists"]["mix"]["value"]["name"], "Mix", "nothing was deleted");
+    assert_eq!(shared_of(1, BOB).await.1["songs"].as_array().expect("songs").len(), 1);
+    // `members`: every member, the list besides; `off`: nobody.
+    assert!(revoke(p, ALICE).await.expect("revoke"));
+    assert!(!revoke(p, ALICE).await.expect("again"));
+    live.update(|v| v.music_access = MusicAccess::Members);
+    assert_eq!(call(0, ALICE, GET_LISTS, String::new(), None).await.0, 200);
+    live.update(|v| v.music_access = MusicAccess::Off);
+    assert_eq!(shared_of(1, BOB).await.0, 403, "off ignores the list");
+    // A non-member on the list is still no member.
+    assert!(grant(p, CAROL, "op").await.expect("grant"));
+    live.update(|v| v.music_access = MusicAccess::List);
+    assert_eq!(shared_of(2, CAROL).await.1["error"], "NotEnrolled");
+    live.update(|v| v.music_access = MusicAccess::Everyone);
+    assert_eq!(grants(p).await.expect("grants").iter().map(|g| (g.did.as_str(), g.source.as_str())).collect::<Vec<_>>(), [(BOB, "operator"), (CAROL, "operator")]);
+
     // Alice blocks Bob: the same answer as no songs.
     crate::test_support::graph::block(p, ALICE, BOB, "3kblockaaaaa2").await;
     assert_eq!(shared_of(1, BOB).await.1, none);
@@ -162,5 +193,26 @@ async fn lists_sync_and_shared_songs() {
         assert_eq!(n, 0, "{table}");
     }
     drop(conn);
+    // The purge keeps an Amp grant.
+    assert!(grant(p, ALICE, "op").await.expect("grant"));
+    let mut conn = p.acquire().await.expect("conn");
+    forget(&mut conn, ALICE).await.expect("forget");
+    drop(conn);
+    assert!(granted(p, ALICE).await.expect("granted"));
     db.drop_db().await;
+}
+
+/// Who gets Amp at each level, before the list is read.
+#[test]
+fn levels_decide_or_leave_it_to_the_list() {
+    use MusicAccess::{Everyone, List, Members, Off, SignedIn};
+    for member in [true, false] {
+        assert_eq!(level_allows(Off, member), Some(false));
+        assert_eq!(level_allows(Everyone, member), Some(true));
+        assert_eq!(level_allows(SignedIn, member), Some(true));
+        assert_eq!(level_allows(List, member), None);
+    }
+    assert_eq!(level_allows(Members, true), Some(true));
+    assert_eq!(level_allows(Members, false), None);
+    assert_eq!(MusicAccess::default(), Everyone);
 }

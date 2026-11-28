@@ -16,11 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use arc_swap::ArcSwap;
 use tokio::sync::{Notify, watch};
 
-use crate::config::{FileConfig, RefractCommunity, SuggestedTopic, ThreadLensAccess, UnspeccedConfig};
+use crate::config::{FileConfig, MusicAccess, RefractCommunity, SuggestedTopic, ThreadLensAccess, UnspeccedConfig};
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 26] = [
+pub const LIVE_KEYS: [&str; 27] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -50,6 +50,7 @@ pub const LIVE_KEYS: [&str; 26] = [
     // Horizon Amp's music modules.
     "music.sync",
     "music.share",
+    "music.access",
     // Umbrae communities: Prism as a managing app.
     "umbrae.communities.enabled",
     "umbrae.communities.everyone",
@@ -106,6 +107,8 @@ pub struct LiveValues {
     pub music_sync: bool,
     /// `music.share`: `app.nearhorizon.music.getSharedSongs`.
     pub music_share: bool,
+    /// `music.access`: who gets Amp.
+    pub music_access: MusicAccess,
     /// `umbrae.communities.enabled`: `checkAccess`, joins and the
     /// community reads.
     pub umbrae_communities_enabled: bool,
@@ -143,6 +146,7 @@ impl LiveValues {
             verification_badges: f.verification.badges.clone(),
             music_sync: f.music.sync,
             music_share: f.music.share,
+            music_access: f.music.access,
             umbrae_communities_enabled: f.umbrae.communities.enabled,
             umbrae_communities_everyone: f.umbrae.communities.everyone,
             umbrae_private_accounts_enabled: f.umbrae.private_accounts.enabled,

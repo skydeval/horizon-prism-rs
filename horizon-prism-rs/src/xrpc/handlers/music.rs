@@ -17,6 +17,11 @@
 //!   token. A block either way, a takedown, the operator turning the
 //!   member's sharing off or the module off gives no songs; a song the
 //!   operator removed is never shared.
+//! - Amp (`music.access`, and the Amp list in `music_access_grants`):
+//!   each of the three methods also refuses, after its member check, a
+//!   member that doesn't get Amp, `403 AmpNotAllowed`; `getSharedSongs`
+//!   gives no songs of an owner that doesn't. Nothing stored is deleted:
+//!   the lists come back with access.
 //! - Prism stores links only, never audio.
 
 use std::collections::BTreeMap;
@@ -33,6 +38,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use super::settings::{Entry, Put, Rules, Store, entries_input, live_entries, load_from, write_to};
+use crate::config::MusicAccess;
 use crate::xrpc::AppState;
 use crate::xrpc::auth::prepare_private_own;
 use crate::xrpc::errors::XrpcError;
@@ -146,12 +152,59 @@ fn not_on(method: &str) -> XrpcError {
     XrpcError::new(StatusCode::NOT_IMPLEMENTED, "MethodNotImplemented", format!("Error: {method} is not offered by this AppView"))
 }
 
+/// The refusal of a caller that doesn't get Amp.
+#[must_use]
+pub fn amp_not_allowed() -> XrpcError {
+    XrpcError::new(StatusCode::FORBIDDEN, "AmpNotAllowed", "Error: Amp is not available to this account")
+}
+
+/// What `access` decides alone for a caller (`member`: it has a `members`
+/// row, ready or not): `None` when only the Amp list can decide.
+#[must_use]
+pub fn level_allows(access: MusicAccess, member: bool) -> Option<bool> {
+    match access {
+        MusicAccess::Off => Some(false),
+        MusicAccess::Everyone | MusicAccess::SignedIn => Some(true),
+        MusicAccess::Members if member => Some(true),
+        MusicAccess::Members | MusicAccess::List => None,
+    }
+}
+
+/// Whether `did` holds an active grant: no end, or one still ahead.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn granted(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM music_access_grants WHERE did = $1 AND (expires_at IS NULL OR expires_at > now()))").bind(did).fetch_one(pool).await
+}
+
+/// Whether the signed-in `did` gets Amp under `access`: the level, then
+/// the Amp list, read only when the level leaves it open.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn amp_allows(pool: &PgPool, access: MusicAccess, did: &str, member: bool) -> Result<bool, sqlx::Error> {
+    match level_allows(access, member) {
+        Some(decided) => Ok(decided),
+        None => granted(pool, did).await,
+    }
+}
+
+/// The Amp gate of a member already through `prepare_private_own`.
+async fn amp_gate(app: &AppState, did: &str) -> Result<(), XrpcError> {
+    let access = app.hydrator.live().load().music_access;
+    if amp_allows(app.hydrator.pool(), access, did, true).await? { Ok(()) } else { Err(amp_not_allowed()) }
+}
+
 /// `GET getLists` → `{lists}`.
 pub async fn get_lists(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
     if !app.hydrator.live().load().music_sync {
         return Err(not_on(GET_LISTS));
     }
     let caller = prepare_private_own(&app, &headers, peer, GET_LISTS).await?;
+    amp_gate(&app, &caller.did).await?;
     let mut conn = app.hydrator.pool().acquire().await?;
     let stored = load_from(&mut conn, &STORE, &caller.did).await?;
     Ok(respond(&json!({"lists": live_entries(&stored)})))
@@ -163,6 +216,7 @@ pub async fn put_lists(State(app): State<AppState>, ConnectInfo(peer): ConnectIn
         return Err(not_on(PUT_LISTS));
     }
     let caller = prepare_private_own(&app, &headers, peer, PUT_LISTS).await?;
+    amp_gate(&app, &caller.did).await?;
     let incoming = put_input(&body)?;
     match write_to(app.hydrator.pool(), &STORE, &caller.did, incoming, too_many).await? {
         (_, Some(why)) => Err(XrpcError::new(StatusCode::BAD_REQUEST, "TooManyLists", why)),
@@ -210,6 +264,7 @@ pub async fn get_shared_songs(State(app): State<AppState>, ConnectInfo(peer): Co
         return Err(not_on(GET_SHARED_SONGS));
     }
     let caller = prepare_private_own(&app, &headers, peer, GET_SHARED_SONGS).await?;
+    amp_gate(&app, &caller.did).await?;
     let actor = url::form_urlencoded::parse(q.unwrap_or_default().as_bytes()).find(|(k, _)| k == "actor").map(|(_, v)| v.into_owned()).unwrap_or_default();
     if actor.is_empty() {
         return Err(XrpcError::invalid("Error: actor is required"));
@@ -224,6 +279,12 @@ pub async fn get_shared_songs(State(app): State<AppState>, ConnectInfo(peer): Co
     }
     let off: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM music_share_off WHERE did = $1)").bind(&did).fetch_one(pool).await?;
     if off {
+        return Ok(respond(&none));
+    }
+    // The owner gets Amp too, or shares nothing.
+    let access = app.hydrator.live().load().music_access;
+    let owner_member = access == MusicAccess::Members && sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE did = $1)").bind(&did).fetch_one(pool).await?;
+    if !amp_allows(pool, access, &did, owner_member).await? {
         return Ok(respond(&none));
     }
     if did != caller.did {
@@ -242,6 +303,8 @@ pub async fn get_shared_songs(State(app): State<AppState>, ConnectInfo(peer): Co
 }
 
 /// A departed member's lists and the operator's marks, for its purge.
+/// Its Amp grant is kept: the operator's decision (or a paid plan's)
+/// survives leaving and rejoining.
 ///
 /// # Errors
 ///
@@ -275,6 +338,56 @@ pub async fn set_sharing(pool: &PgPool, did: &str, off: bool, by: &str) -> Resul
     } else {
         sqlx::query("DELETE FROM music_share_off WHERE did = $1").bind(did).execute(pool).await?
     };
+    Ok(r.rows_affected() > 0)
+}
+
+/// One Amp grant: its account, who wrote it (`operator`, or a plan's
+/// own source), by whom, when, and its end if any.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Grant {
+    pub did: String,
+    pub source: String,
+    pub granted_by: String,
+    pub granted_at: chrono::DateTime<Utc>,
+    pub expires_at: Option<chrono::DateTime<Utc>>,
+}
+
+/// Every Amp grant, active or not, oldest first.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn grants(pool: &PgPool) -> Result<Vec<Grant>, sqlx::Error> {
+    sqlx::query_as("SELECT did, source, granted_by, granted_at, expires_at FROM music_access_grants ORDER BY granted_at, did").fetch_all(pool).await
+}
+
+/// The operator putting `did` on the Amp list (`music grant`): one
+/// `operator` row; an ended grant is replaced, an active one kept.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn grant(pool: &PgPool, did: &str, by: &str) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "INSERT INTO music_access_grants (did, source, granted_by) VALUES ($1, 'operator', $2) \
+         ON CONFLICT (did) DO UPDATE SET source = 'operator', granted_by = $2, granted_at = now(), expires_at = NULL \
+         WHERE music_access_grants.expires_at IS NOT NULL AND music_access_grants.expires_at <= now()",
+    )
+    .bind(did)
+    .bind(by)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// The operator taking `did` off the Amp list (`music revoke`), whatever
+/// wrote its row.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn revoke(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query("DELETE FROM music_access_grants WHERE did = $1").bind(did).execute(pool).await?;
     Ok(r.rows_affected() > 0)
 }
 

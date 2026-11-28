@@ -165,6 +165,7 @@ const fn whole(min: i64, max: i64, unit: &'static str) -> Kind {
 const U32: i64 = 4_294_967_295;
 
 const ACCESS: &[(&str, &str)] = &[("members", "Members"), ("signed_in", "Anyone signed in")];
+const AMP_ACCESS: &[(&str, &str)] = &[("off", "Nobody"), ("everyone", "Everyone, signed in or not"), ("signed_in", "Anyone signed in"), ("members", "Members"), ("list", "Only the Amp list")];
 const BOOKMARK_COUNTS: &[(&str, &str)] = &[("never", "Never"), ("above_floor", "Only from a number up"), ("always", "Always")];
 const PLAYBACK: &[(&str, &str)] = &[("bsky_cdn", "Bluesky's video service"), ("pds_blob", "The author's own server")];
 const BLOCKS_SOURCE: &[(&str, &str)] = &[("local", "Every account's stored blocks"), ("farsight", "Farsight")];
@@ -436,6 +437,13 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         )
         .advanced(),
         // Modules: Music (Horizon Amp).
+        one(
+            PageId::Music,
+            "music.access",
+            "Who gets Horizon Amp",
+            "Who may use Horizon Amp in a Horizon app. 'Everyone' includes visitors who are not signed in. The Amp list below adds its people at every level but 'Nobody', which ignores the list without emptying it. Music lists sync and Shared songs stay members-only whatever this says. Changes apply at once.",
+            Kind::Choice(AMP_ACCESS),
+        ),
         one(
             PageId::Music,
             "music.sync",
@@ -1223,7 +1231,7 @@ mod tests {
         add(PageId::Communities, false, &["refract.enabled", "refract.communities", "refract.visitor_viewer_state"]);
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
-        add(PageId::Music, false, &["music.sync", "music.share"]);
+        add(PageId::Music, false, &["music.access", "music.sync", "music.share"]);
         add(PageId::UmbraeCommunities, false, &["umbrae.communities.enabled", "umbrae.communities.everyone", "umbrae.private_accounts.enabled"]);
         add(PageId::UmbraeCommunities, true, &["umbrae.private_accounts.followers_stale_hours", "umbrae.communities.removal_retry_mins", "umbrae.communities.full_sync_days"]);
         add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.labeler_service", "umbrae.hidden_post_readers"]);
@@ -1323,7 +1331,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 149);
+        assert_eq!(want.len(), 150);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
