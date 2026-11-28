@@ -1,0 +1,276 @@
+//! The private-account methods at the serving app (umbrae-private-accounts
+//! v1 §5, §7, §8, §11): `tools.umbrae.private.*` and Prism's notifications
+//! read, each with service auth (`iss` the caller, `aud` this Prism bare or
+//! `#umbrae_app`, `lxm` the method), the `private` bucket, and the live
+//! switch on (else 503). Callers need not be admitted, since viewers are
+//! usually at another app; `register` and `unregister` need an owner
+//! Prism admits.
+
+use std::net::SocketAddr;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use serde_json::json;
+
+use super::private_accounts as pa;
+use super::private_serve::{DEFAULT_PAGE, MAX_PAGE, MAX_URIS, Refusal};
+use super::routes::{UmbraeState, private_json};
+use crate::xrpc::auth::Params;
+use crate::xrpc::errors::XrpcError;
+
+/// The routes, on the hidden-post side.
+pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
+    use axum::routing::{get, post};
+    let p = |nsid: &str| crate::admin::usage::path("private", nsid);
+    router
+        .route(&p(pa::REGISTER), post(register))
+        .route(&p(pa::UNREGISTER), post(unregister))
+        .route(&p(pa::REQUEST_FOLLOW), post(request_follow))
+        .route(&p(pa::WITHDRAW_REQUEST), post(withdraw_request))
+        .route(&p(pa::LIST_REQUESTS), get(list_requests))
+        .route(&p(pa::GET_ACCESS), get(get_access))
+        .route(&p(pa::LIST_RECORDS), get(list_records))
+        .route(&p(pa::GET_RECORDS), get(get_records))
+        .route(&p(pa::LIST_INTERACTIONS), get(list_interactions))
+        .route(&p(pa::GET_BLOB), get(get_blob))
+        .route(&p(pa::LIST_NOTIFICATIONS), get(list_notifications))
+}
+
+fn unavailable() -> XrpcError {
+    XrpcError::new(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", "Temporarily unavailable; try again")
+}
+
+fn refusal(r: Refusal) -> XrpcError {
+    let message = match r {
+        Refusal::AccountNotFound => "Not a private account this app serves",
+        Refusal::NotAllowed => "A block stands between the accounts",
+        Refusal::RecordNotFound => "Record not found",
+        Refusal::SpaceNotFound => "The private space does not exist, or its policy does not name this app",
+        Refusal::Unavailable => return unavailable(),
+    };
+    XrpcError::new(StatusCode::BAD_REQUEST, r.word(), message)
+}
+
+/// The caller of a private-account method: the switch on, service auth for
+/// `method`, the `private` bucket.
+async fn caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
+    if !s.umbrae.private_on() {
+        return Err(unavailable());
+    }
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let c = crate::xrpc::auth::authenticate_for(&s.app, authorization, method, Some(&super::community_routes::app_fragments())).await?;
+    let ip = crate::xrpc::auth::request_ip(&s.app, headers, peer);
+    s.app.limits.charge(method, crate::xrpc::rate_limit::Family::Private, Some(&c.did), ip)?;
+    Ok(c.did)
+}
+
+/// An owner's call: as [`caller`], and an account Prism admits.
+async fn owner(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
+    let did = caller(s, headers, peer, method).await?;
+    match crate::xrpc::auth::member_state(&s.app, &did).await? {
+        crate::aggregations::enroll::Enrollment::Member { .. } => Ok(did),
+        _ => Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This serving app does not admit the account")),
+    }
+}
+
+fn did_of(v: Option<&str>, name: &str) -> Result<String, XrpcError> {
+    v.filter(|d| umbrae_core::uri::is_valid_did(d)).map(str::to_string).ok_or_else(|| XrpcError::invalid(format!("Error: {name} must be a DID")))
+}
+
+fn limit_of(params: &Params) -> Result<u32, XrpcError> {
+    let limit = params.u32("limit")?.unwrap_or(DEFAULT_PAGE);
+    if !(1..=MAX_PAGE).contains(&limit) {
+        return Err(XrpcError::invalid(format!("Error: limit must be 1 to {MAX_PAGE}")));
+    }
+    Ok(limit)
+}
+
+/// A sealed cursor opened for `method`, `viewer` and `scope`.
+fn opened(s: &UmbraeState, method: &str, viewer: &str, scope: &str, params: &Params) -> Result<Option<String>, XrpcError> {
+    params.one("cursor").filter(|c| !c.is_empty()).map(|c| s.umbrae.open_cursor(method, viewer, scope, c).map_err(|_| super::routes::invalid_cursor())).transpose()
+}
+
+/// An outcome's answer, counted by `method`.
+fn settled<T>(method: &'static str, got: Result<T, Refusal>) -> Result<T, XrpcError> {
+    match got {
+        Ok(v) => {
+            super::reads(method, "ok");
+            Ok(v)
+        }
+        Err(r) => {
+            super::reads(method, "refused");
+            Err(refusal(r))
+        }
+    }
+}
+
+/// A page's body under `key`, with its sealed cursor.
+fn page(s: &UmbraeState, method: &str, viewer: &str, scope: &str, key: &str, (items, next): (Vec<serde_json::Value>, Option<String>)) -> Response {
+    let mut body = json!({});
+    body[key] = json!(items);
+    if let Some(c) = next.as_deref().and_then(|k| s.umbrae.seal_cursor(method, viewer, scope, k)) {
+        body["cursor"] = json!(c);
+    }
+    super::routes::private_vary(&body)
+}
+
+#[derive(serde::Deserialize, Default)]
+struct In {
+    actor: Option<String>,
+    #[serde(rename = "followersDelegation")]
+    followers_delegation: Option<String>,
+}
+
+fn body_of(body: &[u8]) -> Result<In, XrpcError> {
+    super::routes::input(body)
+}
+
+async fn register(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let did = owner(&s, &headers, peer, pa::REGISTER).await?;
+    let input = body_of(&body)?;
+    let token = input.followers_delegation.filter(|t| !t.is_empty());
+    match s.umbrae.register_private(&did, token.as_deref()).await? {
+        Ok(word) => {
+            super::reads(pa::REGISTER, "ok");
+            Ok(private_json(StatusCode::OK, &json!({"followers": word})))
+        }
+        Err(r) => {
+            super::reads(pa::REGISTER, "refused");
+            Err(refusal(r))
+        }
+    }
+}
+
+async fn unregister(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
+    // Any caller may leave, admitted or not.
+    let did = caller(&s, &headers, peer, pa::UNREGISTER).await?;
+    s.umbrae.unregister_private(&did).await?;
+    super::reads(pa::UNREGISTER, "ok");
+    Ok(private_json(StatusCode::OK, &json!({})))
+}
+
+async fn request_follow(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::REQUEST_FOLLOW).await?;
+    let actor = did_of(body_of(&body)?.actor.as_deref(), "actor")?;
+    match s.umbrae.request_follow(&did, &actor).await? {
+        Ok(state) => {
+            super::reads(pa::REQUEST_FOLLOW, "ok");
+            Ok(private_json(StatusCode::OK, &json!({"state": state})))
+        }
+        Err(r) => {
+            super::reads(pa::REQUEST_FOLLOW, "refused");
+            Err(refusal(r))
+        }
+    }
+}
+
+async fn withdraw_request(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::WITHDRAW_REQUEST).await?;
+    let actor = did_of(body_of(&body)?.actor.as_deref(), "actor")?;
+    settled(pa::WITHDRAW_REQUEST, s.umbrae.withdraw_request(&did, &actor).await?)?;
+    Ok(private_json(StatusCode::OK, &json!({})))
+}
+
+async fn list_requests(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::LIST_REQUESTS).await?;
+    let params = Params::parse(query.as_deref());
+    let limit = limit_of(&params)?;
+    let after = opened(&s, pa::LIST_REQUESTS, &did, "", &params)?;
+    match s.umbrae.list_requests(&did, limit, after.as_deref()).await? {
+        Ok(p) => {
+            super::reads(pa::LIST_REQUESTS, "ok");
+            Ok(page(&s, pa::LIST_REQUESTS, &did, "", "requests", p))
+        }
+        Err(r) => {
+            super::reads(pa::LIST_REQUESTS, "refused");
+            Err(refusal(r))
+        }
+    }
+}
+
+async fn get_access(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::GET_ACCESS).await?;
+    let params = Params::parse(query.as_deref());
+    let actor = did_of(params.one("actor"), "actor")?;
+    let state = settled(pa::GET_ACCESS, s.umbrae.get_access(&did, &actor).await?)?;
+    Ok(super::routes::private_vary(&json!({"state": state})))
+}
+
+async fn list_records(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let viewer = caller(&s, &headers, peer, pa::LIST_RECORDS).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let actor = did_of(params.one("actor"), "actor")?;
+    let collection = params.required("collection")?.to_string();
+    let limit = limit_of(&params)?;
+    let scope = format!("{actor}\n{collection}");
+    let after = opened(&s, pa::LIST_RECORDS, &viewer, &scope, &params)?;
+    let got = s.umbrae.list_private_records(&viewer, &actor, &collection, limit, after.as_deref()).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    let got = settled(pa::LIST_RECORDS, got)?;
+    Ok(page(&s, pa::LIST_RECORDS, &viewer, &scope, "records", got))
+}
+
+async fn get_records(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let viewer = caller(&s, &headers, peer, pa::GET_RECORDS).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let uris = params.all("uris");
+    if uris.is_empty() || uris.len() > MAX_URIS {
+        return Err(XrpcError::invalid(format!("Error: uris takes 1 to {MAX_URIS} URIs")));
+    }
+    let body = s.umbrae.get_private_records(&viewer, &uris).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    super::reads(pa::GET_RECORDS, "ok");
+    Ok(super::routes::private_vary(&body))
+}
+
+async fn list_interactions(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let viewer = caller(&s, &headers, peer, pa::LIST_INTERACTIONS).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let subject = params.required("subject")?.to_string();
+    let collection = params.one("collection").filter(|c| !c.is_empty()).map(str::to_string);
+    let limit = limit_of(&params)?;
+    let scope = format!("{subject}\n{}", collection.as_deref().unwrap_or_default());
+    let after = opened(&s, pa::LIST_INTERACTIONS, &viewer, &scope, &params)?;
+    let got = s.umbrae.list_private_interactions(&viewer, &subject, collection.as_deref(), limit, after.as_deref()).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    let got = settled(pa::LIST_INTERACTIONS, got)?;
+    Ok(page(&s, pa::LIST_INTERACTIONS, &viewer, &scope, "records", got))
+}
+
+async fn get_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let viewer = caller(&s, &headers, peer, pa::GET_BLOB).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let actor = did_of(params.one("actor"), "actor")?;
+    let cid = params.required("cid")?.to_string();
+    let found = s.umbrae.private_blob(&viewer, &actor, &cid).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    let Some((space_id, mime)) = found else {
+        super::reads(pa::GET_BLOB, "not_found");
+        return Err(super::community_routes::blob_not_found());
+    };
+    let _permit = s.blobs.acquire().await.map_err(|_| XrpcError::internal())?;
+    match s.umbrae.fetch_blob(space_id, &actor, &cid, "member").await? {
+        Ok(bytes) => {
+            super::reads(pa::GET_BLOB, "ok");
+            Ok(super::blob::blob_response(bytes, mime.as_deref()))
+        }
+        Err(super::blob::BlobError::NotFound | super::blob::BlobError::Mismatch) => Err(super::community_routes::blob_not_found()),
+        Err(_) => Err(unavailable()),
+    }
+}
+
+async fn list_notifications(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::LIST_NOTIFICATIONS).await?;
+    let params = Params::parse(query.as_deref());
+    let limit = limit_of(&params)?;
+    let after = opened(&s, pa::LIST_NOTIFICATIONS, &did, "", &params)?;
+    let got = s.umbrae.private_notifications(&did, limit, after.as_deref()).await?;
+    super::reads(pa::LIST_NOTIFICATIONS, "ok");
+    Ok(page(&s, pa::LIST_NOTIFICATIONS, &did, "", "notifications", got))
+}

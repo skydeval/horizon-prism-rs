@@ -230,6 +230,9 @@ mod tests {
             "0097_umbrae_communities_v2",
             // Umbrae v0.8.0: community labelers, shown to their members only.
             "0098_umbrae_community_labelers",
+            // Umbrae private accounts: the private space's kind and words,
+            // the owners registered here, follow requests and blob refs.
+            "0099_umbrae_private_accounts",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

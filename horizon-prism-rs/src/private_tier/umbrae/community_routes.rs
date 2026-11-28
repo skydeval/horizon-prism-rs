@@ -43,16 +43,19 @@ fn unavailable() -> XrpcError {
 ///   `aud` this Prism bare or `#umbrae_app`; anything else is 401.
 /// - The answer from memory: for a writer's community space or a
 ///   community's labeler space, nothing for any account, and read for
-///   Prism's own attested client only.
+///   Prism's own attested client only. For a private account's space,
+///   read for Prism's own client, and write by the owner's rules.
 async fn check_access(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
     let switches = s.umbrae.switches();
-    if !switches.communities && !switches.everyone {
+    let private = s.umbrae.private_on();
+    if !switches.communities && !switches.everyone && !private {
         return Err(unavailable());
     }
     let params = Params::parse(query.as_deref());
     let space = params.required("space").and_then(|v| super::space_uri::space(v).map_err(|_| XrpcError::invalid("Error: space must be an at:space URI")))?;
     let on = match Kind::of(&space) {
         Some(Kind::Everyone) => switches.everyone,
+        Some(Kind::Private) => private,
         _ => switches.communities,
     };
     if !on {

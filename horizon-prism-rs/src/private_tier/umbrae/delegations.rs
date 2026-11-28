@@ -157,7 +157,7 @@ impl Umbrae {
         // A community space is read by Prism's own client alone, and only
         // for a community kept here (umbrae-communities v2 §1): never on a
         // member's delegation.
-        if kind == Kind::Community {
+        if matches!(kind, Kind::Community | Kind::Private) {
             return Status::Invalid;
         }
         let claimed = async {
@@ -295,7 +295,7 @@ impl Umbrae {
         let candidates: Vec<Candidate> = sqlx::query_as(
             "SELECT s.id, s.uri, s.sealed_cred, s.cred_expires, s.cred_issued, a.asked, a.until_at \
              FROM private_spaces s LEFT JOIN private_space_asks a ON a.space_id = s.id \
-             WHERE NOT s.deleted AND NOT s.pending AND s.kind NOT IN ('labeler', 'community') \
+             WHERE NOT s.deleted AND NOT s.pending AND s.kind NOT IN ('labeler', 'community', 'private') \
                AND (s.authority = $1 OR EXISTS (SELECT 1 FROM private_space_members m WHERE m.space_id = s.id AND m.did = $1 AND m.can_read)) \
              ORDER BY s.cred_expires NULLS FIRST, s.id",
         )
@@ -358,7 +358,7 @@ impl Umbrae {
         let now = Utc::now();
         let rows: Vec<(DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
             "SELECT s.cred_expires, s.cred_issued FROM private_spaces s \
-             WHERE NOT s.deleted AND s.kind NOT IN ('labeler', 'community') AND s.cred_expires IS NOT NULL \
+             WHERE NOT s.deleted AND s.kind NOT IN ('labeler', 'community', 'private') AND s.cred_expires IS NOT NULL \
                AND (s.authority = $1 OR EXISTS (SELECT 1 FROM private_space_members m WHERE m.space_id = s.id AND m.did = $1 AND m.can_read))",
         )
         .bind(caller)

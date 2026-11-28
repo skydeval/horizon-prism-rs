@@ -144,7 +144,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
     if !hidden {
         return labelers.with_state(state);
     }
-    super::community_routes::routes(labelers)
+    super::private_routes::routes(super::community_routes::routes(labelers))
         .route(CONFIRM_PATH, post(confirm))
         .route(NOTIFY_PATH, post(notify))
         .route(&crate::admin::usage::path("private", PUT_DELEGATIONS), post(put_delegations))

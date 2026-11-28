@@ -410,7 +410,7 @@ impl Umbrae {
         let everyone = self.switches().everyone;
         self.all_held()
             .values()
-            .filter(|h| !matches!(h.kind, Kind::Labeler | Kind::Profile) && (h.space.authority() == viewer || readable.contains(&h.id) || (h.kind == Kind::Everyone && everyone)))
+            .filter(|h| !matches!(h.kind, Kind::Labeler | Kind::Profile | Kind::Private) && (h.space.authority() == viewer || readable.contains(&h.id) || (h.kind == Kind::Everyone && everyone)))
             .cloned()
             .collect()
     }

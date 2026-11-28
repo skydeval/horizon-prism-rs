@@ -346,6 +346,12 @@ impl Umbrae {
                     (Answer::NONE, "not_admitted", None)
                 }
             }
+            // A private account's space (umbrae-private-accounts v1 §4):
+            // read for Prism's own client, write by the owner's rules.
+            Some(Kind::Private) => {
+                let (answer, outcome) = self.check_private_access(space, repo, client_id).await;
+                (answer, outcome, None)
+            }
             _ => (Answer::NONE, "not_kept", None),
         }
     }
@@ -466,7 +472,7 @@ impl Umbrae {
 
     /// A refused or failed app authorize: the row's claim released, and a
     /// pending row no one else holds deleted.
-    async fn settle_app_failure(&self, id: i64) -> Result<(), sqlx::Error> {
+    pub(crate) async fn settle_app_failure(&self, id: i64) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE private_spaces SET in_flight = GREATEST(in_flight - 1, 0) WHERE id = $1").bind(id).execute(&self.pool).await?;
         sqlx::query("DELETE FROM private_spaces WHERE id = $1 AND pending AND in_flight = 0").bind(id).execute(&self.pool).await?;
         Ok(())
@@ -531,6 +537,9 @@ impl Umbrae {
             }
             if let Err(error) = self.renew_communities().await {
                 tracing::warn!(event = "umbrae_community_renew_failed", %error, "the community spaces could not be renewed; the next round tries again");
+            }
+            if let Err(error) = self.renew_private().await {
+                tracing::warn!(event = "umbrae_private_renew_failed", %error, "the private spaces could not be renewed; the next round tries again");
             }
         }
     }

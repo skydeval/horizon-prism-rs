@@ -3115,6 +3115,18 @@ pub struct UmbraeConfig {
     pub min_sync_gap_secs: u32,
     /// `[umbrae.communities]` (umbrae-communities design §10).
     pub communities: UmbraeCommunitiesConfig,
+    /// `[umbrae.private_accounts]` (umbrae-private-accounts v1 §3).
+    pub private_accounts: UmbraePrivateAccountsConfig,
+}
+
+/// `[umbrae.private_accounts]`: Prism as the serving app of Umbrae private
+/// accounts. The switch is a live admin setting, off by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UmbraePrivateAccountsConfig {
+    /// `checkAccess` on private spaces, `tools.umbrae.private.*`, and the
+    /// private audience on hidden profiles.
+    pub enabled: bool,
 }
 
 /// `[umbrae.communities]`: Prism as a managing app of Umbrae communities.
@@ -3153,6 +3165,7 @@ impl Default for UmbraeConfig {
             sync_concurrency: 4,
             min_sync_gap_secs: 2,
             communities: UmbraeCommunitiesConfig::default(),
+            private_accounts: UmbraePrivateAccountsConfig::default(),
         }
     }
 }

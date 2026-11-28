@@ -1095,6 +1095,10 @@ mod profile_space;
 #[path = "communities_tests.rs"]
 mod communities;
 
+/// Umbrae private accounts (umbrae-private-accounts v1).
+#[path = "private_accounts_tests.rs"]
+mod private_accounts;
+
 /// The hidden Following timeline (hidden-following-feed design).
 #[path = "following_tests.rs"]
 mod following;

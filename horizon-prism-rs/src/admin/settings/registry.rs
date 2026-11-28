@@ -411,6 +411,13 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             "When on, Prism answers the access checks for its members' everyone spaces: every account Prism admits may read one, and only its owner writes. Changes apply at once.",
             Kind::Switch,
         ),
+        one(
+            PageId::UmbraeCommunities,
+            "umbrae.private_accounts.enabled",
+            "Private accounts",
+            "When on, Prism is a serving app for Umbrae private accounts: it answers the PDS's access checks for the private spaces registered here, and serves their posts only to the people who pass each owner's rules. This Prism's moderators still see them through the moderation tools. Off, the PDS refuses every reader of those spaces. Needs hidden posts on, with APP_UMBRAE_STATE_KEY_HEX and APP_UMBRAE_CLIENT_KEY_HEX in .env. Changes apply at once.",
+            Kind::Switch,
+        ),
         many(
             PageId::UmbraeCommunities,
             "Missing spaces and re-syncs",
@@ -1210,7 +1217,7 @@ mod tests {
         add(PageId::Communities, true, &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]);
         add(PageId::Aster, false, &["aster.moderators", "aster.log_retention_days"]);
         add(PageId::Music, false, &["music.sync", "music.share"]);
-        add(PageId::UmbraeCommunities, false, &["umbrae.communities.enabled", "umbrae.communities.everyone"]);
+        add(PageId::UmbraeCommunities, false, &["umbrae.communities.enabled", "umbrae.communities.everyone", "umbrae.private_accounts.enabled"]);
         add(PageId::UmbraeCommunities, true, &["umbrae.communities.removal_retry_mins", "umbrae.communities.full_sync_days"]);
         add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.labeler_service", "umbrae.hidden_post_readers"]);
         add(
@@ -1458,7 +1465,7 @@ mod tests {
         let all = keys(&ctx.networks);
         let fields = ["enabled", "labeler_service", "hidden_post_readers", "stale_days", "serve_stale_mins", "blob_max_bytes", "blob_concurrency", "repo_max_bytes", "sync_concurrency", "min_sync_gap_secs"];
         let file = overlay::json(&FileConfig::default());
-        assert_eq!(file["umbrae"].as_object().map(|o| o.keys().filter(|k| *k != "communities").count()), Some(fields.len()), "every [umbrae] key is registered");
+        assert_eq!(file["umbrae"].as_object().map(|o| o.keys().filter(|k| *k != "communities" && *k != "private_accounts").count()), Some(fields.len()), "every [umbrae] key is registered");
         // `[umbrae.communities]` lives on its own page: two live switches,
         // two folded knobs.
         assert_eq!(file["umbrae"]["communities"].as_object().map(|o| o.len()), Some(4));

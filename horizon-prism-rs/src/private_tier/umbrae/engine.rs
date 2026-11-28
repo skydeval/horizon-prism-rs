@@ -203,6 +203,11 @@ fn target_text(t: &umbrae_lexicons::Target) -> String {
 /// The row for `record`: a refused post or like is `withheld`, its CID
 /// kept and its value empty.
 pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
+    // A private account's records are its own words (umbrae-private-accounts
+    // v1 §10), never a hidden post's.
+    if super::private_accounts::is_private_space(record.uri.space()) {
+        return super::private_serve::private_row(record, refused);
+    }
     let uri = record.uri.to_string();
     let author = record.uri.author().to_string();
     // Old-form refs in the value are read as the new form; the stored
@@ -379,7 +384,7 @@ pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut, s
          ON CONFLICT (space_id, repo, collection, rkey) DO UPDATE SET \
            uri = EXCLUDED.uri, value = EXCLUDED.value, checked = EXCLUDED.checked, created_at = EXCLUDED.created_at, \
            reply_root = EXCLUDED.reply_root, reply_parent = EXCLUDED.reply_parent, quote = EXCLUDED.quote, \
-           first_at = CASE WHEN private_space_records.checked IN ('other', 'invalid') AND EXCLUDED.checked IN ('post', 'like', 'repost') \
+           first_at = CASE WHEN private_space_records.checked IN ('other', 'invalid') AND EXCLUDED.checked IN ('post', 'like', 'repost', 'pa_post', 'pa_like', 'pa_repost') \
                            THEN LEAST(private_space_records.first_at, EXCLUDED.first_at) ELSE private_space_records.first_at END, \
            cid_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.cid_at ELSE now() END, \
            stored_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.stored_at ELSE now() END, \
@@ -421,6 +426,7 @@ pub(crate) async fn apply_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
         r
     };
     let Some(first_at) = upsert(conn, space_id, r, seen).await? else { return Ok(()) };
+    super::private_serve::write_blobs(conn, space_id, r).await?;
     super::gates::write_row(conn, space_id, r).await?;
     super::feeds::write_row(conn, space_id, r).await?;
     sqlx::query("DELETE FROM private_space_mentions WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")

@@ -76,6 +76,9 @@ struct Audiences {
     by_uri: HashMap<String, Arc<Held>>,
     everyone: bool,
     communities: Option<Arc<super::communities::Kept>>,
+    /// The private accounts here whose rules admit this viewer
+    /// (umbrae-private-accounts v1 §13); empty while the switch is off.
+    private: std::collections::HashSet<String>,
 }
 
 impl AudienceSource for Audiences {
@@ -90,6 +93,10 @@ impl AudienceSource for Audiences {
     fn community_member(&self, community: &umbrae_lexicons::CommunityRef, did: &str) -> Option<umbrae::community::Role> {
         self.communities.as_ref()?.role(community, did)
     }
+
+    fn private_viewer(&self, owner: &str, _viewer: &str) -> bool {
+        self.private.contains(owner)
+    }
 }
 
 /// The audience list as its owner sees it: `{kind, space?}` each.
@@ -103,6 +110,7 @@ fn audiences_view(p: &Profile) -> Value {
             Audience::Group(g) => Some(json!({"kind": "group", "space": g.to_string()})),
             Audience::Community(c) => Some(json!({"kind": "community", "community": {"app": c.app(), "key": c.key()}})),
             Audience::Everyone => Some(json!({"kind": "everyone"})),
+            Audience::Private => Some(json!({"kind": "private"})),
             _ => None,
         })
         .collect();
@@ -201,7 +209,7 @@ fn audience(held: &Held) -> Option<(u8, &'static str)> {
         Kind::Group => Some((0, "group")),
         Kind::Everyone => Some((3, "everyone")),
         // A 0.7 community copy is never shown (Umbrae v0.8.0).
-        Kind::Community | Kind::OnlyMe | Kind::Labeler | Kind::Profile => None,
+        Kind::Community | Kind::OnlyMe | Kind::Labeler | Kind::Profile | Kind::Private => None,
     }
 }
 
@@ -347,7 +355,15 @@ impl Umbrae {
             }
         }
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
-        let source = Audiences { by_uri, everyone: self.switches().everyone && ctx.is_member(viewer), communities: self.switches().communities.then(|| self.kept()) };
+        // `#privateAudience`: served only by the private space's serving
+        // app, to whoever passes its owner's rules here.
+        let listing: Vec<String> = if self.private_on() {
+            found.iter().filter(|(_, _, _, p, _)| p.audiences.iter().flatten().any(|a| matches!(a, Audience::Private))).map(|(_, row, ..)| row.repo.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let private = self.private_audience(viewer, &listing).await?;
+        let source = Audiences { by_uri, everyone: self.switches().everyone && ctx.is_member(viewer), communities: self.switches().communities.then(|| self.kept()), private };
         let shown: Vec<_> = found
             .into_iter()
             .filter(|(h, _, uri, p, _)| match blob {

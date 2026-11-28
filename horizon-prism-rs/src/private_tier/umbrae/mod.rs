@@ -34,6 +34,9 @@ pub(crate) mod lists;
 pub(crate) mod membership;
 pub(crate) mod notifications;
 pub(crate) mod notify;
+pub(crate) mod private_accounts;
+pub(crate) mod private_routes;
+pub(crate) mod private_serve;
 pub(crate) mod profiles;
 pub(crate) mod readers;
 pub(crate) mod retention;
@@ -93,6 +96,10 @@ pub(crate) enum Kind {
     /// An account's profile space (key `profile`, Umbrae v0.7.3): its one
     /// hidden profile, read on the owner's delegation; no hidden posts.
     Profile,
+    /// A private account's space (`tools.umbrae.private` at `self`,
+    /// umbrae-private-accounts v1): read only by Prism, served only under
+    /// its owner's rules.
+    Private,
 }
 
 impl Kind {
@@ -104,6 +111,7 @@ impl Kind {
             umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::PROFILE_SKEY => Some(Self::Profile),
             umbrae::SPACE_TYPE => Some(Self::Group),
             umbrae::LABELER_SPACE_TYPE => Some(Self::Labeler),
+            private_accounts::PRIVATE_SPACE_TYPE if space.skey() == private_accounts::PRIVATE_SKEY => Some(Self::Private),
             _ => None,
         }
     }
@@ -116,6 +124,7 @@ impl Kind {
             Self::Community => "community",
             Self::Everyone => "everyone",
             Self::Profile => "profile",
+            Self::Private => "private",
         }
     }
 
@@ -127,6 +136,7 @@ impl Kind {
             "community" => Some(Self::Community),
             "everyone" => Some(Self::Everyone),
             "profile" => Some(Self::Profile),
+            "private" => Some(Self::Private),
             _ => None,
         }
     }
@@ -200,6 +210,8 @@ pub(crate) struct Umbrae {
     pub(crate) tried: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Wakes the community renewal round after a change.
     pub(crate) community_kick: tokio::sync::Notify,
+    /// The private accounts registered here, by DID.
+    pub(crate) private_owners: ArcSwap<HashSet<String>>,
 }
 
 impl Umbrae {
@@ -233,6 +245,7 @@ impl Umbrae {
             communities: ArcSwap::from_pointee(communities::Kept::default()),
             tried: std::sync::Mutex::new(HashMap::new()),
             community_kick: tokio::sync::Notify::new(),
+            private_owners: ArcSwap::from_pointee(HashSet::new()),
         })
     }
 
@@ -328,6 +341,7 @@ pub(crate) async fn start(
     let _ = umbrae.live.set(app.membership.live.clone());
     // The communities first: a held community space's state reads them.
     let communities = umbrae.load_communities().await.map_err(|e| format!("loading the Umbrae communities: {e}"))?;
+    let private = umbrae.load_private().await.map_err(|e| format!("loading the Umbrae private accounts: {e}"))?;
     let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
     // Data kept from an earlier run never reaches a reader untaken-down.
     let withheld = umbrae.reconcile_withheld().await.map_err(|e| format!("reconciling Umbrae takedowns: {e}"))?;
@@ -410,7 +424,7 @@ pub(crate) async fn start(
     if hidden {
         routes::set_notify_mounted();
     }
-    tracing::info!(event = "umbrae_started", spaces = loaded, labelers = held_labelers, communities, hidden, "Umbrae is running");
+    tracing::info!(event = "umbrae_started", spaces = loaded, labelers = held_labelers, communities, private, hidden, "Umbrae is running");
     Ok(Started::Running(umbrae, router, Box::new(state)))
 }
 

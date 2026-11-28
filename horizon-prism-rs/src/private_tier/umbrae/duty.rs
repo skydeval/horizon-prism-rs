@@ -17,11 +17,12 @@ use crate::hydration::ts;
 pub(crate) const FRESH: TimeDelta = TimeDelta::minutes(15);
 
 /// Whether `uri` is a hidden post's URI: a `tools.umbrae.post` in a
-/// `tools.umbrae.space`.
+/// `tools.umbrae.space`, or a private account's post (an
+/// `app.bsky.feed.post` in its private space): the moderation paths are
+/// the one bypass of its owner's rules (umbrae-private-accounts v1 §12).
 #[must_use]
 pub fn hidden_post(uri: &str) -> Option<SpaceRecordUri> {
-    let u = super::space_uri::record(uri).ok()?;
-    (u.space().space_type() == umbrae::SPACE_TYPE && u.collection() == umbrae_lexicons::POST).then_some(u)
+    hidden_record(uri).filter(|(_, c)| matches!(*c, "post" | "pa_post")).map(|(u, _)| u)
 }
 
 /// Whether `uri` is a hidden post's, a hidden repost's or a hidden
@@ -32,6 +33,14 @@ pub fn hidden_post(uri: &str) -> Option<SpaceRecordUri> {
 #[must_use]
 pub fn hidden_record(uri: &str) -> Option<(SpaceRecordUri, &'static str)> {
     let u = super::space_uri::record(uri).ok()?;
+    if super::private_accounts::is_private_space(u.space()) {
+        let checked = match u.collection() {
+            super::private_accounts::POST => "pa_post",
+            super::private_accounts::REPOST => "pa_repost",
+            _ => return None,
+        };
+        return Some((u, checked));
+    }
     if u.space().space_type() != umbrae::SPACE_TYPE {
         return None;
     }
@@ -83,7 +92,8 @@ impl Umbrae {
 
     /// The held, not withheld, row of a hidden post.
     pub(crate) async fn held_post(&self, uri: &str) -> Result<Option<HeldPost>, sqlx::Error> {
-        self.held_record(uri, "post").await
+        let checked = if hidden_record(uri).is_some_and(|(_, c)| c == "pa_post") { "pa_post" } else { "post" };
+        self.held_record(uri, checked).await
     }
 
     /// The held, not withheld, row of a hidden record of kind `checked`
@@ -140,7 +150,7 @@ impl Umbrae {
         };
         let rows: Vec<HeldPost> = sqlx::query_as(&format!(
             "SELECT space_id, uri, cid, value, created_at, cid_at FROM private_space_records \
-             WHERE checked = 'post' AND {column} = $1 AND (created_at, uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
+             WHERE checked IN ('post', 'pa_post') AND {column} = $1 AND (created_at, uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
              ORDER BY created_at DESC, uri COLLATE \"C\" DESC LIMIT $4"
         ))
         .bind(value)
@@ -171,7 +181,7 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn duty_blob(&self, uri: &str, cid: &str) -> Result<Option<(i64, String, Option<String>)>, sqlx::Error> {
-        let Some((u, checked)) = hidden_record(uri).filter(|(_, c)| *c != "repost") else { return Ok(None) };
+        let Some((u, checked)) = hidden_record(uri).filter(|(_, c)| !matches!(*c, "repost" | "pa_repost")) else { return Ok(None) };
         let Some(row) = self.held_record(uri, checked).await? else { return Ok(None) };
         let Some(value) = umbrae_core::drisl::decode(&row.value).ok() else { return Ok(None) };
         Ok(super::json::blob_refs(&value).into_iter().find(|(c, _)| c == cid).map(|(_, m)| (row.space_id, u.author().to_string(), m)))
