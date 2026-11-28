@@ -27,6 +27,7 @@ fn purpose_word(p: Purpose) -> &'static str {
     match p {
         Purpose::Block => "block",
         Purpose::Mute => "mute",
+        Purpose::Mod => "mod",
         _ => "curate",
     }
 }
