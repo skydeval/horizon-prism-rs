@@ -321,9 +321,25 @@ pub(super) fn public_quote_slot(view: &mut Value) -> Option<&mut Value> {
     (post && slot.get("$type").and_then(Value::as_str) == Some("app.bsky.embed.record#viewNotFound")).then_some(slot)
 }
 
+/// Whether a hydrated public post's author and the viewer block each other,
+/// either way, by its `author.viewer`.
+fn public_blocked(v: &Value) -> bool {
+    let viewer = &v["author"]["viewer"];
+    viewer["blockedBy"].as_bool() == Some(true) || ["blocking", "blockingByList"].iter().any(|k| viewer.get(*k).is_some_and(|b| !b.is_null()))
+}
+
+/// A blocked public post's author, as the AppView gives it.
+fn public_blocked_author(v: &Value) -> Value {
+    json!({"did": v["author"]["did"], "viewer": v["author"].get("viewer").cloned().unwrap_or_else(|| json!({}))})
+}
+
 /// A public post view as `app.bsky.embed.record#viewRecord`, as the
-/// private tier's quotes are.
+/// private tier's quotes are; `#viewBlocked` when a block either way
+/// stands between the viewer and its author, as the AppView does.
 fn public_view_record(v: &Value) -> Value {
+    if public_blocked(v) {
+        return json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": v["uri"], "blocked": true, "author": public_blocked_author(v)});
+    }
     let mut record = json!({
         "$type": "app.bsky.embed.record#viewRecord",
         "uri": v["uri"],
@@ -608,7 +624,12 @@ async fn get_post_thread(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
             while top.get("parent").is_some() {
                 top = top.get_mut("parent").expect("checked");
             }
-            top["parent"] = json!({"$type": "app.bsky.feed.defs#threadViewPost", "post": post.clone()});
+            // A public parent blocked either way: Bluesky's own blockedPost.
+            top["parent"] = if public_blocked(post) {
+                json!({"$type": "app.bsky.feed.defs#blockedPost", "uri": post["uri"], "blocked": true, "author": public_blocked_author(post)})
+            } else {
+                json!({"$type": "app.bsky.feed.defs#threadViewPost", "post": post.clone()})
+            };
         }
     }
     floor(start, s.floors.get_post_thread).await;

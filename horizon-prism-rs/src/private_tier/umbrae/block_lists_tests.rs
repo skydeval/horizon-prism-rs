@@ -331,7 +331,8 @@ async fn assert_blocked(w: &World, i: &Ids) {
     assert!(!w.feed(BOB, None).await.iter().any(|(p, _)| *p == e1));
     assert!(!w.feed(ERIN, None).await.iter().any(|(p, r)| *p == b1 || *p == q1 || *r == rp));
     let embed = w.view(BOB, &q2).await.expect("q2")["embed"]["record"].clone();
-    assert_eq!(embed["$type"], "app.bsky.embed.record#viewNotFound", "{embed}");
+    // To Bob, Alice's quote of Erin's post is blocked, as a public block's.
+    assert_eq!(embed, json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
     assert!(!w.notes(BOB).await.iter().any(|(_, u)| *u == er), "no notification from Erin");
     // (2) For Carol: Bob's reply and its subtree, his reply under Alice's
     // reply (the root is Erin's), like, repost and quote are gone from
@@ -347,7 +348,7 @@ async fn assert_blocked(w: &World, i: &Ids) {
     assert!(!w.feed(CAROL, Some(BOB)).await.iter().any(|(_, r)| *r == rp));
     // The quote post stays, its embed blocked for every viewer.
     let q = w.view(CAROL, &q1).await.expect("q1 stays");
-    assert_eq!(q["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": e1, "blocked": true, "author": {"did": ERIN}}));
+    assert_eq!(q["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": false, "blocking": false}}}));
     assert_eq!(w.view(BOB, &q1).await.expect("his own")["embed"]["record"]["$type"], "app.bsky.embed.record#viewBlocked");
     assert_eq!(w.view(CAROL, &q2).await.expect("q2")["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord");
     // Erin gets no notification from Bob; Alice none for his reply under

@@ -94,11 +94,45 @@ pub(crate) fn quote_not_found(uri: &str) -> Value {
     json!({"$type": "app.bsky.embed.record#viewNotFound", "uri": uri, "notFound": true})
 }
 
-/// A thread node for a post whose author blocks the viewer:
-/// `app.nearhorizon.umbrae.defs#blockedPost`, in the shape of
-/// `app.bsky.feed.defs#blockedPost`.
-pub(crate) fn blocked_post(uri: &str, author: &str) -> Value {
-    json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": uri, "blocked": true, "author": {"did": author}})
+/// Block notices for one viewer, as Bluesky's for public blocks: a block
+/// either way between the viewer and a post's author, of any kind (public,
+/// a subscribed list's, a hidden block list's or a block space's), shows
+/// the post blocked to the viewer when it is the only thing hiding it.
+/// Third parties are never told by this. The views carry the viewer's
+/// `author.viewer` `blockedBy` and `blocking`.
+#[derive(Debug, Default)]
+pub(crate) struct Notices {
+    viewer: String,
+    ctx: Ctx,
+    /// The posts shown blocked to the viewer.
+    posts: HashSet<String>,
+}
+
+impl Notices {
+    /// Whether `uri` is shown blocked to the viewer.
+    pub(crate) fn blocks(&self, uri: &str) -> bool {
+        self.posts.contains(uri)
+    }
+
+    /// Whether a block either way stands between the viewer and `did`.
+    pub(crate) fn between(&self, did: &str) -> bool {
+        self.ctx.blocks(&self.viewer, did) || self.ctx.blocks(did, &self.viewer)
+    }
+
+    fn author(&self, did: &str) -> Value {
+        json!({"did": did, "viewer": {"blockedBy": self.ctx.blocks(did, &self.viewer), "blocking": self.ctx.blocks(&self.viewer, did)}})
+    }
+
+    /// `app.bsky.embed.record#viewBlocked` for a quoted post.
+    pub(crate) fn quote(&self, uri: &str, author: &str) -> Value {
+        json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": uri, "blocked": true, "author": self.author(author)})
+    }
+
+    /// A thread node: `app.nearhorizon.umbrae.defs#blockedPost`, in the
+    /// shape of `app.bsky.feed.defs#blockedPost`.
+    pub(crate) fn post(&self, uri: &str, author: &str) -> Value {
+        json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": uri, "blocked": true, "author": self.author(author)})
+    }
 }
 
 /// A post record's quote: the quoted URI, and the media of a
@@ -549,9 +583,9 @@ impl Umbrae {
         // viewer can't see (§32.E).
         let mut quoted: HashMap<String, Value> = HashMap::new();
         let mut alive: HashSet<String> = HashSet::new();
-        // Quoted posts whose author blocks the viewer in hidden mode: blocked,
-        // to the viewer only.
-        let mut blocked_for_viewer: HashSet<String> = HashSet::new();
+        // Quoted posts shown blocked to the viewer, by a block either way
+        // with their author; and the viewer's side of every quoted author.
+        let mut notices = Notices::default();
         let mut targets: Vec<String> = Vec::new();
         if quotes {
             targets = shown
@@ -561,12 +595,16 @@ impl Umbrae {
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect();
-            if !targets.is_empty() {
-                let rows = self.post_rows(&targets).await?;
+            let authors: Vec<String> =
+                shown.iter().filter_map(|(_, _, _, record)| blocklists::uri_author(&quote_of(record)?.0)).collect::<HashSet<_>>().into_iter().collect();
+            let rows = if targets.is_empty() { Vec::new() } else { self.post_rows(&targets).await? };
+            if !authors.is_empty() {
+                notices = self.notices(viewer, &rows, &authors).await?;
+            }
+            if !rows.is_empty() {
                 let items: Vec<(String, String)> = rows.iter().map(|r| (r.uri.clone(), r.repo.clone())).collect();
                 let moderated = crate::moderation::gate_hidden(&self.pool, &items).await?;
                 alive = rows.iter().filter(|r| !moderated.get(&r.uri).is_some_and(|g| g.is_hidden())).map(|r| r.uri.clone()).collect();
-                blocked_for_viewer = self.hidden_blocked(viewer, &rows).await?;
                 quoted = Box::pin(self.views_at(viewer, rows, false, false)).await?.into_iter().filter_map(|v| Some((v["uri"].as_str()?.to_string(), v))).collect();
             }
         }
@@ -649,10 +687,10 @@ impl Umbrae {
             } else if quotes {
                 quote_of(&record).map(|(target, media)| {
                     let inner = if let Some(author) = blocked_quote(&row, &target) {
-                        if hidden_only.contains(&(author.clone(), row.repo.clone())) && viewer != author && viewer != row.repo {
+                        if hidden_only.contains(&(author.clone(), row.repo.clone())) && viewer != author && viewer != row.repo && !notices.between(&author) {
                             quote_not_found(&target)
                         } else {
-                            blocklists::view_blocked(&target, &author)
+                            notices.quote(&target, &author)
                         }
                     } else if !umbrae_core::uri::is_space_uri(&target) {
                         // Public: hydrated by the route, this when it fails.
@@ -660,8 +698,8 @@ impl Umbrae {
                     } else if !alive.contains(&target) {
                         // Withheld, taken down or gone: before any detach.
                         quote_not_found(&target)
-                    } else if let Some(author) = blocklists::uri_author(&target).filter(|_| blocked_for_viewer.contains(&target)) {
-                        blocklists::view_blocked(&target, &author)
+                    } else if let Some(author) = blocklists::uri_author(&target).filter(|_| notices.blocks(&target)) {
+                        notices.quote(&target, &author)
                     } else if pgates.get(&target).is_some_and(|p| gates::detached(&row.repo, &row.uri, p, viewer)) {
                         gates::view_detached(&target)
                     } else {
@@ -1023,41 +1061,40 @@ impl Umbrae {
         Ok(out)
     }
 
-    /// Of `rows`, the posts the viewer is told are blocked (Umbrae v0.10.6,
-    /// as revised): their author, or a community post's space authority,
-    /// blocks the viewer in hidden mode, and the viewer would see the post
-    /// but for that block (in a community, `referenced_post` says
-    /// `Blocked`). Only the blocked viewer is ever told; a third party's
-    /// views never rest on this.
-    pub(crate) async fn hidden_blocked(&self, viewer: &str, rows: &[PostRow]) -> Result<HashSet<String>, sqlx::Error> {
-        let mut out = HashSet::new();
-        if rows.is_empty() {
-            return Ok(out);
-        }
+    /// The viewer's block notices for `rows` (Umbrae v0.10.6, as revised,
+    /// as Bluesky's public blocks), with the viewer's side of `also` loaded
+    /// too: a post is shown blocked when a block either way, of any kind,
+    /// stands between the viewer and its author, and the viewer would see
+    /// it but for that block; in a community, when `referenced_post` says
+    /// `Blocked`. A third party's views never rest on this.
+    pub(crate) async fn notices(&self, viewer: &str, rows: &[PostRow], also: &[String]) -> Result<Notices, sqlx::Error> {
         let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
         dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
+        dids.extend(also.iter().cloned());
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
-        let public = ctx.public();
         let now = Utc::now();
+        let mut posts = HashSet::new();
         for r in rows {
-            let Some(h) = self.held(r.space_id) else { continue };
-            let community = h.kind == Kind::Community;
-            if !(ctx.hides(&r.repo, viewer) || (community && ctx.hides(h.space.authority(), viewer))) {
+            if r.repo == viewer {
                 continue;
             }
+            let Some(h) = self.held(r.space_id) else { continue };
             let Ok(p) = SpaceRecordUri::parse(&r.uri) else { continue };
-            let seen = if community {
+            let seen = if h.kind == Kind::Community {
                 let live = self.kind_served(h.kind) && (h.live(self.cfg.serve_stale_mins, now) || viewer == h.space.authority());
                 let state = live.then(|| self.seen_state(viewer, &h));
                 umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx) == umbrae::community::ReferencedPost::Blocked
+            } else if ctx.blocks(viewer, &r.repo) || ctx.blocks(&r.repo, viewer) {
+                let lifted = ctx.lifted(viewer, &r.repo);
+                self.may_see(viewer, &h, &lifted, now) && can_view_record(Some(viewer), &p, &self.seen_state(viewer, &h), &lifted)
             } else {
-                self.may_see(viewer, &h, &public, now)
+                false
             };
             if seen {
-                out.insert(r.uri.clone());
+                posts.insert(r.uri.clone());
             }
         }
-        Ok(out)
+        Ok(Notices { viewer: viewer.to_string(), ctx, posts })
     }
 
     /// A post's stored parent (`reply_parent`), whatever the viewer sees.
@@ -1122,11 +1159,11 @@ impl Umbrae {
                     chain.push(unavailable_post());
                 }
                 None => {
-                    // A parent whose author blocks the viewer in hidden mode
-                    // is blocked, to the viewer (Umbrae v0.10.6, as revised).
-                    let blocked = self.hidden_blocked(viewer, &self.post_rows(&one(&p)).await?).await?.contains(&p);
-                    match blocklists::uri_author(&p).filter(|_| blocked) {
-                        Some(author) => chain.push(blocked_post(&p, &author)),
+                    // A parent hidden only by a block either way with its
+                    // author is blocked, to the viewer (as Bluesky's).
+                    let notices = self.notices(viewer, &self.post_rows(&one(&p)).await?, &[]).await?;
+                    match blocklists::uri_author(&p).filter(|_| notices.blocks(&p)) {
+                        Some(author) => chain.push(notices.post(&p, &author)),
                         None => chain.push(not_found(&p)),
                     }
                     break;

@@ -427,10 +427,10 @@ async fn register_blocks_locks_out_in_the_community() {
     assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(ALICE, &bs)).await.expect("db"), Ok(()));
     assert!(!w.sees(DAN, &p).await, "blocked in hidden mode");
     assert!(w.sees(BOB, &p).await);
-    let blocked = json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": p, "blocked": true, "author": {"did": ALICE}});
+    let blocked = json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": p, "blocked": true, "author": {"did": ALICE, "viewer": {"blockedBy": true, "blocking": false}}});
     assert_eq!(w.view(DAN, &q).await["embed"]["record"], blocked);
     let dans = w.u.thread(DAN, &r, 0, 5).await.expect("thread").expect("seen").0;
-    assert_eq!(dans["parent"], json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": p, "blocked": true, "author": {"did": ALICE}}));
+    assert_eq!(dans["parent"], json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": p, "blocked": true, "author": {"did": ALICE, "viewer": {"blockedBy": true, "blocking": false}}}));
     assert_eq!(w.view(DAN, &r).await["record"]["reply"]["parent"]["uri"], json!(p), "no placeholder: the reference stays");
     assert_eq!(w.view(BOB, &q).await["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord", "a third party sees no change");
     assert_eq!(w.u.thread(BOB, &r, 0, 5).await.expect("thread").expect("seen").0["parent"]["post"]["uri"], json!(p));

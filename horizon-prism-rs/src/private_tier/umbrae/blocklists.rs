@@ -28,7 +28,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae::list::{ListAction, list_action};
@@ -53,12 +52,6 @@ pub(crate) fn uri_author(uri: &str) -> Option<String> {
         return super::space_uri::record(uri).ok().map(|u| u.author().to_string());
     }
     uri.strip_prefix("at://")?.split('/').next().filter(|d| !d.is_empty()).map(str::to_string)
-}
-
-/// `app.bsky.embed.record#viewBlocked` for a quote of `uri` by an account
-/// its author lists.
-pub(crate) fn view_blocked(uri: &str, author: &str) -> Value {
-    json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": uri, "blocked": true, "author": {"did": author}})
 }
 
 /// Of `pairs` (`owner`, `actor`), the ones where `owner` lists `actor`:

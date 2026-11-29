@@ -286,7 +286,8 @@ async fn repost_counts_and_feed_items() {
 }
 
 /// Quotes: a hidden quote outside its space is `invalid`; a visible one is
-/// a `viewRecord`, an unseeable, withheld or missing one `viewNotFound`;
+/// a `viewRecord`, an unseeable, withheld or missing one `viewNotFound`,
+/// one hidden only by a block with its author `viewBlocked`;
 /// `recordWithMedia` keeps its media; a public quote is left for the
 /// route; `quoteCount` counts what the viewer may see.
 #[tokio::test]
@@ -327,9 +328,11 @@ async fn quote_embeds_and_counts() {
     assert!(not_found(&w.view(ALICE, &q(304)).await.expect("v"), &public));
     // quoteCount: Erin's two quotes of b1, not the read-only member's.
     assert_eq!(w.view(ALICE, &w.b1).await.expect("v")["quoteCount"], 2);
-    // Unseeable (Alice blocks Bob): the same viewNotFound as missing.
+    // Alice blocks Bob, publicly: blocked, as Bluesky shows it.
     crate::test_support::graph::block(&w.u.pool, ALICE, BOB, "3kblockaaaa22").await;
-    assert!(not_found(&w.view(ALICE, &q(300)).await.expect("v"), &w.b1));
+    let blocked = json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.b1, "blocked": true, "author": {"did": BOB, "viewer": {"blockedBy": false, "blocking": true}}});
+    assert_eq!(w.view(ALICE, &q(300)).await.expect("v")["embed"]["record"], blocked);
+    assert_eq!(w.view(CAROL, &q(300)).await.expect("v")["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord", "a third party");
     exec(&w.u.pool, "DELETE FROM blocks").await;
     // A collapsed quoted post is kept, with its labels.
     exec(&w.u.pool, &format!("INSERT INTO labels (subject, val) VALUES ('{}', '!hide')", w.b1)).await;
@@ -507,6 +510,7 @@ async fn public_quotes_over_http() {
     w.host.put(&w.g, ERIN, POST, &tid(602), &quote("quoting gone", &gone, &w.b1c));
     w.host.put(&w.g, ERIN, POST, &tid(603), &quote("quoting hidden", &w.b1, &w.b1c));
     w.host.put(&w.g, ERIN, REPOST, &tid(604), &repost(&w.b1, &w.b1c, &later(1)));
+    w.host.put(&w.g, ERIN, POST, &tid(605), &as_reply(post("replying to public"), &public, &w.b1c));
     w.sync().await;
     // The slot finder skips hidden URIs: they never reach the public views.
     let mut hidden = w.view(BOB, &w.uri(ERIN, POST, 603)).await.expect("v");
@@ -586,5 +590,21 @@ async fn public_quotes_over_http() {
     let (_, author) = call(routes::GET_AUTHOR_FEED, json!({"actor": ERIN})).await;
     let posts = by_uri(&author["feed"], Some("post"));
     assert_eq!(posts[&w.uri(ERIN, POST, 601)]["embed"]["record"]["record"]["uri"], public.as_str());
+    // The public parent: a threadViewPost; once Bob blocks its author,
+    // Bluesky's own blockedPost, and the public quote `#viewBlocked`.
+    let (status, thread) = call(routes::GET_POST_THREAD, json!({"uri": w.uri(ERIN, POST, 605)})).await;
+    assert_eq!(status, 200, "{thread}");
+    assert_eq!(thread["thread"]["parent"]["$type"], "app.bsky.feed.defs#threadViewPost", "{thread}");
+    crate::test_support::graph::block(&w.u.pool, BOB, PUBLIC, "3kblockaaaa41").await;
+    let (_, thread) = call(routes::GET_POST_THREAD, json!({"uri": w.uri(ERIN, POST, 605)})).await;
+    let parent = &thread["thread"]["parent"];
+    assert_eq!((parent["$type"].as_str(), parent["uri"].as_str(), parent["blocked"].as_bool()), (Some("app.bsky.feed.defs#blockedPost"), Some(public.as_str()), Some(true)), "{thread}");
+    assert_eq!(parent["author"]["did"], PUBLIC);
+    assert!(parent["author"]["viewer"]["blocking"].is_string(), "{parent}");
+    assert!(parent.get("post").is_none());
+    let (_, got) = call(routes::GET_POSTS, json!({"uris": [w.uri(ERIN, POST, 600)]})).await;
+    let quoted = &got["posts"][0]["embed"]["record"];
+    assert_eq!((quoted["$type"].as_str(), quoted["uri"].as_str(), quoted["author"]["did"].as_str()), (Some("app.bsky.embed.record#viewBlocked"), Some(public.as_str()), Some(PUBLIC)), "{got}");
+    assert!(quoted.get("value").is_none());
     w.db.drop_db().await;
 }

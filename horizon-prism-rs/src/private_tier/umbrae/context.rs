@@ -10,8 +10,8 @@
 //!   is a member (Prism indexes members' blocks and list blocks);
 //!   otherwise unknown, which denies. A pair on an owner's hidden block
 //!   list is a block too, and so is one in an owner's block space
-//!   (Umbrae v0.10.6), kept apart so [`Ctx::public`] can leave it out
-//!   where a third party's view would otherwise show it.
+//!   (Umbrae v0.10.6), kept apart. [`Ctx::lifted`] lifts the blocks of
+//!   one pair: whether a viewer would see something but for a block.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,9 +31,11 @@ pub(crate) struct Ctx {
     members: HashSet<String>,
     /// `(a, b)` → whether `a` blocks `b`, for the pairs loaded.
     blocks: HashMap<(String, String), bool>,
-    /// `(owner, blocked)` from block spaces: a block, a notice only to the
-    /// blocked viewer.
+    /// `(owner, blocked)` from block spaces: a block, a notice only to its
+    /// two accounts.
     hidden: HashSet<(String, String)>,
+    /// `(a, b)` known not to block, whatever is stored: [`Ctx::lifted`].
+    lifted: HashSet<(String, String)>,
 }
 
 impl Ctx {
@@ -65,7 +67,7 @@ impl Ctx {
             })
             .collect();
         let members: HashSet<String> = sqlx::query_scalar("SELECT did FROM members WHERE did = ANY($1)").bind(&all).fetch_all(pool).await?.into_iter().collect();
-        let mut ctx = Self { viewer: viewer.map(str::to_string), viewer_active: false, active, members, blocks: HashMap::new(), hidden: HashSet::new() };
+        let mut ctx = Self { viewer: viewer.map(str::to_string), viewer_active: false, active, members, blocks: HashMap::new(), hidden: HashSet::new(), lifted: HashSet::new() };
         if let Some(v) = viewer {
             let status: Option<String> =
                 sqlx::query_scalar("SELECT account_status FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1)").bind(v).fetch_optional(pool).await?;
@@ -94,7 +96,7 @@ impl Ctx {
     #[cfg(test)]
     pub(crate) fn fixed(viewer: &str, active: &[(&str, Tri)], members: &[&str], blocks: &[(&str, &str)]) -> Self {
         let members: HashSet<String> = members.iter().map(|s| s.to_string()).collect();
-        let mut out = Self { viewer: Some(viewer.to_string()), viewer_active: true, active: active.iter().map(|(d, t)| (d.to_string(), *t)).collect(), members, blocks: HashMap::new(), hidden: HashSet::new() };
+        let mut out = Self { viewer: Some(viewer.to_string()), viewer_active: true, active: active.iter().map(|(d, t)| (d.to_string(), *t)).collect(), members, blocks: HashMap::new(), hidden: HashSet::new(), lifted: HashSet::new() };
         for (a, b) in blocks {
             out.blocks.insert((a.to_string(), b.to_string()), true);
         }
@@ -112,11 +114,15 @@ impl Ctx {
         self.members.contains(did)
     }
 
-    /// The same snapshot without block spaces' pairs: whether the viewer
-    /// would see something but for a hidden block.
+    /// The same snapshot with every block between `a` and `b` lifted, both
+    /// ways known not to block: whether one would see something but for a
+    /// block with the other, of any kind.
     #[must_use]
-    pub(crate) fn public(&self) -> Self {
-        Self { hidden: HashSet::new(), ..self.clone() }
+    pub(crate) fn lifted(&self, a: &str, b: &str) -> Self {
+        let mut out = self.clone();
+        out.lifted.insert((a.to_string(), b.to_string()));
+        out.lifted.insert((b.to_string(), a.to_string()));
+        out
     }
 
     /// Whether the snapshot holds a block-space pair `owner` → `blocked`.
@@ -124,8 +130,17 @@ impl Ctx {
         self.hidden.contains(&(owner.to_string(), blocked.to_string()))
     }
 
+    /// Whether `a` is known to block `b`, by any block: a public block, a
+    /// list block, a hidden block list's pair or a block space's.
+    pub(crate) fn blocks(&self, a: &str, b: &str) -> bool {
+        self.direction(a, b) == Some(true)
+    }
+
     /// One direction: `Some(blocks)` when known.
     fn direction(&self, x: &str, y: &str) -> Option<bool> {
+        if self.lifted.contains(&(x.to_string(), y.to_string())) {
+            return Some(false);
+        }
         if self.hides(x, y) {
             return Some(true);
         }

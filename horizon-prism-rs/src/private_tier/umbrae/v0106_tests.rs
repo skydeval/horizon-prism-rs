@@ -103,10 +103,11 @@ async fn the_block_space_holds_hidden_blocks() {
         .expect("rows");
     assert_eq!(checked, vec![(tid(10), "block".to_string()), (tid(11), "invalid".to_string())]);
     assert_eq!(w.pairs().await, vec![(ERIN.to_string(), BOB.to_string(), true)]);
-    // In `Ctx`, a block both ways; `public` leaves it out.
+    // In `Ctx`, a block both ways; `lifted` lifts it.
     let ctx = Ctx::load(&w.u.pool, Some(BOB), &[ERIN.to_string(), CAROL.to_string()], false).await.expect("ctx");
     assert_eq!((ctx.blocked(BOB, ERIN), ctx.blocked(ERIN, BOB)), (Tri::Yes, Tri::Yes));
-    assert_eq!(ctx.public().blocked(BOB, ERIN), Tri::No);
+    assert!(ctx.blocks(ERIN, BOB) && !ctx.blocks(BOB, ERIN));
+    assert_eq!(ctx.lifted(BOB, ERIN).blocked(BOB, ERIN), Tri::No);
     assert!(ctx.hides(ERIN, BOB) && !ctx.hides(BOB, ERIN));
     // Bob no longer sees Erin's group post; Carol does.
     assert!(w.view(BOB, &w.e1).await.is_none());
@@ -140,7 +141,7 @@ async fn a_hidden_block_is_a_notice_only_to_its_pair() {
     let embed = |v: Option<Value>| v.and_then(|v| v["embed"]["record"]["$type"].as_str().map(str::to_string));
     assert_eq!(embed(w.view(CAROL, &q).await).as_deref(), Some("app.bsky.embed.record#viewNotFound"), "a third party learns nothing");
     let own = w.view(BOB, &q).await.expect("his own");
-    assert_eq!(own["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": {"did": ERIN}}));
+    assert_eq!(own["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
     // A block list of Erin's on Bob too: the notice is the list's.
     let em = only_me_space(ERIN).expect("only-me");
     w.host.group(&em, &only_me_policy(), &[]);
@@ -181,13 +182,97 @@ async fn the_blocked_viewer_sees_blocked() {
     w.host.put(&w.bs, ERIN, BLOCK, &tid(10), &block(BOB));
     w.sync_blocks().await;
     // Bob: blocked, never not found.
-    assert_eq!(w.view(BOB, &q).await.expect("quote")["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": {"did": ERIN}}));
-    assert_eq!(parent(BOB).await, json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": w.e1, "blocked": true, "author": {"did": ERIN}}));
+    assert_eq!(w.view(BOB, &q).await.expect("quote")["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
+    assert_eq!(parent(BOB).await, json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
     assert!(w.view(BOB, &w.e1).await.is_none(), "still not served");
     // Carol: nothing new.
     assert_eq!(embed_type(w.view(CAROL, &q).await).as_deref(), Some("app.bsky.embed.record#viewRecord"));
     let p = parent(CAROL).await;
     assert_eq!((p["$type"].as_str(), p["post"]["uri"].as_str()), (Some("app.nearhorizon.umbrae.defs#threadViewPost"), Some(w.e1.as_str())));
+    w.db.drop_db().await;
+}
+
+/// `member`'s list block of `owner`'s mod list naming `subject`, as
+/// subscriptions store it.
+fn list_block_sql(member: &str, owner: &str, subject: &str) -> String {
+    let list = format!("at://{owner}/app.bsky.graph.list/3kblocklist22");
+    format!(
+        "WITH l AS (INSERT INTO subscribed_lists (list_uri, owner_did, state, purpose) \
+                    VALUES ('{list}', '{owner}', 'active', 'app.bsky.graph.defs#modlist') ON CONFLICT DO NOTHING RETURNING 1), \
+              i AS (INSERT INTO subscribed_list_items (uri, list_uri, owner_did, rkey, cid, rev, subject_did) \
+                    VALUES ('at://{owner}/app.bsky.graph.listitem/3kblockitem22', '{list}', '{owner}', '3kblockitem22', 'bafyli', '3k', '{subject}') ON CONFLICT DO NOTHING RETURNING 1) \
+         INSERT INTO list_references (member_did, list_uri, source, source_uri, admitted, admitted_at, effective) \
+         VALUES ('{member}', '{list}', 'block', 'at://{member}/app.bsky.graph.listblock/3kblocklist22', true, now(), true) ON CONFLICT DO NOTHING"
+    )
+}
+
+/// A block either way, of any kind, shows the post blocked to the viewer,
+/// as Bluesky's public blocks: Bob blocking Erin (publicly, in hidden mode
+/// or by a subscribed list), and Erin blocking Bob publicly, each show
+/// Alice's quote of Erin's post `#viewBlocked` and the thread's parent
+/// `#blockedPost` to Bob, his side in `author.viewer`, while Erin's post
+/// stays closed to him. Carol, a third party, sees Erin's post throughout.
+#[tokio::test]
+async fn any_block_either_way_shows_blocked() {
+    let Some(w) = world("umbrae_v0106_any_block").await else { return };
+    w.host.put(&w.g, ALICE, POST, &tid(220), &json!({"$type": POST, "text": "alice quotes", "createdAt": AT, "embed": {"$type": "app.bsky.embed.record", "record": sref(&w.e1, &w.e1c)}}));
+    w.host.put(&w.g, ALICE, POST, &tid(221), &json!({"$type": POST, "text": "alice replies", "createdAt": AT, "reply": {"root": sref(&w.e1, &w.e1c), "parent": sref(&w.e1, &w.e1c)}}));
+    w.sync().await;
+    let q = w.g.record(ALICE, POST, &tid(220)).expect("uri").to_string();
+    let r = w.g.record(ALICE, POST, &tid(221)).expect("uri").to_string();
+    let bob_bs = blocks_space(BOB).expect("blocks");
+    w.host.group(&bob_bs, &only_me_policy(), &[]);
+    let (status, bob_bsid) = delegate(&w.host, &w.u, BOB, &bob_bs).await;
+    assert_eq!(status, Status::Ok);
+    let bob_bsid = bob_bsid.expect("blocks");
+    let parent = |viewer: &'static str| {
+        let u = Arc::clone(&w.u);
+        let r = r.clone();
+        async move { u.thread(viewer, &r, 0, 5).await.expect("thread").expect("seen").0["parent"].clone() }
+    };
+    let exec = |sql: String| {
+        let pool = w.u.pool.clone();
+        async move { sqlx::query(&sql).execute(&pool).await.expect("sql") }
+    };
+    let author = |blocked_by: bool, blocking: bool| json!({"did": ERIN, "viewer": {"blockedBy": blocked_by, "blocking": blocking}});
+    let cases = [("Bob blocks Erin", false, true), ("Erin blocks Bob", true, false), ("Bob's list block names Erin", false, true), ("Bob blocks Erin in hidden mode", false, true)];
+    for (n, (case, blocked_by, blocking)) in cases.into_iter().enumerate() {
+        match n {
+            0 => crate::test_support::graph::block(&w.u.pool, BOB, ERIN, "3kblockaaaa31").await,
+            1 => crate::test_support::graph::block(&w.u.pool, ERIN, BOB, "3kblockaaaa32").await,
+            2 => {
+                exec(list_block_sql(BOB, CAROL, ERIN)).await;
+            }
+            _ => {
+                w.host.put(&bob_bs, BOB, BLOCK, &tid(30), &block(ERIN));
+                assert_eq!(w.u.sync_one(bob_bsid, false).await.expect("sync"), Synced::Done);
+            }
+        }
+        // Bob: blocked, never not found; Erin's post still closed to him.
+        let quote = w.view(BOB, &q).await.expect("quote");
+        assert_eq!(quote["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": author(blocked_by, blocking)}), "{case}");
+        assert_eq!(parent(BOB).await, json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": w.e1, "blocked": true, "author": author(blocked_by, blocking)}), "{case}");
+        assert!(w.view(BOB, &w.e1).await.is_none(), "{case}: still not served");
+        // Carol, a third party: Erin's post, as before.
+        assert_eq!(w.view(CAROL, &q).await.expect("quote")["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord", "{case}");
+        let p = parent(CAROL).await;
+        assert_eq!((p["$type"].as_str(), p["post"]["uri"].as_str()), (Some("app.nearhorizon.umbrae.defs#threadViewPost"), Some(w.e1.as_str())), "{case}");
+        match n {
+            0 | 1 => {
+                exec("DELETE FROM blocks".to_string()).await;
+            }
+            2 => {
+                exec("DELETE FROM list_references".to_string()).await;
+            }
+            _ => {
+                w.host.delete(&bob_bs, BOB, BLOCK, &tid(30));
+                assert_eq!(w.u.sync_one(bob_bsid, false).await.expect("sync"), Synced::Done);
+            }
+        }
+        // Lifted: Erin's post for Bob again.
+        assert_eq!(w.view(BOB, &q).await.expect("quote")["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord", "{case} lifted");
+        assert_eq!(parent(BOB).await["post"]["uri"], json!(w.e1), "{case} lifted");
+    }
     w.db.drop_db().await;
 }
 
