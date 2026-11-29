@@ -32,6 +32,7 @@ pub(crate) mod labelers;
 pub(crate) mod labels;
 pub(crate) mod lists;
 pub(crate) mod membership;
+pub(crate) mod moves;
 pub(crate) mod notifications;
 pub(crate) mod notify;
 pub(crate) mod private_accounts;
@@ -415,6 +416,10 @@ pub(crate) async fn start(
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_communities()));
+        // Host moves from the firehose's `#identity` events.
+        if let Some(rx) = moves::listen() {
+            tasks.push(tokio::spawn(Arc::clone(&umbrae).run_identity(rx)));
+        }
         // Mentions of posts held before this backfill, once; until then the
         // notifications' mention source is skipped.
         let backfill = Arc::clone(&umbrae);

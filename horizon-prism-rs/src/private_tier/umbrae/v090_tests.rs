@@ -238,3 +238,22 @@ async fn lists_apply_by_the_owners_own_subscription() {
     assert!(actions.contains(&"block") && actions.contains(&"mute"), "{actions:?}");
     db.drop_db().await;
 }
+
+/// Host moves from the firehose: an `#identity` event for a writer whose
+/// host changed queues its space at once, and that sync fetches the repo
+/// whole; one for a DID holding nothing, or not moved, queues nothing.
+#[tokio::test]
+async fn identity_events_queue_moved_spaces() {
+    let Some(w) = world("umbrae_v090_identity_moves").await else { return };
+    let mut rx = w.u.jobs.lock().await.take().expect("jobs");
+    assert_eq!(w.u.identity_changed(BOB).await.expect("db"), 0, "not moved");
+    assert_eq!(w.u.identity_changed("did:plc:umbraenobodynnnnnnnnnnn").await.expect("db"), 0);
+    assert!(rx.try_recv().is_err());
+    w.host.0.lock().expect("l").moved.insert(BOB.to_string(), "https://new.example".to_string());
+    assert_eq!(w.u.identity_changed(BOB).await.expect("db"), 1);
+    assert_eq!(rx.try_recv().expect("queued").id, w.gid);
+    let before = w.get_repos();
+    assert_eq!(w.u.sync_one(w.gid, false).await.expect("sync"), Synced::Done);
+    assert!(w.get_repos() > before, "fetched whole");
+    w.db.drop_db().await;
+}

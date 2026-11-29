@@ -297,6 +297,10 @@ impl Lane {
             _ => Vec::new(),
         };
         let queued = route_identity(&self.pool, kind, did, &self.system_accounts).await?;
+        // A held Umbrae space's authority or writer may have moved hosts.
+        if kind == IdentityKind::Identity {
+            crate::private_tier::umbrae::moves::notice(did);
+        }
         // The live feed counts every event and shows the queued ones
         // (admin-ui-live-feed design §4.1).
         if let Some(tap) = self.writer.feed() {
