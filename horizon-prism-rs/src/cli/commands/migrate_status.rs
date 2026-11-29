@@ -245,6 +245,8 @@ mod tests {
             "0104_umbrae_hidden_blocks",
             // Subscribed mute lists mute one way on Prism's hidden surfaces.
             "0105_umbrae_list_mutes",
+            // Umbrae v0.10.7: unfollows of private accounts, approvals' first sightings.
+            "0106_umbrae_private_unfollows",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
