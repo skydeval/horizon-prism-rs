@@ -40,6 +40,8 @@ pub(crate) mod private_serve;
 pub(crate) mod private_threads;
 pub(crate) mod profiles;
 pub(crate) mod readers;
+pub(crate) mod record_routes;
+pub(crate) mod records;
 pub(crate) mod retention;
 pub(crate) mod routes;
 pub(crate) mod seal;

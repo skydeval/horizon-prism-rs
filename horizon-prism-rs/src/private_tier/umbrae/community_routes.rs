@@ -27,7 +27,7 @@ pub(crate) fn app_fragments() -> Vec<String> {
 
 /// The routes, on the hidden-post side only.
 pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
-    actor_routes(list_routes(feed_routes(membership_routes(router.route(CHECK_ACCESS_PATH, axum::routing::get(check_access))))))
+    super::record_routes::routes(actor_routes(list_routes(feed_routes(membership_routes(router.route(CHECK_ACCESS_PATH, axum::routing::get(check_access)))))))
 }
 
 fn unavailable() -> XrpcError {
@@ -139,7 +139,7 @@ async fn app_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, meth
 /// token for `method` (`iss` the caller, `aud` this Prism bare or
 /// `#umbrae_app`, `lxm` the method); the `private` bucket by the caller;
 /// an account Prism admits, else 403 `NotAdmitted`.
-async fn service_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
+pub(super) async fn service_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
     let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
     let caller = crate::xrpc::auth::authenticate_for(&s.app, authorization, method, Some(&app_fragments())).await?;
     let ip = crate::xrpc::auth::request_ip(&s.app, headers, peer);

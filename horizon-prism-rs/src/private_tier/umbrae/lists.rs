@@ -11,6 +11,11 @@
 //!   over mute; a legacy block list by default) whose space they may still
 //!   read, recomputed with their own lists and again when the list's space
 //!   changes. Mutes stay Horizon's to apply.
+//! - **Public mod lists** (Umbrae v0.10.3): a subscription may name a
+//!   public `app.bsky.graph.list`; `umbrae::list::public_list_action`
+//!   resolves it from the purpose Prism holds for that list, and a block
+//!   adds the list's held items. A public list Prism doesn't hold applies
+//!   nothing.
 //! - **Community lists**: a writer's lists in their community space reach
 //!   the community's members, a list's `avatar` through `getBlob`; only a
 //!   writer has a community space, so a reader never has a shareable list.
@@ -22,7 +27,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae::list::{ListAction, list_action};
-use umbrae_lexicons::{LIST, LISTITEM, ListSubscription, Purpose, Record};
+use umbrae_lexicons::{LIST, LISTITEM, ListSubscription, PublicUri, Purpose, Record};
 
 use super::context::Ctx;
 use super::cursor::Keyset;
@@ -34,7 +39,11 @@ fn purpose_word(p: Purpose) -> &'static str {
         Purpose::Block => "block",
         Purpose::Mute => "mute",
         Purpose::Mod => "mod",
-        _ => "curate",
+        Purpose::Curate => "curate",
+        // Umbrae v0.10.6: a starter pack's list; never applied.
+        Purpose::Reference => "reference",
+        // A purpose added later reads as nothing to apply.
+        _ => "unknown",
     }
 }
 
@@ -61,7 +70,11 @@ pub(crate) async fn subscribed_blocks(conn: &mut PgConnection, space_id: i64, sp
             .bind(&list)
             .execute(&mut *conn)
             .await?;
-        out.extend(block_items(conn, owner, &list, subs).await?);
+        if list.starts_with("at://") {
+            out.extend(public_block_items(conn, owner, &list, subs).await?);
+        } else {
+            out.extend(block_items(conn, owner, &list, subs).await?);
+        }
     }
     out.remove(owner);
     Ok(out)
@@ -99,6 +112,32 @@ async fn block_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[
             }
         })
         .collect())
+}
+
+/// The purpose Prism holds for the public list at `list`, if it holds it.
+async fn public_purpose(conn: &mut PgConnection, list: &str) -> Result<Option<String>, sqlx::Error> {
+    let Some((author, rkey)) = crate::db::lists::key(&mut *conn, list).await? else { return Ok(None) };
+    sqlx::query_scalar("SELECT purpose FROM lists WHERE author = $1 AND rkey = $2").bind(author).bind(rkey).fetch_optional(&mut *conn).await
+}
+
+/// The held items of the public list at `list` when the reader's own
+/// subscriptions apply it as a block (`public_list_action`, Umbrae
+/// v0.10.3): a mod list only.
+async fn public_block_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[ListSubscription]) -> Result<Vec<String>, sqlx::Error> {
+    let Some(parsed) = PublicUri::parse(list) else { return Ok(Vec::new()) };
+    if parsed.collection != umbrae_lexicons::BSKY_LIST {
+        return Ok(Vec::new());
+    }
+    let Some(purpose) = public_purpose(conn, list).await? else { return Ok(Vec::new()) };
+    if umbrae::list::public_list_action(reader, &parsed, &purpose, subs.iter()) != Some(ListAction::Block) {
+        return Ok(Vec::new());
+    }
+    let Some((author, rkey)) = crate::db::lists::key(&mut *conn, list).await? else { return Ok(Vec::new()) };
+    sqlx::query_scalar("SELECT s.did FROM (SELECT DISTINCT subject FROM list_items WHERE author = $1 AND list_rkey = $2) i JOIN dids s ON s.id = i.subject")
+        .bind(author)
+        .bind(rkey)
+        .fetch_all(&mut *conn)
+        .await
 }
 
 /// The subscribers of lists held in space `space_id`, with their only-me
@@ -309,7 +348,18 @@ impl Umbrae {
         let list_rows: Vec<ListRow> = sqlx::query_as(&format!("SELECT {LIST_COLUMNS} FROM private_space_records r WHERE r.checked = 'list' AND r.uri = ANY($1)")).bind(&lists).fetch_all(&self.pool).await?;
         let views: HashMap<String, Value> = self.list_views(viewer, list_rows).await?.into_iter().collect();
         for (_, uri, list, value) in rows {
-            let Some(view) = list.and_then(|l| views.get(&l).cloned()) else { continue };
+            // Umbrae v0.10.3: a public list is the owner's to see; Horizon
+            // hydrates it, with the purpose Prism holds for it if any.
+            let public = list.as_deref().filter(|l| l.starts_with("at://")).map(str::to_string);
+            let view = match public {
+                Some(l) => {
+                    let mut conn = self.pool.acquire().await?;
+                    let purpose = public_purpose(&mut conn, &l).await?;
+                    Some(json!({"uri": l, "public": true, "purpose": purpose}))
+                }
+                None => list.and_then(|l| views.get(&l).cloned()),
+            };
+            let Some(view) = view else { continue };
             let json = super::json::block_to_json(&value);
             let created = json.as_ref().and_then(|v| v.get("createdAt").cloned()).unwrap_or(Value::Null);
             let mut item = json!({"uri": uri, "list": view, "createdAt": created});

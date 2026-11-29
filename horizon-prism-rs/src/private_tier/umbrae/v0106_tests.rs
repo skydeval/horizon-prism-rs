@@ -216,3 +216,85 @@ async fn the_status_and_the_pin_show_only_where_they_may() {
     assert!(w.u.profile_answer(BOB, ALICE).await.expect("db").expect("seen").1.is_some(), "its own duration rules");
     w.db.drop_db().await;
 }
+
+/// A subscription to a public mod list with `action: block` blocks its held
+/// items for the subscriber (`public_list_action`); a curate list, or none
+/// held, applies nothing; the owner reads the subscription back.
+#[tokio::test]
+async fn public_mod_list_subscriptions_resolve() {
+    const DAN: &str = "did:plc:umbraedanddddddddddddddddd";
+    const LISTER: &str = "did:plc:umbraelisterllllllllllll";
+    let Some(w) = world("umbrae_v0106_public_lists").await else { return };
+    use crate::test_support::records::row_sql;
+    let mut sql = crate::test_support::posts::intern_sql(DAN, "1");
+    for (rkey, purpose) in [("3mbaaaaaaaam2", "app.bsky.graph.defs#modlist"), ("3mbaaaaaaaam3", "app.bsky.graph.defs#curatelist")] {
+        sql += &row_sql("lists", LISTER, rkey, &[], &[("purpose", format!("'{purpose}'"))]);
+        sql += &row_sql("list_items", LISTER, &format!("{rkey}1"), &[], &[
+            ("list_rkey", crate::test_support::posts::key_sql(LISTER, rkey)),
+            ("subject", format!("(SELECT id FROM dids WHERE did = '{DAN}')")),
+        ]);
+    }
+    sqlx::raw_sql(&sql).execute(&w.u.pool).await.expect("lists");
+    let em = only_me_space(ERIN).expect("only-me");
+    w.host.group(&em, &only_me_policy(), &[]);
+    let sub = |list: &str| json!({"$type": "tools.umbrae.listSubscription", "list": {"uri": list, "cid": Cid::for_drisl(b"l").to_string()}, "action": "block", "createdAt": AT});
+    let modlist = format!("at://{LISTER}/app.bsky.graph.list/3mbaaaaaaaam2");
+    let curate = format!("at://{LISTER}/app.bsky.graph.list/3mbaaaaaaaam3");
+    w.host.put(&em, ERIN, "tools.umbrae.listSubscription", &tid(30), &sub(&curate));
+    let (_, emid) = delegate(&w.host, &w.u, ERIN, &em).await;
+    let emid = emid.expect("only-me");
+    w.u.sync_one(emid, false).await.expect("sync");
+    assert!(w.pairs().await.is_empty(), "a curate list applies nothing");
+    w.host.put(&em, ERIN, "tools.umbrae.listSubscription", &tid(31), &sub(&modlist));
+    w.u.sync_one(emid, false).await.expect("sync");
+    assert_eq!(w.pairs().await, vec![(ERIN.to_string(), DAN.to_string(), false)]);
+    let page = w.u.list_subscriptions(ERIN, 50, None).await.expect("subs");
+    let lists: Vec<(String, String)> = page.items.iter().map(|i| (i["list"]["uri"].as_str().unwrap_or_default().to_string(), i["list"]["purpose"].as_str().unwrap_or_default().to_string())).collect();
+    assert_eq!(lists, vec![(modlist.clone(), "app.bsky.graph.defs#modlist".to_string()), (curate, "app.bsky.graph.defs#curatelist".to_string())]);
+    w.db.drop_db().await;
+}
+
+/// Alice's group: a verification, two generators (one naming Prism), a
+/// starter pack over a reference list Bob opted out of. Each is served to
+/// the group only; the skeleton only for Prism's generator.
+#[tokio::test]
+async fn audience_records_are_served_to_their_audience() {
+    const STRANGER: &str = "did:plc:umbraestrangerssssssssss";
+    const OWN: &str = "did:web:prism.example#umbrae_app";
+    let Some(w) = world("umbrae_v0106_records").await else { return };
+    let at = |repo: &str, c: &str, n: u64| w.g.record(repo, c, &tid(n)).expect("uri").to_string();
+    w.host.put(&w.g, ALICE, "app.bsky.graph.verification", &tid(40), &json!({"$type": "app.bsky.graph.verification", "subject": ERIN, "handle": "erin.example.com", "displayName": "Erin", "createdAt": AT}));
+    w.host.put(&w.g, ALICE, "tools.umbrae.feedGenerator", &tid(41), &json!({"$type": "tools.umbrae.feedGenerator", "service": OWN, "displayName": "Ours", "createdAt": AT}));
+    w.host.put(&w.g, ALICE, "tools.umbrae.feedGenerator", &tid(42), &json!({"$type": "tools.umbrae.feedGenerator", "service": "did:web:other.example#feed", "displayName": "Theirs", "createdAt": AT}));
+    let lc = w.host.put(&w.g, ALICE, "tools.umbrae.list", &tid(43), &json!({"$type": "tools.umbrae.list", "purpose": "reference", "name": "people", "createdAt": AT}));
+    for (n, who) in [(44, BOB), (45, ERIN)] {
+        w.host.put(&w.g, ALICE, "tools.umbrae.listitem", &tid(n), &json!({"$type": "tools.umbrae.listitem", "subject": who, "list": tid(43), "createdAt": AT}));
+    }
+    w.host.put(&w.g, ALICE, "tools.umbrae.starterpack", &tid(46), &json!({"$type": "tools.umbrae.starterpack", "name": "Start", "list": tid(43), "createdAt": AT}));
+    let list = at(ALICE, "tools.umbrae.list", 43);
+    w.host.put(&w.g, BOB, "tools.umbrae.listOptOut", &tid(47), &json!({"$type": "tools.umbrae.listOptOut", "subject": sref(&list, &lc), "createdAt": AT}));
+    w.sync().await;
+    let page = w.u.verifications(CAROL, super::super::records::Scope::default(), Some(ERIN), 50, None).await.expect("verifications");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0]["handle"], "erin.example.com");
+    assert!(w.u.verifications(STRANGER, super::super::records::Scope::default(), None, 50, None).await.expect("verifications").items.is_empty());
+    let gens = w.u.feed_generators(CAROL, super::super::records::Scope::default(), 50, None).await.expect("generators");
+    assert_eq!(gens.items.len(), 2, "a group's generator may name any service");
+    let packs = w.u.starter_packs(CAROL, super::super::records::Scope::default(), 50, None).await.expect("packs");
+    assert_eq!(packs.items.len(), 1);
+    assert_eq!(packs.items[0]["list"], list);
+    let pack = w.u.starter_pack(CAROL, &at(ALICE, "tools.umbrae.starterpack", 46)).await.expect("pack").expect("seen");
+    assert_eq!(pack["accounts"], json!([ERIN]), "Bob opted out");
+    assert!(w.u.starter_pack(STRANGER, &at(ALICE, "tools.umbrae.starterpack", 46)).await.expect("pack").is_none());
+    let mine = w.u.my_opt_outs(BOB, 50, None).await.expect("opt-outs");
+    assert_eq!(mine.items.len(), 1);
+    assert_eq!(mine.items[0]["list"], list);
+    assert!(w.u.my_opt_outs(CAROL, 50, None).await.expect("opt-outs").items.is_empty());
+    // The skeleton: Prism's generator lists the group's posts; another's
+    // and an unseen one are unknown.
+    let sk = w.u.feed_skeleton(CAROL, &at(ALICE, "tools.umbrae.feedGenerator", 41), 50, None).await.expect("skeleton").expect("ours");
+    assert_eq!(sk.items, vec![json!({"post": w.e1})]);
+    assert!(w.u.feed_skeleton(CAROL, &at(ALICE, "tools.umbrae.feedGenerator", 42), 50, None).await.expect("skeleton").is_none());
+    assert!(w.u.feed_skeleton(STRANGER, &at(ALICE, "tools.umbrae.feedGenerator", 41), 50, None).await.expect("skeleton").is_none());
+    w.db.drop_db().await;
+}
