@@ -478,8 +478,7 @@ async fn get_list_subscriptions(State(s): State<UmbraeState>, ConnectInfo(peer):
 
 pub const ACTOR_GET_PROFILE: &str = umbrae_lexicons::ACTOR_GET_PROFILE;
 pub const ACTOR_GET_PROFILE_BLOB: &str = umbrae_lexicons::ACTOR_GET_PROFILE_BLOB;
-/// Umbrae v0.10.8; not yet in the pinned lexicons.
-pub const ACTOR_GET_RELATIONSHIPS: &str = "tools.umbrae.actor.getRelationships";
+pub const ACTOR_GET_RELATIONSHIPS: &str = umbrae_lexicons::ACTOR_GET_RELATIONSHIPS;
 /// `getRelationships` takes 1 to this many actors.
 pub const MAX_RELATIONSHIPS: usize = 25;
 

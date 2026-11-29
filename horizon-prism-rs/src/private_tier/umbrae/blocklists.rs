@@ -139,7 +139,8 @@ pub(crate) async fn test_break_hidden(pool: &PgPool) {
 /// `tools.umbrae.actor.getRelationships` (Umbrae v0.10.8): for each of
 /// `actors`, in order, `(blocked_by, blocking)`: whether it blocks `viewer`
 /// in its block space, and whether `viewer` blocks it in its own (false
-/// when that space isn't held here). Hidden blocks only. One statement.
+/// when that space isn't held here), by `umbrae::access::hidden_relationship`
+/// over the held pairs between them. Hidden blocks only. One statement.
 ///
 /// # Errors
 ///
@@ -154,10 +155,16 @@ pub(crate) async fn relationships(pool: &PgPool, viewer: &str, actors: &[String]
             .fetch_all(pool)
             .await?
     };
-    let pairs: HashSet<(String, String)> = rows.into_iter().collect();
+    let mut held: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (owner, blocked) in rows {
+        held.entry(owner).or_default().insert(blocked);
+    }
     Ok(actors
         .iter()
-        .map(|a| (a.clone(), pairs.contains(&(a.clone(), viewer.to_string())), pairs.contains(&(viewer.to_string(), a.clone()))))
+        .map(|a| {
+            let r = umbrae::access::hidden_relationship(viewer, a, &held);
+            (a.clone(), r.blocked_by, r.blocking)
+        })
         .collect())
 }
 
