@@ -138,13 +138,14 @@ fn is_https(url: &str) -> bool {
     url.len() > "https://".len() && url.len() <= 2048 && url.starts_with("https://") && !url.contains(char::is_whitespace)
 }
 
-/// An image blob as Umbrae allows on a profile: png or jpeg, at most 1 MB.
+/// An image blob as Umbrae allows on a profile: png, jpeg or webp (Umbrae
+/// v0.10.0), at most 1 MB.
 /// Its CID and `mimeType`.
 fn image_blob(v: Option<&Value>) -> Option<(String, String)> {
     let v = v?;
     let mime = v.get("mimeType")?.as_str()?;
     let size = v.get("size")?.as_i64()?;
-    (v.get("$type")?.as_str()? == "blob" && ["image/png", "image/jpeg"].contains(&mime) && (0..=1_000_000).contains(&size)).then_some((blob_cid(Some(v))?, mime.to_string()))
+    (v.get("$type")?.as_str()? == "blob" && ["image/png", "image/jpeg", "image/webp"].contains(&mime) && (0..=1_000_000).contains(&size)).then_some((blob_cid(Some(v))?, mime.to_string()))
 }
 
 /// One profile link as served.

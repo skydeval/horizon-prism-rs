@@ -396,6 +396,8 @@ pub(crate) fn list_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
 #[derive(serde::Deserialize, Default)]
 struct ListsIn {
     space: Option<String>,
+    /// A community kept here, by key: its writers' lists (Umbrae v0.10.0).
+    community: Option<String>,
     actor: Option<String>,
     list: Option<String>,
     limit: Option<u32>,
@@ -411,9 +413,16 @@ async fn get_lists(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<
         Some(a) => Some(did_of(Some(a), "actor")?),
         None => None,
     };
-    let scope = format!("{}\n{}", input.space.as_deref().unwrap_or_default(), actor.as_deref().unwrap_or_default());
+    let mut scope = format!("{}\n{}", input.space.as_deref().unwrap_or_default(), actor.as_deref().unwrap_or_default());
+    if let Some(c) = &input.community {
+        scope = format!("{scope}\n{c}");
+    }
     let cursor = super::routes::keyset_of(&s, GET_LISTS, &viewer, &scope, input.cursor.as_ref())?;
-    let page = s.umbrae.lists(&viewer, input.space.as_deref(), actor.as_deref(), limit, cursor).await?;
+    let page = if input.community.is_some() && !communities_on(&s) {
+        super::serve::Page::default()
+    } else {
+        s.umbrae.lists(&viewer, input.space.as_deref(), input.community.as_deref(), actor.as_deref(), limit, cursor).await?
+    };
     let body = super::routes::page_body(&s, GET_LISTS, &viewer, &scope, "lists", page);
     super::routes::floor(start, s.floors.get_posts).await;
     super::reads(GET_LISTS, "ok");

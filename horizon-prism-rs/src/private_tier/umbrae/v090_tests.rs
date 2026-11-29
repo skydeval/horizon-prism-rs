@@ -172,3 +172,69 @@ async fn gallery_posts_pass_through_as_stored() {
     assert_eq!(checked, "invalid");
     w.db.drop_db().await;
 }
+
+const LIST: &str = "tools.umbrae.list";
+const LISTITEM: &str = "tools.umbrae.listitem";
+const SUBSCRIPTION: &str = "tools.umbrae.listSubscription";
+const AT: &str = "2026-11-28T10:00:00.000Z";
+
+fn list(purpose: &str) -> serde_json::Value {
+    serde_json::json!({"$type": LIST, "purpose": purpose, "name": "list", "createdAt": AT})
+}
+
+fn item(subject: &str, rkey: &str) -> serde_json::Value {
+    serde_json::json!({"$type": LISTITEM, "subject": subject, "list": rkey, "createdAt": AT})
+}
+
+fn subscription(list: &str, cid: &umbrae_core::Cid, action: Option<&str>) -> serde_json::Value {
+    let mut v = serde_json::json!({"$type": SUBSCRIPTION, "list": {"uri": list, "cid": cid.to_string()}, "createdAt": AT});
+    if let Some(a) = action {
+        v["action"] = serde_json::json!(a);
+    }
+    v
+}
+
+/// Applying lists (Umbrae v0.10.0): a mod list blocks only through its
+/// owner's own subscription with `action: block`; a legacy block list by
+/// default, until a subscription says otherwise; with several, block wins;
+/// a curate list never.
+#[tokio::test]
+async fn lists_apply_by_the_owners_own_subscription() {
+    let Some((db, host, u, _)) = setup("umbrae_v010_list_action").await else { return };
+    const DAVE: &str = "did:plc:umbraedaveddddddddddddddd";
+    const ERIN: &str = "did:plc:umbraeerineeeeeeeeeeeeee";
+    let om = umbrae::space::only_me_space(ALICE).expect("space");
+    host.group(&om, &umbrae::space::only_me_policy(), &[]);
+    let modc = host.put(&om, ALICE, LIST, &tid(10), &list("mod"));
+    host.put(&om, ALICE, LISTITEM, &tid(11), &item(BOB, &tid(10)));
+    let legacyc = host.put(&om, ALICE, LIST, &tid(20), &list("block"));
+    host.put(&om, ALICE, LISTITEM, &tid(21), &item(DAVE, &tid(20)));
+    host.put(&om, ALICE, LIST, &tid(30), &list("curate"));
+    host.put(&om, ALICE, LISTITEM, &tid(31), &item(ERIN, &tid(30)));
+    let (_, id) = delegate(&host, &u, ALICE, &om).await;
+    let id = id.expect("row");
+    let blocked = |u: Arc<Umbrae>| async move {
+        let v: Vec<String> = sqlx::query_scalar("SELECT blocked FROM private_umbrae_blocks WHERE owner = $1 ORDER BY blocked").bind(ALICE).fetch_all(&u.pool).await.expect("blocks");
+        v
+    };
+    assert_eq!(u.sync_one(id, false).await.expect("sync"), Synced::Done);
+    assert_eq!(blocked(Arc::clone(&u)).await, [DAVE], "only the legacy block list, by default");
+    let mod_uri = om.record(ALICE, LIST, &tid(10)).expect("u").to_string();
+    let legacy_uri = om.record(ALICE, LIST, &tid(20)).expect("u").to_string();
+    // A mute subscription to the mod list: nothing Prism applies.
+    host.put(&om, ALICE, SUBSCRIPTION, &tid(40), &subscription(&mod_uri, &modc, Some("mute")));
+    // The legacy list, subscribed with mute: its subscription rules.
+    host.put(&om, ALICE, SUBSCRIPTION, &tid(41), &subscription(&legacy_uri, &legacyc, Some("mute")));
+    assert_eq!(u.sync_one(id, true).await.expect("sync"), Synced::Done);
+    assert!(blocked(Arc::clone(&u)).await.is_empty(), "mutes are Horizon's");
+    // A second subscription with block: block wins.
+    host.put(&om, ALICE, SUBSCRIPTION, &tid(42), &subscription(&mod_uri, &modc, Some("block")));
+    assert_eq!(u.sync_one(id, true).await.expect("sync"), Synced::Done);
+    assert_eq!(blocked(Arc::clone(&u)).await, [BOB]);
+    // The served subscription names its action.
+    super::serving::people(&u.pool, &[ALICE, BOB]).await;
+    let subs = u.list_subscriptions(ALICE, 50, None).await.expect("subs");
+    let actions: Vec<&str> = subs.items.iter().filter_map(|s| s["action"].as_str()).collect();
+    assert!(actions.contains(&"block") && actions.contains(&"mute"), "{actions:?}");
+    db.drop_db().await;
+}

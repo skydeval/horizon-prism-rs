@@ -1,8 +1,11 @@
 //! Hidden block lists, enforced (umbrae-sync §31).
 //!
-//! - An owner's `tools.umbrae.list` (purpose block), its
-//!   `tools.umbrae.listitem`s and `#list` exemptions live in the owner's
-//!   only-me space. Each apply of that space recomputes the owner's
+//! - An owner's `tools.umbrae.list`, its `tools.umbrae.listitem`s and
+//!   `#list` exemptions live in the owner's only-me space. A list blocks
+//!   when `umbrae::list::list_action` says so (Umbrae v0.10.0): a mod list
+//!   only by the owner's own `listSubscription` with `action: block`; a
+//!   legacy block list by default, its subscription's action ruling once
+//!   there is one; a curate list never. Each apply of that space recomputes the owner's
 //!   blocked set into `private_umbrae_blocks`; the set goes with the space.
 //! - **Both ways** ([`super::context::Ctx`]): a listed pair is a block for
 //!   every access check, ORed in as `true` only.
@@ -20,7 +23,8 @@ use std::collections::{BTreeSet, HashSet};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
-use umbrae_lexicons::{ExemptionKind, ListRef, Purpose, Record};
+use umbrae::list::{ListAction, list_action};
+use umbrae_lexicons::{ExemptionKind, ListRef, ListSubscription, Record};
 
 /// SQL: the author DID of the record URI in `col`: a hidden record's
 /// author segment, a public record's authority.
@@ -94,6 +98,7 @@ pub(crate) fn blocked_by(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeS
     let mut block_lists: HashSet<String> = HashSet::new();
     let mut items: Vec<(String, String)> = Vec::new();
     let mut exempt: HashSet<(String, String)> = HashSet::new();
+    let subs = subscriptions(space, rows);
     for (uri, value) in rows {
         let Ok(u) = SpaceRecordUri::parse(uri) else { continue };
         if u.space() != space || u.author() != owner {
@@ -101,7 +106,7 @@ pub(crate) fn blocked_by(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeS
         }
         let Some(m) = super::space_uri::decode_readable(value) else { continue };
         match umbrae_lexicons::validate_record(&u, &m) {
-            Ok(Some(Record::List(l))) if l.purpose == Purpose::Block => {
+            Ok(Some(Record::List(l))) if list_action(owner, &u, &l, subs.iter(), false) == Some(ListAction::Block) => {
                 block_lists.insert(u.rkey().to_string());
             }
             Ok(Some(Record::ListItem(i))) => {
@@ -125,6 +130,24 @@ pub(crate) fn blocked_by(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeS
         .into_iter()
         .filter(|(list, subject)| block_lists.contains(list) && subject != owner && !exempt.contains(&(list.clone(), subject.clone())))
         .map(|(_, subject)| subject)
+        .collect()
+}
+
+/// The owner's own list subscriptions among only-me `space`'s held rows:
+/// whatever the owner applies comes only from these (Umbrae v0.10.0).
+pub(crate) fn subscriptions(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> Vec<ListSubscription> {
+    let owner = space.authority();
+    rows.iter()
+        .filter_map(|(uri, value)| {
+            let u = SpaceRecordUri::parse(uri).ok()?;
+            if u.space() != space || u.author() != owner {
+                return None;
+            }
+            match umbrae_lexicons::validate_record(&u, &super::space_uri::decode_readable(value)?) {
+                Ok(Some(Record::ListSubscription(s))) => Some(s),
+                _ => None,
+            }
+        })
         .collect()
 }
 
@@ -166,7 +189,7 @@ pub(crate) fn items_of(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeSet
 pub(crate) async fn recompute(conn: &mut PgConnection, space_id: i64, space: &SpaceRef) -> Result<usize, sqlx::Error> {
     let owner = space.authority();
     let rows: Vec<(String, Vec<u8>)> =
-        sqlx::query_as("SELECT uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked IN ('list', 'listitem', 'exemption')")
+        sqlx::query_as("SELECT uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked IN ('list', 'listitem', 'exemption', 'list_subscription')")
             .bind(space_id)
             .bind(owner)
             .fetch_all(&mut *conn)
@@ -174,7 +197,8 @@ pub(crate) async fn recompute(conn: &mut PgConnection, space_id: i64, space: &Sp
     let mut blocked: Vec<String> = blocked_by(space, &rows).into_iter().collect();
     // The items of the block lists the owner subscribes to and may still
     // read (umbrae-communities design §11).
-    for b in super::lists::subscribed_blocks(conn, space_id, space).await? {
+    let subs = subscriptions(space, &rows);
+    for b in super::lists::subscribed_blocks(conn, space_id, space, &subs).await? {
         if !blocked.contains(&b) {
             blocked.push(b);
         }

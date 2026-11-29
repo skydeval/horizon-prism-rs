@@ -6,9 +6,14 @@
 //! - A `tools.umbrae.listSubscription` lives in its owner's only-me space.
 //!   It is served to its owner only, while they may still see the list.
 //! - **Enforcement**: a subscriber's blocked set gains the items of each
-//!   subscribed block list whose space they may still read, recomputed
-//!   with their own lists and again when the list's space changes. Mute
-//!   lists stay Horizon's to apply.
+//!   subscribed list `umbrae::list::list_action` applies as a block (Umbrae
+//!   v0.10.0: the subscriber's own subscriptions only, matched by URI, block
+//!   over mute; a legacy block list by default) whose space they may still
+//!   read, recomputed with their own lists and again when the list's space
+//!   changes. Mutes stay Horizon's to apply.
+//! - **Community lists**: a writer's lists in their community space reach
+//!   the community's members, a list's `avatar` through `getBlob`; only a
+//!   writer has a community space, so a reader never has a shareable list.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -16,7 +21,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
-use umbrae_lexicons::{LIST, LISTITEM, Purpose, Record};
+use umbrae::list::{ListAction, list_action};
+use umbrae_lexicons::{LIST, LISTITEM, ListSubscription, Purpose, Record};
 
 use super::context::Ctx;
 use super::cursor::Keyset;
@@ -40,13 +46,13 @@ fn purpose_word(p: Purpose) -> &'static str {
 /// # Errors
 ///
 /// Database errors.
-pub(crate) async fn subscribed_blocks(conn: &mut PgConnection, space_id: i64, space: &SpaceRef) -> Result<BTreeSet<String>, sqlx::Error> {
+pub(crate) async fn subscribed_blocks(conn: &mut PgConnection, space_id: i64, space: &SpaceRef, subs: &[ListSubscription]) -> Result<BTreeSet<String>, sqlx::Error> {
     let owner = space.authority();
-    let subs: Vec<(String, Option<String>)> =
+    let rows: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT uri, reply_parent FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'list_subscription'").bind(space_id).bind(owner).fetch_all(&mut *conn).await?;
     sqlx::query("DELETE FROM private_umbrae_list_subscriptions WHERE space_id = $1 OR owner = $2").bind(space_id).bind(owner).execute(&mut *conn).await?;
     let mut out = BTreeSet::new();
-    for (sub, list) in subs {
+    for (sub, list) in rows {
         let Some(list) = list else { continue };
         sqlx::query("INSERT INTO private_umbrae_list_subscriptions (space_id, owner, sub_uri, list_uri) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING")
             .bind(space_id)
@@ -55,15 +61,16 @@ pub(crate) async fn subscribed_blocks(conn: &mut PgConnection, space_id: i64, sp
             .bind(&list)
             .execute(&mut *conn)
             .await?;
-        out.extend(block_items(conn, owner, &list).await?);
+        out.extend(block_items(conn, owner, &list, subs).await?);
     }
     out.remove(owner);
     Ok(out)
 }
 
-/// The items of `list` when it is a held block list in a space `reader`
-/// may still read (its authority, a reading member, or an everyone space).
-async fn block_items(conn: &mut PgConnection, reader: &str, list: &str) -> Result<Vec<String>, sqlx::Error> {
+/// The items of `list` when it is a held list in a space `reader` may still
+/// read (its authority, a reading member, or an everyone space) that the
+/// reader's own subscriptions `subs` apply as a block.
+async fn block_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[ListSubscription]) -> Result<Vec<String>, sqlx::Error> {
     let row: Option<(i64, String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT r.space_id, r.repo, r.rkey, r.value FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
          WHERE r.uri = $1 AND r.checked = 'list' AND NOT s.deleted \
@@ -77,7 +84,7 @@ async fn block_items(conn: &mut PgConnection, reader: &str, list: &str) -> Resul
     let Some((space_id, repo, rkey, value)) = row else { return Ok(Vec::new()) };
     let Ok(uri) = SpaceRecordUri::parse(list) else { return Ok(Vec::new()) };
     let Some(m) = super::space_uri::decode_readable(&value) else { return Ok(Vec::new()) };
-    if !matches!(umbrae_lexicons::validate_record(&uri, &m), Ok(Some(Record::List(l))) if l.purpose == Purpose::Block) {
+    if !matches!(umbrae_lexicons::validate_record(&uri, &m), Ok(Some(Record::List(l))) if list_action(reader, &uri, &l, subs.iter(), false) == Some(ListAction::Block)) {
         return Ok(Vec::new());
     }
     let items: Vec<(String, Vec<u8>)> =
@@ -169,6 +176,14 @@ impl Umbrae {
             if let Some(d) = l.description {
                 v["description"] = json!(d);
             }
+            // Umbrae v0.10.0: its picture, read through `getBlob` with the
+            // list's URI by whoever sees the list.
+            if let Some(a) = &l.avatar {
+                v["avatar"] = json!({"cid": a.cid.to_string(), "mimeType": a.mime_type, "size": a.size});
+            }
+            if let Some(c) = &held.state.community {
+                v["community"] = json!({"app": c.app(), "key": c.key()});
+            }
             out.push((r.uri, v));
         }
         Ok(out)
@@ -203,9 +218,14 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn lists(&self, viewer: &str, space: Option<&str>, actor: Option<&str>, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
+    pub(crate) async fn lists(&self, viewer: &str, space: Option<&str>, community: Option<&str>, actor: Option<&str>, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
         let mut page = Page::default();
-        let vis = self.visible(viewer, space, actor).await?;
+        let mut vis = self.visible(viewer, space, actor).await?;
+        // One community's lists, across its writers' spaces.
+        if let Some(k) = community {
+            let held = self.all_held();
+            vis.retain(|id| held.get(&id).is_some_and(|h| h.kind == Kind::Community && h.state.community.as_ref().is_some_and(|c| c.key() == k)));
+        }
         if vis.none_allowed() {
             return Ok(page);
         }
@@ -290,8 +310,14 @@ impl Umbrae {
         let views: HashMap<String, Value> = self.list_views(viewer, list_rows).await?.into_iter().collect();
         for (_, uri, list, value) in rows {
             let Some(view) = list.and_then(|l| views.get(&l).cloned()) else { continue };
-            let created = super::json::block_to_json(&value).and_then(|v| v.get("createdAt").cloned()).unwrap_or(Value::Null);
-            page.items.push(json!({"uri": uri, "list": view, "createdAt": created}));
+            let json = super::json::block_to_json(&value);
+            let created = json.as_ref().and_then(|v| v.get("createdAt").cloned()).unwrap_or(Value::Null);
+            let mut item = json!({"uri": uri, "list": view, "createdAt": created});
+            // Umbrae v0.10.0: how the subscriber applies a mod list.
+            if let Some(a) = json.as_ref().and_then(|v| v.get("action")).and_then(Value::as_str).filter(|a| matches!(*a, "mute" | "block")) {
+                item["action"] = json!(a);
+            }
+            page.items.push(item);
         }
         if page.items.is_empty() {
             page.next = None;

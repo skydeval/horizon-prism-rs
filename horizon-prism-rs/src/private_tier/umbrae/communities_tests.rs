@@ -665,3 +665,36 @@ async fn in_space_labels_merge_with_the_labelers() {
     assert_eq!(marks, want);
     w.db.drop_db().await;
 }
+
+/// Community lists (Umbrae v0.10.0): a writer's list in their community
+/// space, its items and its webp picture reach members through `getLists
+/// {community}`, `getList` and `getBlob`; an outsider sees none.
+#[tokio::test]
+async fn community_lists_reach_members() {
+    let Some(w) = world("umbrae_v010_community_lists").await else { return };
+    let a = w.make(ALICE, OWN);
+    let picture = b"RIFF\x00\x00\x00\x00WEBPVP8 picture".to_vec();
+    let pic = umbrae_core::Cid::for_raw(&picture);
+    w.host.0.lock().expect("lock").blobs.insert(pic.to_string(), picture.clone());
+    w.host.put(&a, ALICE, "tools.umbrae.list", &tid(10), &json!({
+        "$type": "tools.umbrae.list", "purpose": "mod", "name": "Spam", "createdAt": AT,
+        "avatar": {"$type": "blob", "ref": {"$link": pic.to_string()}, "mimeType": "image/webp", "size": picture.len()},
+    }));
+    w.host.put(&a, ALICE, "tools.umbrae.listitem", &tid(11), &json!({"$type": "tools.umbrae.listitem", "subject": CAROL, "list": tid(10), "createdAt": AT}));
+    assert_eq!(w.u.renew_communities().await.expect("renew"), 1);
+    let list = a.record(ALICE, "tools.umbrae.list", &tid(10)).expect("u").to_string();
+    let page = w.u.lists(DAN, None, Some("art"), None, 50, None).await.expect("lists");
+    assert_eq!(page.items.len(), 1);
+    let v = &page.items[0];
+    assert_eq!((v["uri"].as_str(), v["purpose"].as_str()), (Some(list.as_str()), Some("mod")));
+    assert_eq!(v["community"], json!({"app": OWN, "key": "art"}));
+    assert_eq!((v["avatar"]["cid"].as_str(), v["avatar"]["mimeType"].as_str()), (Some(pic.to_string().as_str()), Some("image/webp")));
+    let got = w.u.list(DAN, &list, 50, None).await.expect("list").expect("seen");
+    assert_eq!(got["items"][0]["subject"], json!(CAROL));
+    let blob = w.u.member_blob(DAN, &list, &pic.to_string()).await.expect("blob").expect("the picture");
+    assert_eq!(blob.2.as_deref(), Some("image/webp"));
+    assert!(w.u.member_blob(CAROL, &list, &pic.to_string()).await.expect("blob").is_none(), "an outsider");
+    assert!(w.u.lists(CAROL, None, Some("art"), None, 50, None).await.expect("lists").items.is_empty());
+    assert!(w.u.lists(DAN, None, Some("other"), None, 50, None).await.expect("lists").items.is_empty(), "another key");
+    w.db.drop_db().await;
+}

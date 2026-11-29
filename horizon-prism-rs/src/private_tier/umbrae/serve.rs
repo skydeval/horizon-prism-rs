@@ -1334,13 +1334,23 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn member_blob(&self, viewer: &str, uri: &str, cid: &str) -> Result<Option<(i64, String, Option<String>)>, sqlx::Error> {
-        let Some(row) = self.post_rows(&[uri.to_string()]).await?.pop() else { return Ok(None) };
+        // Umbrae v0.10.0: a list's picture, to whoever may see the list.
+        let list = SpaceRecordUri::parse(uri).is_ok_and(|u| u.collection() == umbrae_lexicons::LIST);
+        let rows = if list {
+            sqlx::query_as(&format!("SELECT {POST_COLUMNS} FROM private_space_records WHERE checked = 'list' AND uri = $1")).bind(uri).fetch_all(&self.pool).await?
+        } else {
+            self.post_rows(&[uri.to_string()]).await?
+        };
+        let Some(row) = rows.into_iter().next() else { return Ok(None) };
         let mut dids = vec![row.repo.clone()];
         if let Some(h) = self.held(row.space_id) {
             dids.push(h.space.authority().to_string());
         }
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
         let Some(admitted) = self.admit(viewer, &row, &ctx, Utc::now()) else { return Ok(None) };
+        if list {
+            return Ok(self.referenced_blob(&admitted, "list", cid).await?.map(|mime| (row.space_id, row.repo, mime)));
+        }
         let gate = crate::moderation::gate_hidden(&self.pool, &[(row.uri.clone(), row.repo.clone())]).await?;
         if gate.get(&row.uri).is_some_and(|g| g.is_hidden()) {
             return Ok(None);
@@ -1361,7 +1371,8 @@ impl Umbrae {
         let Some(value) = bytes.and_then(|b| umbrae_core::drisl::decode(&b).ok()) else { return Ok(None) };
         let refs = match (checked, &value) {
             ("profile", umbrae_core::drisl::Value::Map(m)) => ["avatar", "banner"].iter().filter_map(|k| m.get(*k)).flat_map(super::json::blob_refs).collect(),
-            ("profile", _) => Vec::new(),
+            ("list", umbrae_core::drisl::Value::Map(m)) => m.get("avatar").map(super::json::blob_refs).unwrap_or_default(),
+            ("profile" | "list", _) => Vec::new(),
             _ => super::json::blob_refs(&value),
         };
         Ok(refs.into_iter().find(|(c, _)| c == cid).map(|(_, m)| m))

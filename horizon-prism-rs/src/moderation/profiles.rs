@@ -342,6 +342,8 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
         Some("image/png")
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         Some("image/jpeg")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
     } else {
         None
     }
@@ -361,7 +363,7 @@ fn text_within(v: Option<&Value>, bytes: usize, graphemes: usize) -> Option<Opti
 
 fn image_ref(v: &Value) -> Option<Value> {
     let cid = v.get("cid")?.as_str().filter(|c| raw_cid(c))?;
-    let mime = v.get("mimeType")?.as_str().filter(|m| *m == "image/png" || *m == "image/jpeg")?;
+    let mime = v.get("mimeType")?.as_str().filter(|m| matches!(*m, "image/png" | "image/jpeg" | "image/webp"))?;
     let size = v.get("size")?.as_u64().filter(|s| (1..=MAX_IMAGE_BYTES as u64).contains(s))?;
     Some(json!({"cid": cid, "mimeType": mime, "size": size}))
 }

@@ -319,3 +319,14 @@ async fn moves_and_removals_delete_the_kept_answer() {
     assert!(gone.get(K).is_none() && stored(&db.pool, K).await.is_none());
     db.drop_db().await;
 }
+
+/// Umbrae v0.10.0: webp images are taken beside png and jpeg, by their
+/// declared type and their bytes.
+#[test]
+fn webp_images_are_taken() {
+    let webp = b"RIFF\x10\x00\x00\x00WEBPVP8 ".to_vec();
+    assert_eq!(sniff(&webp), Some("image/webp"));
+    assert_eq!(sniff(b"RIFF\x10\x00\x00\x00WAVE"), None, "another RIFF");
+    let r = serde_json::json!({"cid": "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku", "mimeType": "image/webp", "size": 12});
+    assert_eq!(image_ref(&r).and_then(|v| v["mimeType"].as_str().map(str::to_string)).as_deref(), Some("image/webp"));
+}
