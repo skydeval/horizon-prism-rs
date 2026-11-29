@@ -451,6 +451,36 @@ async fn hidden_follows() {
     w.db.drop_db().await;
 }
 
+/// An only-me space as the spaces host keeps it: its personal policy set
+/// at createSpace, no policy record synced. Its owner still gets their
+/// hidden follows and Following subjects; a member record in it admits
+/// nobody else.
+#[tokio::test]
+async fn only_me_without_a_policy_record() {
+    let Some(w) = world("umbrae_followers_gates_unpublished").await else { return };
+    let bm = only_me_space(BOB).expect("only-me");
+    w.host.put(&bm, BOB, FOLLOW, &tid(1), &follow(CAROL));
+    w.host.put(&bm, BOB, FOLLOW, &tid(2), &follow(CAROL));
+    w.host.put(&bm, BOB, MEMBER_RECORD, &did_to_record_key(CAROL), &json!({"$type": MEMBER_RECORD, "read": true, "write": false}));
+    let (_, id) = delegate(&w.host, &w.u, BOB, &bm).await;
+    let id = id.expect("only-me");
+    w.sync(id).await;
+    let policies: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_records WHERE space_id = $1 AND collection = 'com.atproto.space.policy'").bind(id).fetch_one(&w.u.pool).await.expect("n");
+    assert_eq!(policies, 0, "no policy record held");
+    assert_eq!(w.follows(BOB).await, vec![CAROL], "the owner's own follows, the newest of each subject");
+    assert_eq!(w.u.hidden_follow_subjects(BOB).await.expect("subjects"), vec![CAROL.to_string()]);
+    // A restart derives it the same.
+    w.u.load().await.expect("load");
+    assert_eq!(w.follows(BOB).await, vec![CAROL]);
+    // Nobody else reads it, member record or not.
+    let vis = w.u.visible(CAROL, Some(&bm.to_string()), Some(BOB)).await.expect("visible");
+    assert!(vis.spaces.is_empty() && !vis.allows(id, BOB));
+    assert!(w.follows(CAROL).await.is_empty());
+    let held = w.u.held_space(&bm.to_string()).expect("held");
+    assert!(held.state.members.get(CAROL).is_none(), "a personal space has no members");
+    w.db.drop_db().await;
+}
+
 /// The thread of the gate tests: Alice's root `a1` mentioning Bob, and a
 /// reply to it by each of Bob (mentioned), Dave (hidden-followed), Erin (a
 /// follower), Fran (on Alice's list), Gus (publicly followed), Hal (no

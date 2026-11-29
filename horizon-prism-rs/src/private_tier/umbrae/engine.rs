@@ -626,7 +626,14 @@ async fn authority_records(conn: &mut PgConnection, space_id: i64, authority: &s
 /// The derived state of a space from its authority's rows. A labeler is
 /// never synced as a space (its records come from cairn): never `ok`.
 pub(crate) fn derive_state(space: &SpaceRef, kind: Kind, records: &[(String, String, BTreeMap<String, D>)]) -> (SpaceState, bool) {
-    let state = SpaceState::from_authority_records(space.clone(), records.iter().map(|(c, k, m)| (c.as_str(), k.as_str(), m)));
+    let mut state = SpaceState::from_authority_records(space.clone(), records.iter().map(|(c, k, m)| (c.as_str(), k.as_str(), m)));
+    // A personal space (only-me, blocks) gets its policy at createSpace and
+    // the host publishes no policy record for it: with none synced, its key
+    // makes it personal, with no members, so only its authority sees it.
+    if state.policy.is_none() && matches!(kind, Kind::OnlyMe | Kind::Blocks) {
+        state.policy = Some(umbrae::space::only_me_policy());
+        state.members = Default::default();
+    }
     let ok = kind != Kind::Labeler && state.policy.as_ref().is_some_and(|p| umbrae::space::check_policy(space, p).is_ok());
     (state, ok)
 }
