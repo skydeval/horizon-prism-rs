@@ -14,8 +14,9 @@
 //!   quote embed of, such an author's post by B is dropped (the quote post
 //!   stays, its embed `#viewBlocked`). In SQL before any page limit where
 //!   a list is paged; batched by pair where it is counted.
-//! - Mute and curate lists, label and labeler exemptions and exemptions
-//!   naming public or shared lists are left to Horizon. Shared list spaces
+//! - A subscribed mute list mutes one way (`super::lists`). The owner's
+//!   own mute and curate lists unsubscribed, label and labeler exemptions
+//!   and exemptions naming public or shared lists are left to Horizon. Shared list spaces
 //!   are never synced. The lists themselves are never served.
 //! - **Hidden blocks** (Umbrae v0.10.6): the native blocks in an owner's
 //!   block space, held on the owner's delegation, go into the same table
@@ -249,9 +250,10 @@ pub(crate) fn items_of(space: &SpaceRef, rows: &[(String, Vec<u8>)]) -> BTreeSet
     items.into_iter().filter(|(list, subject)| lists.contains(list) && subject != owner).collect()
 }
 
-/// Recompute the owner's blocked set and list items from only-me space
-/// `space_id`'s held rows, inside its apply; a deleted account is left
-/// out of both (§32.E). Returns the accounts blocked.
+/// Recompute the owner's blocked set, muted set and list items from
+/// only-me space `space_id`'s held rows, inside its apply; a deleted
+/// account is left out of each (§32.E). Returns the accounts
+/// blocked.
 ///
 /// # Errors
 ///
@@ -265,23 +267,36 @@ pub(crate) async fn recompute(conn: &mut PgConnection, space_id: i64, space: &Sp
             .fetch_all(&mut *conn)
             .await?;
     let mut blocked: Vec<String> = blocked_by(space, &rows).into_iter().collect();
-    // The items of the block lists the owner subscribes to and may still
-    // read (umbrae-communities design §11).
+    // The items of the lists the owner subscribes to and may still read
+    // (umbrae-communities design §11): a block list's blocked, a mute
+    // list's muted, block winning.
     let subs = subscriptions(space, &rows);
-    for b in super::lists::subscribed_blocks(conn, space_id, space, &subs).await? {
+    let applied = super::lists::subscribed(conn, space_id, space, &subs).await?;
+    for b in applied.blocks {
         if !blocked.contains(&b) {
             blocked.push(b);
         }
     }
+    let mut muted: Vec<String> = applied.mutes.into_iter().filter(|m| !blocked.contains(m)).collect();
     let mut items: Vec<(String, String)> = items_of(space, &rows).into_iter().collect();
-    let named: Vec<String> = blocked.iter().chain(items.iter().map(|(_, s)| s)).cloned().collect();
+    let named: Vec<String> = blocked.iter().chain(muted.iter()).chain(items.iter().map(|(_, s)| s)).cloned().collect();
     let gone: HashSet<String> = if named.is_empty() {
         HashSet::new()
     } else {
         sqlx::query_scalar("SELECT did FROM private_space_gone WHERE did = ANY($1)").bind(&named).fetch_all(&mut *conn).await?.into_iter().collect()
     };
     blocked.retain(|b| !gone.contains(b));
+    muted.retain(|m| !gone.contains(m));
     items.retain(|(_, s)| !gone.contains(s));
+    sqlx::query("DELETE FROM private_umbrae_mutes WHERE space_id = $1 OR owner = $2").bind(space_id).bind(owner).execute(&mut *conn).await?;
+    if !muted.is_empty() {
+        sqlx::query("INSERT INTO private_umbrae_mutes (space_id, owner, muted) SELECT $1, $2, m FROM unnest($3::text[]) AS u (m) ON CONFLICT DO NOTHING")
+            .bind(space_id)
+            .bind(owner)
+            .bind(&muted)
+            .execute(&mut *conn)
+            .await?;
+    }
     sqlx::query("DELETE FROM private_umbrae_list_items WHERE space_id = $1 OR owner = $2").bind(space_id).bind(owner).execute(&mut *conn).await?;
     if !items.is_empty() {
         let (lists, subjects): (Vec<String>, Vec<String>) = items.into_iter().unzip();

@@ -5,22 +5,33 @@
 //!   author in the same space naming it by key.
 //! - A `tools.umbrae.listSubscription` lives in its owner's only-me space.
 //!   It is served to its owner only, while they may still see the list.
-//! - **Enforcement**: a subscriber's blocked set gains the items of each
-//!   subscribed list `umbrae::list::list_action` applies as a block (Umbrae
-//!   v0.10.0: the subscriber's own subscriptions only, matched by URI, block
-//!   over mute; a legacy block list by default) whose space they may still
-//!   read, recomputed with their own lists and again when the list's space
-//!   changes. Mutes stay Horizon's to apply.
+//! - **Enforcement**: each of a subscriber's own subscriptions resolves by
+//!   `umbrae::list::list_action` (Umbrae v0.10.0: matched by URI, block over
+//!   mute; a legacy list by its default) for a list whose space they may
+//!   still read, recomputed with their own lists and again when the list's
+//!   space changes.
+//!   - A **block** adds the list's items to the subscriber's blocked set,
+//!     a block both ways.
+//!   - A **mute** adds them to the subscriber's muted set
+//!     (`private_umbrae_mutes`), one way: on Prism's hidden, community and
+//!     private surfaces the subscriber's feeds and timelines (the hidden
+//!     Following timeline too) leave out a muted author's posts and
+//!     reposts, threads leave out a muted author's replies with their
+//!     subtrees, and notifications from a muted account are dropped. The
+//!     muted account sees the subscriber as before. Public timelines are
+//!     the client's to mute.
+//!   - Block wins: an account both blocked and muted is only blocked. The
+//!     subscriber is never in either set.
 //! - **Public mod lists** (Umbrae v0.10.3): a subscription may name a
 //!   public `app.bsky.graph.list`; `umbrae::list::public_list_action`
 //!   resolves it from the purpose Prism holds for that list, and a block
-//!   adds the list's held items. A public list Prism doesn't hold applies
-//!   nothing.
+//!   or a mute takes the list's held items. A public list Prism doesn't
+//!   hold applies nothing.
 //! - **Community lists**: a writer's lists in their community space reach
 //!   the community's members, a list's `avatar` through `getBlob`; only a
 //!   writer has a community space, so a reader never has a shareable list.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
@@ -47,20 +58,28 @@ fn purpose_word(p: Purpose) -> &'static str {
     }
 }
 
+/// What the owner's subscriptions apply: the accounts blocked and the
+/// accounts muted, never the owner, a blocked account never also muted.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Applied {
+    pub blocks: BTreeSet<String>,
+    pub mutes: BTreeSet<String>,
+}
+
 /// The subscriptions owner `space`'s held rows name, and the accounts the
-/// subscribed block lists hold that the owner may still read, inside the
-/// only-me apply: the subscriptions replaced, the accounts returned for
-/// the blocked set.
+/// subscribed lists the owner may still read hold, by how each applies,
+/// inside the only-me apply: the subscriptions replaced, the accounts
+/// returned for the blocked and muted sets.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub(crate) async fn subscribed_blocks(conn: &mut PgConnection, space_id: i64, space: &SpaceRef, subs: &[ListSubscription]) -> Result<BTreeSet<String>, sqlx::Error> {
+pub(crate) async fn subscribed(conn: &mut PgConnection, space_id: i64, space: &SpaceRef, subs: &[ListSubscription]) -> Result<Applied, sqlx::Error> {
     let owner = space.authority();
     let rows: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT uri, reply_parent FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'list_subscription'").bind(space_id).bind(owner).fetch_all(&mut *conn).await?;
     sqlx::query("DELETE FROM private_umbrae_list_subscriptions WHERE space_id = $1 OR owner = $2").bind(space_id).bind(owner).execute(&mut *conn).await?;
-    let mut out = BTreeSet::new();
+    let mut out = Applied::default();
     for (sub, list) in rows {
         let Some(list) = list else { continue };
         sqlx::query("INSERT INTO private_umbrae_list_subscriptions (space_id, owner, sub_uri, list_uri) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING")
@@ -70,20 +89,25 @@ pub(crate) async fn subscribed_blocks(conn: &mut PgConnection, space_id: i64, sp
             .bind(&list)
             .execute(&mut *conn)
             .await?;
-        if list.starts_with("at://") {
-            out.extend(public_block_items(conn, owner, &list, subs).await?);
-        } else {
-            out.extend(block_items(conn, owner, &list, subs).await?);
+        let applied = if list.starts_with("at://") { public_items(conn, owner, &list, subs).await? } else { held_items(conn, owner, &list, subs).await? };
+        match applied {
+            Some((ListAction::Block, items)) => out.blocks.extend(items),
+            Some((ListAction::Mute, items)) => out.mutes.extend(items),
+            None => {}
         }
     }
-    out.remove(owner);
+    out.blocks.remove(owner);
+    out.mutes.remove(owner);
+    // Block wins over mute.
+    let blocks = out.blocks.clone();
+    out.mutes.retain(|m| !blocks.contains(m));
     Ok(out)
 }
 
-/// The items of `list` when it is a held list in a space `reader` may still
-/// read (its authority, a reading member, or an everyone space) that the
-/// reader's own subscriptions `subs` apply as a block.
-async fn block_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[ListSubscription]) -> Result<Vec<String>, sqlx::Error> {
+/// How the reader's own subscriptions `subs` apply `list`, and its items,
+/// when it is a held list in a space `reader` may still read (its
+/// authority, a reading member, or an everyone space).
+async fn held_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[ListSubscription]) -> Result<Option<(ListAction, Vec<String>)>, sqlx::Error> {
     let row: Option<(i64, String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT r.space_id, r.repo, r.rkey, r.value FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
          WHERE r.uri = $1 AND r.checked = 'list' AND NOT s.deleted \
@@ -94,15 +118,14 @@ async fn block_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[
     .bind(reader)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((space_id, repo, rkey, value)) = row else { return Ok(Vec::new()) };
-    let Ok(uri) = SpaceRecordUri::parse(list) else { return Ok(Vec::new()) };
-    let Some(m) = super::space_uri::decode_readable(&value) else { return Ok(Vec::new()) };
-    if !matches!(umbrae_lexicons::validate_record(&uri, &m), Ok(Some(Record::List(l))) if list_action(reader, &uri, &l, subs.iter(), false) == Some(ListAction::Block)) {
-        return Ok(Vec::new());
-    }
+    let Some((space_id, repo, rkey, value)) = row else { return Ok(None) };
+    let Ok(uri) = SpaceRecordUri::parse(list) else { return Ok(None) };
+    let Some(m) = super::space_uri::decode_readable(&value) else { return Ok(None) };
+    let Ok(Some(Record::List(l))) = umbrae_lexicons::validate_record(&uri, &m) else { return Ok(None) };
+    let Some(action) = list_action(reader, &uri, &l, subs.iter(), false) else { return Ok(None) };
     let items: Vec<(String, Vec<u8>)> =
         sqlx::query_as("SELECT uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'listitem'").bind(space_id).bind(&repo).fetch_all(&mut *conn).await?;
-    Ok(items
+    let items = items
         .into_iter()
         .filter_map(|(u, v)| {
             let u = SpaceRecordUri::parse(&u).ok()?;
@@ -111,7 +134,8 @@ async fn block_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[
                 _ => None,
             }
         })
-        .collect())
+        .collect();
+    Ok(Some((action, items)))
 }
 
 /// The purpose Prism holds for the public list at `list`, if it holds it.
@@ -120,24 +144,38 @@ async fn public_purpose(conn: &mut PgConnection, list: &str) -> Result<Option<St
     sqlx::query_scalar("SELECT purpose FROM lists WHERE author = $1 AND rkey = $2").bind(author).bind(rkey).fetch_optional(&mut *conn).await
 }
 
-/// The held items of the public list at `list` when the reader's own
-/// subscriptions apply it as a block (`public_list_action`, Umbrae
-/// v0.10.3): a mod list only.
-async fn public_block_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[ListSubscription]) -> Result<Vec<String>, sqlx::Error> {
-    let Some(parsed) = PublicUri::parse(list) else { return Ok(Vec::new()) };
+/// How the reader's own subscriptions apply the public list at `list`
+/// (`public_list_action`, Umbrae v0.10.3: a mod list only), and its held
+/// items.
+async fn public_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &[ListSubscription]) -> Result<Option<(ListAction, Vec<String>)>, sqlx::Error> {
+    let Some(parsed) = PublicUri::parse(list) else { return Ok(None) };
     if parsed.collection != umbrae_lexicons::BSKY_LIST {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    let Some(purpose) = public_purpose(conn, list).await? else { return Ok(Vec::new()) };
-    if umbrae::list::public_list_action(reader, &parsed, &purpose, subs.iter()) != Some(ListAction::Block) {
-        return Ok(Vec::new());
-    }
-    let Some((author, rkey)) = crate::db::lists::key(&mut *conn, list).await? else { return Ok(Vec::new()) };
-    sqlx::query_scalar("SELECT s.did FROM (SELECT DISTINCT subject FROM list_items WHERE author = $1 AND list_rkey = $2) i JOIN dids s ON s.id = i.subject")
+    let Some(purpose) = public_purpose(conn, list).await? else { return Ok(None) };
+    let Some(action) = umbrae::list::public_list_action(reader, &parsed, &purpose, subs.iter()) else { return Ok(None) };
+    let Some((author, rkey)) = crate::db::lists::key(&mut *conn, list).await? else { return Ok(None) };
+    let items = sqlx::query_scalar("SELECT s.did FROM (SELECT DISTINCT subject FROM list_items WHERE author = $1 AND list_rkey = $2) i JOIN dids s ON s.id = i.subject")
         .bind(author)
         .bind(rkey)
         .fetch_all(&mut *conn)
-        .await
+        .await?;
+    Ok(Some((action, items)))
+}
+
+/// SQL: `viewer` (a placeholder) doesn't mute `did` (an SQL expression)
+/// through a subscribed list.
+pub(crate) fn not_muted_sql(viewer: &str, did: &str) -> String {
+    format!("NOT EXISTS (SELECT 1 FROM private_umbrae_mutes um WHERE um.owner = {viewer} AND um.muted = {did})")
+}
+
+/// The accounts `viewer` mutes through subscribed lists: one statement.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn muted_by(pool: &sqlx::PgPool, viewer: &str) -> Result<HashSet<String>, sqlx::Error> {
+    Ok(sqlx::query_scalar("SELECT muted FROM private_umbrae_mutes WHERE owner = $1").bind(viewer).fetch_all(pool).await?.into_iter().collect())
 }
 
 /// The subscribers of lists held in space `space_id`, with their only-me

@@ -35,7 +35,7 @@ fn t16_the_image_check_covers_umbrae_tables() {
     let Some(pattern) = dockerfile_pattern() else {
         return;
     };
-    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions"] {
+    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions", "private_umbrae_mutes"] {
         assert!(pattern.is_match(table), "{table} is not in the pattern");
     }
     let fixture = "async fn leak(pool: &PgPool) { sqlx::query(\"DELETE FROM private_space_records\").execute(pool).await; }";
@@ -1110,6 +1110,10 @@ mod v090;
 /// Umbrae v0.10.6.
 #[path = "v0106_tests.rs"]
 mod v0106;
+
+/// Subscribed mute lists, one way.
+#[path = "list_mutes_tests.rs"]
+mod list_mutes;
 
 /// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.
 #[path = "twin_reposts_tests.rs"]

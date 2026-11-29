@@ -243,6 +243,8 @@ mod tests {
             "0103_umbrae_space_labels",
             // Umbrae v0.10.6: block spaces, hidden blocks, the new records.
             "0104_umbrae_hidden_blocks",
+            // Subscribed mute lists mute one way on Prism's hidden surfaces.
+            "0105_umbrae_list_mutes",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

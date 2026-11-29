@@ -31,7 +31,7 @@ COPY lexicons/ /lexicons/
 # grep exits 0 (matches), 1 (no matches) or 2 (error); anything but 0/1 fails.
 RUN set -e; \
     test -d src; \
-    rc=0; grep -rlE 'private_(posts|audiences|tombstones|owner_ready|owner_eligible|bookmarks|threadgates|postgates|quote_refs|notifications|notification_seen|notification_prefs|activity_subscriptions|post_fanout|root_gate_fetches|appearance|value_repairs|spaces|space_records|space_members|space_writers|space_labels|space_asks|space_gone|space_mentions|umbrae_seen|umbrae_blocks|umbrae_threadgates|umbrae_postgates|umbrae_list_items|umbrae_communities|umbrae_community_members|umbrae_community_removals|umbrae_space_readers|umbrae_feed_authors|umbrae_feed_posts|umbrae_list_subscriptions)' --include='*.rs' src > /tmp/private_refs || rc=$?; \
+    rc=0; grep -rlE 'private_(posts|audiences|tombstones|owner_ready|owner_eligible|bookmarks|threadgates|postgates|quote_refs|notifications|notification_seen|notification_prefs|activity_subscriptions|post_fanout|root_gate_fetches|appearance|value_repairs|spaces|space_records|space_members|space_writers|space_labels|space_asks|space_gone|space_mentions|umbrae_seen|umbrae_blocks|umbrae_threadgates|umbrae_postgates|umbrae_list_items|umbrae_communities|umbrae_community_members|umbrae_community_removals|umbrae_space_readers|umbrae_feed_authors|umbrae_feed_posts|umbrae_list_subscriptions|umbrae_mutes)' --include='*.rs' src > /tmp/private_refs || rc=$?; \
     if [ "$rc" -gt 1 ]; then echo "private-table source check: grep failed ($rc)"; exit 1; fi; \
     leaks="$(grep -v '^src/private_tier/' /tmp/private_refs || true)"; \
     if [ -n "$leaks" ]; then echo "private-tier table referenced outside src/private_tier/:"; echo "$leaks"; exit 1; fi

@@ -13,6 +13,8 @@
 //!   viewer's post they may still see (so for a quote and a repost). One
 //!   post is one notification: `reply`, else `quote`, else `mention`; a
 //!   mention shows when its reply was dropped.
+//! - An account the viewer mutes through a subscribed list notifies them
+//!   of nothing (`super::lists`).
 //! - Mentions come from a backfill until it has run once; until then the
 //!   mention source is skipped.
 
@@ -157,8 +159,11 @@ impl Umbrae {
         // A reply its root's threadgate gates or hides notifies nobody, as a
         // reply, a quote or a mention; a quote its quoted post's postgate
         // detaches gives no quote notification.
+        // An account the viewer mutes through a subscribed list notifies
+        // them of nothing.
         let stale = self.cfg.serve_stale_mins;
-        let ungated = format!(" AND NOT {}", gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$1", stale));
+        let ungated = format!(" AND NOT {} AND {}", gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$1", stale), super::lists::not_muted_sql("$1", "r.repo"));
+        let unmuted = format!(" AND {}", super::lists::not_muted_sql("$1", "r.repo"));
         let sql = match reason {
             Reason::Reply | Reason::Like | Reason::Repost => format!(
                 "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, r.reply_parent AS subject FROM private_space_records r \
@@ -167,7 +172,7 @@ impl Umbrae {
                  ORDER BY r.first_at DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
                 reason.checked(),
                 restricted("r.", "$2", "$3", "$4"),
-                if reason == Reason::Reply { ungated.as_str() } else { "" }
+                if reason == Reason::Reply { ungated.as_str() } else { unmuted.as_str() }
             ),
             Reason::Quote => format!(
                 "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, r.quote AS subject FROM private_space_records r \

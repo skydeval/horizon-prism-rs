@@ -217,13 +217,24 @@ impl Umbrae {
     async fn keyset_posts(&self, viewer: &str, vis: &Visible, actor: Option<&str>, at: Option<&Keyset>, limit: u32) -> Result<Vec<FeedRow>, sqlx::Error> {
         let (t, u) = at.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
         let by_actor = if actor.is_some() { " AND r.repo = $8" } else { "" };
+        // In a feed, not an author's: a post, or a repost by or of an
+        // account the viewer mutes through a subscribed list, is no item.
+        let unmuted = if actor.is_some() {
+            String::new()
+        } else {
+            format!(
+                " AND {} AND (r.checked <> 'repost' OR {})",
+                super::lists::not_muted_sql("$7", "r.repo"),
+                super::lists::not_muted_sql("$7", &blocklists::author_sql("r.reply_parent"))
+            )
+        };
         let stale = self.cfg.serve_stale_mins;
         // A repost by an account its subject's author lists is no item
         // here, nor is a reply its root's threadgate gates for the
         // viewer, or a repost of one: left out before the limit.
         let sql = format!(
             "SELECT r.space_id, r.repo, r.collection, r.uri, r.cid, r.created_at, r.cid_at, r.reply_parent FROM private_space_records r \
-             WHERE r.checked IN ('post', 'repost') AND {}{by_actor} \
+             WHERE r.checked IN ('post', 'repost') AND {}{by_actor}{unmuted} \
                AND (r.checked <> 'repost' OR {}) \
                AND (r.checked <> 'post' OR NOT {}) \
                AND (r.checked <> 'repost' OR NOT EXISTS (SELECT 1 FROM private_space_records rs WHERE rs.uri = r.reply_parent AND rs.checked = 'post' AND {})) \
@@ -1094,13 +1105,16 @@ impl Umbrae {
         }
         // A reply by an account its parent's or root's author lists is
         // dropped with its subtree, and so is one its root's
-        // threadgate gates for the viewer, before the limit.
+        // threadgate gates for the viewer, before the limit; so is
+        // one by an account the viewer mutes through a subscribed list,
+        // for the viewer only.
         let rows: Vec<PostRow> = sqlx::query_as(&format!(
-            "SELECT {POST_COLUMNS} FROM private_space_records r WHERE r.checked = 'post' AND r.reply_parent = $1 AND {} AND {} AND NOT {} \
+            "SELECT {POST_COLUMNS} FROM private_space_records r WHERE r.checked = 'post' AND r.reply_parent = $1 AND {} AND {} AND NOT {} AND {} \
              ORDER BY r.created_at, r.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}",
             restricted("r.", "$2", "$3", "$4"),
             blocklists::not_listed_by("r.repo", &["r.reply_parent", "r.reply_root"]),
-            gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$5", self.cfg.serve_stale_mins)
+            gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$5", self.cfg.serve_stale_mins),
+            super::lists::not_muted_sql("$5", "r.repo")
         ))
         .bind(uri)
         .bind(&vis.spaces)
@@ -1176,11 +1190,12 @@ impl Umbrae {
         let rows: Vec<(String, i64, String, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
             "SELECT p.parent, r.space_id, r.repo, r.uri, r.cid, r.cid_at FROM unnest($1::text[]) AS p(parent) \
              CROSS JOIN LATERAL (SELECT {POST_COLUMNS} FROM private_space_records x \
-               WHERE x.checked = 'post' AND x.reply_parent = p.parent AND {} AND {} AND NOT {} \
+               WHERE x.checked = 'post' AND x.reply_parent = p.parent AND {} AND {} AND NOT {} AND {} \
                ORDER BY x.created_at, x.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}) AS r",
             restricted("x.", "$2", "$3", "$4"),
             blocklists::not_listed_by("x.repo", &["x.reply_parent", "x.reply_root"]),
-            gates::gated_sql("x.repo", "x.uri", "x.reply_root", "$5", self.cfg.serve_stale_mins)
+            gates::gated_sql("x.repo", "x.uri", "x.reply_root", "$5", self.cfg.serve_stale_mins),
+            super::lists::not_muted_sql("$5", "x.repo")
         ))
         .bind(&asked)
         .bind(&vis.spaces)

@@ -228,6 +228,8 @@ impl Umbrae {
         // Its hidden block lists' pairs (its only-me space went
         // above), and every pair listing it.
         sqlx::query("DELETE FROM private_umbrae_blocks WHERE owner = $1 OR blocked = $1").bind(did).execute(&mut *tx).await?;
+        // Its subscribed lists' mutes, and every mute of it.
+        sqlx::query("DELETE FROM private_umbrae_mutes WHERE owner = $1 OR muted = $1").bind(did).execute(&mut *tx).await?;
         // Its own list items (its only-me space went above). Other
         // owners' follows and list items naming it stay, under their own
         // space's lock: the gone set keeps them out of every read and of

@@ -848,7 +848,8 @@ async fn get_my_profile_copies(State(s): State<UmbraeState>, ConnectInfo(peer): 
 /// `getFollowingTimeline` (hidden-following-feed design §2): the public
 /// posts and reposts of the accounts the caller follows hidden, built as
 /// `getTimeline` builds its page; an item whose author or reposter is on a
-/// hidden block list of the caller's, or lists the caller, is left out too.
+/// hidden block list of the caller's, lists the caller, or is muted by the
+/// caller through a subscribed list, is left out too.
 /// The cursor is sealed to the method and the caller.
 async fn get_following_timeline(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
     let viewer = member(&s, &headers, peer, GET_FOLLOWING_TIMELINE).await?;
@@ -870,8 +871,13 @@ async fn get_following_timeline(State(s): State<UmbraeState>, ConnectInfo(peer):
             }
         }
     }
-    let listed: std::collections::HashSet<String> =
+    let mut listed: std::collections::HashSet<String> =
         super::blocklists::involving(&s.umbrae.pool, &viewer, &others).await?.into_iter().map(|(owner, blocked, _)| if owner == viewer { blocked } else { owner }).collect();
+    // And an author or reposter the caller mutes through a subscribed list.
+    if !others.is_empty() {
+        let muted = super::lists::muted_by(&s.umbrae.pool, &viewer).await?;
+        listed.extend(others.iter().filter(|d| muted.contains(*d)).cloned());
+    }
     if !listed.is_empty() {
         feed.retain(|item| ["/post/author/did", "/reason/by/did"].iter().all(|p| item.pointer(p).and_then(Value::as_str).is_none_or(|d| !listed.contains(d))));
     }

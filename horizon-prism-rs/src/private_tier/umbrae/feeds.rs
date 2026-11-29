@@ -249,17 +249,21 @@ impl Umbrae {
         }
         let limit = limit.clamp(1, MAX_LIMIT);
         let (t, u) = cursor.as_ref().map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
-        let rows: Vec<FeedPost> = sqlx::query_as(
+        // A post by an account the viewer mutes through a subscribed list
+        // is left out, for the viewer only.
+        let rows: Vec<FeedPost> = sqlx::query_as(&format!(
             "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, fp.created_at FROM private_umbrae_feed_posts fp \
              JOIN private_umbrae_feed_authors fa ON fa.feed_uri = fp.feed_uri AND fa.did = fp.author \
              JOIN private_space_records r ON r.space_id = fp.space_id AND r.repo = fp.repo AND r.collection = fp.collection AND r.rkey = fp.rkey AND r.checked = 'post' \
-             WHERE fp.feed_uri = $1 AND (fp.created_at, fp.post_uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
+             WHERE fp.feed_uri = $1 AND (fp.created_at, fp.post_uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") AND {} \
              ORDER BY fp.created_at DESC, fp.post_uri COLLATE \"C\" DESC LIMIT $4",
-        )
+            super::lists::not_muted_sql("$5", "r.repo")
+        ))
         .bind(feed)
         .bind(t)
         .bind(u)
         .bind(i64::from(limit))
+        .bind(viewer)
         .fetch_all(&self.pool)
         .await?;
         let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);

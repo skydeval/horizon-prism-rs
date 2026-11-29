@@ -1115,7 +1115,8 @@ impl Umbrae {
             // Umbrae v0.10.6: the owner's hidden blocks.
             super::blocklists::recompute_hidden(tx, id, space).await?;
         } else {
-            // Lists here that owners subscribe to: their blocks follow.
+            // Lists here that owners subscribe to: their blocks and mutes
+            // follow.
             for (sid, owner) in super::lists::subscribers_of(tx, id).await? {
                 if let Ok(only_me) = umbrae::space::only_me_space(&owner) {
                     super::blocklists::recompute(tx, sid, &only_me).await?;

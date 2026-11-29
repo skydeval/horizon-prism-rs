@@ -971,6 +971,9 @@ impl Umbrae {
         let n = limit as usize + 1;
         let mut pos: Option<(DateTime<Utc>, String)> = after.and_then(cursor_parts);
         let mut out = Vec::new();
+        // A reply or quote by an account the viewer mutes through a
+        // subscribed list is left out, for the viewer only.
+        let muted = super::lists::muted_by(&self.pool, viewer).await?;
         // Pages of the merged sources until `limit` items show or every
         // source runs out.
         loop {
@@ -992,6 +995,9 @@ impl Umbrae {
                     return Ok(Ok((out, pos.map(|(a, k)| cursor_text(a, &k)))));
                 }
                 pos = Some(c.pos());
+                if c.collection == pa::POST && muted.contains(&c.author) {
+                    continue;
+                }
                 if let Some(v) = self.interaction(&owner, &forms, c, viewer, &mut memo).await? {
                     out.push(v);
                 }
@@ -1148,15 +1154,21 @@ impl Umbrae {
         let mut memo = Memo::default();
         let mut out = Vec::new();
         let mut last = None;
+        // An account the owner mutes through a subscribed list notifies
+        // them of nothing (its request stays in `listRequests`).
+        let muted = super::lists::muted_by(&self.pool, owner).await?;
         for (t, k, row) in all.into_iter().take(limit as usize) {
             last = Some(cursor_text(t, &k));
             match row {
                 None => {
                     let did = k.trim_start_matches("request:");
+                    if muted.contains(did) {
+                        continue;
+                    }
                     out.push(json!({"reason": "request", "author": did, "indexedAt": ts(t)}));
                 }
                 Some(row) => {
-                    if !self.sees(owner, &row.repo, owner, &mut memo).await? {
+                    if muted.contains(&row.repo) || !self.sees(owner, &row.repo, owner, &mut memo).await? {
                         continue;
                     }
                     let Some(item) = self.item(&row, owner, &mut memo).await? else { continue };

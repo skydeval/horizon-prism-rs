@@ -221,12 +221,12 @@ async fn lists_apply_by_the_owners_own_subscription() {
     assert_eq!(blocked(Arc::clone(&u)).await, [DAVE], "only the legacy block list, by default");
     let mod_uri = om.record(ALICE, LIST, &tid(10)).expect("u").to_string();
     let legacy_uri = om.record(ALICE, LIST, &tid(20)).expect("u").to_string();
-    // A mute subscription to the mod list: nothing Prism applies.
+    // A mute subscription to the mod list: no block (a mute, one way).
     host.put(&om, ALICE, SUBSCRIPTION, &tid(40), &subscription(&mod_uri, &modc, Some("mute")));
     // The legacy list, subscribed with mute: its subscription rules.
     host.put(&om, ALICE, SUBSCRIPTION, &tid(41), &subscription(&legacy_uri, &legacyc, Some("mute")));
     assert_eq!(u.sync_one(id, true).await.expect("sync"), Synced::Done);
-    assert!(blocked(Arc::clone(&u)).await.is_empty(), "mutes are Horizon's");
+    assert!(blocked(Arc::clone(&u)).await.is_empty(), "a mute blocks no one");
     // A second subscription with block: block wins.
     host.put(&om, ALICE, SUBSCRIPTION, &tid(42), &subscription(&mod_uri, &modc, Some("block")));
     assert_eq!(u.sync_one(id, true).await.expect("sync"), Synced::Done);
