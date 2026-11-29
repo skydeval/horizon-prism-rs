@@ -3144,6 +3144,9 @@ pub struct UmbraeConfig {
     pub repo_max_bytes: u64,
     pub sync_concurrency: u32,
     pub min_sync_gap_secs: u32,
+    /// Minutes a hidden status without `durationMinutes` shows (Umbrae
+    /// v0.10.6: the reader's own limit).
+    pub status_default_mins: u32,
     /// `[umbrae.communities]` (umbrae-communities design §10).
     pub communities: UmbraeCommunitiesConfig,
     /// `[umbrae.private_accounts]` (umbrae-private-accounts v1 §3).
@@ -3207,6 +3210,7 @@ impl Default for UmbraeConfig {
             repo_max_bytes: 16_777_216,
             sync_concurrency: 4,
             min_sync_gap_secs: 2,
+            status_default_mins: 240,
             communities: UmbraeCommunitiesConfig::default(),
             private_accounts: UmbraePrivateAccountsConfig::default(),
         }

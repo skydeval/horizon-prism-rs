@@ -498,25 +498,32 @@ pub(crate) fn blob_not_found() -> XrpcError {
     XrpcError::new(StatusCode::BAD_REQUEST, "BlobNotFound", "Blob not found")
 }
 
-/// `GET tools.umbrae.actor.getProfile?actor`: `{did, profile}`, the record
-/// value with its blob refs, `audiences` only for its owner.
+/// `GET tools.umbrae.actor.getProfile?actor`: `{did, profile, status?}`,
+/// the record value with its blob refs, `audiences` only for its owner,
+/// `pinnedPost` only for a viewer who may see that post.
 async fn actor_get_profile(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
     let viewer = service_caller(&s, &headers, peer, ACTOR_GET_PROFILE).await?;
     let start = std::time::Instant::now();
     let params = Params::parse(query.as_deref());
     let actor = did_of(params.one("actor"), "actor")?;
-    let found = s.umbrae.profile_record(&viewer, &actor).await?;
+    let found = s.umbrae.profile_answer(&viewer, &actor).await?;
     super::routes::floor(start, s.floors.get_posts).await;
-    let Some(profile) = found else {
+    let Some((profile, status)) = found else {
         super::reads(ACTOR_GET_PROFILE, "not_found");
         return Err(profile_not_found());
     };
     super::reads(ACTOR_GET_PROFILE, "ok");
-    Ok(super::routes::private_vary(&json!({"did": actor, "profile": profile})))
+    let mut body = json!({"did": actor, "profile": profile});
+    // Umbrae v0.10.6: the status, while it shows to the viewer.
+    if let Some(st) = status {
+        body["status"] = st;
+    }
+    Ok(super::routes::private_vary(&body))
 }
 
 /// `GET tools.umbrae.actor.getProfileBlob?actor&cid`: the bytes of a blob
 /// the profile names, for a viewer who may see it (`can_view_profile_blob`),
+/// or of its status's thumb while the status shows (`can_view_status_blob`),
 /// fetched through the space it's held in, CID-checked.
 async fn actor_get_profile_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
     let viewer = service_caller(&s, &headers, peer, ACTOR_GET_PROFILE_BLOB).await?;

@@ -292,7 +292,8 @@ impl Umbrae {
     /// delegation for its own block space, which Prism exchanges and syncs
     /// at once; its blocks apply from this answer on. When it can't be had
     /// (no space, a refused token), `BlocksNotFound`, and any block space
-    /// held for the caller is dropped, so a deleted one unblocks.
+    /// held for the caller is dropped, so a deleted one unblocks; when its
+    /// host is out of reach, `BlocksNotFound` and the list held stays.
     ///
     /// # Errors
     ///
@@ -306,6 +307,8 @@ impl Umbrae {
         let entry = super::delegations::Entry { space: space.to_string(), token: token.to_string() };
         match Arc::clone(self).one(caller.to_string(), entry).await {
             super::delegations::Status::Ok => Ok(Ok(())),
+            // Out of reach: the list held stays, so its blocks still apply.
+            super::delegations::Status::Unavailable => Ok(Err(Refusal::BlocksNotFound)),
             _ => {
                 self.drop_blocks(caller).await?;
                 Ok(Err(Refusal::BlocksNotFound))

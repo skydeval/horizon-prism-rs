@@ -361,6 +361,7 @@ fn umbrae(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
         ("blob_concurrency", u64::from(u.blob_concurrency)),
         ("repo_max_bytes", u.repo_max_bytes),
         ("sync_concurrency", u64::from(u.sync_concurrency)),
+        ("status_default_mins", u64::from(u.status_default_mins)),
         ("private_accounts.followers_stale_hours", u64::from(u.private_accounts.followers_stale_hours)),
     ] {
         if value == 0 {

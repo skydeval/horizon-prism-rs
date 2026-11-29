@@ -153,3 +153,66 @@ async fn a_hidden_block_is_never_a_notice() {
     assert_eq!(w.pairs().await.len(), 2);
     w.db.drop_db().await;
 }
+
+/// The hidden status shows exactly where the profile does, while current
+/// (its own duration, else `status_default_mins`), its thumb through the
+/// profile blob path; the pin shows only to a viewer who may see that post.
+#[tokio::test]
+async fn the_status_and_the_pin_show_only_where_they_may() {
+    use super::followers_gates::world as followers_gates_world;
+    const PROFILE: &str = "tools.umbrae.profile";
+    const STATUS: &str = "app.bsky.actor.status";
+    const STRANGER: &str = "did:plc:umbraestrangerssssssssss";
+    let Some(w) = followers_gates_world("umbrae_v0106_status_pin").await else { return };
+    let ps = umbrae::space::profile_space(ALICE).expect("profile space");
+    w.host.group(&ps, &group_policy(None), &[]);
+    // A followers-space post of Alice's, pinned; the profile shown to the
+    // group (Carol reads it, but isn't a follower).
+    let fc = w.host.put(&w.f, ALICE, POST, &tid(300), &post("for followers"));
+    let fu = w.f.record(ALICE, POST, &tid(300)).expect("uri").to_string();
+    w.sync(w.fid).await;
+    w.host.put(&ps, ALICE, PROFILE, "self", &json!({"$type": PROFILE, "displayName": "A", "createdAt": AT,
+        "audiences": [{"$type": format!("{PROFILE}#groupAudience"), "space": w.g.to_string()}], "pinnedPost": sref(&fu, &fc)}));
+    let thumb = Cid::for_raw(b"status thumb");
+    let status = |created: &str, minutes: Option<i64>| {
+        let mut v = json!({"$type": STATUS, "status": "app.bsky.actor.status#live", "createdAt": created,
+            "embed": {"$type": "app.bsky.embed.external", "external": {"uri": "https://example.com/live", "title": "live", "description": "",
+                "thumb": {"$type": "blob", "ref": {"$link": thumb.to_string()}, "mimeType": "image/png", "size": 10}}}});
+        if let Some(m) = minutes {
+            v["durationMinutes"] = json!(m);
+        }
+        v
+    };
+    let recent = (chrono::Utc::now() - chrono::TimeDelta::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    w.host.put(&ps, ALICE, STATUS, "self", &status(&recent, Some(60)));
+    let (_, psid) = delegate(&w.host, &w.u, ALICE, &ps).await;
+    let psid = psid.expect("profile space");
+    let checked: String = sqlx::query_scalar("SELECT checked FROM private_space_records WHERE space_id = $1 AND collection = $2").bind(psid).bind(STATUS).fetch_one(&w.u.pool).await.expect("row");
+    assert_eq!(checked, "status");
+    // Bob, a follower: the pin and the status.
+    let (p, s) = w.u.profile_answer(BOB, ALICE).await.expect("db").expect("seen");
+    assert_eq!(p["pinnedPost"]["uri"], fu);
+    assert_eq!(s.as_ref().and_then(|s| s["status"].as_str()), Some("app.bsky.actor.status#live"));
+    let view = w.u.profiles(BOB, &[ALICE.to_string()]).await.expect("profiles")[ALICE].clone();
+    assert_eq!(view["pinnedPost"]["uri"], fu);
+    assert!(view["status"].is_object());
+    // Carol sees the profile and the status, not the pin.
+    let (p, s) = w.u.profile_answer(CAROL, ALICE).await.expect("db").expect("seen");
+    assert!(p.get("pinnedPost").is_none(), "{p}");
+    assert!(s.is_some());
+    assert!(w.u.profiles(CAROL, &[ALICE.to_string()]).await.expect("profiles")[ALICE].get("pinnedPost").is_none());
+    // The thumb, for a viewer who sees the status; nobody else.
+    assert_eq!(w.u.profile_image(CAROL, ALICE, &thumb.to_string()).await.expect("image"), Some((psid, Some("image/png".to_string()))));
+    assert!(w.u.profile_answer(STRANGER, ALICE).await.expect("db").is_none());
+    assert_eq!(w.u.profile_image(STRANGER, ALICE, &thumb.to_string()).await.expect("image"), None);
+    // Ended: no duration and older than the default limit, or past its own.
+    let old = (chrono::Utc::now() - chrono::TimeDelta::hours(5)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    w.host.put(&ps, ALICE, STATUS, "self", &status(&old, None));
+    w.sync(psid).await;
+    assert!(w.u.profile_answer(BOB, ALICE).await.expect("db").expect("seen").1.is_none());
+    assert_eq!(w.u.profile_image(BOB, ALICE, &thumb.to_string()).await.expect("image"), None);
+    w.host.put(&ps, ALICE, STATUS, "self", &status(&old, Some(600)));
+    w.sync(psid).await;
+    assert!(w.u.profile_answer(BOB, ALICE).await.expect("db").expect("seen").1.is_some(), "its own duration rules");
+    w.db.drop_db().await;
+}

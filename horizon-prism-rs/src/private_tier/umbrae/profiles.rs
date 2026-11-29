@@ -24,6 +24,13 @@
 //!   (pronoun sets and mode, links, alt text) are checked again as served,
 //!   since a row held before v0.6.0 was never checked for them: an entry
 //!   that fails is left out, never the profile.
+//! - **The hidden status** (Umbrae v0.10.6), the owner's
+//!   `app.bsky.actor.status` at `self` in its profile space, goes with the
+//!   one profile exactly where it shows (`can_view_status`), while current:
+//!   `durationMinutes`, else `umbrae.status_default_mins`; its thumb through
+//!   `getProfileBlob` (`can_view_status_blob`). A legacy copy has none.
+//! - **The pinned post** (Umbrae v0.10.6) is served only to a viewer who may
+//!   see that post (`can_view_pinned_post`); otherwise it's left out.
 //! - **Hidden follows** are served to their owner only, from their own
 //!   live only-me space, newest first by record key; a follow of a deleted
 //!   account is left out. Blocks don't apply: it is the owner's own list.
@@ -35,9 +42,9 @@ use chrono::Utc;
 use proto_blue::common::strings::grapheme_len;
 use serde_json::{Value, json};
 use umbrae::SpaceState;
-use umbrae::profile::{AudienceSource, can_view_profile, can_view_profile_blob};
+use umbrae::profile::{AudienceSource, PinnedState, can_view_pinned_post, can_view_profile, can_view_profile_blob, can_view_status, can_view_status_blob};
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
-use umbrae_lexicons::{Audience, FOLLOW, MAX_LINK_TITLE, MAX_PROFILE_LINKS, MAX_PRONOUN_FORMS, MAX_PRONOUN_SETS, PROFILE, Profile, Record, SELF_RKEY};
+use umbrae_lexicons::{Audience, BSKY_POST, BSKY_STATUS, FOLLOW, MAX_LINK_TITLE, MAX_PROFILE_LINKS, MAX_PRONOUN_FORMS, MAX_PRONOUN_SETS, PROFILE, Profile, Record, SELF_RKEY, Status, StrongRef, Target};
 
 use super::context::Ctx;
 use super::serve::{Admitted, MAX_LIMIT, Page, PostRow};
@@ -56,6 +63,12 @@ pub(in crate::private_tier) struct Seen {
     pub row: PostRow,
     pub value: Value,
     pub from: Origin,
+    /// The one profile's hidden status while it shows to the viewer
+    /// (Umbrae v0.10.6, `can_view_status`): its record value and record.
+    pub status: Option<(Value, Box<Status>)>,
+    /// The one profile's `pinnedPost` shows to the viewer
+    /// (`can_view_pinned_post`); never for a legacy copy.
+    pub pinned: bool,
 }
 
 /// Where a seen profile comes from.
@@ -239,14 +252,29 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn profile_record(&self, viewer: &str, actor: &str) -> Result<Option<Value>, sqlx::Error> {
+        Ok(self.profile_answer(viewer, actor).await?.map(|(v, _)| v))
+    }
+
+    /// `getProfile`'s `profile` and `status` (Umbrae v0.10.6): the record
+    /// value as [`Self::profile_record`] serves it, its `pinnedPost` left
+    /// out unless the viewer may see that post, and the status while it
+    /// shows to the viewer.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn profile_answer(&self, viewer: &str, actor: &str) -> Result<Option<(Value, Option<Value>)>, sqlx::Error> {
         let Some(s) = self.seen(viewer, &[actor.to_string()], false, None).await?.pop() else { return Ok(None) };
         let mut v = s.value;
-        if viewer != actor
-            && let Some(o) = v.as_object_mut()
-        {
-            o.remove("audiences");
+        if let Some(o) = v.as_object_mut() {
+            if viewer != actor {
+                o.remove("audiences");
+            }
+            if !s.pinned {
+                o.remove("pinnedPost");
+            }
         }
-        Ok(Some(v))
+        Ok(Some((v, s.status.map(|(sv, _)| sv))))
     }
 
     /// The hidden profiles of `actors` the viewer may see, one copy each
@@ -365,23 +393,103 @@ impl Umbrae {
         };
         let private = self.private_audience(viewer, &listing).await?;
         let source = Audiences { by_uri, everyone: self.switches().everyone && ctx.is_member(viewer), communities: self.switches().communities.then(|| self.kept()), private };
+        // Umbrae v0.10.6: each profile space's status, shown exactly where
+        // the profile is while current; the reader's own limit without a
+        // duration.
+        let statuses = self.statuses(&ids).await?;
+        let now_text = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let minutes = i64::from(self.cfg.status_default_mins);
+        let status_of = |h: &Held, uri: &SpaceRecordUri, p: &Profile| {
+            statuses.get(&h.id).filter(|(su, st, _)| can_view_status(Some(viewer), su, st, uri, p, &h.state, &source, &ctx, &now_text, minutes))
+        };
         let shown: Vec<_> = found
             .into_iter()
             .filter(|(h, _, uri, p, _)| match blob {
-                Some(cid) => can_view_profile_blob(Some(viewer), cid, uri, p, &h.state, &source, &ctx),
+                Some(cid) => {
+                    can_view_profile_blob(Some(viewer), cid, uri, p, &h.state, &source, &ctx)
+                        || statuses.get(&h.id).is_some_and(|(su, st, _)| can_view_status_blob(Some(viewer), cid, su, st, uri, p, &h.state, &source, &ctx, &now_text, minutes))
+                }
                 None => can_view_profile(Some(viewer), uri, p, &h.state, &source, &ctx),
             })
             .collect();
-        let items: Vec<(String, String)> = shown.iter().map(|(_, row, ..)| (row.uri.clone(), row.repo.clone())).collect();
+        let mut items: Vec<(String, String)> = shown.iter().map(|(_, row, ..)| (row.uri.clone(), row.repo.clone())).collect();
+        items.extend(shown.iter().filter_map(|(h, row, uri, p, _)| status_of(h, uri, p).map(|(su, ..)| (su.to_string(), row.repo.clone()))));
         let gate = crate::moderation::gate_hidden(&self.pool, &items).await?;
-        for (held, row, _, p, value) in shown {
+        for (held, row, uri, p, value) in shown {
             if gate.get(&row.uri).is_some_and(|g| g.is_hidden()) {
                 continue;
             }
+            let status = status_of(&held, &uri, &p).filter(|(su, ..)| !gate.get(&su.to_string()).is_some_and(|g| g.is_hidden())).map(|(_, st, v)| (v.clone(), st.clone()));
+            let pinned = match &p.pinned_post {
+                Some(pin) => self.pinned_visible(viewer, &row.repo, pin, &ctx).await?,
+                None => false,
+            };
             let actor = row.repo.clone();
-            seen.insert(actor.clone(), Seen { actor, held, row, value, from: Origin::One(p) });
+            seen.insert(actor.clone(), Seen { actor, held, row, value, from: Origin::One(p), status, pinned });
         }
         Ok((seen, moved))
+    }
+
+    /// The held statuses of profile spaces `ids` (Umbrae v0.10.6): the
+    /// authority's `app.bsky.actor.status` at `self`, as Umbrae reads it,
+    /// with its value, by space.
+    async fn statuses(&self, ids: &[i64]) -> Result<HashMap<i64, (SpaceRecordUri, Box<Status>, Value)>, sqlx::Error> {
+        let rows: Vec<(i64, String, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT space_id, repo, uri, value FROM private_space_records WHERE space_id = ANY($1) AND collection = $2 AND rkey = $3 AND checked = 'status'",
+        )
+        .bind(ids)
+        .bind(BSKY_STATUS)
+        .bind(SELF_RKEY)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = HashMap::new();
+        for (space_id, repo, uri, value) in rows {
+            let Some(h) = self.held(space_id) else { continue };
+            let Ok(parsed) = SpaceRecordUri::parse(&uri) else { continue };
+            if repo != h.space.authority() {
+                continue;
+            }
+            let Some(m) = super::space_uri::decode_readable(&value) else { continue };
+            let Ok(Some(Record::Status(st))) = umbrae_lexicons::validate_record(&parsed, &m) else { continue };
+            let Some(v) = super::json::block_to_json(&value) else { continue };
+            out.insert(space_id, (parsed, st, v));
+        }
+        Ok(out)
+    }
+
+    /// Whether `viewer`, who sees `owner`'s profile, may see its pinned post
+    /// (Umbrae v0.10.6, `can_view_pinned_post`): a hidden post held here, in
+    /// a space the viewer may see now; the owner's private post (either
+    /// form) by its rules here; any other public post. A hidden post not
+    /// held, or a space not served, shows nothing.
+    async fn pinned_visible(&self, viewer: &str, owner: &str, pin: &StrongRef, ctx: &Ctx) -> Result<bool, sqlx::Error> {
+        let private_post = match &pin.target {
+            Target::Hidden(u) if super::private_accounts::is_private_space(u.space()) => Some(u.to_string()),
+            Target::Public(p) if p.did == owner && p.collection == BSKY_POST && self.is_private_owner(owner) => {
+                super::private_accounts::as_private(&p.to_string()).map(|u| u.to_string())
+            }
+            _ => None,
+        };
+        let state_held;
+        let state = match (&pin.target, private_post) {
+            (Target::Hidden(_), Some(_)) => PinnedState::Private { viewer_passes: viewer == owner || self.admits(owner, viewer, &mut super::private_serve::Memo::default()).await? },
+            (Target::Public(_), Some(alias)) => {
+                let held: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_space_records WHERE uri = $1 AND checked = 'pa_post')").bind(&alias).fetch_one(&self.pool).await?;
+                if held {
+                    PinnedState::Private { viewer_passes: viewer == owner || self.admits(owner, viewer, &mut super::private_serve::Memo::default()).await? }
+                } else {
+                    PinnedState::Public
+                }
+            }
+            (Target::Hidden(u), None) => {
+                let row: Option<i64> = sqlx::query_scalar("SELECT space_id FROM private_space_records WHERE uri = $1 AND checked = 'post' LIMIT 1").bind(u.to_string()).fetch_optional(&self.pool).await?;
+                let held = row.and_then(|id| self.held(id)).filter(|h| self.may_see(viewer, h, ctx, Utc::now()));
+                state_held = held.map(|h| self.seen_state(viewer, &h).into_owned());
+                PinnedState::Hidden(state_held.as_ref())
+            }
+            (Target::Public(_), None) => PinnedState::Public,
+        };
+        Ok(can_view_pinned_post(Some(viewer), owner, pin, state, ctx))
     }
 
     /// The copies behind [`Self::seen_profiles`]: the best one per actor,
@@ -430,7 +538,7 @@ impl Umbrae {
             return Ok(all
                 .into_iter()
                 .filter(|(_, (_, _, row, ..))| !gate.get(&row.uri).is_some_and(|g| g.is_hidden()))
-                .map(|(actor, (_, _, row, held, admitted, value))| Seen { actor, held, row, value, from: Origin::Copy(admitted) })
+                .map(|(actor, (_, _, row, held, admitted, value))| Seen { actor, held, row, value, from: Origin::Copy(admitted), status: None, pinned: false })
                 .collect());
         }
         let items: Vec<(String, String)> = best.iter().map(|(a, (_, _, row, ..))| (row.uri.clone(), a.clone())).collect();
@@ -441,7 +549,7 @@ impl Umbrae {
             if gate.get(&row.uri).is_some_and(|g| g.is_hidden()) {
                 continue;
             }
-            out.push(Seen { actor, held, row, value, from: Origin::Copy(admitted) });
+            out.push(Seen { actor, held, row, value, from: Origin::Copy(admitted), status: None, pinned: false });
         }
         Ok(out)
     }
@@ -557,6 +665,19 @@ impl Umbrae {
                     view[key] = json!(alt);
                 }
             }
+            // Umbrae v0.10.6: the pin, only to a viewer who may see that
+            // post; the status, while it shows; self-labels as stored.
+            if s.pinned
+                && let Some(pin) = v.get("pinnedPost").filter(|p| p.is_object())
+            {
+                view["pinnedPost"] = pin.clone();
+            }
+            if let Some((sv, _)) = &s.status {
+                view["status"] = sv.clone();
+            }
+            if let Some(labels) = v.get("labels").filter(|l| l.is_object()) {
+                view["labels"] = labels.clone();
+            }
             out.insert(s.actor, view);
         }
         Ok(out)
@@ -578,6 +699,10 @@ impl Umbrae {
             let admitted = match &s.from {
                 Origin::One(p) => {
                     if let Some(b) = p.blobs().find(|b| b.cid.to_string() == cid) {
+                        return Ok(Some((s.held.id, Some(b.mime_type.clone()))));
+                    }
+                    // Umbrae v0.10.6: the status thumb, while it shows.
+                    if let Some(b) = s.status.as_ref().and_then(|(_, st)| st.blobs().find(|b| b.cid.to_string() == cid)) {
                         return Ok(Some((s.held.id, Some(b.mime_type.clone()))));
                     }
                     continue;

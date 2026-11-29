@@ -363,6 +363,13 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             ],
         )
         .advanced(),
+        many(
+            PageId::Umbrae,
+            "Hidden statuses",
+            "How long a hidden status that sets no duration of its own is shown. Changes apply after a restart.",
+            vec![field("umbrae.status_default_mins", "Show it for", whole(1, 10_080, "minutes"))],
+        )
+        .advanced(),
         // Labels.
         section(
             PageId::Labels,
@@ -1253,6 +1260,7 @@ mod tests {
                 "umbrae.repo_max_bytes",
                 "umbrae.sync_concurrency",
                 "umbrae.min_sync_gap_secs",
+                "umbrae.status_default_mins",
             ],
         );
         add(PageId::Aster, true, &["rate_limits.aster.per_sec", "rate_limits.aster.burst"]);
