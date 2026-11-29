@@ -630,6 +630,8 @@ pub(crate) fn derive_state(space: &SpaceRef, kind: Kind, records: &[(String, Str
     // A personal space (only-me, blocks) gets its policy at createSpace and
     // the host publishes no policy record for it: with none synced, its key
     // makes it personal, with no members, so only its authority sees it.
+    // Umbrae v0.10.9 reads it so itself; this stays as a guard and does
+    // nothing when the library already has.
     if state.policy.is_none() && matches!(kind, Kind::OnlyMe | Kind::Blocks) {
         state.policy = Some(umbrae::space::only_me_policy());
         state.members = Default::default();

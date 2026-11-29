@@ -1079,12 +1079,12 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.10.8` (hidden blocks tell the blocked party).
+/// The pin: the vendored export is Umbrae `v0.10.9` (personal spaces need no policy record).
 #[test]
-fn umbrae_is_pinned_at_v0_10_8() {
+fn umbrae_is_pinned_at_v0_10_9() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.10.8", "commit 9eacdf4c91b697245e9905346e9be7b95d916726"]);
+    assert_eq!(lines, ["tag v0.10.9", "commit 77bcf84b8b996e64b3dc2982c31379ee9d3f9275"]);
 }
 
 /// Umbrae v0.7.4: the one hidden profile in the owner's profile space.

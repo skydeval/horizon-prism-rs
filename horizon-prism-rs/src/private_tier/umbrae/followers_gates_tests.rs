@@ -481,6 +481,29 @@ async fn only_me_without_a_policy_record() {
     w.db.drop_db().await;
 }
 
+/// Umbrae v0.10.9 reads an only-me or block space with no policy record
+/// as personal and drops its member records; Prism's guard in
+/// `derive_state` gives the same.
+#[test]
+fn personal_by_key_matches_the_library() {
+    use std::collections::BTreeMap;
+    use umbrae::SpaceState;
+    use umbrae_core::drisl::Value as D;
+    use super::super::Kind;
+    use super::super::engine::derive_state;
+    let member: BTreeMap<String, D> = BTreeMap::from([("read".to_string(), D::Bool(true)), ("write".to_string(), D::Bool(false))]);
+    let records = vec![(MEMBER_RECORD.to_string(), did_to_record_key(CAROL), member)];
+    for (space, kind) in [(only_me_space(BOB).expect("only-me"), Kind::OnlyMe), (umbrae::space::blocks_space(BOB).expect("blocks"), Kind::Blocks)] {
+        let lib = SpaceState::from_authority_records(space.clone(), records.iter().map(|(c, k, m)| (c.as_str(), k.as_str(), m)));
+        assert_eq!(lib.policy, Some(only_me_policy()), "the library reads it personal");
+        assert!(lib.members.is_empty(), "the library drops its members");
+        let (ours, ok) = derive_state(&space, kind, &records);
+        assert_eq!(ours.policy, lib.policy);
+        assert!(ours.members.is_empty());
+        assert!(ok, "a personal space's policy checks");
+    }
+}
+
 /// The thread of the gate tests: Alice's root `a1` mentioning Bob, and a
 /// reply to it by each of Bob (mentioned), Dave (hidden-followed), Erin (a
 /// follower), Fran (on Alice's list), Gus (publicly followed), Hal (no
