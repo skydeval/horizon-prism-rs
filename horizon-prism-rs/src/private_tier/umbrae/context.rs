@@ -11,7 +11,7 @@
 //!   otherwise unknown, which denies. A pair on an owner's hidden block
 //!   list is a block too, and so is one in an owner's block space
 //!   (Umbrae v0.10.6), kept apart so [`Ctx::public`] can leave it out
-//!   where a block notice would show.
+//!   where a third party's view would otherwise show it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,7 +31,8 @@ pub(crate) struct Ctx {
     members: HashSet<String>,
     /// `(a, b)` → whether `a` blocks `b`, for the pairs loaded.
     blocks: HashMap<(String, String), bool>,
-    /// `(owner, blocked)` from block spaces: a block, never a notice.
+    /// `(owner, blocked)` from block spaces: a block, a notice only to the
+    /// blocked viewer.
     hidden: HashSet<(String, String)>,
 }
 
@@ -111,9 +112,8 @@ impl Ctx {
         self.members.contains(did)
     }
 
-    /// The same snapshot without block spaces' pairs: what a block notice
-    /// may rest on. A hidden block shows as unavailable or not found
-    /// wherever this one doesn't also answer blocked.
+    /// The same snapshot without block spaces' pairs: whether the viewer
+    /// would see something but for a hidden block.
     #[must_use]
     pub(crate) fn public(&self) -> Self {
         Self { hidden: HashSet::new(), ..self.clone() }

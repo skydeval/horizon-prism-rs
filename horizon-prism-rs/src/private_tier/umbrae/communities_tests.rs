@@ -399,17 +399,25 @@ async fn the_community_audience_is_served_here() {
 /// `registerBlocks` (Umbrae v0.10.6): a member's block space is synced on
 /// its delegation and its blocks hide its community posts from the blocked
 /// member, with no `checkAccess`; a non-member is `NotAllowed`; a block
-/// token refused is `BlocksNotFound` and the list goes with it.
+/// token refused is `BlocksNotFound` and the list goes with it. The blocked
+/// member is told: Bob's quote of and reply to her post show it blocked to
+/// Dan (`referenced_post` `Blocked`), never the placeholder; Bob sees it.
 #[tokio::test]
 async fn register_blocks_locks_out_in_the_community() {
     let Some(w) = world("umbrae_cv2_register_blocks").await else { return };
     let a = w.make(ALICE, OWN);
-    w.make(BOB, OWN);
-    w.host.put(&a, ALICE, POST, &tid(1), &post("alice in art"));
+    let b = w.make(BOB, OWN);
+    let pc = w.host.put(&a, ALICE, POST, &tid(1), &post("alice in art"));
+    let p = a.record(ALICE, POST, &tid(1)).expect("uri").to_string();
+    let sref = json!({"uri": p, "cid": pc.to_string()});
+    w.host.put(&b, BOB, POST, &tid(2), &json!({"$type": POST, "text": "bob quotes", "createdAt": AT, "embed": {"$type": "app.bsky.embed.record", "record": sref}}));
+    w.host.put(&b, BOB, POST, &tid(3), &json!({"$type": POST, "text": "bob replies", "createdAt": AT, "reply": {"root": sref, "parent": sref}}));
+    let q = b.record(BOB, POST, &tid(2)).expect("uri").to_string();
+    let r = b.record(BOB, POST, &tid(3)).expect("uri").to_string();
     w.u.renew_communities().await.expect("renew");
     w.sync_all().await;
-    let p = a.record(ALICE, POST, &tid(1)).expect("uri").to_string();
     assert!(w.sees(BOB, &p).await && w.sees(DAN, &p).await);
+    assert_eq!(w.view(DAN, &q).await["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord");
     let bs = umbrae::space::blocks_space(ALICE).expect("blocks");
     w.host.group(&bs, &umbrae::space::only_me_policy(), &[]);
     w.host.put(&bs, ALICE, "app.bsky.graph.block", &tid(5), &json!({"$type": "app.bsky.graph.block", "subject": DAN, "createdAt": AT}));
@@ -419,6 +427,13 @@ async fn register_blocks_locks_out_in_the_community() {
     assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(ALICE, &bs)).await.expect("db"), Ok(()));
     assert!(!w.sees(DAN, &p).await, "blocked in hidden mode");
     assert!(w.sees(BOB, &p).await);
+    let blocked = json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": p, "blocked": true, "author": {"did": ALICE}});
+    assert_eq!(w.view(DAN, &q).await["embed"]["record"], blocked);
+    let dans = w.u.thread(DAN, &r, 0, 5).await.expect("thread").expect("seen").0;
+    assert_eq!(dans["parent"], json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": p, "blocked": true, "author": {"did": ALICE}}));
+    assert_eq!(w.view(DAN, &r).await["record"]["reply"]["parent"]["uri"], json!(p), "no placeholder: the reference stays");
+    assert_eq!(w.view(BOB, &q).await["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord", "a third party sees no change");
+    assert_eq!(w.u.thread(BOB, &r, 0, 5).await.expect("thread").expect("seen").0["parent"]["post"]["uri"], json!(p));
     // A token for another's block space is refused: BlocksNotFound, and
     // Alice's list goes.
     assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(BOB, &bs)).await.expect("db"), Err(Refusal::BlocksNotFound));

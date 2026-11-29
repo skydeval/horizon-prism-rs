@@ -94,6 +94,13 @@ pub(crate) fn quote_not_found(uri: &str) -> Value {
     json!({"$type": "app.bsky.embed.record#viewNotFound", "uri": uri, "notFound": true})
 }
 
+/// A thread node for a post whose author blocks the viewer:
+/// `app.nearhorizon.umbrae.defs#blockedPost`, in the shape of
+/// `app.bsky.feed.defs#blockedPost`.
+pub(crate) fn blocked_post(uri: &str, author: &str) -> Value {
+    json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": uri, "blocked": true, "author": {"did": author}})
+}
+
 /// A post record's quote: the quoted URI, and the media of a
 /// `recordWithMedia` as stored.
 fn quote_of(record: &Value) -> Option<(String, Option<Value>)> {
@@ -525,8 +532,9 @@ impl Umbrae {
         }
         // Quotes by an account the quoted post's author lists: blocked
         // embeds, for every viewer, by one lookup.
-        // A pair only in a block space (Umbrae v0.10.6) is never a notice:
-        // its quote is `#viewNotFound`.
+        // A pair only in a block space (Umbrae v0.10.6) is a notice only to
+        // the two accounts it is between; to anyone else its quote is
+        // `#viewNotFound`.
         let mut listed: HashSet<(String, String)> = HashSet::new();
         let mut hidden_only: HashSet<(String, String)> = HashSet::new();
         if quotes {
@@ -541,6 +549,9 @@ impl Umbrae {
         // viewer can't see (§32.E).
         let mut quoted: HashMap<String, Value> = HashMap::new();
         let mut alive: HashSet<String> = HashSet::new();
+        // Quoted posts whose author blocks the viewer in hidden mode: blocked,
+        // to the viewer only.
+        let mut blocked_for_viewer: HashSet<String> = HashSet::new();
         let mut targets: Vec<String> = Vec::new();
         if quotes {
             targets = shown
@@ -555,6 +566,7 @@ impl Umbrae {
                 let items: Vec<(String, String)> = rows.iter().map(|r| (r.uri.clone(), r.repo.clone())).collect();
                 let moderated = crate::moderation::gate_hidden(&self.pool, &items).await?;
                 alive = rows.iter().filter(|r| !moderated.get(&r.uri).is_some_and(|g| g.is_hidden())).map(|r| r.uri.clone()).collect();
+                blocked_for_viewer = self.hidden_blocked(viewer, &rows).await?;
                 quoted = Box::pin(self.views_at(viewer, rows, false, false)).await?.into_iter().filter_map(|v| Some((v["uri"].as_str()?.to_string(), v))).collect();
             }
         }
@@ -637,13 +649,19 @@ impl Umbrae {
             } else if quotes {
                 quote_of(&record).map(|(target, media)| {
                     let inner = if let Some(author) = blocked_quote(&row, &target) {
-                        if hidden_only.contains(&(author.clone(), row.repo.clone())) { quote_not_found(&target) } else { blocklists::view_blocked(&target, &author) }
+                        if hidden_only.contains(&(author.clone(), row.repo.clone())) && viewer != author && viewer != row.repo {
+                            quote_not_found(&target)
+                        } else {
+                            blocklists::view_blocked(&target, &author)
+                        }
                     } else if !umbrae_core::uri::is_space_uri(&target) {
                         // Public: hydrated by the route, this when it fails.
                         quote_not_found(&target)
                     } else if !alive.contains(&target) {
                         // Withheld, taken down or gone: before any detach.
                         quote_not_found(&target)
+                    } else if let Some(author) = blocklists::uri_author(&target).filter(|_| blocked_for_viewer.contains(&target)) {
+                        blocklists::view_blocked(&target, &author)
                     } else if pgates.get(&target).is_some_and(|p| gates::detached(&row.repo, &row.uri, p, viewer)) {
                         gates::view_detached(&target)
                     } else {
@@ -981,8 +999,7 @@ impl Umbrae {
     /// Of `uris`, the posts in community spaces the viewer gets the
     /// placeholder for (`referenced_post` says `Unavailable`): deleted, not
     /// held, its author no longer a writer, or its space failing the
-    /// policy check. A block is never one, unless it is only a hidden
-    /// block (Umbrae v0.10.6), which never shows as one.
+    /// policy check. A block is never one.
     pub(crate) async fn unavailable(&self, viewer: &str, uris: &[String]) -> Result<HashSet<String>, sqlx::Error> {
         let wanted: Vec<String> = uris.iter().filter(|u| SpaceRecordUri::parse(u).is_ok_and(|p| umbrae::space::is_community_space(p.space()))).cloned().collect::<HashSet<_>>().into_iter().collect();
         let mut out = HashSet::new();
@@ -993,19 +1010,51 @@ impl Umbrae {
         let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
         dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
-        let public = ctx.public();
         let now = Utc::now();
         let have: HashMap<String, i64> = rows.iter().map(|r| (r.uri.clone(), r.space_id)).collect();
         for u in wanted {
             let Ok(p) = SpaceRecordUri::parse(&u) else { continue };
             let held = have.get(&u).and_then(|id| self.held(*id)).filter(|h| self.kind_served(h.kind) && (h.live(self.cfg.serve_stale_mins, now) || viewer == h.space.authority()));
             let state = held.as_ref().map(|h| self.seen_state(viewer, h));
-            // A hidden block (Umbrae v0.10.6) is never a notice: blocked
-            // only with the block spaces' pairs in, it is the placeholder.
-            let shown = umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx);
-            let hidden = shown == umbrae::community::ReferencedPost::Blocked && umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &public) != umbrae::community::ReferencedPost::Blocked;
-            if shown == umbrae::community::ReferencedPost::Unavailable || hidden {
+            if umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx) == umbrae::community::ReferencedPost::Unavailable {
                 out.insert(u);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Of `rows`, the posts the viewer is told are blocked (Umbrae v0.10.6,
+    /// as revised): their author, or a community post's space authority,
+    /// blocks the viewer in hidden mode, and the viewer would see the post
+    /// but for that block (in a community, `referenced_post` says
+    /// `Blocked`). Only the blocked viewer is ever told; a third party's
+    /// views never rest on this.
+    pub(crate) async fn hidden_blocked(&self, viewer: &str, rows: &[PostRow]) -> Result<HashSet<String>, sqlx::Error> {
+        let mut out = HashSet::new();
+        if rows.is_empty() {
+            return Ok(out);
+        }
+        let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
+        dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
+        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let public = ctx.public();
+        let now = Utc::now();
+        for r in rows {
+            let Some(h) = self.held(r.space_id) else { continue };
+            let community = h.kind == Kind::Community;
+            if !(ctx.hides(&r.repo, viewer) || (community && ctx.hides(h.space.authority(), viewer))) {
+                continue;
+            }
+            let Ok(p) = SpaceRecordUri::parse(&r.uri) else { continue };
+            let seen = if community {
+                let live = self.kind_served(h.kind) && (h.live(self.cfg.serve_stale_mins, now) || viewer == h.space.authority());
+                let state = live.then(|| self.seen_state(viewer, &h));
+                umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx) == umbrae::community::ReferencedPost::Blocked
+            } else {
+                self.may_see(viewer, &h, &public, now)
+            };
+            if seen {
+                out.insert(r.uri.clone());
             }
         }
         Ok(out)
@@ -1073,7 +1122,13 @@ impl Umbrae {
                     chain.push(unavailable_post());
                 }
                 None => {
-                    chain.push(not_found(&p));
+                    // A parent whose author blocks the viewer in hidden mode
+                    // is blocked, to the viewer (Umbrae v0.10.6, as revised).
+                    let blocked = self.hidden_blocked(viewer, &self.post_rows(&one(&p)).await?).await?.contains(&p);
+                    match blocklists::uri_author(&p).filter(|_| blocked) {
+                        Some(author) => chain.push(blocked_post(&p, &author)),
+                        None => chain.push(not_found(&p)),
+                    }
                     break;
                 }
             }
