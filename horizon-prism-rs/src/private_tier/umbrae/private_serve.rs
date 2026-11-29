@@ -52,6 +52,9 @@ pub(crate) enum Refusal {
     SpaceNotFound,
     /// Hidden posts are off, or no client key.
     Unavailable,
+    /// The actor blocks the caller in hidden mode (`BlockedByActor`,
+    /// Umbrae v0.10.8).
+    BlockedByActor,
 }
 
 impl Refusal {
@@ -62,6 +65,7 @@ impl Refusal {
             Self::RecordNotFound => "RecordNotFound",
             Self::SpaceNotFound => "SpaceNotFound",
             Self::Unavailable => "Unavailable",
+            Self::BlockedByActor => "BlockedByActor",
         }
     }
 }
@@ -655,8 +659,8 @@ impl Umbrae {
     /// `requestFollow`: `requested`, or `allowed` when the caller already
     /// passes (the owner included); `AccountNotFound` for an actor not
     /// private here, `NotAllowed` for a block either way or one not known
-    /// clear. From an account the owner blocks in hidden mode, with no
-    /// public block known, `requested` alike (Umbrae v0.10.6).
+    /// clear; `BlockedByActor` from an account the owner blocks in hidden
+    /// mode, with nothing stored (Umbrae v0.10.8).
     ///
     /// # Errors
     ///
@@ -668,16 +672,9 @@ impl Umbrae {
         if caller == actor {
             return Ok(Ok("allowed"));
         }
-        // A hidden block (Umbrae v0.10.6) is never told: the request is
-        // taken as from anyone, never listed, and the caller reads
-        // `requested`. A public block still refuses.
+        // A hidden block is told to the blocked caller, as a public one is.
         if super::blocklists::hides(&self.pool, actor, caller).await? {
-            let ctx = Ctx::load(&self.pool, Some(actor), &[caller.to_string()], false).await?;
-            if ctx.public().blocked(actor, caller) == Tri::Yes {
-                return Ok(Err(Refusal::NotAllowed));
-            }
-            sqlx::query("INSERT INTO private_umbrae_follow_requests (owner_did, requester_did) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(actor).bind(caller).execute(&self.pool).await?;
-            return Ok(Ok("requested"));
+            return Ok(Err(Refusal::BlockedByActor));
         }
         let mut memo = Memo::default();
         if self.blocked_between(actor, caller, &mut memo).await? != Tri::No {
@@ -751,8 +748,8 @@ impl Umbrae {
                 approved.push(did);
                 continue;
             }
-            // Never listed (Umbrae v0.10.6): a request from an account the
-            // owner blocks in hidden mode.
+            // Never listed: a request from an account the owner blocks in
+            // hidden mode (one taken before Umbrae v0.10.8).
             if super::blocklists::hides(&self.pool, owner, &did).await? {
                 continue;
             }
@@ -768,7 +765,9 @@ impl Umbrae {
         Ok(Ok((out, if more { last } else { None })))
     }
 
-    /// `getAccess`: the caller's state for `actor`.
+    /// `getAccess`: the caller's state for `actor`; `blocked` when `actor`
+    /// blocks the caller in hidden mode (Umbrae v0.10.8), `requested` only
+    /// for a pending request.
     ///
     /// # Errors
     ///
@@ -780,13 +779,11 @@ impl Umbrae {
         if caller == actor {
             return Ok(Ok("owner"));
         }
+        if super::blocklists::hides(&self.pool, actor, caller).await? {
+            return Ok(Ok("blocked"));
+        }
         if self.admits(actor, caller, &mut Memo::default()).await? {
             return Ok(Ok("allowed"));
-        }
-        // Umbrae v0.10.6: whoever the owner blocks in hidden mode reads
-        // `requested`, approved or not, never `none`.
-        if super::blocklists::hides(&self.pool, actor, caller).await? {
-            return Ok(Ok("requested"));
         }
         let requested: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2)").bind(actor).bind(caller).fetch_one(&self.pool).await?;
         Ok(Ok(if requested { "requested" } else { "none" }))

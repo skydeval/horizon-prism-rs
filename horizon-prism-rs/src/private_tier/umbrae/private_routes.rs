@@ -49,6 +49,7 @@ fn refusal(r: Refusal) -> XrpcError {
         Refusal::RecordNotFound => "Record not found",
         Refusal::SpaceNotFound => "The private space does not exist, or its policy does not name this app",
         Refusal::Unavailable => return unavailable(),
+        Refusal::BlockedByActor => "The actor blocks the caller",
     };
     XrpcError::new(StatusCode::BAD_REQUEST, r.word(), message)
 }
