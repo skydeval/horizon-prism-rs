@@ -287,7 +287,7 @@ async fn repost_counts_and_feed_items() {
 
 /// Quotes: a hidden quote outside its space is `invalid`; a visible one is
 /// a `viewRecord`, an unseeable, withheld or missing one `viewNotFound`,
-/// one hidden only by a block with its author `viewBlocked`;
+/// one hidden only by a block with its author the block notice;
 /// `recordWithMedia` keeps its media; a public quote is left for the
 /// route; `quoteCount` counts what the viewer may see.
 #[tokio::test]
@@ -328,9 +328,9 @@ async fn quote_embeds_and_counts() {
     assert!(not_found(&w.view(ALICE, &q(304)).await.expect("v"), &public));
     // quoteCount: Erin's two quotes of b1, not the read-only member's.
     assert_eq!(w.view(ALICE, &w.b1).await.expect("v")["quoteCount"], 2);
-    // Alice blocks Bob, publicly: blocked, as Bluesky shows it.
+    // Alice blocks Bob, publicly: the block notice, in Bluesky.s shape.
     crate::test_support::graph::block(&w.u.pool, ALICE, BOB, "3kblockaaaa22").await;
-    let blocked = json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.b1, "blocked": true, "author": {"did": BOB, "viewer": {"blockedBy": false, "blocking": true}}});
+    let blocked = json!({"$type": "tools.umbrae.community.defs#blockedPost", "uri": w.b1, "blocked": true, "author": {"did": BOB, "viewer": {"blockedBy": false, "blocking": true}}});
     assert_eq!(w.view(ALICE, &q(300)).await.expect("v")["embed"]["record"], blocked);
     assert_eq!(w.view(CAROL, &q(300)).await.expect("v")["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord", "a third party");
     exec(&w.u.pool, "DELETE FROM blocks").await;

@@ -98,8 +98,12 @@ pub(crate) fn quote_not_found(uri: &str) -> Value {
 /// either way between the viewer and a post's author, of any kind (public,
 /// a subscribed list's, a hidden block list's or a block space's), shows
 /// the post blocked to the viewer when it is the only thing hiding it.
-/// Third parties are never told by this. The views carry the viewer's
-/// `author.viewer` `blockedBy` and `blocking`.
+/// Third parties are never told by this. A hidden post (an `at:space` URI)
+/// is `tools.umbrae.community.defs#blockedPost` (Umbrae v0.10.8), its
+/// `author.viewer` `blockedBy` and `blocking` booleans; a public one keeps
+/// Bluesky's `app.bsky.embed.record#viewBlocked`, whose `blocking` is a
+/// block record's URI, which a hidden or list block hasn't, so only
+/// `blockedBy` is given.
 #[derive(Debug, Default)]
 pub(crate) struct Notices {
     viewer: String,
@@ -119,20 +123,31 @@ impl Notices {
         self.ctx.blocks(&self.viewer, did) || self.ctx.blocks(did, &self.viewer)
     }
 
-    fn author(&self, did: &str) -> Value {
-        json!({"did": did, "viewer": {"blockedBy": self.ctx.blocks(did, &self.viewer), "blocking": self.ctx.blocks(&self.viewer, did)}})
+    /// The hidden post at `uri` by `author` blocked to the viewer.
+    fn hidden(&self, uri: &str, author: &str) -> Value {
+        blocked_post(uri, author, self.ctx.blocks(author, &self.viewer), self.ctx.blocks(&self.viewer, author))
     }
 
-    /// `app.bsky.embed.record#viewBlocked` for a quoted post.
+    /// A quoted post: the block notice for a hidden one, Bluesky's
+    /// `#viewBlocked` for a public one.
     pub(crate) fn quote(&self, uri: &str, author: &str) -> Value {
-        json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": uri, "blocked": true, "author": self.author(author)})
+        if umbrae_core::uri::is_space_uri(uri) {
+            return self.hidden(uri, author);
+        }
+        json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": uri, "blocked": true, "author": {"did": author, "viewer": {"blockedBy": self.ctx.blocks(author, &self.viewer)}}})
     }
 
-    /// A thread node: `app.nearhorizon.umbrae.defs#blockedPost`, in the
-    /// shape of `app.bsky.feed.defs#blockedPost`.
+    /// A thread node for a hidden post: the block notice.
     pub(crate) fn post(&self, uri: &str, author: &str) -> Value {
-        json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": uri, "blocked": true, "author": self.author(author)})
+        self.hidden(uri, author)
     }
+}
+
+/// `tools.umbrae.community.defs#blockedPost` (Umbrae v0.10.8): `{uri,
+/// blocked, author: #blockedAuthor {did, viewer {blockedBy, blocking}}}`,
+/// which way the block runs as booleans.
+pub(crate) fn blocked_post(uri: &str, author: &str, blocked_by: bool, blocking: bool) -> Value {
+    json!({"$type": umbrae_lexicons::BLOCKED_POST, "uri": uri, "blocked": true, "author": {"did": author, "viewer": {"blockedBy": blocked_by, "blocking": blocking}}})
 }
 
 /// A post record's quote: the quoted URI, and the media of a

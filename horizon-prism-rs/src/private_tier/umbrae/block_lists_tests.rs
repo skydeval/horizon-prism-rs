@@ -216,7 +216,7 @@ async fn listed_pairs_are_blocks_in_ctx() {
 /// Erin lists Bob: (1) neither sees the other's hidden posts anywhere;
 /// (2) Bob's reply (with its subtree), like, repost and quote on Erin's
 /// post are gone for Carol too, counts drop, the quote's embed is
-/// `#viewBlocked`, and Erin gets no notification from Bob. A `#list`
+/// the block notice, and Erin gets no notification from Bob. A `#list`
 /// exemption lifts it, and so does deleting the item or the list.
 #[tokio::test]
 async fn a_block_list_blocks_both_ways_and_drops_interactions() {
@@ -331,8 +331,8 @@ async fn assert_blocked(w: &World, i: &Ids) {
     assert!(!w.feed(BOB, None).await.iter().any(|(p, _)| *p == e1));
     assert!(!w.feed(ERIN, None).await.iter().any(|(p, r)| *p == b1 || *p == q1 || *r == rp));
     let embed = w.view(BOB, &q2).await.expect("q2")["embed"]["record"].clone();
-    // To Bob, Alice's quote of Erin's post is blocked, as a public block's.
-    assert_eq!(embed, json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
+    // To Bob, Alice's quote of Erin's post is the block notice, as for a public block.
+    assert_eq!(embed, json!({"$type": "tools.umbrae.community.defs#blockedPost", "uri": e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
     assert!(!w.notes(BOB).await.iter().any(|(_, u)| *u == er), "no notification from Erin");
     // (2) For Carol: Bob's reply and its subtree, his reply under Alice's
     // reply (the root is Erin's), like, repost and quote are gone from
@@ -348,8 +348,8 @@ async fn assert_blocked(w: &World, i: &Ids) {
     assert!(!w.feed(CAROL, Some(BOB)).await.iter().any(|(_, r)| *r == rp));
     // The quote post stays, its embed blocked for every viewer.
     let q = w.view(CAROL, &q1).await.expect("q1 stays");
-    assert_eq!(q["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": false, "blocking": false}}}));
-    assert_eq!(w.view(BOB, &q1).await.expect("his own")["embed"]["record"]["$type"], "app.bsky.embed.record#viewBlocked");
+    assert_eq!(q["embed"]["record"], json!({"$type": "tools.umbrae.community.defs#blockedPost", "uri": e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": false, "blocking": false}}}));
+    assert_eq!(w.view(BOB, &q1).await.expect("his own")["embed"]["record"]["$type"], "tools.umbrae.community.defs#blockedPost");
     assert_eq!(w.view(CAROL, &q2).await.expect("q2")["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord");
     // Erin gets no notification from Bob; Alice none for his reply under
     // Erin's thread.

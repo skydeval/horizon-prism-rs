@@ -12,7 +12,8 @@
 //! - **Interactions**: a reply by B under a post whose parent or root
 //!   author lists B is dropped with its subtree; a like or repost of, and a
 //!   quote embed of, such an author's post by B is dropped (the quote post
-//!   stays, its embed `#viewBlocked`). In SQL before any page limit where
+//!   stays, its embed the block notice: `tools.umbrae.community.defs#blockedPost`
+//!   for a hidden post, `#viewBlocked` for a public one). In SQL before any page limit where
 //!   a list is paged; batched by pair where it is counted.
 //! - A subscribed mute list mutes one way (`super::lists`). The owner's
 //!   own mute and curate lists unsubscribed, label and labeler exemptions
@@ -20,11 +21,11 @@
 //!   are never synced. The lists themselves are never served.
 //! - **Hidden blocks** (Umbrae v0.10.6): the native blocks in an owner's
 //!   block space, held on the owner's delegation, go into the same table
-//!   marked `hidden`, enforced alike. The blocked account is told, as with
-//!   a public block (`getAccess` `blocked`, `requestFollow`
-//!   `BlockedByActor`, `getRelationships`, the blocker's posts blocked to
-//!   it); nobody else ever is: to a third party a quote across a pair that
-//!   is only hidden is `#viewNotFound`.
+//!   marked `hidden`, enforced alike. The two accounts are told, as with a
+//!   public block (`getAccess` and `unfollow` `blocked`, `requestFollow`
+//!   `BlockedByActor`, `getRelationships`, the block notice, Umbrae
+//!   v0.10.8); nobody else ever is: to a third party a quote across a pair
+//!   that is only hidden is `#viewNotFound`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 

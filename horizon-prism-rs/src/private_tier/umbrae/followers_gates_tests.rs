@@ -678,7 +678,7 @@ async fn gate_fields_on_post_views() {
 /// Postgates: a detached URI and `#disableRule` give `#viewDetached` to
 /// everyone but the quote's author; the post author's own quote stays
 /// under `#disableRule`; the quote count and quote notification drop;
-/// `#viewBlocked` wins, and a withheld quoted post is `#viewNotFound`
+/// the block notice wins, and a withheld quoted post is `#viewNotFound`
 /// first; `viewer.embeddingDisabled`; a malformed postgate disables.
 #[tokio::test]
 async fn postgates() {
@@ -725,11 +725,11 @@ async fn postgates() {
     assert_eq!(w.view(ALICE, &t).await.expect("t")["viewer"]["embeddingDisabled"], false, "not for the author");
     let alice = w.notes(ALICE).await;
     assert!(!alice.iter().any(|(r, _)| r == "quote"), "{alice:?}");
-    // #viewBlocked wins: Alice lists Dave.
+    // The block notice wins: Alice lists Dave.
     w.host.put(&w.am, ALICE, LIST, &tid(10), &json!({"$type": LIST, "purpose": "block", "name": "b", "createdAt": AT}));
     w.host.put(&w.am, ALICE, LISTITEM, &tid(11), &json!({"$type": LISTITEM, "subject": DAVE, "list": tid(10), "createdAt": AT}));
     w.sync(w.amid).await;
-    assert_eq!(embed_type(&w.view(CAROL, &at(DAVE, 102)).await.expect("dave's")).as_deref(), Some("app.bsky.embed.record#viewBlocked"));
+    assert_eq!(embed_type(&w.view(CAROL, &at(DAVE, 102)).await.expect("dave's")).as_deref(), Some("tools.umbrae.community.defs#blockedPost"));
     // A withheld quoted post: #viewNotFound before #viewDetached.
     super::super::takedown::withhold(&w.u.pool, Removal::for_lane(), &t).await.expect("withhold");
     assert_eq!(embed_type(&w.view(CAROL, &at(BOB, 101)).await.expect("q")).as_deref(), Some("app.bsky.embed.record#viewNotFound"));

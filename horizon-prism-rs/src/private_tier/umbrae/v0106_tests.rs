@@ -126,9 +126,9 @@ async fn the_block_space_holds_hidden_blocks() {
 }
 
 /// A hidden block is a notice only to the two accounts (Umbrae v0.10.6,
-/// as revised): Bob's quote of Erin's post is `#viewBlocked` to Bob once
+/// as revised): Bob's quote of Erin's post is the block notice to Bob once
 /// she blocks him in hidden mode, and still `#viewNotFound` to Carol, a
-/// third party, where a block list of hers shows `#viewBlocked` to anyone;
+/// third party, where a block list of hers shows the block notice to anyone;
 /// a hidden list pair and a list pair both leave the notice.
 #[tokio::test]
 async fn a_hidden_block_is_a_notice_only_to_its_pair() {
@@ -141,7 +141,7 @@ async fn a_hidden_block_is_a_notice_only_to_its_pair() {
     let embed = |v: Option<Value>| v.and_then(|v| v["embed"]["record"]["$type"].as_str().map(str::to_string));
     assert_eq!(embed(w.view(CAROL, &q).await).as_deref(), Some("app.bsky.embed.record#viewNotFound"), "a third party learns nothing");
     let own = w.view(BOB, &q).await.expect("his own");
-    assert_eq!(own["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
+    assert_eq!(own["embed"]["record"], json!({"$type": "tools.umbrae.community.defs#blockedPost", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
     // A block list of Erin's on Bob too: the notice is the list's.
     let em = only_me_space(ERIN).expect("only-me");
     w.host.group(&em, &only_me_policy(), &[]);
@@ -150,7 +150,7 @@ async fn a_hidden_block_is_a_notice_only_to_its_pair() {
     let (_, emid) = delegate(&w.host, &w.u, ERIN, &em).await;
     w.u.sync_one(emid.expect("only-me"), false).await.expect("sync");
     assert_eq!(w.pairs().await, vec![(ERIN.to_string(), BOB.to_string(), false), (ERIN.to_string(), BOB.to_string(), true)]);
-    assert_eq!(embed(w.view(CAROL, &q).await).as_deref(), Some("app.bsky.embed.record#viewBlocked"));
+    assert_eq!(embed(w.view(CAROL, &q).await).as_deref(), Some("tools.umbrae.community.defs#blockedPost"));
     // A re-apply of the block space leaves the list's pair, and the other way.
     w.sync_blocks().await;
     w.u.sync_one(emid.expect("only-me"), true).await.expect("sync");
@@ -160,7 +160,7 @@ async fn a_hidden_block_is_a_notice_only_to_its_pair() {
 
 /// The blocked viewer is told (Umbrae v0.10.6, as revised): Erin blocks Bob
 /// in hidden mode, and Alice quotes and replies to Erin's post. To Bob the
-/// quote is `#viewBlocked` and the thread's parent `#blockedPost`, by
+/// quote and the thread's parent are the block notice, by
 /// Erin; to Carol, a third party, both are Erin's post as before.
 #[tokio::test]
 async fn the_blocked_viewer_sees_blocked() {
@@ -182,8 +182,8 @@ async fn the_blocked_viewer_sees_blocked() {
     w.host.put(&w.bs, ERIN, BLOCK, &tid(10), &block(BOB));
     w.sync_blocks().await;
     // Bob: blocked, never not found.
-    assert_eq!(w.view(BOB, &q).await.expect("quote")["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
-    assert_eq!(parent(BOB).await, json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
+    assert_eq!(w.view(BOB, &q).await.expect("quote")["embed"]["record"], json!({"$type": "tools.umbrae.community.defs#blockedPost", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
+    assert_eq!(parent(BOB).await, json!({"$type": "tools.umbrae.community.defs#blockedPost", "uri": w.e1, "blocked": true, "author": {"did": ERIN, "viewer": {"blockedBy": true, "blocking": false}}}));
     assert!(w.view(BOB, &w.e1).await.is_none(), "still not served");
     // Carol: nothing new.
     assert_eq!(embed_type(w.view(CAROL, &q).await).as_deref(), Some("app.bsky.embed.record#viewRecord"));
@@ -209,8 +209,8 @@ fn list_block_sql(member: &str, owner: &str, subject: &str) -> String {
 /// A block either way, of any kind, shows the post blocked to the viewer,
 /// as Bluesky's public blocks: Bob blocking Erin (publicly, in hidden mode
 /// or by a subscribed list), and Erin blocking Bob publicly, each show
-/// Alice's quote of Erin's post `#viewBlocked` and the thread's parent
-/// `#blockedPost` to Bob, his side in `author.viewer`, while Erin's post
+/// Alice's quote of Erin's post and the thread's parent
+/// the block notice to Bob, his side in `author.viewer`, while Erin's post
 /// stays closed to him. Carol, a third party, sees Erin's post throughout.
 #[tokio::test]
 async fn any_block_either_way_shows_blocked() {
@@ -250,8 +250,8 @@ async fn any_block_either_way_shows_blocked() {
         }
         // Bob: blocked, never not found; Erin's post still closed to him.
         let quote = w.view(BOB, &q).await.expect("quote");
-        assert_eq!(quote["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": author(blocked_by, blocking)}), "{case}");
-        assert_eq!(parent(BOB).await, json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": w.e1, "blocked": true, "author": author(blocked_by, blocking)}), "{case}");
+        assert_eq!(quote["embed"]["record"], json!({"$type": "tools.umbrae.community.defs#blockedPost", "uri": w.e1, "blocked": true, "author": author(blocked_by, blocking)}), "{case}");
+        assert_eq!(parent(BOB).await, json!({"$type": "tools.umbrae.community.defs#blockedPost", "uri": w.e1, "blocked": true, "author": author(blocked_by, blocking)}), "{case}");
         assert!(w.view(BOB, &w.e1).await.is_none(), "{case}: still not served");
         // Carol, a third party: Erin's post, as before.
         assert_eq!(w.view(CAROL, &q).await.expect("quote")["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord", "{case}");
