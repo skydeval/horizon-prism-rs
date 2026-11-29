@@ -15,7 +15,7 @@ use super::super::fake::{Host, tid};
 use super::super::private_accounts::{self as pa, POST, RULES};
 use umbrae::space::private_space;
 use umbrae_lexicons::PRIVATE_RULE_FOLLOWING as RULE_FOLLOWING;
-use super::super::private_serve::Refusal;
+use super::super::private_serve::{Access, Refusal};
 use super::super::seal::StateKey;
 use super::super::writers::Writers;
 use super::super::{Kind, Umbrae};
@@ -189,7 +189,7 @@ async fn stale_followers_admit_nobody() {
     assert_eq!(write(BOB).await, Answer::NONE);
     assert!(w.records(BOB).await.is_empty());
     assert_eq!(w.u.get_private_records(BOB, std::slice::from_ref(&public)).await.expect("get")["records"][0]["$type"], json!(pa::NOT_FOUND_DEF));
-    assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db"), Ok("none"));
+    assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db").map(|a| a.state), Ok("none"));
     assert!(w.u.private_audience(BOB, &[ALICE.to_string()]).await.expect("db").is_empty());
     // The following rule still admits Carol.
     assert_eq!(write(CAROL).await, Answer { read: false, write: true });
@@ -226,7 +226,7 @@ async fn approvals_in_the_private_space() {
                 .expect("pending")
         }
     };
-    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db"), Ok("requested"));
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
     assert!(!write(CAROL).await);
     // The owner approves Carol: admitted, her request dropped.
     w.host.put(&w.space, ALICE, pa::APPROVAL, &tid(30), &approval(CAROL));
@@ -235,7 +235,7 @@ async fn approvals_in_the_private_space() {
     w.sync_all().await;
     assert!(write(CAROL).await);
     assert!(!pending(CAROL).await);
-    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db"), Ok("allowed"));
+    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("allowed"));
     assert_eq!(w.records(CAROL).await.len(), 2);
     assert!(!write(DAN).await, "another account's approval");
     // No marker: Bob, a followers-space member, still passes.
@@ -460,25 +460,25 @@ async fn gates_apply_to_the_boundary() {
 #[tokio::test]
 async fn follow_requests_and_access() {
     let Some(w) = world("umbrae_pa_requests").await else { return };
-    assert_eq!(w.u.request_follow(DAN, CAROL).await.expect("db"), Err(Refusal::AccountNotFound));
-    assert_eq!(w.u.request_follow(BOB, ALICE).await.expect("db"), Ok("allowed"));
-    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db"), Ok("requested"));
-    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db"), Ok("requested"));
-    assert_eq!(w.u.get_access(ALICE, ALICE).await.expect("db"), Ok("owner"));
-    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db"), Ok("none"));
-    assert_eq!(w.u.get_access(ALICE, CAROL).await.expect("db"), Err(Refusal::AccountNotFound));
-    let (list, _) = w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner");
+    assert_eq!(w.u.request_follow(DAN, CAROL).await.expect("db").map(|a| a.state), Err(Refusal::AccountNotFound));
+    assert_eq!(w.u.request_follow(BOB, ALICE).await.expect("db").map(|a| a.state), Ok("allowed"));
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert_eq!(w.u.get_access(ALICE, ALICE).await.expect("db").map(|a| a.state), Ok("owner"));
+    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("none"));
+    assert_eq!(w.u.get_access(ALICE, CAROL).await.expect("db").map(|a| a.state), Err(Refusal::AccountNotFound));
+    let list = w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner").requests;
     assert_eq!(list.iter().filter_map(|r| r["did"].as_str()).collect::<Vec<_>>(), [DAN]);
     assert_eq!(w.u.list_requests(BOB, 50, None).await.expect("db"), Err(Refusal::AccountNotFound));
     // Approved: allowed, and dropped from the list.
     w.host.group(&w.followers, &group_policy(None), &[(BOB, true, false), (DAN, true, false)]);
     w.sync_all().await;
-    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db"), Ok("allowed"));
-    assert!(w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner").0.is_empty());
+    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("allowed"));
+    assert!(w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner").requests.is_empty());
     // A dismissal by the owner.
-    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db"), Ok("requested"));
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
     assert_eq!(w.u.withdraw_request(ALICE, CAROL).await.expect("db"), Ok(()));
-    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db"), Ok("none"));
+    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("none"));
     w.db.drop_db().await;
 }
 
@@ -501,26 +501,26 @@ async fn hidden_blocks_lock_out_and_tell_the_blocked() {
     assert_eq!(answer.results[0].1, super::super::delegations::Status::Ok);
     assert_eq!(w.u.check_access(&w.space, Some(BOB), None).await.0, Answer::NONE, "no write");
     assert!(w.records(BOB).await.is_empty());
-    assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db"), Ok("blocked"));
-    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db"), Err(Refusal::BlockedByActor));
+    assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db").map(|a| a.state), Ok("blocked"));
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db").map(|a| a.state), Err(Refusal::BlockedByActor));
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM private_umbrae_follow_requests WHERE owner_did = $1").bind(ALICE).fetch_one(&w.u.pool).await.expect("count");
     assert_eq!(stored, 0, "nothing stored");
-    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db"), Ok("blocked"));
+    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("blocked"));
     // A request from before v0.10.8 is still never listed, and the blocked
     // account still reads `blocked`, not `requested`.
     sqlx::query("INSERT INTO private_umbrae_follow_requests (owner_did, requester_did) VALUES ($1, $2)").bind(ALICE).bind(DAN).execute(&w.u.pool).await.expect("legacy");
-    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db"), Ok("blocked"));
+    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("blocked"));
     // Carol: nothing new. `none`, then a real request reads `requested`.
-    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db"), Ok("none"));
-    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db"), Ok("requested"));
-    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db"), Ok("requested"));
-    let (list, _) = w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner");
+    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("none"));
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert_eq!(w.u.get_access(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    let list = w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner").requests;
     assert_eq!(list.iter().filter_map(|r| r["did"].as_str()).collect::<Vec<_>>(), [CAROL], "Dan's is never listed");
     w.host.delete(&bs, ALICE, "app.bsky.graph.block", &tid(50));
     w.sync_all().await;
     assert_eq!(w.u.check_access(&w.space, Some(BOB), None).await.0, Answer { read: false, write: true });
     assert_eq!(w.records(BOB).await.len(), 2);
-    assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db"), Ok("allowed"));
+    assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db").map(|a| a.state), Ok("allowed"));
     w.db.drop_db().await;
 }
 
@@ -553,5 +553,272 @@ async fn another_app_and_unregister() {
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM private_spaces WHERE uri = $1").bind(w.space.to_string()).fetch_one(&w.u.pool).await.expect("count");
     assert_eq!(held, 0);
     assert_eq!(w.u.check_access(&w.space, None, Some(&client_id("prism.example"))).await.0, Answer::NONE);
+    w.db.drop_db().await;
+}
+
+// Umbrae v0.10.7: unfollowing a private account.
+
+fn approval_of(subject: &str, created_at: &str) -> Value {
+    json!({"$type": pa::APPROVAL, "subject": subject, "createdAt": created_at})
+}
+
+const FOLLOWING: Access = Access { state: "allowed", following: true };
+const NONE: Access = Access { state: "none", following: false };
+
+impl World {
+    /// Rules of approved followers only, with the marker, so the followers
+    /// space no longer counts.
+    async fn approvals_only(&self) {
+        let rules = json!({"$type": RULES, "allow": [{"$type": umbrae_lexicons::PRIVATE_RULE_APPROVED_FOLLOWERS}], "createdAt": AT, "approvalsInSpace": true});
+        self.host.put(&self.space, ALICE, RULES, "self", &rules);
+        self.sync_all().await;
+    }
+
+    async fn approve(&self, n: u64, subject: &str) {
+        self.host.put(&self.space, ALICE, pa::APPROVAL, &tid(n), &approval_of(subject, AT));
+        self.sync_all().await;
+    }
+
+    async fn writes(&self, who: &str) -> bool {
+        self.u.check_access(&self.space, Some(who), None).await.0 == Answer { read: false, write: true }
+    }
+
+    async fn access(&self, who: &str) -> Access {
+        self.u.get_access(who, ALICE).await.expect("db").expect("served")
+    }
+
+    async fn pending(&self, who: &str) -> bool {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2)").bind(ALICE).bind(who).fetch_one(&self.u.pool).await.expect("pending")
+    }
+
+    /// `listRequests`' departures on a call without a cursor, as (did, keys).
+    async fn departures(&self, limit: u32) -> Vec<(String, Vec<String>)> {
+        let got = self.u.list_requests(ALICE, limit, None).await.expect("db").expect("owner");
+        got.departures
+            .expect("a call without a cursor has departures")
+            .iter()
+            .map(|d| {
+                let keys = d["approvals"].as_array().expect("keys").iter().filter_map(|k| k.as_str().map(str::to_string)).collect();
+                (d["did"].as_str().expect("did").to_string(), keys)
+            })
+            .collect()
+    }
+}
+
+fn rkeys(ns: &[u64]) -> Vec<String> {
+    ns.iter().map(|n| tid(*n)).collect()
+}
+
+/// Carol, approved, unfollows: answered `none`, not following, her
+/// approval a departure. The owner's unasked approval doesn't count. Asking
+/// again counts nothing seen before; an approval seen after the request
+/// counts and drops it. Deleting the departures leaves her in.
+#[tokio::test]
+async fn umbrae_unfollow_then_request_again() {
+    let Some(w) = world("umbrae_pa_unfollow_rerequest").await else { return };
+    w.approvals_only().await;
+    w.approve(30, CAROL).await;
+    assert_eq!(w.access(CAROL).await, FOLLOWING);
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db"), Ok(FOLLOWING), "a follower's request is not taken");
+    assert!(!w.pending(CAROL).await);
+    assert!(w.departures(50).await.is_empty());
+    // The unfollow: recorded, answered, and nothing of hers counts.
+    assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(NONE));
+    assert!(!w.writes(CAROL).await);
+    assert!(w.records(CAROL).await.is_empty());
+    assert_eq!(w.access(CAROL).await, NONE);
+    assert_eq!(w.departures(50).await, [(CAROL.to_string(), rkeys(&[30]))]);
+    // Again, with nothing to undo: still accepted.
+    assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(NONE));
+    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(NONE));
+    assert_eq!(w.u.unfollow(ALICE, ALICE).await.expect("db"), Ok(Access { state: "owner", following: false }));
+    assert_eq!(w.u.unfollow(CAROL, BOB).await.expect("db"), Err(Refusal::AccountNotFound));
+    // The owner approves her again unasked: it doesn't count.
+    w.approve(31, CAROL).await;
+    assert!(!w.writes(CAROL).await);
+    assert_eq!(w.departures(50).await, [(CAROL.to_string(), rkeys(&[30, 31]))]);
+    // She asks again: nothing seen before counts yet.
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db"), Ok(Access { state: "requested", following: false }));
+    assert!(!w.writes(CAROL).await);
+    assert_eq!(w.access(CAROL).await, Access { state: "requested", following: false });
+    // A re-sync of the old approvals drops nothing.
+    w.host.put(&w.space, ALICE, pa::APPROVAL, &tid(31), &approval_of(CAROL, "2026-11-28T10:00:00.000Z"));
+    w.sync_all().await;
+    assert!(w.pending(CAROL).await, "an approval that doesn't count leaves the request");
+    // Approved anew, after the request: she's back, the request dropped.
+    w.approve(32, CAROL).await;
+    assert!(w.writes(CAROL).await);
+    assert_eq!(w.access(CAROL).await, FOLLOWING);
+    assert!(!w.pending(CAROL).await);
+    assert_eq!(w.departures(50).await, [(CAROL.to_string(), rkeys(&[30, 31]))]);
+    // The owner's client deletes exactly the departures: she stays in.
+    w.host.delete(&w.space, ALICE, pa::APPROVAL, &tid(30));
+    w.host.delete(&w.space, ALICE, pa::APPROVAL, &tid(31));
+    w.sync_all().await;
+    assert!(w.departures(50).await.is_empty());
+    assert!(w.writes(CAROL).await);
+    w.db.drop_db().await;
+}
+
+/// After a new request, an approval Prism first saw before it doesn't
+/// count, and one it first sees after does, wherever each was written.
+#[tokio::test]
+async fn umbrae_unfollow_approval_seen_before_or_after_the_request() {
+    let Some(w) = world("umbrae_pa_unfollow_seen").await else { return };
+    w.approvals_only().await;
+    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(NONE));
+    // Seen before the request.
+    w.approve(40, DAN).await;
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert!(!w.writes(DAN).await, "seen before the request");
+    // Written before the request but first seen after it: counts.
+    w.host.put(&w.space, ALICE, pa::APPROVAL, &tid(41), &approval_of(DAN, AT));
+    assert!(!w.writes(DAN).await, "not synced yet");
+    w.sync_all().await;
+    assert!(w.writes(DAN).await, "first seen after the request");
+    assert_eq!(w.departures(50).await, [(DAN.to_string(), rkeys(&[40]))]);
+    // A record that leaves a sync and comes back is seen afresh.
+    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(NONE));
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert!(!w.writes(DAN).await);
+    w.host.delete(&w.space, ALICE, pa::APPROVAL, &tid(41));
+    w.sync_all().await;
+    w.approve(41, DAN).await;
+    assert!(w.writes(DAN).await, "seen afresh");
+    w.db.drop_db().await;
+}
+
+/// Withdrawing a still-pending request makes the unfollow stand again: an
+/// approval seen after it counts nothing, until a new request.
+#[tokio::test]
+async fn umbrae_unfollow_withdraw_restores_it() {
+    let Some(w) = world("umbrae_pa_unfollow_withdraw").await else { return };
+    w.approvals_only().await;
+    w.approve(50, CAROL).await;
+    assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(NONE));
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert_eq!(w.u.withdraw_request(CAROL, ALICE).await.expect("db"), Ok(()));
+    assert_eq!(w.access(CAROL).await, NONE);
+    w.approve(51, CAROL).await;
+    assert!(!w.writes(CAROL).await, "the unfollow stands again");
+    assert_eq!(w.departures(50).await, [(CAROL.to_string(), rkeys(&[50, 51]))]);
+    // Asking again: an approval seen after this request counts.
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert!(!w.writes(CAROL).await);
+    w.approve(52, CAROL).await;
+    assert!(w.writes(CAROL).await);
+    // A request no longer pending can't be withdrawn back to standing.
+    assert_eq!(w.u.withdraw_request(CAROL, ALICE).await.expect("db"), Ok(()));
+    assert!(w.writes(CAROL).await);
+    // An owner's dismissal leaves the requester's unfollow as it was.
+    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(NONE));
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert_eq!(w.u.withdraw_request(ALICE, DAN).await.expect("db"), Ok(()));
+    w.approve(53, DAN).await;
+    assert!(w.writes(DAN).await, "the owner approved after the request");
+    w.db.drop_db().await;
+}
+
+/// Departures: on a call without a cursor only, by DID, up to `limit`
+/// accounts; a hidden-blocked account's unfollow is answered `none` and its
+/// departure listed, though its requests never are. Unregister drops the
+/// unfollows.
+#[tokio::test]
+async fn umbrae_unfollow_departures() {
+    let Some(w) = world("umbrae_pa_unfollow_departures").await else { return };
+    w.approvals_only().await;
+    w.approve(60, CAROL).await;
+    w.approve(61, DAN).await;
+    w.approve(62, DAN).await;
+    let bs = umbrae::space::blocks_space(ALICE).expect("blocks");
+    w.host.group(&bs, &umbrae::space::only_me_policy(), &[]);
+    w.host.put(&bs, ALICE, "app.bsky.graph.block", &tid(63), &json!({"$type": "app.bsky.graph.block", "subject": DAN, "createdAt": AT}));
+    let token = w.host.delegation(ALICE, &bs);
+    let answer = w.u.put_delegations(ALICE, vec![super::super::delegations::Entry { space: bs.to_string(), token }]).await.expect("call");
+    assert_eq!(answer.results[0].1, super::super::delegations::Status::Ok);
+    assert_eq!(w.access(DAN).await.state, "blocked");
+    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(NONE), "answered as a blocked caller");
+    assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(NONE));
+    assert_eq!(w.departures(50).await, [(CAROL.to_string(), rkeys(&[60])), (DAN.to_string(), rkeys(&[61, 62]))]);
+    assert_eq!(w.departures(1).await, [(CAROL.to_string(), rkeys(&[60]))], "up to limit accounts");
+    let next = w.u.list_requests(ALICE, 50, Some("0|x")).await.expect("db").expect("owner");
+    assert_eq!(next.departures, None, "not on a later page");
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db"), Err(Refusal::BlockedByActor));
+    assert!(w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner").requests.is_empty());
+    // Bob, who never unfollowed, departs nothing.
+    w.approve(64, BOB).await;
+    assert_eq!(w.departures(50).await.len(), 2);
+    w.u.unregister_private(ALICE).await.expect("db");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM private_umbrae_unfollows WHERE owner_did = $1").bind(ALICE).fetch_one(&w.u.pool).await.expect("count");
+    assert_eq!(left, 0);
+    w.db.drop_db().await;
+}
+
+/// The 0.8.1 window (no `approvalsInSpace`): a followers-space member who
+/// unfollows no longer counts from the followers space, before or after
+/// asking again; only an approval seen after the request brings it back.
+/// Other members still count.
+#[tokio::test]
+async fn umbrae_unfollow_in_the_migration_window() {
+    let Some(w) = world("umbrae_pa_unfollow_window").await else { return };
+    w.host.group(&w.followers, &group_policy(None), &[(BOB, true, false), (DAN, true, false)]);
+    w.sync_all().await;
+    assert_eq!(w.access(BOB).await, FOLLOWING, "a followers-space member follows");
+    assert_eq!(w.u.unfollow(BOB, ALICE).await.expect("db"), Ok(NONE));
+    assert!(!w.writes(BOB).await);
+    assert!(w.records(BOB).await.is_empty());
+    assert!(w.writes(DAN).await, "another member still counts");
+    assert_eq!(w.u.request_follow(BOB, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert!(!w.writes(BOB).await, "the followers space doesn't count for him");
+    let listed = w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner").requests;
+    assert_eq!(listed.iter().filter_map(|r| r["did"].as_str()).collect::<Vec<_>>(), [BOB]);
+    w.approve(70, BOB).await;
+    assert!(w.writes(BOB).await);
+    assert_eq!(w.access(BOB).await, FOLLOWING);
+    w.db.drop_db().await;
+}
+
+/// Order is Prism's own: an approval with a far-future `createdAt` and a
+/// late key, seen before the request, doesn't count; one with an old
+/// `createdAt` and an early key, seen after, does. Without its sighting an
+/// approval fails closed.
+#[tokio::test]
+async fn umbrae_unfollow_order_ignores_created_at() {
+    let Some(w) = world("umbrae_pa_unfollow_order").await else { return };
+    w.approvals_only().await;
+    assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(NONE));
+    w.host.put(&w.space, ALICE, pa::APPROVAL, &tid(90), &approval_of(CAROL, "2099-01-01T00:00:00.000Z"));
+    w.sync_all().await;
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert!(!w.writes(CAROL).await, "seen before the request, whatever its createdAt or key");
+    w.host.put(&w.space, ALICE, pa::APPROVAL, &tid(80), &approval_of(CAROL, "2001-01-01T00:00:00.000Z"));
+    w.sync_all().await;
+    assert!(w.writes(CAROL).await, "seen after the request, whatever its createdAt or key");
+    assert_eq!(w.departures(50).await, [(CAROL.to_string(), rkeys(&[90]))]);
+    // The sighting gone: the approval fails closed.
+    sqlx::query("DELETE FROM private_umbrae_approval_sightings WHERE rkey = $1").bind(tid(80)).execute(&w.u.pool).await.expect("delete");
+    assert!(!w.writes(CAROL).await, "no sighting, no count");
+    assert_eq!(w.departures(50).await, [(CAROL.to_string(), rkeys(&[80, 90]))]);
+    w.db.drop_db().await;
+}
+
+/// `requestFollow` takes a request from a caller the owner's other rules
+/// admit but who isn't following; `following` stays false for it.
+#[tokio::test]
+async fn umbrae_unfollow_requests_from_the_admitted() {
+    let Some(w) = world("umbrae_pa_unfollow_admitted").await else { return };
+    let rules = json!({"$type": RULES, "allow": [{"$type": umbrae_lexicons::PRIVATE_RULE_APPROVED_FOLLOWERS}, {"$type": RULE_FOLLOWING}], "createdAt": AT, "approvalsInSpace": true});
+    w.host.put(&w.space, ALICE, RULES, "self", &rules);
+    w.sync_all().await;
+    crate::test_support::graph::follow(&w.u.pool, ALICE, CAROL, "3kfollowccc2").await;
+    let allowed = Access { state: "allowed", following: false };
+    assert_eq!(w.access(CAROL).await, allowed);
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db"), Ok(allowed));
+    assert!(w.pending(CAROL).await, "taken");
+    let listed = w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner").requests;
+    assert_eq!(listed.iter().filter_map(|r| r["did"].as_str()).collect::<Vec<_>>(), [CAROL]);
+    // Unfollowing keeps her admitted by the other rule, not following.
+    assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(allowed));
+    assert!(!w.pending(CAROL).await, "the pending request dropped");
     w.db.drop_db().await;
 }

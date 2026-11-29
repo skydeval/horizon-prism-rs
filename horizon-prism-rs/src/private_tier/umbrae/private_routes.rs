@@ -29,6 +29,7 @@ pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
         .route(&p(pa::UNREGISTER), post(unregister))
         .route(&p(pa::REQUEST_FOLLOW), post(request_follow))
         .route(&p(pa::WITHDRAW_REQUEST), post(withdraw_request))
+        .route(&p(pa::UNFOLLOW), post(unfollow))
         .route(&p(pa::LIST_REQUESTS), get(list_requests))
         .route(&p(pa::GET_ACCESS), get(get_access))
         .route(&p(pa::LIST_RECORDS), get(list_records))
@@ -156,15 +157,23 @@ async fn request_follow(State(s): State<UmbraeState>, ConnectInfo(peer): Connect
     let did = caller(&s, &headers, peer, pa::REQUEST_FOLLOW).await?;
     let actor = did_of(body_of(&body)?.actor.as_deref(), "actor")?;
     match s.umbrae.request_follow(&did, &actor).await? {
-        Ok(state) => {
+        Ok(access) => {
             super::reads(pa::REQUEST_FOLLOW, "ok");
-            Ok(private_json(StatusCode::OK, &json!({"state": state})))
+            Ok(private_json(StatusCode::OK, &access.body()))
         }
         Err(r) => {
             super::reads(pa::REQUEST_FOLLOW, "refused");
             Err(refusal(r))
         }
     }
+}
+
+/// `tools.umbrae.private.unfollow` (Umbrae v0.10.7): from any caller.
+async fn unfollow(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::UNFOLLOW).await?;
+    let actor = did_of(body_of(&body)?.actor.as_deref(), "actor")?;
+    let access = settled(pa::UNFOLLOW, s.umbrae.unfollow(&did, &actor).await?)?;
+    Ok(private_json(StatusCode::OK, &access.body()))
 }
 
 async fn withdraw_request(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
@@ -182,7 +191,14 @@ async fn list_requests(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectI
     match s.umbrae.list_requests(&did, limit, after.as_deref()).await? {
         Ok(p) => {
             super::reads(pa::LIST_REQUESTS, "ok");
-            Ok(page(&s, pa::LIST_REQUESTS, &did, "", "requests", p))
+            let mut body = json!({"requests": p.requests});
+            if let Some(c) = p.cursor.as_deref().and_then(|k| s.umbrae.seal_cursor(pa::LIST_REQUESTS, &did, "", k)) {
+                body["cursor"] = json!(c);
+            }
+            if let Some(d) = p.departures {
+                body["departures"] = json!(d);
+            }
+            Ok(super::routes::private_vary(&body))
         }
         Err(r) => {
             super::reads(pa::LIST_REQUESTS, "refused");
@@ -195,8 +211,8 @@ async fn get_access(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo
     let did = caller(&s, &headers, peer, pa::GET_ACCESS).await?;
     let params = Params::parse(query.as_deref());
     let actor = did_of(params.one("actor"), "actor")?;
-    let state = settled(pa::GET_ACCESS, s.umbrae.get_access(&did, &actor).await?)?;
-    Ok(super::routes::private_vary(&json!({"state": state})))
+    let access = settled(pa::GET_ACCESS, s.umbrae.get_access(&did, &actor).await?)?;
+    Ok(super::routes::private_vary(&access.body()))
 }
 
 async fn list_records(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {

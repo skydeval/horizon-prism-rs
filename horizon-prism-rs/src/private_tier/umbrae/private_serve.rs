@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use umbrae::private::{PrivateInputs, can_view_private};
+use umbrae::private::{PrivateInputs, Unfollowed, can_view_private};
 use umbrae::{Tri, ViewContext};
 use umbrae_core::drisl;
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
@@ -72,6 +72,36 @@ impl Refusal {
 
 /// An answer, or a refusal.
 pub(crate) type Outcome<T> = Result<Result<T, Refusal>, sqlx::Error>;
+
+/// A caller's state for a private account, as `getAccess`, `requestFollow`
+/// and `unfollow` answer it: the state word and `following` (Umbrae
+/// v0.10.7), true only for an allowed caller that passes
+/// `#approvedFollowers`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Access {
+    pub state: &'static str,
+    pub following: bool,
+}
+
+impl Access {
+    fn plain(state: &'static str) -> Self {
+        Self { state, following: false }
+    }
+
+    /// The method's output: `{state, following}`.
+    pub(crate) fn body(self) -> Value {
+        json!({"state": self.state, "following": self.following})
+    }
+}
+
+/// A `listRequests` page: its requests and cursor, and on a call without a
+/// cursor the departures (Umbrae v0.10.7).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Requests {
+    pub requests: Vec<Value>,
+    pub cursor: Option<String>,
+    pub departures: Option<Vec<Value>>,
+}
 
 /// What one request learns, so each pair is decided once.
 #[derive(Default)]
@@ -233,9 +263,12 @@ pub(crate) async fn write_blobs(conn: &mut sqlx::PgConnection, space_id: i64, r:
     Ok(())
 }
 
-/// An owner's approval, as written: the approved account's pending request
-/// to the owner goes. Approvals by anyone else drop nothing.
-pub(crate) async fn settle_approval(conn: &mut sqlx::PgConnection, r: &RowOut) -> Result<(), sqlx::Error> {
+/// An owner's approval, as written in the sync's transaction: its first
+/// sighting recorded in Prism's own order (Umbrae v0.10.7) when the row has
+/// none, and the approved account's pending request to the owner dropped
+/// when the approval counts after any unfollow. Approvals by anyone else
+/// drop nothing.
+pub(crate) async fn settle_approval(conn: &mut sqlx::PgConnection, space_id: i64, r: &RowOut) -> Result<(), sqlx::Error> {
     if r.checked != "pa_approval" {
         return Ok(());
     }
@@ -244,10 +277,65 @@ pub(crate) async fn settle_approval(conn: &mut sqlx::PgConnection, r: &RowOut) -
     if !pa::is_private_space(uri.space()) || r.repo != owner {
         return Ok(());
     }
+    sqlx::query(
+        "INSERT INTO private_umbrae_approval_sightings (space_id, repo, collection, rkey, seen) \
+         VALUES ($1, $2, $3, $4, nextval('private_umbrae_private_order')) ON CONFLICT DO NOTHING",
+    )
+    .bind(space_id)
+    .bind(&r.repo)
+    .bind(&r.collection)
+    .bind(&r.rkey)
+    .execute(&mut *conn)
+    .await?;
     let Some(subject) = &r.reply_parent else { return Ok(()) };
-    sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(owner).bind(subject).execute(conn).await?;
+    let seen: Option<i64> = sqlx::query_scalar("SELECT seen FROM private_umbrae_approval_sightings WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")
+        .bind(space_id)
+        .bind(&r.repo)
+        .bind(&r.collection)
+        .bind(&r.rkey)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let unfollowed = unfollow_of(&mut *conn, owner, subject).await?;
+    if unfollowed.is_none_or(|u| u.counts(seen.and_then(|s| u64::try_from(s).ok()))) {
+        sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(owner).bind(subject).execute(conn).await?;
+    }
     Ok(())
 }
+
+/// `account`'s unfollow of `owner` on record (Umbrae v0.10.7), `None` with
+/// none.
+async fn unfollow_of<'c, E: sqlx::PgExecutor<'c>>(conn: E, owner: &str, account: &str) -> Result<Option<Unfollowed>, sqlx::Error> {
+    let row: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT requested FROM private_umbrae_unfollows WHERE owner_did = $1 AND account_did = $2").bind(owner).bind(account).fetch_optional(conn).await?;
+    Ok(row.map(unfollowed_of))
+}
+
+/// A stored `requested` as the library's state: none stands, a negative
+/// one (never written) as well.
+fn unfollowed_of(requested: Option<i64>) -> Unfollowed {
+    match requested.and_then(|r| u64::try_from(r).ok()) {
+        Some(at) => Unfollowed::Requested(at),
+        None => Unfollowed::Standing,
+    }
+}
+
+/// An owner's held approval rows with their first sightings, as the
+/// library takes them.
+type Sighted = Vec<(SpaceRecordUri, std::collections::BTreeMap<String, drisl::Value>, Option<u64>)>;
+
+fn sighted(h: &Held, rows: Vec<(String, Vec<u8>, Option<i64>)>) -> Sighted {
+    let owner = h.space.authority();
+    rows.into_iter()
+        .filter_map(|(rkey, value, seen)| match drisl::decode(&value) {
+            Ok(drisl::Value::Map(m)) => Some((h.space.record(owner, pa::APPROVAL, &rkey).ok()?, m, seen.and_then(|s| u64::try_from(s).ok()))),
+            _ => None,
+        })
+        .collect()
+}
+
+const SIGHTED: &str = "SELECT r.rkey, r.value, s.seen FROM private_space_records r \
+     LEFT JOIN private_umbrae_approval_sightings s ON (s.space_id, s.repo, s.collection, s.rkey) = (r.space_id, r.repo, r.collection, r.rkey) \
+     WHERE r.space_id = $1 AND r.repo = $2 AND r.collection = $3 AND r.checked = 'pa_approval'";
 
 impl Umbrae {
     /// The live switch `umbrae.private_accounts.enabled`; off until the
@@ -310,36 +398,26 @@ impl Umbrae {
 
     /// Whether `viewer` is an approved follower of `owner` (Umbrae v0.9.1):
     /// an approval naming it among the owner's approvals in its served
-    /// private space (`approved_followers`). While the rules lack
+    /// private space that counts after any unfollow of the viewer's
+    /// (`approved_followers_since`, Umbrae v0.10.7). While the rules lack
     /// `approvalsInSpace`, a reading member of the owner's followers space
-    /// counts too ([`Umbrae::followers_member`]); with it, the followers
-    /// space is ignored.
+    /// counts too ([`Umbrae::followers_member`]), unless it has an unfollow
+    /// on record; with the marker, the followers space is ignored.
     ///
     /// # Errors
     ///
     /// Database errors.
     async fn approved(&self, h: &Held, viewer: &str, rules: Option<&Rules>) -> Result<Tri, sqlx::Error> {
         let owner = h.space.authority();
-        let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
-            "SELECT rkey, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND checked = 'pa_approval' AND reply_parent = $4",
-        )
-        .bind(h.id)
-        .bind(owner)
-        .bind(pa::APPROVAL)
-        .bind(viewer)
-        .fetch_all(&self.pool)
-        .await?;
-        let records: Vec<(SpaceRecordUri, std::collections::BTreeMap<String, drisl::Value>)> = rows
-            .into_iter()
-            .filter_map(|(rkey, value)| match drisl::decode(&value) {
-                Ok(drisl::Value::Map(m)) => Some((h.space.record(owner, pa::APPROVAL, &rkey).ok()?, m)),
-                _ => None,
-            })
-            .collect();
-        if umbrae::private::approved_followers(&h.space, records.iter().map(|(u, m)| (u, m))).contains(viewer) {
+        let rows: Vec<(String, Vec<u8>, Option<i64>)> =
+            sqlx::query_as(&format!("{SIGHTED} AND r.reply_parent = $4")).bind(h.id).bind(owner).bind(pa::APPROVAL).bind(viewer).fetch_all(&self.pool).await?;
+        let records = sighted(h, rows);
+        let unfollowed = unfollow_of(&self.pool, owner, viewer).await?;
+        let unfollows: std::collections::BTreeMap<(String, String), Unfollowed> = unfollowed.iter().map(|u| ((owner.to_string(), viewer.to_string()), *u)).collect();
+        if umbrae::private::approved_followers_since(&h.space, records.iter().map(|(u, m, s)| (u, m, *s)), &unfollows).contains(viewer) {
             return Ok(Tri::Yes);
         }
-        if rules.is_some_and(|r| r.approvals_in_space) {
+        if rules.is_some_and(|r| r.approvals_in_space) || unfollowed.is_some() {
             return Ok(Tri::No);
         }
         Ok(match self.followers_member(owner, viewer) {
@@ -588,7 +666,8 @@ impl Umbrae {
     }
 
     /// `tools.umbrae.private.unregister`: everything held for the owner's
-    /// private space goes, and its requests; its followers space stays.
+    /// private space goes (its approvals' sightings with it), its requests
+    /// and the unfollows of it; its followers space stays.
     ///
     /// # Errors
     ///
@@ -596,6 +675,7 @@ impl Umbrae {
     pub(crate) async fn unregister_private(&self, owner: &str) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM private_umbrae_private_accounts WHERE did = $1").bind(owner).execute(&self.pool).await?;
         sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1").bind(owner).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM private_umbrae_unfollows WHERE owner_did = $1").bind(owner).execute(&self.pool).await?;
         self.load_private().await?;
         if let Ok(space) = umbrae::space::private_space(owner) {
             let gone: Vec<i64> = sqlx::query_scalar("DELETE FROM private_spaces WHERE uri = $1 RETURNING id").bind(space.to_string()).fetch_all(&self.pool).await?;
@@ -656,21 +736,46 @@ impl Umbrae {
         Ok(n)
     }
 
-    /// `requestFollow`: `requested`, or `allowed` when the caller already
-    /// passes (the owner included); `AccountNotFound` for an actor not
-    /// private here, `NotAllowed` for a block either way or one not known
-    /// clear; `BlockedByActor` from an account the owner blocks in hidden
-    /// mode, with nothing stored (Umbrae v0.10.8).
+    /// Whether `caller` follows `owner` (Umbrae v0.10.7's `following`): it
+    /// passes the owner's rules now, the rules hold `#approvedFollowers` (as
+    /// with no rules record), and it passes that rule.
+    async fn following(&self, owner: &str, caller: &str, memo: &mut Memo) -> Result<bool, sqlx::Error> {
+        let Some(h) = self.private_held(owner) else { return Ok(false) };
+        let rules = self.rules_of(&h).await?;
+        if !rules.as_ref().is_none_or(|r| r.allow.contains(&Rule::ApprovedFollowers)) {
+            return Ok(false);
+        }
+        Ok(self.approved(&h, caller, rules.as_ref()).await? == Tri::Yes && self.admits(owner, caller, memo).await?)
+    }
+
+    /// The caller's state for `actor` once blocks are settled: `allowed`
+    /// (with `following`), `requested` for a pending request, or `none`.
+    async fn state_of(&self, caller: &str, actor: &str, memo: &mut Memo) -> Result<Access, sqlx::Error> {
+        if self.admits(actor, caller, memo).await? {
+            return Ok(Access { state: "allowed", following: self.following(actor, caller, memo).await? });
+        }
+        let requested: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2)").bind(actor).bind(caller).fetch_one(&self.pool).await?;
+        Ok(Access::plain(if requested { "requested" } else { "none" }))
+    }
+
+    /// `requestFollow`: `allowed` and following for a caller that follows
+    /// already, and `allowed` for the owner; otherwise the request is taken,
+    /// even from a caller the owner's other rules admit (Umbrae v0.10.7),
+    /// and an unfollow of the caller's on record moves to this request in
+    /// Prism's order, in the same transaction. `AccountNotFound` for an
+    /// actor not private here, `NotAllowed` for a block either way or one
+    /// not known clear; `BlockedByActor` from an account the owner blocks in
+    /// hidden mode, with nothing stored (Umbrae v0.10.8).
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn request_follow(&self, caller: &str, actor: &str) -> Outcome<&'static str> {
+    pub(crate) async fn request_follow(&self, caller: &str, actor: &str) -> Outcome<Access> {
         if !self.is_private_owner(actor) {
             return Ok(Err(Refusal::AccountNotFound));
         }
         if caller == actor {
-            return Ok(Ok("allowed"));
+            return Ok(Ok(Access::plain("allowed")));
         }
         // A hidden block is told to the blocked caller, as a public one is.
         if super::blocklists::hides(&self.pool, actor, caller).await? {
@@ -680,15 +785,29 @@ impl Umbrae {
         if self.blocked_between(actor, caller, &mut memo).await? != Tri::No {
             return Ok(Err(Refusal::NotAllowed));
         }
-        if self.admits(actor, caller, &mut memo).await? {
-            return Ok(Ok("allowed"));
+        if self.following(actor, caller, &mut memo).await? {
+            return Ok(Ok(Access { state: "allowed", following: true }));
         }
-        sqlx::query("INSERT INTO private_umbrae_follow_requests (owner_did, requester_did) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(actor).bind(caller).execute(&self.pool).await?;
-        Ok(Ok("requested"))
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO private_umbrae_follow_requests (owner_did, requester_did) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(actor).bind(caller).execute(&mut *tx).await?;
+        // A standing unfollow ends at this request; one already ended keeps
+        // its earlier point, so approvals seen since still count.
+        sqlx::query("UPDATE private_umbrae_unfollows SET requested = nextval('private_umbrae_private_order'), updated_at = now() WHERE owner_did = $1 AND account_did = $2 AND requested IS NULL")
+            .bind(actor)
+            .bind(caller)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let mut memo = Memo::default();
+        let state = if self.admits(actor, caller, &mut memo).await? { "allowed" } else { "requested" };
+        Ok(Ok(Access::plain(state)))
     }
 
     /// `withdrawRequest`: the caller's request to `actor`, and for an owner,
-    /// `actor`'s request to it (a dismissal).
+    /// `actor`'s request to it (a dismissal). Withdrawing its own request
+    /// that was still pending makes the caller's unfollow of `actor` stand
+    /// again (Umbrae v0.10.7); a dismissal leaves the requester's unfollow
+    /// as it is.
     ///
     /// # Errors
     ///
@@ -697,21 +816,63 @@ impl Umbrae {
         if !self.is_private_owner(actor) && !self.is_private_owner(caller) {
             return Ok(Err(Refusal::AccountNotFound));
         }
-        sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE (owner_did = $1 AND requester_did = $2) OR (owner_did = $2 AND requester_did = $1)")
-            .bind(actor)
-            .bind(caller)
-            .execute(&self.pool)
-            .await?;
+        let mut tx = self.pool.begin().await?;
+        let withdrawn = sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(actor).bind(caller).execute(&mut *tx).await?.rows_affected();
+        if withdrawn > 0 {
+            sqlx::query("UPDATE private_umbrae_unfollows SET requested = NULL, updated_at = now() WHERE owner_did = $1 AND account_did = $2").bind(actor).bind(caller).execute(&mut *tx).await?;
+        }
+        sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(caller).bind(actor).execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(Ok(()))
     }
 
-    /// `listRequests` for a registered owner, newest first; requests from
-    /// accounts now approved followers are dropped.
+    /// `tools.umbrae.private.unfollow` (Umbrae v0.10.7): from any caller,
+    /// blocked or not, even with nothing to undo. The unfollow is recorded
+    /// as standing and any pending request dropped, in one transaction; the
+    /// answer is the caller's new state, never following. A caller the
+    /// owner blocks in hidden mode is answered as a blocked caller, `none`.
+    /// The owner itself records nothing. `AccountNotFound` for an actor not
+    /// private here.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn list_requests(&self, owner: &str, limit: u32, cursor: Option<&str>) -> Outcome<(Vec<Value>, Option<String>)> {
+    pub(crate) async fn unfollow(&self, caller: &str, actor: &str) -> Outcome<Access> {
+        if !self.is_private_owner(actor) {
+            return Ok(Err(Refusal::AccountNotFound));
+        }
+        if caller == actor {
+            return Ok(Ok(Access::plain("owner")));
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO private_umbrae_unfollows (owner_did, account_did, requested) VALUES ($1, $2, NULL) \
+             ON CONFLICT (owner_did, account_did) DO UPDATE SET requested = NULL, updated_at = now()",
+        )
+        .bind(actor)
+        .bind(caller)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(actor).bind(caller).execute(&mut *tx).await?;
+        tx.commit().await?;
+        tracing::info!(event = "umbrae_private_unfollow", "an account unfollowed a private account");
+        if super::blocklists::hides(&self.pool, actor, caller).await? {
+            return Ok(Ok(Access::plain("none")));
+        }
+        let state = self.state_of(caller, actor, &mut Memo::default()).await?;
+        Ok(Ok(Access { following: false, ..state }))
+    }
+
+    /// `listRequests` for a registered owner, newest first; requests from
+    /// accounts now approved followers are dropped. A call without a cursor
+    /// also gives the departures (Umbrae v0.10.7): per account with an
+    /// unfollow on record, the keys of the owner's approvals of it that no
+    /// longer count (`departed_approvals`), up to `limit` accounts.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn list_requests(&self, owner: &str, limit: u32, cursor: Option<&str>) -> Outcome<Requests> {
         if !self.is_private_owner(owner) {
             return Ok(Err(Refusal::AccountNotFound));
         }
@@ -762,31 +923,50 @@ impl Umbrae {
         if !approved.is_empty() {
             sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = ANY($2)").bind(owner).bind(&approved).execute(&self.pool).await?;
         }
-        Ok(Ok((out, if more { last } else { None })))
+        let departures = match (&held, cursor) {
+            (Some(h), None) => Some(self.departures(h, limit).await?),
+            _ => None,
+        };
+        Ok(Ok(Requests { requests: out, cursor: if more { last } else { None }, departures }))
     }
 
-    /// `getAccess`: the caller's state for `actor`; `blocked` when `actor`
-    /// blocks the caller in hidden mode (Umbrae v0.10.8), `requested` only
-    /// for a pending request.
+    /// The owner's approvals that no longer count because of an unfollow,
+    /// as `listRequests`' `departures`: `[{did, approvals: [rkey]}]` by DID,
+    /// up to `limit` accounts. A hidden-blocked account's departure is
+    /// listed like anyone's.
+    async fn departures(&self, h: &Held, limit: u32) -> Result<Vec<Value>, sqlx::Error> {
+        let owner = h.space.authority();
+        let unfollows: Vec<(String, Option<i64>)> = sqlx::query_as("SELECT account_did, requested FROM private_umbrae_unfollows WHERE owner_did = $1").bind(owner).fetch_all(&self.pool).await?;
+        if unfollows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let accounts: Vec<&String> = unfollows.iter().map(|(d, _)| d).collect();
+        let rows: Vec<(String, Vec<u8>, Option<i64>)> =
+            sqlx::query_as(&format!("{SIGHTED} AND r.reply_parent = ANY($4)")).bind(h.id).bind(owner).bind(pa::APPROVAL).bind(&accounts).fetch_all(&self.pool).await?;
+        let records = sighted(h, rows);
+        let map: std::collections::BTreeMap<(String, String), Unfollowed> = unfollows.iter().map(|(d, r)| ((owner.to_string(), d.clone()), unfollowed_of(*r))).collect();
+        let gone = umbrae::private::departed_approvals(&h.space, records.iter().map(|(u, m, s)| (u, m, *s)), &map);
+        Ok(gone.into_iter().take(limit as usize).map(|(did, approvals)| json!({"did": did, "approvals": approvals})).collect())
+    }
+
+    /// `getAccess`: the caller's state for `actor`, with `following`
+    /// (Umbrae v0.10.7); `blocked` when `actor` blocks the caller in hidden
+    /// mode (Umbrae v0.10.8), `requested` only for a pending request.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn get_access(&self, caller: &str, actor: &str) -> Outcome<&'static str> {
+    pub(crate) async fn get_access(&self, caller: &str, actor: &str) -> Outcome<Access> {
         if !self.is_private_owner(actor) {
             return Ok(Err(Refusal::AccountNotFound));
         }
         if caller == actor {
-            return Ok(Ok("owner"));
+            return Ok(Ok(Access::plain("owner")));
         }
         if super::blocklists::hides(&self.pool, actor, caller).await? {
-            return Ok(Ok("blocked"));
+            return Ok(Ok(Access::plain("blocked")));
         }
-        if self.admits(actor, caller, &mut Memo::default()).await? {
-            return Ok(Ok("allowed"));
-        }
-        let requested: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2)").bind(actor).bind(caller).fetch_one(&self.pool).await?;
-        Ok(Ok(if requested { "requested" } else { "none" }))
+        Ok(Ok(self.state_of(caller, actor, &mut Memo::default()).await?))
     }
 
     /// One served record: `{uri, cid, author, value}` with the value as

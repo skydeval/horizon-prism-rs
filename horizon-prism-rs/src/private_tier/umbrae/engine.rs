@@ -512,7 +512,7 @@ pub(crate) async fn apply_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
     };
     let Some(first_at) = upsert(conn, space_id, r, seen).await? else { return Ok(()) };
     super::private_serve::write_blobs(conn, space_id, r).await?;
-    super::private_serve::settle_approval(conn, r).await?;
+    super::private_serve::settle_approval(conn, space_id, r).await?;
     super::gates::write_row(conn, space_id, r).await?;
     super::feeds::write_row(conn, space_id, r).await?;
     sqlx::query("DELETE FROM private_space_mentions WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")
