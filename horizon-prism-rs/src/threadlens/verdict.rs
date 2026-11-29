@@ -21,6 +21,15 @@
 //! module, which holds the cache and the request's memo: an author is
 //! sent at most once per request, and a cached block still applies when
 //! Farsight gives no answer.
+//!
+//! **Hidden blocks.** Farsight knows public blocks only. Each round also
+//! reads, in one statement, the Umbrae blocks Prism holds between the
+//! viewer and the round's authors, either way: hidden block lists' pairs
+//! and block spaces' (`registerBlocks`), held only while the owner is a
+//! member. They count as local blocks, the viewer's own as a plain block
+//! with no list named. Only the viewer's own pairs are read. When that read
+//! fails, nobody of the round is `Clear`, and a failed baseline round
+//! switches bridging off.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -33,7 +42,8 @@ use crate::farsight::{Lookup, PairAnswer};
 use crate::hydration::{APPLIES, KnownBlocks};
 
 /// `threadlens_bridging_total{state, reason}`: each request's switch, and
-/// why (`vouched`, `no_farsight`, `unanswered`, `partial`, `no_call`).
+/// why (`vouched`, `no_farsight`, `unanswered`, `partial`, `no_call`,
+/// `hidden_failed`).
 pub const METRIC_BRIDGING: &str = "threadlens_bridging_total";
 
 /// What the server knows about blocks between the viewer and one author.
@@ -98,6 +108,8 @@ pub struct Judge {
     in_local: HashSet<String>,
     pairs: HashMap<String, PairAnswer>,
     judged: HashSet<String>,
+    /// Authors of a round whose hidden-block read failed: never `Clear`.
+    unsure: HashSet<String>,
     /// The rounds read stored blocks and lists instead of Farsight.
     local_blocks: bool,
 }
@@ -120,6 +132,7 @@ impl Judge {
             in_local: HashSet::new(),
             pairs: HashMap::new(),
             judged: HashSet::new(),
+            unsure: HashSet::new(),
             local_blocks: false,
         }
     }
@@ -181,7 +194,7 @@ impl Judge {
         }
         self.judged
             .contains(did)
-            .then(|| decide(false, self.out_local.contains(did), self.in_local.contains(did), self.pairs.get(did), self.bridging))
+            .then(|| decide(false, self.out_local.contains(did), self.in_local.contains(did), self.pairs.get(did), self.bridging && !self.unsure.contains(did)))
     }
 
     /// Which way a block with `did` runs, as `(the author blocks the
@@ -230,8 +243,10 @@ impl Judge {
     }
 
     /// Rule 2 for `authors`: the viewer's direct blocks, its list-block
-    /// references that apply, and direct blocks of the viewer.
-    async fn local(&mut self, authors: &[String]) -> Result<(), sqlx::Error> {
+    /// references that apply, and direct blocks of the viewer; then the
+    /// hidden blocks ([`Self::hidden`]). Returns false when the hidden ones
+    /// could not be read.
+    async fn local(&mut self, authors: &[String]) -> Result<bool, sqlx::Error> {
         // The third column names the list for a list block, and is NULL for
         // a direct one.
         let rows: Vec<(String, bool, Option<String>)> = sqlx::query_as(&format!(
@@ -266,7 +281,33 @@ impl Judge {
             }
             self.out_local.insert(did);
         }
-        Ok(())
+        Ok(self.hidden(authors).await)
+    }
+
+    /// The Umbrae blocks Prism holds between the viewer and `authors`,
+    /// either way, in one statement: hidden block lists' pairs and block
+    /// spaces' (a block space is held only while its owner is a member).
+    /// A local block each; the viewer's is a plain block, naming no list.
+    /// Only pairs with the viewer are read. On failure the round's authors
+    /// are never `Clear`, and false is returned.
+    async fn hidden(&mut self, authors: &[String]) -> bool {
+        match crate::private_tier::umbrae::blocklists::involving(&self.pool, &self.viewer, authors).await {
+            Ok(rows) => {
+                for (owner, blocked, _) in rows {
+                    if owner == self.viewer {
+                        self.out_local.insert(blocked);
+                    } else if blocked == self.viewer {
+                        self.in_local.insert(owner);
+                    }
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!(event = "threadlens_hidden_blocks_failed", %error, "reading hidden blocks for Thread Lens failed; nobody of the round is bridged");
+                self.unsure.extend(authors.iter().cloned());
+                false
+            }
+        }
     }
 
     /// The authors of `authors` this request has not judged yet, once
@@ -313,7 +354,7 @@ impl Judge {
     /// Database errors.
     pub async fn baseline(&mut self, authors: &[String]) -> Result<(), sqlx::Error> {
         let authors = self.fresh(authors);
-        self.local(&authors).await?;
+        let hidden_read = self.local(&authors).await?;
         let mut got = self.ask(&authors, u32::MAX, None).await;
         if got.calls == 0 && self.lookup.is_some() && !self.local_blocks {
             let one = authors.iter().find(|did| crate::farsight::did::canonical(did).is_some()).cloned();
@@ -331,10 +372,13 @@ impl Judge {
         // coverage level: only Farsight unreachable,
         // refusing or overloaded switches it off. A flagged pair still
         // stays undetermined, author by author.
-        self.bridging = (self.lookup.is_some() || self.local_blocks) && got.calls > 0 && !got.unanswered;
+        // Hidden blocks unread: off, failing closed.
+        self.bridging = (self.lookup.is_some() || self.local_blocks) && got.calls > 0 && !got.unanswered && hidden_read;
         // Why bridging is on or off for this request, so a client's "can't
         // see around blocks" notice can be traced to its cause.
-        let reason = if self.local_blocks {
+        let reason = if !hidden_read {
+            "hidden_failed"
+        } else if self.local_blocks {
             if self.bridging { "local" } else { "local_failed" }
         } else if self.lookup.is_none() {
             "no_farsight"
@@ -545,6 +589,85 @@ mod tests {
         none.baseline(&dids(&[B, C])).await.expect("baseline");
         assert!(!none.bridging());
         assert_eq!((none.verdict(B), none.verdict(C)), (Some(Verdict::Undetermined), Some(Verdict::BlockedByYou)));
+        db.drop_db().await;
+    }
+
+    use crate::private_tier::umbrae::blocklists::test_hide as hide;
+
+    /// Farsight vouches for every author here; Prism's hidden blocks still
+    /// apply, either way, as local blocks: the viewer's own a plain block
+    /// with no list. A pair without the viewer changes nothing for it.
+    #[tokio::test]
+    async fn umbrae_hidden_blocks_are_local_blocks() {
+        let Some(db) = fresh_db("threadlens_verdict_hidden").await else {
+            return;
+        };
+        let p = &db.pool;
+        let (farsight, _fake) = engine("").await;
+        // The viewer hides A in its block space and B on a hidden list; C
+        // and D block the viewer the same two ways; A blocks E, a third
+        // party's pair.
+        hide(p, V, A, true).await;
+        hide(p, V, B, false).await;
+        hide(p, C, V, true).await;
+        hide(p, D, V, false).await;
+        let e = "did:plc:eeeeeeeeeeeeeeeeeeeeeeee";
+        hide(p, A, e, true).await;
+        let cfg = ThreadLensConfig::default();
+        let lookup = Some(farsight.request(&Requester::new(ChargeKey::member(V))));
+        let mut judge = Judge::new(p.clone(), V, lookup, &cfg);
+        judge.baseline(&dids(&[A, B, C, D, e])).await.expect("baseline");
+        assert!(judge.bridging());
+        assert_eq!((judge.verdict(A), judge.verdict(B)), (Some(Verdict::BlockedByYou), Some(Verdict::BlockedByYou)), "the viewer's hidden blocks");
+        assert_eq!((judge.verdict(C), judge.verdict(D)), (Some(Verdict::BlockingYou), Some(Verdict::BlockingYou)), "hidden blocks of the viewer");
+        assert_eq!(judge.verdict(e), Some(Verdict::Clear), "a third party's hidden pair is not the viewer's");
+        assert_eq!((judge.blocking_list(A), judge.blocking_list(B)), (None, None), "no list named");
+        assert_eq!(judge.directions(C), (true, false));
+        let known = judge.known_blocks();
+        assert!(known.by_viewer.contains(A) && known.of_viewer.contains(C) && !known.by_viewer.contains(e) && !known.of_viewer.contains(e));
+
+        // The third party, viewing: its own pair with A applies, the
+        // viewer's pairs don't.
+        let lookup = Some(farsight.request(&Requester::new(ChargeKey::member(e))));
+        let mut third = Judge::new(p.clone(), e, lookup, &cfg);
+        third.baseline(&dids(&[A, B, C, D, V])).await.expect("baseline");
+        assert!(third.bridging());
+        assert_eq!(third.verdict(A), Some(Verdict::BlockingYou));
+        for did in [B, C, D, V] {
+            assert_eq!(third.verdict(did), Some(Verdict::Clear), "{did} is clear for a third party");
+        }
+        db.drop_db().await;
+    }
+
+    /// The hidden-block read failing fails closed: in the baseline round
+    /// bridging is off; in a later round nobody of it is `Clear`. Stored
+    /// public blocks still apply.
+    #[tokio::test]
+    async fn umbrae_hidden_block_read_failing_bridges_nothing() {
+        let Some(db) = fresh_db("threadlens_verdict_hidden_failed").await else {
+            return;
+        };
+        let p = &db.pool;
+        let (farsight, _fake) = engine("").await;
+        crate::test_support::graph::block(p, V, C, "1").await;
+        let cfg = ThreadLensConfig::default();
+        let lookup = || Some(farsight.request(&Requester::new(ChargeKey::member(V))));
+        // A later round failing: the baseline's authors stay Clear.
+        let mut later = Judge::new(p.clone(), V, lookup(), &cfg);
+        later.baseline(&dids(&[A])).await.expect("baseline");
+        assert!(later.bridging());
+        assert_eq!(later.verdict(A), Some(Verdict::Clear));
+        crate::private_tier::umbrae::blocklists::test_break_hidden(p).await;
+        assert!(later.round(&dids(&[B, C])).await.expect("round"));
+        assert_eq!((later.verdict(B), later.verdict(C)), (Some(Verdict::Undetermined), Some(Verdict::BlockedByYou)));
+        assert_eq!(later.verdict(A), Some(Verdict::Clear));
+        // The baseline failing: off for the request.
+        let mut judge = Judge::new(p.clone(), V, lookup(), &cfg);
+        judge.baseline(&dids(&[A, C])).await.expect("baseline");
+        assert!(!judge.bridging());
+        assert_eq!((judge.verdict(A), judge.verdict(C)), (Some(Verdict::Undetermined), Some(Verdict::BlockedByYou)));
+        assert!(judge.round(&dids(&[D])).await.expect("round"));
+        assert_eq!(judge.verdict(D), Some(Verdict::Undetermined));
         db.drop_db().await;
     }
 }
