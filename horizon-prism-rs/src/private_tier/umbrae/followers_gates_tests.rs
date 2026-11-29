@@ -497,7 +497,7 @@ fn personal_by_key_matches_the_library() {
         let lib = SpaceState::from_authority_records(space.clone(), records.iter().map(|(c, k, m)| (c.as_str(), k.as_str(), m)));
         assert_eq!(lib.policy, Some(only_me_policy()), "the library reads it personal");
         assert!(lib.members.is_empty(), "the library drops its members");
-        let (ours, ok) = derive_state(&space, kind, &records);
+        let (ours, ok) = derive_state(&space, kind, "did:web:prism.example#umbrae_app", &records);
         assert_eq!(ours.policy, lib.policy);
         assert!(ours.members.is_empty());
         assert!(ok, "a personal space's policy checks");

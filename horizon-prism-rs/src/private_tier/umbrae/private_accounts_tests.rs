@@ -539,13 +539,38 @@ async fn moderation_reads_private_posts() {
     w.db.drop_db().await;
 }
 
+/// A private space's `policy_ok` is checked as serving checks it: true
+/// for a published managed policy naming this app, false for another app.
+#[test]
+fn private_policy_ok_names_this_app() {
+    use std::collections::BTreeMap;
+    use umbrae_core::drisl::Value as D;
+    use umbrae_core::policy::{POLICY_RECORD, POLICY_RECORD_RKEY};
+    use super::super::engine::derive_state;
+    let space = private_space(ALICE).expect("space");
+    let derive = |app: &str| {
+        let record: BTreeMap<String, D> = BTreeMap::from([("policy".to_string(), D::Map(managed_policy(app).to_map()))]);
+        let records = vec![(POLICY_RECORD.to_string(), POLICY_RECORD_RKEY.to_string(), record)];
+        derive_state(&space, Kind::Private, OWN, &records)
+    };
+    let (state, ok) = derive(OWN);
+    assert_eq!(state.policy, Some(managed_policy(OWN)));
+    assert!(ok, "names this app");
+    let (state, ok) = derive(OTHER);
+    assert!(state.policy.is_some());
+    assert!(!ok, "names another app");
+}
+
 /// A policy naming another app serves nothing; unregister drops it all.
 #[tokio::test]
 async fn another_app_and_unregister() {
     let Some(w) = world("umbrae_pa_unregister").await else { return };
     assert_eq!(w.records(BOB).await.len(), 2);
+    let policy_ok = || sqlx::query_scalar::<_, bool>("SELECT policy_ok FROM private_spaces WHERE uri = $1").bind(w.space.to_string()).fetch_one(&w.u.pool);
+    assert!(policy_ok().await.expect("ok"), "the policy names this app");
     w.host.group(&w.space, &managed_policy(OTHER), &[]);
     w.sync_all().await;
+    assert!(!policy_ok().await.expect("ok"), "the policy names another app");
     assert!(w.records(BOB).await.is_empty(), "the policy names another app");
     assert!(w.records(ALICE).await.is_empty());
     w.u.unregister_private(ALICE).await.expect("db");

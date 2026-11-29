@@ -624,8 +624,10 @@ async fn authority_records(conn: &mut PgConnection, space_id: i64, authority: &s
 }
 
 /// The derived state of a space from its authority's rows. A labeler is
-/// never synced as a space (its records come from cairn): never `ok`.
-pub(crate) fn derive_state(space: &SpaceRef, kind: Kind, records: &[(String, String, BTreeMap<String, D>)]) -> (SpaceState, bool) {
+/// never synced as a space (its records come from cairn): never `ok`. A
+/// private account's space is `ok` when its policy names `own`, this
+/// Prism's managing-app ref, as serving checks it.
+pub(crate) fn derive_state(space: &SpaceRef, kind: Kind, own: &str, records: &[(String, String, BTreeMap<String, D>)]) -> (SpaceState, bool) {
     let mut state = SpaceState::from_authority_records(space.clone(), records.iter().map(|(c, k, m)| (c.as_str(), k.as_str(), m)));
     // A personal space (only-me, blocks) gets its policy at createSpace and
     // the host publishes no policy record for it: with none synced, its key
@@ -636,7 +638,11 @@ pub(crate) fn derive_state(space: &SpaceRef, kind: Kind, records: &[(String, Str
         state.policy = Some(umbrae::space::only_me_policy());
         state.members = Default::default();
     }
-    let ok = kind != Kind::Labeler && state.policy.as_ref().is_some_and(|p| umbrae::space::check_policy(space, p).is_ok());
+    let ok = match kind {
+        Kind::Labeler => false,
+        Kind::Private => state.policy.as_ref().is_some_and(|p| umbrae::space::check_private_policy(space, own, p).is_ok()),
+        _ => state.policy.as_ref().is_some_and(|p| umbrae::space::check_policy(space, p).is_ok()),
+    };
     (state, ok)
 }
 
@@ -665,11 +671,12 @@ impl Umbrae {
         let rows: Vec<Row> =
             sqlx::query_as("SELECT id, uri, kind, synced_at, unserved_since IS NOT NULL FROM private_spaces WHERE NOT deleted AND NOT pending AND kind <> 'labeler'").fetch_all(&self.pool).await?;
         let mut conn = self.pool.acquire().await?;
+        let own = self.own_ref();
         let mut n = 0;
         for (id, uri, kind, synced_at, unserved) in rows {
             let (Ok(space), Some(kind)) = (SpaceRef::parse(&uri), Kind::parse(&kind)) else { continue };
             let records = authority_records(&mut conn, id, space.authority()).await?;
-            let (mut state, _) = derive_state(&space, kind, &records);
+            let (mut state, _) = derive_state(&space, kind, &own, &records);
             if kind.managed() {
                 self.managed_state(&mut state, kind);
             }
@@ -1089,7 +1096,7 @@ impl Umbrae {
     /// policy, `policy_ok` and the member list.
     async fn derive(&self, tx: &mut PgConnection, id: i64, space: &SpaceRef, kind: Kind) -> Result<Held, sqlx::Error> {
         let records = authority_records(tx, id, space.authority()).await?;
-        let (mut state, policy_ok) = derive_state(space, kind, &records);
+        let (mut state, policy_ok) = derive_state(space, kind, &self.own_ref(), &records);
         // A managed space's members come from its managing app: for a
         // community space, the table kept here (umbrae-communities v2 §5).
         if kind.managed() {
