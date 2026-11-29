@@ -1346,7 +1346,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 151);
+        assert_eq!(want.len(), 152);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -1493,7 +1493,7 @@ mod tests {
     fn umbrae_settings_take_the_service_and_readers() {
         let ctx = Context { networks: networks(), proxied: Vec::new() };
         let all = keys(&ctx.networks);
-        let fields = ["enabled", "labeler_service", "hidden_post_readers", "stale_days", "serve_stale_mins", "blob_max_bytes", "blob_concurrency", "repo_max_bytes", "sync_concurrency", "min_sync_gap_secs"];
+        let fields = ["enabled", "labeler_service", "hidden_post_readers", "stale_days", "serve_stale_mins", "blob_max_bytes", "blob_concurrency", "repo_max_bytes", "sync_concurrency", "min_sync_gap_secs", "status_default_mins"];
         let file = overlay::json(&FileConfig::default());
         assert_eq!(file["umbrae"].as_object().map(|o| o.keys().filter(|k| *k != "communities" && *k != "private_accounts").count()), Some(fields.len()), "every [umbrae] key is registered");
         // `[umbrae.communities]` lives on its own page: two live switches,

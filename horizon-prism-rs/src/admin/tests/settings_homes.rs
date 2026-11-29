@@ -612,7 +612,7 @@ async fn umbrae_page_holds_its_settings() {
             keys += 1;
         }
     }
-    assert_eq!(keys, 10);
+    assert_eq!(keys, 11);
     assert!(!body.contains("APP_UMBRAE_STATE_KEY_HEX=") && !body.contains("name=\"APP_UMBRAE"), "keys are never settings");
     assert!(get(&alice, &url("/admin/private/umbrae?open=advanced")).await.body.contains("<details class=\"advanced\" id=\"advanced\" open>"));
     let csrf = csrf_of(&page);

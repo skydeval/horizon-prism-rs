@@ -245,7 +245,11 @@ async fn lists_apply_by_the_owners_own_subscription() {
 #[tokio::test]
 async fn identity_events_queue_moved_spaces() {
     let Some(w) = world("umbrae_v090_identity_moves").await else { return };
+    // A second sync stores Bob's host (the first knows no repos yet).
+    assert_eq!(w.u.sync_one(w.gid, false).await.expect("sync"), Synced::Done);
     let mut rx = w.u.jobs.lock().await.take().expect("jobs");
+    // The delegation's own queued sync.
+    while rx.try_recv().is_ok() {}
     assert_eq!(w.u.identity_changed(BOB).await.expect("db"), 0, "not moved");
     assert_eq!(w.u.identity_changed("did:plc:umbraenobodynnnnnnnnnnn").await.expect("db"), 0);
     assert!(rx.try_recv().is_err());
