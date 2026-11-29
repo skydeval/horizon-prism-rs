@@ -1079,12 +1079,12 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.10.6` (hidden blocks, status, pinned posts, feed generators, starter packs).
+/// The pin: the vendored export is Umbrae `v0.10.7` (a follower can unfollow a private account).
 #[test]
-fn umbrae_is_pinned_at_v0_10_6() {
+fn umbrae_is_pinned_at_v0_10_7() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.10.6", "commit ddb077c3e6d7b4020d345a20e5b0df557c68fa31"]);
+    assert_eq!(lines, ["tag v0.10.7", "commit 384ae5bab32bff68d873af990d413d257f5a9139"]);
 }
 
 /// Umbrae v0.7.4: the one hidden profile in the owner's profile space.
