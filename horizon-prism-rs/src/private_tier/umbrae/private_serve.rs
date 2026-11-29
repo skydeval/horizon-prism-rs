@@ -462,6 +462,15 @@ impl Umbrae {
         Ok(can_view_private(Some(viewer), owner, rules.as_ref(), &k, &k))
     }
 
+    /// [`Self::sees`] with a request's memo of its own: a label's subject.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn sees_private(&self, owner: &str, repo: &str, viewer: &str) -> Result<bool, sqlx::Error> {
+        self.sees(owner, repo, viewer, &mut Memo::default()).await
+    }
+
     /// Whether `viewer` sees a record by `repo` in `owner`'s private space:
     /// the viewer passes the owner's rules, and another actor's record also
     /// needs the actor to pass and no block between viewer and actor.

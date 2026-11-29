@@ -15,7 +15,11 @@
 //!   `umbrae.private_accounts.takedowns` is on (default on).
 //! - **Trust**: a label shows only from a label writer whom the viewer
 //!   (`atproto-accept-labelers`) or Prism trusts: the everyone-space labelers
-//!   on the admin page, and in a community its own labeler. A community
+//!   on the admin page, and in a community its own labeler. In a private
+//!   space, as in an everyone space but Prism's alone
+//!   ([`Umbrae::private_trusted`]): the everyone-space labelers, cairn (the
+//!   Umbrae labeler service) and its labelers' accounts, to a viewer who
+//!   may see the record by the owner's rules; another writer's never. A community
 //!   labeler's account and its Umbrae id are one labeler: its in-space and
 //!   direct copies merge (`merge_label_homes`).
 //! - `!takedown` and `!suspend` are never shown as labels; other `!` values
@@ -173,6 +177,20 @@ impl Umbrae {
         out
     }
 
+    /// Who Prism trusts in a private space, for every viewer and nobody
+    /// else: the everyone-space labelers, the Umbrae labeler service (cairn)
+    /// and the accounts of the labelers it holds.
+    pub(crate) fn private_trusted(&self) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = BTreeSet::clone(&self.everyone_labelers());
+        if let Some(l) = self.labelers() {
+            if let Some(s) = &l.service {
+                out.insert(s.did.clone());
+            }
+            out.extend(l.all().values().filter_map(|x| x.writer.clone()));
+        }
+        out
+    }
+
     /// The labelers `viewer`'s request accepts plus [`Self::app_trusted`].
     pub(crate) fn trusted(&self, held: &Held) -> BTreeSet<String> {
         let mut out = self.app_trusted(held);
@@ -281,7 +299,7 @@ impl Umbrae {
         for k in self.kept_space_labels(&[uri.to_string()]).await? {
             let Some(held) = self.held(k.space_id) else { continue };
             let writer = umbrae::access::is_label_writer(&k.writer, &held.state);
-            let trusted = writer && self.app_trusted(&held).contains(&k.writer);
+            let trusted = writer && if held.kind == Kind::Private { self.private_trusted().contains(&k.writer) } else { self.app_trusted(&held).contains(&k.writer) };
             let mut v = k.duty_json(&held.space.to_string());
             v["isLabelWriter"] = json!(writer);
             v["trusted"] = json!(trusted);

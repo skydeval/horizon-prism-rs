@@ -511,6 +511,34 @@ async fn hidden_blocks_lock_out_without_telling() {
     w.db.drop_db().await;
 }
 
+/// In-space labels in a private space, as in an everyone space: Prism's
+/// own labelers' show to viewers who pass the owner's rules; another
+/// writer's never.
+#[tokio::test]
+async fn private_space_labels_from_prisms_labelers() {
+    const LAB: &str = "did:plc:umbraelabelerllllllllll";
+    const SPACE_LABEL: &str = "com.atproto.label.record";
+    let Some(w) = world("umbrae_pa_space_labels").await else { return };
+    assert!(w.u.set_everyone_labeler(LAB, true, "did:plc:operator").await.expect("db"));
+    let p = w.uri(ALICE, 1);
+    let label = |val: &str| json!({"$type": SPACE_LABEL, "uri": p, "val": val, "cts": AT});
+    w.host.put(&w.space, LAB, SPACE_LABEL, &tid(60), &label("spoiler"));
+    w.host.put(&w.space, DAN, SPACE_LABEL, &tid(61), &label("rude"));
+    w.sync_all().await;
+    let vals = |m: &std::collections::HashMap<String, Vec<Value>>| -> Vec<String> {
+        let mut v: Vec<String> = m.get(&p).map(|l| l.iter().filter_map(|x| x["val"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+        v.sort();
+        v
+    };
+    assert_eq!(vals(&w.u.labels_for(BOB, std::slice::from_ref(&p)).await.expect("labels")), ["spoiler"], "Prism's labeler only");
+    assert_eq!(vals(&w.u.labels_for(ALICE, std::slice::from_ref(&p)).await.expect("labels")), ["spoiler"]);
+    assert!(vals(&w.u.labels_for(CAROL, std::slice::from_ref(&p)).await.expect("labels")).is_empty(), "not passing the rules");
+    let duty = w.u.duty_space_labels(&p).await.expect("duty");
+    let trusted: Vec<(String, bool)> = duty.iter().map(|d| (d["writer"].as_str().unwrap_or_default().to_string(), d["trusted"].as_bool().unwrap_or_default())).collect();
+    assert!(trusted.contains(&(LAB.to_string(), true)) && trusted.contains(&(DAN.to_string(), false)), "{trusted:?}");
+    w.db.drop_db().await;
+}
+
 /// The moderator bypass is the moderation paths only: a private post's
 /// record versions are served to moderation whatever the rules, while
 /// `checkAccess` and the reads know nothing of moderators.

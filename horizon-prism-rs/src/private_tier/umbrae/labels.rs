@@ -291,6 +291,22 @@ impl Umbrae {
                 continue;
             }
             let (Some(label), Some(record)) = (k.label(), k.record_uri(&held)) else { continue };
+            // A private space (as an everyone space, Prism's labelers
+            // only): a label writer Prism trusts, on a record of the space
+            // the viewer may see by the owner's rules.
+            if held.kind == Kind::Private {
+                let subject = label.record().filter(|s| s.space() == &held.space).cloned();
+                let seen = match subject {
+                    Some(s) if self.private_on() && umbrae::access::is_label_writer(&k.writer, &held.state) && self.private_trusted().contains(&k.writer) => {
+                        self.sees_private(held.space.authority(), s.author(), viewer).await?
+                    }
+                    _ => false,
+                };
+                if seen {
+                    moved.push((record, label));
+                }
+                continue;
+            }
             let trusted = self.trusted(&held);
             let state = self.seen_state(viewer, &held);
             let seen = match label.record().map(SpaceRecordUri::collection) {
