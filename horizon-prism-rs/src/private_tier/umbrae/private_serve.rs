@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use umbrae::private::{PrivateInputs, Unfollowed, can_view_private};
+use umbrae::private::{PrivateInputs, PrivateRead, Unfollowed, can_view_private, private_read};
 use umbrae::{Tri, ViewContext};
 use umbrae_core::drisl;
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
@@ -52,9 +52,12 @@ pub(crate) enum Refusal {
     SpaceNotFound,
     /// Hidden posts are off, or no client key.
     Unavailable,
-    /// The actor blocks the caller in hidden mode (`BlockedByActor`,
-    /// Umbrae v0.10.8).
+    /// The actor blocks the caller (`BlockedByActor`, Umbrae v0.10.8): in
+    /// hidden mode for `requestFollow`, by any block for `listRecords`.
     BlockedByActor,
+    /// The caller blocks the actor, by any block (`BlockedActor`,
+    /// `listRecords`, Umbrae v0.10.8).
+    BlockedActor,
 }
 
 impl Refusal {
@@ -66,12 +69,17 @@ impl Refusal {
             Self::SpaceNotFound => "SpaceNotFound",
             Self::Unavailable => "Unavailable",
             Self::BlockedByActor => "BlockedByActor",
+            Self::BlockedActor => "BlockedActor",
         }
     }
 }
 
 /// An answer, or a refusal.
 pub(crate) type Outcome<T> = Result<Result<T, Refusal>, sqlx::Error>;
+
+/// A `listInteractions` page: its records, its block notices (Umbrae
+/// v0.10.8) and its cursor.
+pub(crate) type Interactions = (Vec<Value>, Vec<Value>, Option<String>);
 
 /// A caller's state for a private account, as `getAccess`, `requestFollow`
 /// and `unfollow` answer it: the state word and `following` (Umbrae
@@ -112,6 +120,81 @@ pub(crate) struct Memo {
     /// Threadgates and postgates read, by the gated post's private URI.
     pub(super) threadgates: HashMap<String, Option<Arc<PaGate>>>,
     pub(super) postgates: HashMap<String, Option<Arc<PaPostgate>>>,
+    /// Each owner's rules record, read once.
+    rules: HashMap<String, Option<Rules>>,
+    /// What an owner's rules need of an account, by `(owner, account)`.
+    facts: HashMap<(String, String), Facts>,
+}
+
+/// What an owner's rules need of one account, for `private_read` (Umbrae
+/// v0.10.8): its approval, the follows between them, the owner's lists it's
+/// on and its status, each gathered only when a rule needs it.
+#[derive(Debug, Clone)]
+struct Facts {
+    approved: Tri,
+    /// `(owner follows it, it follows owner)`.
+    follows: Option<(bool, bool)>,
+    lists: HashMap<String, bool>,
+    active: Tri,
+}
+
+fn tri(b: bool) -> Tri {
+    if b { Tri::Yes } else { Tri::No }
+}
+
+/// A pair as stored in [`Memo`] and [`ReadKnown`]: in order.
+fn pair_key(a: &str, b: &str) -> (String, String) {
+    if a < b { (a.to_string(), b.to_string()) } else { (b.to_string(), a.to_string()) }
+}
+
+/// The inputs and context `private_read` decides one record with: the
+/// owner, the facts of the viewer and the author, and the blocks either
+/// way between each two of the three (list blocks among them, so
+/// `list_blocked` adds nothing). Anything else is `Unknown`.
+struct ReadKnown {
+    owner: String,
+    facts: HashMap<String, Facts>,
+    blocks: HashMap<(String, String), Tri>,
+}
+
+impl PrivateInputs for ReadKnown {
+    fn approved_follower(&self, _owner: &str, did: &str) -> Tri {
+        self.facts.get(did).map_or(Tri::Unknown, |f| f.approved)
+    }
+
+    fn follows(&self, a: &str, b: &str) -> Tri {
+        let (did, owner_first) = if a == self.owner { (b, true) } else if b == self.owner { (a, false) } else { return Tri::Unknown };
+        self.facts.get(did).and_then(|f| f.follows).map_or(Tri::Unknown, |(ov, vo)| tri(if owner_first { ov } else { vo }))
+    }
+
+    fn on_list(&self, list: &PublicUri, did: &str) -> Tri {
+        self.facts.get(did).and_then(|f| f.lists.get(&list.to_string())).map_or(Tri::Unknown, |on| tri(*on))
+    }
+
+    fn list_blocked(&self, _a: &str, _b: &str) -> Tri {
+        Tri::No
+    }
+}
+
+impl ViewContext for ReadKnown {
+    fn is_active(&self, did: &str) -> Tri {
+        self.facts.get(did).map_or(Tri::Unknown, |f| f.active)
+    }
+
+    fn blocked(&self, a: &str, b: &str) -> Tri {
+        if a == b {
+            return Tri::No;
+        }
+        self.blocks.get(&pair_key(a, b)).copied().unwrap_or(Tri::Unknown)
+    }
+}
+
+/// One interaction as `listInteractions` serves it.
+enum Got {
+    Shown(Value),
+    /// The block notice, for a reply or quote.
+    Blocked(Value),
+    Out,
 }
 
 /// One held private-space row as served.
@@ -453,7 +536,7 @@ impl Umbrae {
         if a == b {
             return Ok(Tri::No);
         }
-        let key = if a < b { (a.to_string(), b.to_string()) } else { (b.to_string(), a.to_string()) };
+        let key = pair_key(a, b);
         if let Some(t) = memo.blocks.get(&key) {
             return Ok(*t);
         }
@@ -566,6 +649,78 @@ impl Umbrae {
         // `interaction_counts`: another account's record shows while its
         // author passes the rules too.
         Ok(self.admits(owner, repo, memo).await? && self.blocked_between(viewer, repo, memo).await? == Tri::No)
+    }
+
+    /// The owner's rules record, read once per request.
+    async fn rules_memo(&self, h: &Held, memo: &mut Memo) -> Result<Option<Rules>, sqlx::Error> {
+        let owner = h.space.authority();
+        if let Some(r) = memo.rules.get(owner) {
+            return Ok(r.clone());
+        }
+        let r = self.rules_of(h).await?;
+        memo.rules.insert(owner.to_string(), r.clone());
+        Ok(r)
+    }
+
+    /// What the owner's rules need of `did`, gathered as [`Self::decide_now`]
+    /// gathers it, once per request.
+    async fn facts_of(&self, h: &Held, rules: Option<&Rules>, did: &str, memo: &mut Memo) -> Result<Facts, sqlx::Error> {
+        let owner = h.space.authority();
+        let key = (owner.to_string(), did.to_string());
+        if let Some(f) = memo.facts.get(&key) {
+            return Ok(f.clone());
+        }
+        let allow: Vec<Rule> = rules.map_or_else(|| vec![Rule::ApprovedFollowers], |r| r.allow.clone());
+        let mut f = Facts { approved: Tri::Unknown, follows: None, lists: HashMap::new(), active: Tri::Unknown };
+        if allow.contains(&Rule::ApprovedFollowers) {
+            f.approved = self.approved(h, did, rules).await?;
+        }
+        if allow.iter().any(|r| matches!(r, Rule::Following | Rule::Mutuals)) {
+            f.follows = Some(self.follows_between(owner, did).await?);
+        }
+        let mut lists: Vec<String> = allow.iter().filter_map(|r| if let Rule::List(l) = r && l.did == owner { Some(l.to_string()) } else { None }).collect();
+        lists.sort_unstable();
+        lists.dedup();
+        for text in lists {
+            let on = crate::db::lists::on_list(&self.pool, &text, did).await?;
+            f.lists.insert(text, on);
+        }
+        f.active = self.active_of(did).await?;
+        memo.facts.insert(key, f.clone());
+        Ok(f)
+    }
+
+    /// What `viewer` gets for the held record at `uri` in `h`'s private
+    /// space (Umbrae v0.10.8): `umbrae::private::private_read` over the
+    /// rules, the viewer's and author's facts and the blocks either way
+    /// between owner, viewer and author (stored, list, hidden, then
+    /// Farsight). `Blocked` lifts only the block between the viewer and
+    /// the record's author.
+    async fn read_of(&self, h: &Held, uri: &SpaceRecordUri, viewer: &str, memo: &mut Memo) -> Result<PrivateRead, sqlx::Error> {
+        let owner = h.space.authority();
+        let author = uri.author();
+        let rules = self.rules_memo(h, memo).await?;
+        let mut facts = HashMap::new();
+        for did in [viewer, author] {
+            if did != owner && !facts.contains_key(did) {
+                facts.insert(did.to_string(), self.facts_of(h, rules.as_ref(), did, memo).await?);
+            }
+        }
+        let mut blocks = HashMap::new();
+        for (a, b) in [(owner, viewer), (owner, author), (viewer, author)] {
+            if a != b {
+                blocks.insert(pair_key(a, b), self.blocked_between(a, b, memo).await?);
+            }
+        }
+        let known = ReadKnown { owner: owner.to_string(), facts, blocks };
+        Ok(private_read(Some(viewer), uri, rules.as_ref(), &known, &known))
+    }
+
+    /// The block notice for `uri` by `author` to `viewer`, which way the
+    /// block runs where Prism knows it.
+    async fn notice(&self, uri: &str, author: &str, viewer: &str) -> Result<Value, sqlx::Error> {
+        let ctx = Ctx::load(&self.pool, Some(viewer), &[author.to_string()], false).await?;
+        Ok(super::serve::blocked_post(uri, author, ctx.blocks(author, viewer), ctx.blocks(viewer, author)))
     }
 
     /// `checkAccess` on a private space (spec §3), asked by its authority.
@@ -829,8 +984,9 @@ impl Umbrae {
     /// `tools.umbrae.private.unfollow` (Umbrae v0.10.7): from any caller,
     /// blocked or not, even with nothing to undo. The unfollow is recorded
     /// as standing and any pending request dropped, in one transaction; the
-    /// answer is the caller's new state, never following. A caller the
-    /// owner blocks in hidden mode is answered as a blocked caller, `none`.
+    /// answer is the caller's new state, never following, as `getAccess`
+    /// answers it: `blocked` for a caller the owner blocks in hidden mode
+    /// (Umbrae v0.10.8).
     /// The owner itself records nothing. `AccountNotFound` for an actor not
     /// private here.
     ///
@@ -856,11 +1012,23 @@ impl Umbrae {
         sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(actor).bind(caller).execute(&mut *tx).await?;
         tx.commit().await?;
         tracing::info!(event = "umbrae_private_unfollow", "an account unfollowed a private account");
-        if super::blocklists::hides(&self.pool, actor, caller).await? {
-            return Ok(Ok(Access::plain("none")));
-        }
-        let state = self.state_of(caller, actor, &mut Memo::default()).await?;
+        let state = self.access_of(caller, actor).await?;
         Ok(Ok(Access { following: false, ..state }))
+    }
+
+    /// The caller's state for `actor` as `getAccess` and `unfollow` answer
+    /// it (Umbrae v0.10.8): `blocked` when `actor` blocks the caller in
+    /// hidden mode, `none` for any other block either way (a public block
+    /// shows in the public graph), else [`Self::state_of`].
+    async fn access_of(&self, caller: &str, actor: &str) -> Result<Access, sqlx::Error> {
+        if super::blocklists::hides(&self.pool, actor, caller).await? {
+            return Ok(Access::plain("blocked"));
+        }
+        let mut memo = Memo::default();
+        if self.blocked_between(actor, caller, &mut memo).await? == Tri::Yes {
+            return Ok(Access::plain("none"));
+        }
+        self.state_of(caller, actor, &mut memo).await
     }
 
     /// `listRequests` for a registered owner, newest first; requests from
@@ -950,8 +1118,9 @@ impl Umbrae {
     }
 
     /// `getAccess`: the caller's state for `actor`, with `following`
-    /// (Umbrae v0.10.7); `blocked` when `actor` blocks the caller in hidden
-    /// mode (Umbrae v0.10.8), `requested` only for a pending request.
+    /// (Umbrae v0.10.7); `blocked` only when `actor` blocks the caller in
+    /// hidden mode, `none` for any other block (Umbrae v0.10.8), `requested`
+    /// only for a pending request.
     ///
     /// # Errors
     ///
@@ -963,10 +1132,7 @@ impl Umbrae {
         if caller == actor {
             return Ok(Ok(Access::plain("owner")));
         }
-        if super::blocklists::hides(&self.pool, actor, caller).await? {
-            return Ok(Ok(Access::plain("blocked")));
-        }
-        Ok(Ok(self.state_of(caller, actor, &mut Memo::default()).await?))
+        Ok(Ok(self.access_of(caller, actor).await?))
     }
 
     /// One served record: `{uri, cid, author, value}` with the value as
@@ -1042,7 +1208,10 @@ impl Umbrae {
 
     /// `listRecords`: the owner's records in one collection, newest first by
     /// rkey; the five native collections only, never the rules or
-    /// approvals. Empty alike for nothing there and not allowed.
+    /// approvals. Empty alike for nothing there and not allowed. A block
+    /// either way with the owner, public, list or hidden, is refused as
+    /// `getAuthorFeed` refuses it (Umbrae v0.10.8): `BlockedActor` when the
+    /// viewer blocks the owner, else `BlockedByActor`.
     ///
     /// # Errors
     ///
@@ -1050,6 +1219,15 @@ impl Umbrae {
     pub(crate) async fn list_private_records(&self, viewer: &str, actor: &str, collection: &str, limit: u32, after: Option<&str>) -> Outcome<(Vec<Value>, Option<String>)> {
         if !self.is_private_owner(actor) {
             return Ok(Err(Refusal::AccountNotFound));
+        }
+        if viewer != actor {
+            let ctx = Ctx::load(&self.pool, Some(viewer), &[actor.to_string()], false).await?;
+            if ctx.blocks(viewer, actor) {
+                return Ok(Err(Refusal::BlockedActor));
+            }
+            if ctx.blocks(actor, viewer) {
+                return Ok(Err(Refusal::BlockedByActor));
+            }
         }
         let empty = Ok(Ok((Vec::new(), None)));
         // The five native collections only: never the rules or approvals.
@@ -1084,9 +1262,12 @@ impl Umbrae {
         Ok(Ok((out, if more { last } else { None })))
     }
 
-    /// `getRecords`: one item per URI (either form), in order: the record
-    /// the viewer sees, or `#notFound` with the URI as given, alike for
-    /// missing and not allowed.
+    /// `getRecords`: one item per URI (either form), in order, decided by
+    /// `private_read` (Umbrae v0.10.8): the record the viewer sees, the
+    /// block notice (`tools.umbrae.community.defs#blockedPost`, its
+    /// `at:space` URI) where only a block between the viewer and its author
+    /// hides it, or `#notFound` with the URI as given, alike for missing and
+    /// not allowed.
     ///
     /// # Errors
     ///
@@ -1097,18 +1278,21 @@ impl Umbrae {
         for given in uris {
             let mut found = None;
             if let Some(p) = pa::as_private(given)
+                && let Some(h) = self.private_held(p.space().authority())
                 && let Some(row) = self.held_row(&p).await?
-                && self.sees(p.space().authority(), &row.repo, viewer, &mut memo).await?
             {
-                found = self.item(&row, viewer, &mut memo).await?;
-            }
-            match found {
-                Some(mut v) => {
-                    v["$type"] = json!(pa::RECORD_DEF);
-                    records.push(v);
+                match self.read_of(&h, &p, viewer, &mut memo).await? {
+                    PrivateRead::Shown => {
+                        found = self.item(&row, viewer, &mut memo).await?.map(|mut v| {
+                            v["$type"] = json!(pa::RECORD_DEF);
+                            v
+                        });
+                    }
+                    PrivateRead::Blocked => found = Some(self.notice(&row.uri, &row.repo, viewer).await?),
+                    _ => {}
                 }
-                None => records.push(json!({"$type": pa::NOT_FOUND_DEF, "uri": given})),
             }
+            records.push(found.unwrap_or_else(|| json!({"$type": pa::NOT_FOUND_DEF, "uri": given})));
         }
         Ok(json!({"records": records}))
     }
@@ -1118,12 +1302,15 @@ impl Umbrae {
     /// the stored public ones naming that alias; merged newest first by
     /// `(time, uri)`, each by an actor the viewer may see there. A reply its
     /// root's threadgate gates for the viewer, and a quote the subject's
-    /// postgate detaches, are left out.
+    /// postgate detaches, are left out. Each is decided by `private_read`
+    /// (Umbrae v0.10.8): a reply or quote hidden only by a block between
+    /// the viewer and its author is a block notice in the second list, a
+    /// like or repost so hidden is left out. Notices count toward `limit`.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn list_private_interactions(&self, viewer: &str, subject: &str, collection: Option<&str>, limit: u32, after: Option<&str>) -> Outcome<(Vec<Value>, Option<String>)> {
+    pub(crate) async fn list_private_interactions(&self, viewer: &str, subject: &str, collection: Option<&str>, limit: u32, after: Option<&str>) -> Outcome<Interactions> {
         let not_found = Ok(Err(Refusal::RecordNotFound));
         let Some(p) = pa::as_private(subject) else { return not_found };
         let owner = p.space().authority().to_string();
@@ -1136,7 +1323,7 @@ impl Umbrae {
             None => vec!["pa_post".into(), "pa_like".into(), "pa_repost".into()],
             Some(c) => match pa::collection_word(c) {
                 Some(w @ ("pa_post" | "pa_like" | "pa_repost")) => vec![w.to_string()],
-                _ => return Ok(Ok((Vec::new(), None))),
+                _ => return Ok(Ok((Vec::new(), Vec::new(), None))),
             },
         };
         let forms = pa::forms(&p);
@@ -1148,6 +1335,7 @@ impl Umbrae {
         let n = limit as usize + 1;
         let mut pos: Option<(DateTime<Utc>, String)> = after.and_then(cursor_parts);
         let mut out = Vec::new();
+        let mut blocked = Vec::new();
         // A reply or quote by an account the viewer mutes through a
         // subscribed list is left out, for the viewer only.
         let muted = super::lists::muted_by(&self.pool, viewer).await?;
@@ -1168,19 +1356,21 @@ impl Umbrae {
             }
             let (cands, floor) = super::private_threads::merge(batches);
             for c in cands {
-                if out.len() >= limit as usize {
-                    return Ok(Ok((out, pos.map(|(a, k)| cursor_text(a, &k)))));
+                if out.len() + blocked.len() >= limit as usize {
+                    return Ok(Ok((out, blocked, pos.map(|(a, k)| cursor_text(a, &k)))));
                 }
                 pos = Some(c.pos());
                 if c.collection == pa::POST && muted.contains(&c.author) {
                     continue;
                 }
-                if let Some(v) = self.interaction(&owner, &forms, c, viewer, &mut memo).await? {
-                    out.push(v);
+                match self.interaction(&h, &forms, c, viewer, &mut memo).await? {
+                    Got::Shown(v) => out.push(v),
+                    Got::Blocked(v) => blocked.push(v),
+                    Got::Out => {}
                 }
             }
             if floor.is_none() {
-                return Ok(Ok((out, None)));
+                return Ok(Ok((out, blocked, None)));
             }
         }
     }
@@ -1223,40 +1413,53 @@ impl Umbrae {
         Ok((cands, last))
     }
 
-    /// One interaction with the record of forms `forms`, served when the
-    /// viewer may see its author in `owner`'s space, its root's threadgate
-    /// doesn't gate it and the subject's postgate doesn't detach it. A public
-    /// copy of the owner's own record that is also held in its space is
-    /// left to the held one.
-    async fn interaction(&self, owner: &str, forms: &[String], c: Cand, viewer: &str, memo: &mut Memo) -> Result<Option<Value>, sqlx::Error> {
-        let Some(value) = c.value else { return Ok(None) };
+    /// One interaction with the record of forms `forms` in `h`'s private
+    /// space, decided by `private_read` (a public one as if it were in the
+    /// space, by its author at its key), and served when its root's
+    /// threadgate doesn't gate it and the subject's postgate doesn't detach
+    /// it; a reply or quote hidden only by a block between the viewer and
+    /// its author is the block notice. A public copy of the owner's own
+    /// record that is also held in its space is left to the held one.
+    async fn interaction(&self, h: &Held, forms: &[String], c: Cand, viewer: &str, memo: &mut Memo) -> Result<Got, sqlx::Error> {
+        let owner = h.space.authority();
+        let Some(value) = c.value else { return Ok(Got::Out) };
         if !c.public
             && let Some(u) = pa::as_private(&c.uri)
-            && self.private_held(owner).is_some_and(|h| h.state.is_taken_down(&u))
+            && h.state.is_taken_down(&u)
         {
-            return Ok(None);
+            return Ok(Got::Out);
         }
-        if !self.sees(owner, &c.author, viewer, memo).await? {
-            return Ok(None);
+        let decided = if c.public {
+            c.uri.rsplit('/').next().and_then(|rkey| h.space.record(&c.author, c.collection, rkey).ok())
+        } else {
+            SpaceRecordUri::parse(&c.uri).ok()
+        };
+        let Some(decided) = decided else { return Ok(Got::Out) };
+        let read = self.read_of(h, &decided, viewer, memo).await?;
+        if read == PrivateRead::NotFound || (read == PrivateRead::Blocked && c.collection != pa::POST) {
+            return Ok(Got::Out);
         }
         if c.public
             && c.author == owner
             && let Some(own) = pa::as_private(&c.uri)
             && self.held_row(&own).await?.is_some()
         {
-            return Ok(None);
+            return Ok(Got::Out);
         }
         if c.collection == pa::POST {
             if self.reply_gated(&c.uri, &c.author, &value, viewer, memo).await? {
-                return Ok(None);
+                return Ok(Got::Out);
             }
             if let Some(q) = pa::quoted(&value).filter(|q| forms.iter().any(|f| f == q))
                 && self.quote_detached(&c.uri, &c.author, q, viewer, memo).await?
             {
-                return Ok(None);
+                return Ok(Got::Out);
             }
         }
-        self.item_value(&c.uri, &c.cid, &c.author, c.collection, value, viewer, memo).await.map(Some)
+        if read == PrivateRead::Blocked {
+            return Ok(Got::Blocked(self.notice(&c.uri, &c.author, viewer).await?));
+        }
+        self.item_value(&c.uri, &c.cid, &c.author, c.collection, value, viewer, memo).await.map(Got::Shown)
     }
 
     /// `getBlob`: the space and `mimeType` of blob `cid` of `actor`, when a

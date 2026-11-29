@@ -51,6 +51,7 @@ fn refusal(r: Refusal) -> XrpcError {
         Refusal::SpaceNotFound => "The private space does not exist, or its policy does not name this app",
         Refusal::Unavailable => return unavailable(),
         Refusal::BlockedByActor => "The actor blocks the caller",
+        Refusal::BlockedActor => "The caller blocks the actor",
     };
     XrpcError::new(StatusCode::BAD_REQUEST, r.word(), message)
 }
@@ -255,8 +256,16 @@ async fn list_interactions(State(s): State<UmbraeState>, ConnectInfo(peer): Conn
     let after = opened(&s, pa::LIST_INTERACTIONS, &viewer, &scope, &params)?;
     let got = s.umbrae.list_private_interactions(&viewer, &subject, collection.as_deref(), limit, after.as_deref()).await?;
     super::routes::floor(start, s.floors.get_posts).await;
-    let got = settled(pa::LIST_INTERACTIONS, got)?;
-    Ok(page(&s, pa::LIST_INTERACTIONS, &viewer, &scope, "records", got))
+    let (records, blocked, next) = settled(pa::LIST_INTERACTIONS, got)?;
+    let mut body = json!({"records": records});
+    // Umbrae v0.10.8: the page's block notices, absent when none.
+    if !blocked.is_empty() {
+        body["blocked"] = json!(blocked);
+    }
+    if let Some(c) = next.as_deref().and_then(|k| s.umbrae.seal_cursor(pa::LIST_INTERACTIONS, &viewer, &scope, k)) {
+        body["cursor"] = json!(c);
+    }
+    Ok(super::routes::private_vary(&body))
 }
 
 async fn get_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {

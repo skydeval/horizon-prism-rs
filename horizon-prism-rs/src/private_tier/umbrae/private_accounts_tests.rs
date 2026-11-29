@@ -284,7 +284,7 @@ async fn failed_renewals_back_off() {
 /// The authors of `subject`'s interactions `viewer` sees.
 async fn authors(u: &Umbrae, viewer: &str, subject: &str) -> Vec<String> {
     match u.list_private_interactions(viewer, subject, None, 50, None).await.expect("db") {
-        Ok((items, _)) => items.iter().filter_map(|i| i["author"].as_str().map(str::to_string)).collect(),
+        Ok((items, _, _)) => items.iter().filter_map(|i| i["author"].as_str().map(str::to_string)).collect(),
         Err(r) => {
             assert_eq!(r, Refusal::RecordNotFound);
             Vec::new()
@@ -324,7 +324,7 @@ async fn pages(u: &Umbrae, viewer: &str, subject: &str, collection: Option<&str>
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..50 {
-        let (items, next) = u.list_private_interactions(viewer, subject, collection, limit, cursor.as_deref()).await.expect("db").expect("served");
+        let (items, _, next) = u.list_private_interactions(viewer, subject, collection, limit, cursor.as_deref()).await.expect("db").expect("served");
         assert!(items.len() <= limit as usize);
         out.extend(items);
         match next {
@@ -500,7 +500,7 @@ async fn hidden_blocks_lock_out_and_tell_the_blocked() {
     let answer = w.u.put_delegations(ALICE, vec![super::super::delegations::Entry { space: bs.to_string(), token }]).await.expect("call");
     assert_eq!(answer.results[0].1, super::super::delegations::Status::Ok);
     assert_eq!(w.u.check_access(&w.space, Some(BOB), None).await.0, Answer::NONE, "no write");
-    assert!(w.records(BOB).await.is_empty());
+    assert_eq!(w.u.list_private_records(BOB, ALICE, POST, 50, None).await.expect("db"), Err(Refusal::BlockedByActor), "told, as getAuthorFeed tells");
     assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db").map(|a| a.state), Ok("blocked"));
     assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db").map(|a| a.state), Err(Refusal::BlockedByActor));
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM private_umbrae_follow_requests WHERE owner_did = $1").bind(ALICE).fetch_one(&w.u.pool).await.expect("count");
@@ -720,8 +720,8 @@ async fn umbrae_unfollow_withdraw_restores_it() {
 }
 
 /// Departures: on a call without a cursor only, by DID, up to `limit`
-/// accounts; a hidden-blocked account's unfollow is answered `none` and its
-/// departure listed, though its requests never are. Unregister drops the
+/// accounts; a hidden-blocked account's unfollow is answered `blocked` and
+/// its departure listed, though its requests never are. Unregister drops the
 /// unfollows.
 #[tokio::test]
 async fn umbrae_unfollow_departures() {
@@ -737,7 +737,7 @@ async fn umbrae_unfollow_departures() {
     let answer = w.u.put_delegations(ALICE, vec![super::super::delegations::Entry { space: bs.to_string(), token }]).await.expect("call");
     assert_eq!(answer.results[0].1, super::super::delegations::Status::Ok);
     assert_eq!(w.access(DAN).await.state, "blocked");
-    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(NONE), "answered as a blocked caller");
+    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(Access { state: "blocked", following: false }), "answered blocked (Umbrae v0.10.8)");
     assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(NONE));
     assert_eq!(w.departures(50).await, [(CAROL.to_string(), rkeys(&[60])), (DAN.to_string(), rkeys(&[61, 62]))]);
     assert_eq!(w.departures(1).await, [(CAROL.to_string(), rkeys(&[60]))], "up to limit accounts");
@@ -820,5 +820,188 @@ async fn umbrae_unfollow_requests_from_the_admitted() {
     // Unfollowing keeps her admitted by the other rule, not following.
     assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(allowed));
     assert!(!w.pending(CAROL).await, "the pending request dropped");
+    w.db.drop_db().await;
+}
+
+// Umbrae v0.10.8: hidden blocks tell the blocked party.
+
+/// `tools.umbrae.community.defs#blockedPost` as the read surface gives it.
+fn notice(uri: &str, author: &str, blocked_by: bool, blocking: bool) -> Value {
+    json!({"$type": umbrae_lexicons::BLOCKED_POST, "uri": uri, "blocked": true, "author": {"did": author, "viewer": {"blockedBy": blocked_by, "blocking": blocking}}})
+}
+
+fn type_of(v: &Value) -> Option<String> {
+    v["$type"].as_str().map(str::to_string)
+}
+
+impl World {
+    /// Bob, Carol and Dan in Alice's followers space.
+    async fn all_follow(&self) {
+        self.host.group(&self.followers, &group_policy(None), &[(BOB, true, false), (CAROL, true, false), (DAN, true, false)]);
+        self.sync_all().await;
+    }
+
+    /// `getRecords` of one URI.
+    async fn get(&self, viewer: &str, uri: &str) -> Value {
+        self.u.get_private_records(viewer, &[uri.to_string()]).await.expect("get")["records"][0].clone()
+    }
+
+    /// `owner` blocks `subject` in its block space, held here.
+    async fn hidden_block(&self, owner: &str, subject: &str, n: u64) {
+        let bs = umbrae::space::blocks_space(owner).expect("blocks");
+        self.host.group(&bs, &umbrae::space::only_me_policy(), &[]);
+        self.host.put(&bs, owner, "app.bsky.graph.block", &tid(n), &json!({"$type": "app.bsky.graph.block", "subject": subject, "createdAt": AT}));
+        let token = self.host.delegation(owner, &bs);
+        let answer = self.u.put_delegations(owner, vec![super::super::delegations::Entry { space: bs.to_string(), token }]).await.expect("call");
+        assert_eq!(answer.results[0].1, super::super::delegations::Status::Ok);
+    }
+
+    async fn unblock_all(&self) {
+        sqlx::query("DELETE FROM blocks").execute(&self.u.pool).await.expect("unblock");
+    }
+}
+
+/// `getRecords` by `private_read`: a block either way between the viewer
+/// and a record's author, public or hidden, is the block notice to the two
+/// parties, its `at:space` URI whichever form was asked; a third party sees
+/// nothing new; anything else hiding the record too (the viewer outside the
+/// rules, the author blocked by the owner) is `notFound`.
+#[tokio::test]
+async fn umbrae_v0108_private_read_outcomes() {
+    let Some(w) = world("umbrae_v0108_private_read").await else { return };
+    w.all_follow().await;
+    let root = w.uri(ALICE, 1);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    w.host.put(&w.space, BOB, POST, &tid(3), &reply(&root, &root, &cid));
+    w.host.put(&w.space, CAROL, POST, &tid(4), &reply(&root, &root, &cid));
+    w.sync_all().await;
+    let (bobs, carols) = (w.uri(BOB, 3), w.uri(CAROL, 4));
+    assert_eq!(type_of(&w.get(BOB, &root).await).as_deref(), Some(pa::RECORD_DEF));
+    // Alice blocks Bob publicly: each is told, the other's record a notice.
+    crate::test_support::graph::block(&w.u.pool, ALICE, BOB, "3kblockaaab01").await;
+    assert_eq!(w.get(BOB, &root).await, notice(&root, ALICE, true, false));
+    let public = format!("at://{ALICE}/{POST}/{}", tid(1));
+    assert_eq!(w.get(BOB, &public).await, notice(&root, ALICE, true, false), "either form");
+    assert_eq!(w.get(ALICE, &bobs).await, notice(&bobs, BOB, false, true));
+    // Carol, a third party: Alice's post, and Bob's reply gone as for any
+    // author who no longer passes.
+    assert_eq!(type_of(&w.get(CAROL, &root).await).as_deref(), Some(pa::RECORD_DEF));
+    assert_eq!(type_of(&w.get(CAROL, &bobs).await).as_deref(), Some(pa::NOT_FOUND_DEF));
+    // Bob outside the rules too: notFound, so the notice confirms nothing.
+    w.host.group(&w.followers, &group_policy(None), &[(CAROL, true, false), (DAN, true, false)]);
+    w.host.delete(&w.followers, ALICE, umbrae_core::policy::MEMBER_RECORD, &umbrae_core::policy::did_to_record_key(BOB));
+    w.sync_all().await;
+    assert_eq!(type_of(&w.get(BOB, &root).await).as_deref(), Some(pa::NOT_FOUND_DEF));
+    w.unblock_all().await;
+    // Dan blocks Carol in hidden mode: her reply is a notice to him.
+    w.hidden_block(DAN, CAROL, 70).await;
+    assert_eq!(w.get(DAN, &carols).await, notice(&carols, CAROL, false, true));
+    assert_eq!(w.get(CAROL, &w.uri(DAN, 9)).await, json!({"$type": pa::NOT_FOUND_DEF, "uri": w.uri(DAN, 9)}), "missing stays notFound");
+    // Alice blocks Carol too: out for everyone, no notice to Dan.
+    crate::test_support::graph::block(&w.u.pool, ALICE, CAROL, "3kblockaaab02").await;
+    assert_eq!(type_of(&w.get(DAN, &carols).await).as_deref(), Some(pa::NOT_FOUND_DEF));
+    w.db.drop_db().await;
+}
+
+/// `listInteractions`' `blocked`: replies and quotes hidden only by a block
+/// between the viewer and their author, as notices; likes so hidden left
+/// out; nothing for viewers without the block, and notices count toward a
+/// page.
+#[tokio::test]
+async fn umbrae_v0108_list_interactions_blocked() {
+    let Some(w) = world("umbrae_v0108_interactions").await else { return };
+    w.all_follow().await;
+    let root = w.uri(ALICE, 1);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    w.host.put(&w.space, BOB, POST, &tid(3), &reply(&root, &root, &cid));
+    w.host.put(&w.space, BOB, POST, &tid(5), &quote(&root, &cid));
+    w.host.put(&w.space, BOB, pa::LIKE, &tid(6), &json!({"$type": pa::LIKE, "subject": {"uri": root, "cid": cid}, "createdAt": AT}));
+    w.host.put(&w.space, DAN, POST, &tid(7), &reply(&root, &root, &cid));
+    w.sync_all().await;
+    let page = |viewer: &'static str, limit: u32| {
+        let u = Arc::clone(&w.u);
+        let root = root.clone();
+        async move { u.list_private_interactions(viewer, &root, None, limit, None).await.expect("db").expect("served") }
+    };
+    let uris = |items: &[Value]| {
+        let mut v: Vec<String> = items.iter().filter_map(|i| i["uri"].as_str().map(str::to_string)).collect();
+        v.sort();
+        v
+    };
+    let (records, blocked, _) = page(CAROL, 50).await;
+    assert_eq!(records.len(), 4);
+    assert!(blocked.is_empty());
+    // Carol blocks Bob: his reply and quote are notices, his like gone.
+    crate::test_support::graph::block(&w.u.pool, CAROL, BOB, "3kblockaaab03").await;
+    let (records, blocked, _) = page(CAROL, 50).await;
+    assert_eq!(uris(&records), [w.uri(DAN, 7)]);
+    let mut want = vec![w.uri(BOB, 3), w.uri(BOB, 5)];
+    want.sort();
+    assert_eq!(uris(&blocked), want);
+    for b in &blocked {
+        assert_eq!(*b, notice(b["uri"].as_str().expect("uri"), BOB, false, true));
+    }
+    // The owner and Dan: everything, no notices.
+    for viewer in [ALICE, DAN] {
+        let (records, blocked, _) = page(viewer, 50).await;
+        assert_eq!((records.len(), blocked.len()), (4, 0), "{viewer}");
+    }
+    // Notices count toward the page.
+    let (records, blocked, next) = page(CAROL, 1).await;
+    assert_eq!(records.len() + blocked.len(), 1);
+    assert!(next.is_some());
+    w.db.drop_db().await;
+}
+
+/// `listRecords` refuses a block either way with the owner, public or
+/// hidden, as `getAuthorFeed` does; others and the owner are served.
+#[tokio::test]
+async fn umbrae_v0108_list_records_blocked_either_way() {
+    let Some(w) = world("umbrae_v0108_list_records").await else { return };
+    let list = |viewer: &'static str| {
+        let u = Arc::clone(&w.u);
+        async move { u.list_private_records(viewer, ALICE, POST, 50, None).await.expect("db").map(|(items, _)| items.len()) }
+    };
+    assert_eq!(list(BOB).await, Ok(2));
+    crate::test_support::graph::block(&w.u.pool, BOB, ALICE, "3kblockaaab04").await;
+    assert_eq!(list(BOB).await, Err(Refusal::BlockedActor));
+    assert_eq!(list(CAROL).await, Ok(0), "not allowed, not blocked");
+    w.unblock_all().await;
+    crate::test_support::graph::block(&w.u.pool, ALICE, BOB, "3kblockaaab05").await;
+    assert_eq!(list(BOB).await, Err(Refusal::BlockedByActor));
+    assert_eq!(list(ALICE).await, Ok(2), "the owner");
+    w.unblock_all().await;
+    assert_eq!(list(BOB).await, Ok(2));
+    w.hidden_block(BOB, ALICE, 71).await;
+    assert_eq!(list(BOB).await, Err(Refusal::BlockedActor), "hidden, the caller's");
+    w.db.drop_db().await;
+}
+
+/// `getAccess` and `requestFollow` tell only the owner's hidden block:
+/// `blocked` and `BlockedByActor`; a public block, or the caller's own
+/// hidden block of the owner, is `none` and `NotAllowed`. `unfollow`
+/// answers as `getAccess`: `blocked` to a hidden-blocked caller.
+#[tokio::test]
+async fn umbrae_v0108_access_public_and_hidden_blocks() {
+    let Some(w) = world("umbrae_v0108_access").await else { return };
+    let blocked = Access { state: "blocked", following: false };
+    // Carol's request pending, then Alice blocks her publicly: `none`.
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    crate::test_support::graph::block(&w.u.pool, ALICE, CAROL, "3kblockaaab06").await;
+    assert_eq!(w.access(CAROL).await, NONE, "a public block is in the public graph");
+    assert_eq!(w.u.request_follow(CAROL, ALICE).await.expect("db"), Err(Refusal::NotAllowed));
+    assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(NONE));
+    // Dan blocks Alice in hidden mode: his own block, never `blocked`.
+    w.hidden_block(DAN, ALICE, 72).await;
+    assert_eq!(w.access(DAN).await, NONE);
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db"), Err(Refusal::NotAllowed));
+    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(NONE));
+    // Alice blocks Bob, her approved follower, in hidden mode: told.
+    assert_eq!(w.access(BOB).await, FOLLOWING);
+    w.hidden_block(ALICE, BOB, 73).await;
+    assert_eq!(w.access(BOB).await, blocked);
+    assert_eq!(w.u.request_follow(BOB, ALICE).await.expect("db"), Err(Refusal::BlockedByActor));
+    assert_eq!(w.u.unfollow(BOB, ALICE).await.expect("db"), Ok(blocked));
+    assert_eq!(w.access(BOB).await, blocked);
     w.db.drop_db().await;
 }
