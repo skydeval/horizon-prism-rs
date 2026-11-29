@@ -478,6 +478,10 @@ async fn get_list_subscriptions(State(s): State<UmbraeState>, ConnectInfo(peer):
 
 pub const ACTOR_GET_PROFILE: &str = umbrae_lexicons::ACTOR_GET_PROFILE;
 pub const ACTOR_GET_PROFILE_BLOB: &str = umbrae_lexicons::ACTOR_GET_PROFILE_BLOB;
+/// Umbrae v0.10.8; not yet in the pinned lexicons.
+pub const ACTOR_GET_RELATIONSHIPS: &str = "tools.umbrae.actor.getRelationships";
+/// `getRelationships` takes 1 to this many actors.
+pub const MAX_RELATIONSHIPS: usize = 25;
 
 /// `tools.umbrae.actor.*` (Umbrae v0.7.4): a hidden profile and its blobs
 /// for a viewer's serving app, with the community methods' service auth.
@@ -486,6 +490,7 @@ pub(crate) fn actor_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     router
         .route(&crate::admin::usage::path("private", ACTOR_GET_PROFILE), get(actor_get_profile))
         .route(&crate::admin::usage::path("private", ACTOR_GET_PROFILE_BLOB), get(actor_get_profile_blob))
+        .route(&crate::admin::usage::path("private", ACTOR_GET_RELATIONSHIPS), get(actor_get_relationships))
 }
 
 /// The one answer for no profile, not allowed and not held.
@@ -519,6 +524,26 @@ async fn actor_get_profile(State(s): State<UmbraeState>, ConnectInfo(peer): Conn
         body["status"] = st;
     }
     Ok(super::routes::private_vary(&body))
+}
+
+/// `GET tools.umbrae.actor.getRelationships?actors` (Umbrae v0.10.8): for
+/// each of 1 to 25 actors, `{did, blockedBy, blocking}` over hidden blocks
+/// only: whether it blocks the caller in its block space, and whether the
+/// caller blocks it in the caller's own (false when not held here).
+async fn actor_get_relationships(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let viewer = service_caller(&s, &headers, peer, ACTOR_GET_RELATIONSHIPS).await?;
+    let params = Params::parse(query.as_deref());
+    let actors = params.all("actors");
+    if actors.is_empty() || actors.len() > MAX_RELATIONSHIPS {
+        return Err(XrpcError::invalid(format!("Error: actors must be 1 to {MAX_RELATIONSHIPS} DIDs")));
+    }
+    for a in &actors {
+        did_of(Some(a), "actors")?;
+    }
+    let rows = super::blocklists::relationships(&s.umbrae.pool, &viewer, &actors).await?;
+    super::reads(ACTOR_GET_RELATIONSHIPS, "ok");
+    let relationships: Vec<serde_json::Value> = rows.into_iter().map(|(did, blocked_by, blocking)| json!({"did": did, "blockedBy": blocked_by, "blocking": blocking})).collect();
+    Ok(super::routes::private_vary(&json!({"relationships": relationships})))
 }
 
 /// `GET tools.umbrae.actor.getProfileBlob?actor&cid`: the bytes of a blob

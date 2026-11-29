@@ -20,8 +20,11 @@
 //!   are never synced. The lists themselves are never served.
 //! - **Hidden blocks** (Umbrae v0.10.6): the native blocks in an owner's
 //!   block space, held on the owner's delegation, go into the same table
-//!   marked `hidden`, enforced alike. A pair that is only hidden is never
-//!   shown as a block notice: a quote of it is `#viewNotFound`.
+//!   marked `hidden`, enforced alike. The blocked account is told, as with
+//!   a public block (`getAccess` `blocked`, `requestFollow`
+//!   `BlockedByActor`, `getRelationships`, the blocker's posts blocked to
+//!   it); nobody else ever is: to a third party a quote across a pair that
+//!   is only hidden is `#viewNotFound`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -79,8 +82,8 @@ pub(crate) async fn listed(pool: &PgPool, pairs: &[(String, String)]) -> Result<
 }
 
 /// Of `pairs` (`owner`, `actor`), the ones where `owner` blocks `actor`
-/// only in its block space (Umbrae v0.10.6): enforced, but never shown as
-/// a block notice. One statement.
+/// only in its block space (Umbrae v0.10.6): enforced, and never shown as
+/// a block notice to anyone but the two accounts. One statement.
 ///
 /// # Errors
 ///
@@ -103,7 +106,7 @@ pub(crate) async fn hidden_only(pool: &PgPool, pairs: &[(String, String)]) -> Re
 
 /// The listed pairs `(owner, blocked, hidden)` between `viewer` and any of
 /// `others`, either way: one statement. `hidden`: from the owner's block
-/// space (Umbrae v0.10.6), never a block notice.
+/// space (Umbrae v0.10.6), a notice only to the two accounts.
 ///
 /// # Errors
 ///
@@ -117,6 +120,31 @@ pub(crate) async fn involving(pool: &PgPool, viewer: &str, others: &[String]) ->
         .bind(others)
         .fetch_all(pool)
         .await
+}
+
+/// `tools.umbrae.actor.getRelationships` (Umbrae v0.10.8): for each of
+/// `actors`, in order, `(blocked_by, blocking)`: whether it blocks `viewer`
+/// in its block space, and whether `viewer` blocks it in its own (false
+/// when that space isn't held here). Hidden blocks only. One statement.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn relationships(pool: &PgPool, viewer: &str, actors: &[String]) -> Result<Vec<(String, bool, bool)>, sqlx::Error> {
+    let rows: Vec<(String, String)> = if actors.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as("SELECT owner, blocked FROM private_umbrae_blocks WHERE hidden AND ((owner = $1 AND blocked = ANY($2)) OR (blocked = $1 AND owner = ANY($2)))")
+            .bind(viewer)
+            .bind(actors)
+            .fetch_all(pool)
+            .await?
+    };
+    let pairs: HashSet<(String, String)> = rows.into_iter().collect();
+    Ok(actors
+        .iter()
+        .map(|a| (a.clone(), pairs.contains(&(a.clone(), viewer.to_string())), pairs.contains(&(viewer.to_string(), a.clone()))))
+        .collect())
 }
 
 /// Whether `owner` blocks `other` in its block space (Umbrae v0.10.6).

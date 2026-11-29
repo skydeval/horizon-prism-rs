@@ -124,12 +124,13 @@ async fn the_block_space_holds_hidden_blocks() {
     w.db.drop_db().await;
 }
 
-/// A hidden block never shows as one: Bob's quote of Erin's post is
-/// `#viewNotFound` once she blocks him in hidden mode, where a block list
-/// of hers shows `#viewBlocked`; a hidden list pair and a list pair both
-/// leave the notice.
+/// A hidden block is a notice only to the two accounts (Umbrae v0.10.6,
+/// as revised): Bob's quote of Erin's post is `#viewBlocked` to Bob once
+/// she blocks him in hidden mode, and still `#viewNotFound` to Carol, a
+/// third party, where a block list of hers shows `#viewBlocked` to anyone;
+/// a hidden list pair and a list pair both leave the notice.
 #[tokio::test]
-async fn a_hidden_block_is_never_a_notice() {
+async fn a_hidden_block_is_a_notice_only_to_its_pair() {
     let Some(w) = world("umbrae_v0106_no_notice").await else { return };
     w.host.put(&w.g, BOB, POST, &tid(203), &json!({"$type": POST, "text": "bob quotes", "createdAt": AT, "embed": {"$type": "app.bsky.embed.record", "record": sref(&w.e1, &w.e1c)}}));
     w.sync().await;
@@ -137,7 +138,9 @@ async fn a_hidden_block_is_never_a_notice() {
     w.host.put(&w.bs, ERIN, BLOCK, &tid(10), &block(BOB));
     w.sync_blocks().await;
     let embed = |v: Option<Value>| v.and_then(|v| v["embed"]["record"]["$type"].as_str().map(str::to_string));
-    assert_eq!(embed(w.view(CAROL, &q).await).as_deref(), Some("app.bsky.embed.record#viewNotFound"));
+    assert_eq!(embed(w.view(CAROL, &q).await).as_deref(), Some("app.bsky.embed.record#viewNotFound"), "a third party learns nothing");
+    let own = w.view(BOB, &q).await.expect("his own");
+    assert_eq!(own["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": {"did": ERIN}}));
     // A block list of Erin's on Bob too: the notice is the list's.
     let em = only_me_space(ERIN).expect("only-me");
     w.host.group(&em, &only_me_policy(), &[]);
@@ -151,6 +154,75 @@ async fn a_hidden_block_is_never_a_notice() {
     w.sync_blocks().await;
     w.u.sync_one(emid.expect("only-me"), true).await.expect("sync");
     assert_eq!(w.pairs().await.len(), 2);
+    w.db.drop_db().await;
+}
+
+/// The blocked viewer is told (Umbrae v0.10.6, as revised): Erin blocks Bob
+/// in hidden mode, and Alice quotes and replies to Erin's post. To Bob the
+/// quote is `#viewBlocked` and the thread's parent `#blockedPost`, by
+/// Erin; to Carol, a third party, both are Erin's post as before.
+#[tokio::test]
+async fn the_blocked_viewer_sees_blocked() {
+    let Some(w) = world("umbrae_v0106_blocked_view").await else { return };
+    w.host.put(&w.g, ALICE, POST, &tid(210), &json!({"$type": POST, "text": "alice quotes", "createdAt": AT, "embed": {"$type": "app.bsky.embed.record", "record": sref(&w.e1, &w.e1c)}}));
+    w.host.put(&w.g, ALICE, POST, &tid(211), &json!({"$type": POST, "text": "alice replies", "createdAt": AT, "reply": {"root": sref(&w.e1, &w.e1c), "parent": sref(&w.e1, &w.e1c)}}));
+    w.sync().await;
+    let q = w.g.record(ALICE, POST, &tid(210)).expect("uri").to_string();
+    let r = w.g.record(ALICE, POST, &tid(211)).expect("uri").to_string();
+    let parent = |viewer: &'static str| {
+        let u = Arc::clone(&w.u);
+        let r = r.clone();
+        async move { u.thread(viewer, &r, 0, 5).await.expect("thread").expect("seen").0["parent"].clone() }
+    };
+    let embed_type = |v: Option<Value>| v.and_then(|v| v["embed"]["record"]["$type"].as_str().map(str::to_string));
+    // Before the block: Erin's post for both.
+    assert_eq!(embed_type(w.view(BOB, &q).await).as_deref(), Some("app.bsky.embed.record#viewRecord"));
+    assert_eq!(parent(BOB).await["post"]["uri"], json!(w.e1));
+    w.host.put(&w.bs, ERIN, BLOCK, &tid(10), &block(BOB));
+    w.sync_blocks().await;
+    // Bob: blocked, never not found.
+    assert_eq!(w.view(BOB, &q).await.expect("quote")["embed"]["record"], json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": w.e1, "blocked": true, "author": {"did": ERIN}}));
+    assert_eq!(parent(BOB).await, json!({"$type": "app.nearhorizon.umbrae.defs#blockedPost", "uri": w.e1, "blocked": true, "author": {"did": ERIN}}));
+    assert!(w.view(BOB, &w.e1).await.is_none(), "still not served");
+    // Carol: nothing new.
+    assert_eq!(embed_type(w.view(CAROL, &q).await).as_deref(), Some("app.bsky.embed.record#viewRecord"));
+    let p = parent(CAROL).await;
+    assert_eq!((p["$type"].as_str(), p["post"]["uri"].as_str()), (Some("app.nearhorizon.umbrae.defs#threadViewPost"), Some(w.e1.as_str())));
+    w.db.drop_db().await;
+}
+
+/// `tools.umbrae.actor.getRelationships` (Umbrae v0.10.8): hidden blocks
+/// only, both directions for the caller; a block in a block space not held
+/// here is not known; a third party reads nothing.
+#[tokio::test]
+async fn relationships_read_hidden_blocks_both_ways() {
+    use super::super::blocklists::relationships;
+    let Some(w) = world("umbrae_v0106_relationships").await else { return };
+    w.host.put(&w.bs, ERIN, BLOCK, &tid(10), &block(BOB));
+    w.sync_blocks().await;
+    // Bob blocks Erin in his own block space, which Prism doesn't hold.
+    let bobs = blocks_space(BOB).expect("blocks");
+    w.host.group(&bobs, &only_me_policy(), &[]);
+    w.host.put(&bobs, BOB, BLOCK, &tid(11), &block(ERIN));
+    let r = |did: &str, by: bool, ing: bool| (did.to_string(), by, ing);
+    let ds = |v: &[&str]| v.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+    assert_eq!(relationships(&w.u.pool, BOB, &ds(&[ERIN, CAROL])).await.expect("db"), vec![r(ERIN, true, false), r(CAROL, false, false)], "Bob's own space not held");
+    assert_eq!(relationships(&w.u.pool, ERIN, &ds(&[BOB, CAROL])).await.expect("db"), vec![r(BOB, false, true), r(CAROL, false, false)]);
+    assert_eq!(relationships(&w.u.pool, CAROL, &ds(&[ERIN, BOB])).await.expect("db"), vec![r(ERIN, false, false), r(BOB, false, false)], "a third party");
+    // Held, Bob's block reads as his.
+    let (status, bid) = delegate(&w.host, &w.u, BOB, &bobs).await;
+    assert_eq!(status, Status::Ok);
+    w.u.sync_one(bid.expect("held"), false).await.expect("sync");
+    assert_eq!(relationships(&w.u.pool, BOB, &ds(&[ERIN])).await.expect("db"), vec![r(ERIN, true, true)]);
+    assert_eq!(relationships(&w.u.pool, CAROL, &ds(&[ERIN, BOB])).await.expect("db"), vec![r(ERIN, false, false), r(BOB, false, false)]);
+    // A public block list is not a hidden block.
+    let em = only_me_space(ERIN).expect("only-me");
+    w.host.group(&em, &only_me_policy(), &[]);
+    w.host.put(&em, ERIN, "tools.umbrae.list", &tid(20), &json!({"$type": "tools.umbrae.list", "purpose": "block", "name": "l", "createdAt": AT}));
+    w.host.put(&em, ERIN, "tools.umbrae.listitem", &tid(21), &json!({"$type": "tools.umbrae.listitem", "subject": CAROL, "list": tid(20), "createdAt": AT}));
+    let (_, emid) = delegate(&w.host, &w.u, ERIN, &em).await;
+    w.u.sync_one(emid.expect("only-me"), false).await.expect("sync");
+    assert_eq!(relationships(&w.u.pool, CAROL, &ds(&[ERIN])).await.expect("db"), vec![r(ERIN, false, false)], "list blocks don't count");
     w.db.drop_db().await;
 }
 
