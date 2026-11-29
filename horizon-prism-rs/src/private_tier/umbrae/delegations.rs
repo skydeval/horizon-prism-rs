@@ -160,6 +160,11 @@ impl Umbrae {
         if matches!(kind, Kind::Community | Kind::Private) {
             return Status::Invalid;
         }
+        // A block space (Umbrae v0.10.6) is personal: only its owner's
+        // delegation is taken, whatever its host would say.
+        if kind == Kind::Blocks && caller != space.authority() {
+            return Status::Invalid;
+        }
         let claimed = async {
             let mut conn = self.pool.acquire().await?;
             let (id, _created, sealed) = claim_row(&mut conn, &entry.space, space.authority(), kind).await?;
@@ -179,11 +184,15 @@ impl Umbrae {
         let status = match result {
             Ok(cred) => match self.store_credential(id, &entry.space, space.authority(), kind, &cred, &token).await {
                 Ok(id) => {
-                    if kind == Kind::Profile {
+                    if matches!(kind, Kind::Profile | Kind::Blocks) {
                         // The owner's profile space (Umbrae v0.7.4): known
                         // from now on, and synced before this answers, so
                         // a fresh delegation after a write is served at once.
-                        if let Err(error) = super::profiles::mark_profile_owner(&self.pool, space.authority(), false).await {
+                        // A block space (Umbrae v0.10.6) too: a block
+                        // applies from this answer on.
+                        if kind == Kind::Profile
+                            && let Err(error) = super::profiles::mark_profile_owner(&self.pool, space.authority(), false).await
+                        {
                             tracing::warn!(event = "umbrae_profile_owner_failed", space_id = id, %error, "a profile space's owner could not be recorded; its held space still hides the copies");
                         }
                         self.sync_now(id).await;

@@ -646,7 +646,8 @@ impl Umbrae {
     /// `requestFollow`: `requested`, or `allowed` when the caller already
     /// passes (the owner included); `AccountNotFound` for an actor not
     /// private here, `NotAllowed` for a block either way or one not known
-    /// clear.
+    /// clear. From an account the owner blocks in hidden mode, with no
+    /// public block known, `requested` alike (Umbrae v0.10.6).
     ///
     /// # Errors
     ///
@@ -657,6 +658,17 @@ impl Umbrae {
         }
         if caller == actor {
             return Ok(Ok("allowed"));
+        }
+        // A hidden block (Umbrae v0.10.6) is never told: the request is
+        // taken as from anyone, never listed, and the caller reads
+        // `requested`. A public block still refuses.
+        if super::blocklists::hides(&self.pool, actor, caller).await? {
+            let ctx = Ctx::load(&self.pool, Some(actor), &[caller.to_string()], false).await?;
+            if ctx.public().blocked(actor, caller) == Tri::Yes {
+                return Ok(Err(Refusal::NotAllowed));
+            }
+            sqlx::query("INSERT INTO private_umbrae_follow_requests (owner_did, requester_did) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(actor).bind(caller).execute(&self.pool).await?;
+            return Ok(Ok("requested"));
         }
         let mut memo = Memo::default();
         if self.blocked_between(actor, caller, &mut memo).await? != Tri::No {
@@ -730,6 +742,11 @@ impl Umbrae {
                 approved.push(did);
                 continue;
             }
+            // Never listed (Umbrae v0.10.6): a request from an account the
+            // owner blocks in hidden mode.
+            if super::blocklists::hides(&self.pool, owner, &did).await? {
+                continue;
+            }
             let mut item = json!({"did": did, "createdAt": ts(at)});
             if let Some(h) = handle {
                 item["handle"] = json!(h);
@@ -756,6 +773,11 @@ impl Umbrae {
         }
         if self.admits(actor, caller, &mut Memo::default()).await? {
             return Ok(Ok("allowed"));
+        }
+        // Umbrae v0.10.6: whoever the owner blocks in hidden mode reads
+        // `requested`, approved or not, never `none`.
+        if super::blocklists::hides(&self.pool, actor, caller).await? {
+            return Ok(Ok("requested"));
         }
         let requested: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2)").bind(actor).bind(caller).fetch_one(&self.pool).await?;
         Ok(Ok(if requested { "requested" } else { "none" }))

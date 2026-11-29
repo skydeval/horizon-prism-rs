@@ -871,7 +871,7 @@ async fn get_following_timeline(State(s): State<UmbraeState>, ConnectInfo(peer):
         }
     }
     let listed: std::collections::HashSet<String> =
-        super::blocklists::involving(&s.umbrae.pool, &viewer, &others).await?.into_iter().map(|(owner, blocked)| if owner == viewer { blocked } else { owner }).collect();
+        super::blocklists::involving(&s.umbrae.pool, &viewer, &others).await?.into_iter().map(|(owner, blocked, _)| if owner == viewer { blocked } else { owner }).collect();
     if !listed.is_empty() {
         feed.retain(|item| ["/post/author/did", "/reason/by/did"].iter().all(|p| item.pointer(p).and_then(Value::as_str).is_none_or(|d| !listed.contains(d))));
     }

@@ -396,6 +396,43 @@ async fn the_community_audience_is_served_here() {
     w.db.drop_db().await;
 }
 
+/// `registerBlocks` (Umbrae v0.10.6): a member's block space is synced on
+/// its delegation and its blocks hide its community posts from the blocked
+/// member, with no `checkAccess`; a non-member is `NotAllowed`; a block
+/// token refused is `BlocksNotFound` and the list goes with it.
+#[tokio::test]
+async fn register_blocks_locks_out_in_the_community() {
+    let Some(w) = world("umbrae_cv2_register_blocks").await else { return };
+    let a = w.make(ALICE, OWN);
+    w.make(BOB, OWN);
+    w.host.put(&a, ALICE, POST, &tid(1), &post("alice in art"));
+    w.u.renew_communities().await.expect("renew");
+    w.sync_all().await;
+    let p = a.record(ALICE, POST, &tid(1)).expect("uri").to_string();
+    assert!(w.sees(BOB, &p).await && w.sees(DAN, &p).await);
+    let bs = umbrae::space::blocks_space(ALICE).expect("blocks");
+    w.host.group(&bs, &umbrae::space::only_me_policy(), &[]);
+    w.host.put(&bs, ALICE, "app.bsky.graph.block", &tid(5), &json!({"$type": "app.bsky.graph.block", "subject": DAN, "createdAt": AT}));
+    let token = w.host.delegation(CAROL, &umbrae::space::blocks_space(CAROL).expect("blocks"));
+    assert_eq!(w.u.register_blocks(CAROL, "art", &token).await.expect("db"), Err(Refusal::NotAllowed), "not a member");
+    assert_eq!(w.u.register_blocks(ALICE, "nope", &w.host.delegation(ALICE, &bs)).await.expect("db"), Err(Refusal::CommunityNotFound));
+    assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(ALICE, &bs)).await.expect("db"), Ok(()));
+    assert!(!w.sees(DAN, &p).await, "blocked in hidden mode");
+    assert!(w.sees(BOB, &p).await);
+    // A token for another's block space is refused: BlocksNotFound, and
+    // Alice's list goes.
+    assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(BOB, &bs)).await.expect("db"), Err(Refusal::BlocksNotFound));
+    assert!(w.sees(DAN, &p).await, "the list was dropped");
+    assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(ALICE, &bs)).await.expect("db"), Ok(()));
+    assert!(!w.sees(DAN, &p).await);
+    // Dropped as `member_left` drops it, the blocks go with it.
+    w.u.drop_blocks(ALICE).await.expect("db");
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM private_spaces WHERE uri = $1").bind(bs.to_string()).fetch_one(&w.u.pool).await.expect("count");
+    assert_eq!(held, 0);
+    assert!(w.sees(DAN, &p).await);
+    w.db.drop_db().await;
+}
+
 /// `tools.cairn.appview.checkCommunityMembership` over HTTP: the same
 /// moderation-service auth as the other cairn methods, first; then
 /// `{member}` for a member in any role of a community naming the labeler,

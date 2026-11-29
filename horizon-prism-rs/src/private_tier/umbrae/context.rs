@@ -9,7 +9,9 @@
 //!   both directions are known, a direction `x → y` being known when `x`
 //!   is a member (Prism indexes members' blocks and list blocks);
 //!   otherwise unknown, which denies. A pair on an owner's hidden block
-//!   list is a block too.
+//!   list is a block too, and so is one in an owner's block space
+//!   (Umbrae v0.10.6), kept apart so [`Ctx::public`] can leave it out
+//!   where a block notice would show.
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,6 +31,8 @@ pub(crate) struct Ctx {
     members: HashSet<String>,
     /// `(a, b)` → whether `a` blocks `b`, for the pairs loaded.
     blocks: HashMap<(String, String), bool>,
+    /// `(owner, blocked)` from block spaces: a block, never a notice.
+    hidden: HashSet<(String, String)>,
 }
 
 impl Ctx {
@@ -60,7 +64,7 @@ impl Ctx {
             })
             .collect();
         let members: HashSet<String> = sqlx::query_scalar("SELECT did FROM members WHERE did = ANY($1)").bind(&all).fetch_all(pool).await?.into_iter().collect();
-        let mut ctx = Self { viewer: viewer.map(str::to_string), viewer_active: false, active, members, blocks: HashMap::new() };
+        let mut ctx = Self { viewer: viewer.map(str::to_string), viewer_active: false, active, members, blocks: HashMap::new(), hidden: HashSet::new() };
         if let Some(v) = viewer {
             let status: Option<String> =
                 sqlx::query_scalar("SELECT account_status FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1)").bind(v).fetch_optional(pool).await?;
@@ -73,8 +77,13 @@ impl Ctx {
             }
             // Hidden block lists (§31.5): ORed in, only ever `true`,
             // so an unknown direction never becomes a known `false`.
-            for pair in super::blocklists::involving(pool, v, &others).await? {
-                ctx.blocks.insert(pair, true);
+            // Block spaces' pairs (Umbrae v0.10.6) apart, also only `true`.
+            for (owner, blocked, hidden) in super::blocklists::involving(pool, v, &others).await? {
+                if hidden {
+                    ctx.hidden.insert((owner, blocked));
+                } else {
+                    ctx.blocks.insert((owner, blocked), true);
+                }
             }
         }
         Ok(ctx)
@@ -84,7 +93,7 @@ impl Ctx {
     #[cfg(test)]
     pub(crate) fn fixed(viewer: &str, active: &[(&str, Tri)], members: &[&str], blocks: &[(&str, &str)]) -> Self {
         let members: HashSet<String> = members.iter().map(|s| s.to_string()).collect();
-        let mut out = Self { viewer: Some(viewer.to_string()), viewer_active: true, active: active.iter().map(|(d, t)| (d.to_string(), *t)).collect(), members, blocks: HashMap::new() };
+        let mut out = Self { viewer: Some(viewer.to_string()), viewer_active: true, active: active.iter().map(|(d, t)| (d.to_string(), *t)).collect(), members, blocks: HashMap::new(), hidden: HashSet::new() };
         for (a, b) in blocks {
             out.blocks.insert((a.to_string(), b.to_string()), true);
         }
@@ -102,8 +111,24 @@ impl Ctx {
         self.members.contains(did)
     }
 
+    /// The same snapshot without block spaces' pairs: what a block notice
+    /// may rest on. A hidden block shows as unavailable or not found
+    /// wherever this one doesn't also answer blocked.
+    #[must_use]
+    pub(crate) fn public(&self) -> Self {
+        Self { hidden: HashSet::new(), ..self.clone() }
+    }
+
+    /// Whether the snapshot holds a block-space pair `owner` → `blocked`.
+    pub(crate) fn hides(&self, owner: &str, blocked: &str) -> bool {
+        self.hidden.contains(&(owner.to_string(), blocked.to_string()))
+    }
+
     /// One direction: `Some(blocks)` when known.
     fn direction(&self, x: &str, y: &str) -> Option<bool> {
+        if self.hides(x, y) {
+            return Some(true);
+        }
         match self.blocks.get(&(x.to_string(), y.to_string())) {
             Some(true) => Some(true),
             Some(false) if self.members.contains(x) => Some(false),

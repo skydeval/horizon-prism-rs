@@ -210,7 +210,7 @@ fn audience(held: &Held) -> Option<(u8, &'static str)> {
         Kind::Group => Some((0, "group")),
         Kind::Everyone => Some((3, "everyone")),
         // A 0.7 community copy is never shown (Umbrae v0.8.0).
-        Kind::Community | Kind::OnlyMe | Kind::Labeler | Kind::Profile | Kind::Private => None,
+        Kind::Community | Kind::OnlyMe | Kind::Labeler | Kind::Profile | Kind::Private | Kind::Blocks => None,
     }
 }
 

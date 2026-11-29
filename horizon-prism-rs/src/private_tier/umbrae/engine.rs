@@ -49,6 +49,8 @@ pub(crate) const V042_RESYNC_KEY: &str = "umbrae_v042_resync";
 pub(crate) const V070_RESYNC_KEY: &str = "umbrae_v070_resync";
 /// The one-time v0.7.3 profile-space re-sync's `worker_state` key.
 pub(crate) const V073_RESYNC_KEY: &str = "umbrae_v073_resync";
+/// The one-time v0.10.6 re-sync's `worker_state` key.
+pub(crate) const V0106_RESYNC_KEY: &str = "umbrae_v0106_resync";
 /// A space synced with no notification at least this often.
 pub(crate) const TIMER: Duration = Duration::from_secs(600);
 /// The worker's backoff after a failed sync: 30 s doubling to 10 min.
@@ -104,6 +106,14 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         // Umbrae v0.7.0: a community's feeds, and list subscriptions.
         Checked::Hidden(Record::Feed(_)) => "feed",
         Checked::Hidden(Record::ListSubscription(_)) => "list_subscription",
+        // Umbrae v0.10.6: hidden blocks, the status, verifications, feed
+        // generators, starter packs and opt-outs.
+        Checked::Hidden(Record::Block(_)) => "block",
+        Checked::Hidden(Record::Status(_)) => "status",
+        Checked::Hidden(Record::Verification(_)) => "verification",
+        Checked::Hidden(Record::FeedGenerator(_)) => "feed_generator",
+        Checked::Hidden(Record::Starterpack(_)) => "starterpack",
+        Checked::Hidden(Record::ListOptOut(_)) => "list_opt_out",
         Checked::Labeler(l) => labeler_word(l),
         // Umbrae v0.9.0: an in-space label, in a group or private space.
         Checked::SpaceLabel(_) => "space_label",
@@ -206,6 +216,14 @@ fn target_text(t: &umbrae_lexicons::Target) -> String {
         umbrae_lexicons::Target::Hidden(u) => u.to_string(),
         umbrae_lexicons::Target::Public(p) => p.to_string(),
     }
+}
+
+/// Whether `record` is by the authority of an audience space (a group,
+/// followers, a community or everyone space), where Umbrae v0.10.6 puts
+/// verifications, feed generators and starter packs.
+fn audience_authority(record: &SyncedRecord) -> bool {
+    let space = record.uri.space();
+    matches!(Kind::of(space), Some(Kind::Group | Kind::Community | Kind::Everyone)) && record.uri.author() == space.authority()
 }
 
 /// The row for `record`: a refused post or like is `withheld`, its CID
@@ -348,6 +366,61 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
                 (checked, created_at) = ("invalid", None);
             }
         }
+        Checked::Hidden(Record::Block(b)) => {
+            // Umbrae v0.10.6: in its owner's block space, by the owner, of
+            // another account; the subject where a like keeps its own.
+            let space = record.uri.space();
+            if Kind::of(space) == Some(Kind::Blocks) && author == space.authority() && b.subject != author {
+                created_at = datetime(&b.created_at);
+                reply_parent = Some(b.subject.clone());
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::Status(s)) => {
+            // At `self` in its owner's profile space, by the owner.
+            let space = record.uri.space();
+            if Kind::of(space) == Some(Kind::Profile) && author == space.authority() && record.uri.rkey() == umbrae_lexicons::SELF_RKEY {
+                created_at = datetime(&s.created_at);
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::Verification(v)) => {
+            // By the authority of an audience space; never of itself.
+            if audience_authority(record) && v.subject != author {
+                created_at = datetime(&v.created_at);
+                reply_parent = Some(v.subject.clone());
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::FeedGenerator(g)) => {
+            if audience_authority(record) {
+                created_at = datetime(&g.created_at);
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::Starterpack(p)) => {
+            if audience_authority(record) {
+                created_at = datetime(&p.created_at);
+            } else {
+                checked = "invalid";
+            }
+        }
+        Checked::Hidden(Record::ListOptOut(o)) => {
+            // In an audience space (a community space only its author's
+            // own); the list's URI where a like keeps its subject.
+            let space = record.uri.space();
+            let placed = matches!(Kind::of(space), Some(Kind::Group | Kind::Everyone)) || (Kind::of(space) == Some(Kind::Community) && author == space.authority());
+            if placed {
+                created_at = datetime(&o.created_at);
+                reply_parent = Some(target_text(&o.subject.target));
+            } else {
+                checked = "invalid";
+            }
+        }
         // Its subject where a like keeps its own; an ignored one (another
         // space, `neg`) has none and never applies.
         Checked::SpaceLabel(l) => reply_parent = l.record().map(ToString::to_string),
@@ -356,12 +429,13 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
     let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();
     let record_created_at = created_at;
     // Too long to page by: held, never listed.
-    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark" | "repost" | "follow" | "feed" | "list_subscription") {
+    if uri.len() > MAX_URI && matches!(checked, "post" | "like" | "bookmark" | "repost" | "follow" | "feed" | "list_subscription" | "verification" | "feed_generator" | "starterpack" | "list_opt_out") {
         checked = "invalid";
         (created_at, reply_root, reply_parent, quote) = (None, None, None, None);
     }
-    // The content words a takedown withholds (the hidden profile too).
-    if matches!(checked, "post" | "like" | "repost" | "profile" | "feed") && refused.refuses(&uri, &author) {
+    // The content words a takedown withholds (the hidden profile too;
+    // Umbrae v0.10.6: the status and the new community records).
+    if matches!(checked, "post" | "like" | "repost" | "profile" | "feed" | "status" | "verification" | "feed_generator" | "starterpack") && refused.refuses(&uri, &author) {
         checked = "withheld";
         value = Vec::new();
         (created_at, reply_root, reply_parent, quote) = (None, None, None, None);
@@ -1037,6 +1111,9 @@ impl Umbrae {
         // no `checked` word to tell a list row by (§31.5).
         if kind == Kind::OnlyMe {
             super::blocklists::recompute(tx, id, space).await?;
+        } else if kind == Kind::Blocks {
+            // Umbrae v0.10.6: the owner's hidden blocks.
+            super::blocklists::recompute_hidden(tx, id, space).await?;
         } else {
             // Lists here that owners subscribe to: their blocks follow.
             for (sid, owner) in super::lists::subscribers_of(tx, id).await? {
@@ -1114,6 +1191,19 @@ impl Umbrae {
     /// Database errors.
     pub(crate) async fn resync_v073(&self) -> Result<Vec<i64>, sqlx::Error> {
         self.resync_once(V073_RESYNC_KEY, |k| k == Kind::Profile).await
+    }
+
+    /// At the first start on Umbrae v0.10.6: one full sync of every held
+    /// space but labelers and private spaces, so statuses, block spaces,
+    /// verifications, feed generators, starter packs, opt-outs and public
+    /// mod-list subscriptions held `invalid` before are held as themselves.
+    /// Recorded once in `worker_state`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn resync_v0106(&self) -> Result<Vec<i64>, sqlx::Error> {
+        self.resync_once(V0106_RESYNC_KEY, |k| !matches!(k, Kind::Labeler | Kind::Private)).await
     }
 
     /// Queue one full sync of every held space of a kind `of` accepts,

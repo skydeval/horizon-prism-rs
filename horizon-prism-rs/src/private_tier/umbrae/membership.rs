@@ -34,6 +34,7 @@ pub(crate) enum Refusal {
     InvalidRequest,
     SpaceNotFound,
     ProfileNotFound,
+    BlocksNotFound,
 }
 
 impl Refusal {
@@ -47,6 +48,7 @@ impl Refusal {
             Self::InvalidRequest => "InvalidRequest",
             Self::SpaceNotFound => "SpaceNotFound",
             Self::ProfileNotFound => "ProfileNotFound",
+            Self::BlocksNotFound => "BlocksNotFound",
         }
     }
 }
@@ -284,6 +286,45 @@ impl Umbrae {
             super::delegations::Status::Ok => Ok(Ok(())),
             _ => Ok(Err(Refusal::ProfileNotFound)),
         }
+    }
+
+    /// `registerBlocks` (Umbrae v0.10.6): a member hands over a fresh
+    /// delegation for its own block space, which Prism exchanges and syncs
+    /// at once; its blocks apply from this answer on. When it can't be had
+    /// (no space, a refused token), `BlocksNotFound`, and any block space
+    /// held for the caller is dropped, so a deleted one unblocks.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn register_blocks(self: &Arc<Self>, caller: &str, key: &str, token: &str) -> Outcome<()> {
+        let Some(c) = self.kept_community(key) else { return Ok(Err(Refusal::CommunityNotFound)) };
+        if c.role(caller).is_none() {
+            return Ok(Err(Refusal::NotAllowed));
+        }
+        let Ok(space) = umbrae::space::blocks_space(caller) else { return Ok(Err(Refusal::BlocksNotFound)) };
+        let entry = super::delegations::Entry { space: space.to_string(), token: token.to_string() };
+        match Arc::clone(self).one(caller.to_string(), entry).await {
+            super::delegations::Status::Ok => Ok(Ok(())),
+            _ => {
+                self.drop_blocks(caller).await?;
+                Ok(Err(Refusal::BlocksNotFound))
+            }
+        }
+    }
+
+    /// Drop the block space held for `owner`, and with it its blocks.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn drop_blocks(&self, owner: &str) -> Result<(), sqlx::Error> {
+        let Ok(space) = umbrae::space::blocks_space(owner) else { return Ok(()) };
+        let gone: Vec<i64> = sqlx::query_scalar("DELETE FROM private_spaces WHERE uri = $1 RETURNING id").bind(space.to_string()).fetch_all(&self.pool).await?;
+        for id in gone {
+            self.drop_held(id);
+        }
+        Ok(())
     }
 
     /// `listMembers`, moderators only: newest first by `since`, paged by

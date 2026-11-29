@@ -17,8 +17,12 @@
 //! - Mute and curate lists, label and labeler exemptions and exemptions
 //!   naming public or shared lists are left to Horizon. Shared list spaces
 //!   are never synced. The lists themselves are never served.
+//! - **Hidden blocks** (Umbrae v0.10.6): the native blocks in an owner's
+//!   block space, held on the owner's delegation, go into the same table
+//!   marked `hidden`, enforced alike. A pair that is only hidden is never
+//!   shown as a block notice: a quote of it is `#viewNotFound`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -73,21 +77,87 @@ pub(crate) async fn listed(pool: &PgPool, pairs: &[(String, String)]) -> Result<
     Ok(rows.into_iter().collect())
 }
 
-/// The listed pairs `(owner, blocked)` between `viewer` and any of
-/// `others`, either way: one statement.
+/// Of `pairs` (`owner`, `actor`), the ones where `owner` blocks `actor`
+/// only in its block space (Umbrae v0.10.6): enforced, but never shown as
+/// a block notice. One statement.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub(crate) async fn involving(pool: &PgPool, viewer: &str, others: &[String]) -> Result<Vec<(String, String)>, sqlx::Error> {
+pub(crate) async fn hidden_only(pool: &PgPool, pairs: &[(String, String)]) -> Result<HashSet<(String, String)>, sqlx::Error> {
+    if pairs.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let (owners, actors): (Vec<String>, Vec<String>) = pairs.iter().cloned().unzip();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT owner, blocked FROM private_umbrae_blocks WHERE (owner, blocked) IN (SELECT * FROM unnest($1::text[], $2::text[])) \
+         GROUP BY owner, blocked HAVING bool_and(hidden)",
+    )
+    .bind(&owners)
+    .bind(&actors)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The listed pairs `(owner, blocked, hidden)` between `viewer` and any of
+/// `others`, either way: one statement. `hidden`: from the owner's block
+/// space (Umbrae v0.10.6), never a block notice.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn involving(pool: &PgPool, viewer: &str, others: &[String]) -> Result<Vec<(String, String, bool)>, sqlx::Error> {
     if others.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query_as("SELECT owner, blocked FROM private_umbrae_blocks WHERE (owner = $1 AND blocked = ANY($2)) OR (blocked = $1 AND owner = ANY($2))")
+    sqlx::query_as("SELECT owner, blocked, hidden FROM private_umbrae_blocks WHERE (owner = $1 AND blocked = ANY($2)) OR (blocked = $1 AND owner = ANY($2))")
         .bind(viewer)
         .bind(others)
         .fetch_all(pool)
         .await
+}
+
+/// Whether `owner` blocks `other` in its block space (Umbrae v0.10.6).
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn hides(pool: &PgPool, owner: &str, other: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_umbrae_blocks WHERE owner = $1 AND blocked = $2 AND hidden)").bind(owner).bind(other).fetch_one(pool).await
+}
+
+/// Recompute the owner's hidden blocks from block space `space_id`'s held
+/// rows, inside its apply (Umbrae v0.10.6): the subjects of the owner's
+/// valid blocks there (`umbrae::access::hidden_blocks`), a deleted account
+/// left out. Applied whatever the space's policy or age: a block denies,
+/// so it fails closed; the space's deletion drops them. Returns the
+/// accounts blocked.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn recompute_hidden(conn: &mut PgConnection, space_id: i64, space: &SpaceRef) -> Result<usize, sqlx::Error> {
+    let owner = space.authority();
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT uri, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND checked = 'block'").bind(space_id).bind(owner).fetch_all(&mut *conn).await?;
+    let parsed: Vec<(SpaceRecordUri, BTreeMap<String, umbrae_core::drisl::Value>)> =
+        rows.iter().filter_map(|(uri, value)| Some((SpaceRecordUri::parse(uri).ok()?, super::space_uri::decode_readable(value)?))).collect();
+    let mut blocked: Vec<String> = umbrae::access::hidden_blocks(space, parsed.iter().map(|(u, m)| (u, m))).into_iter().collect();
+    if !blocked.is_empty() {
+        let gone: HashSet<String> = sqlx::query_scalar("SELECT did FROM private_space_gone WHERE did = ANY($1)").bind(&blocked).fetch_all(&mut *conn).await?.into_iter().collect();
+        blocked.retain(|b| !gone.contains(b));
+    }
+    sqlx::query("DELETE FROM private_umbrae_blocks WHERE (space_id = $1 OR owner = $2) AND hidden").bind(space_id).bind(owner).execute(&mut *conn).await?;
+    if !blocked.is_empty() {
+        sqlx::query("INSERT INTO private_umbrae_blocks (space_id, owner, blocked, hidden) SELECT $1, $2, b, true FROM unnest($3::text[]) AS u (b) ON CONFLICT DO NOTHING")
+            .bind(space_id)
+            .bind(owner)
+            .bind(&blocked)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(blocked.len())
 }
 
 /// The accounts the owner of only-me `space` blocks by its held rows:
@@ -225,7 +295,7 @@ pub(crate) async fn recompute(conn: &mut PgConnection, space_id: i64, space: &Sp
         .execute(&mut *conn)
         .await?;
     }
-    sqlx::query("DELETE FROM private_umbrae_blocks WHERE space_id = $1 OR owner = $2").bind(space_id).bind(owner).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM private_umbrae_blocks WHERE (space_id = $1 OR owner = $2) AND NOT hidden").bind(space_id).bind(owner).execute(&mut *conn).await?;
     if !blocked.is_empty() {
         sqlx::query("INSERT INTO private_umbrae_blocks (space_id, owner, blocked) SELECT $1, $2, b FROM unnest($3::text[]) AS u (b) ON CONFLICT DO NOTHING")
             .bind(space_id)

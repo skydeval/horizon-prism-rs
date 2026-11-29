@@ -86,6 +86,7 @@ pub const REMOVE: &str = umbrae_lexicons::COMMUNITY_REMOVE;
 pub const LIST_MINE: &str = umbrae_lexicons::COMMUNITY_LIST_MINE;
 pub const REGISTER_SPACE: &str = umbrae_lexicons::COMMUNITY_REGISTER_SPACE;
 pub const REGISTER_PROFILE: &str = umbrae_lexicons::COMMUNITY_REGISTER_PROFILE;
+pub const REGISTER_BLOCKS: &str = umbrae_lexicons::COMMUNITY_REGISTER_BLOCKS;
 pub const GET_COMMUNITIES: &str = "app.nearhorizon.umbrae.getCommunities";
 
 /// The membership methods and `getCommunities`, on the hidden-post side.
@@ -97,6 +98,7 @@ pub(crate) fn membership_routes(router: Router<UmbraeState>) -> Router<UmbraeSta
         .route(&crate::admin::usage::path("private", LIST_MINE), get(list_mine))
         .route(&crate::admin::usage::path("private", REGISTER_SPACE), post(register_space))
         .route(&crate::admin::usage::path("private", REGISTER_PROFILE), post(register_profile))
+        .route(&crate::admin::usage::path("private", REGISTER_BLOCKS), post(register_blocks))
         .route(&crate::admin::usage::path("private", JOIN), post(join))
         .route(&crate::admin::usage::path("private", LEAVE), post(leave))
         .route(&crate::admin::usage::path("private", DECIDE), post(decide))
@@ -116,6 +118,7 @@ fn refusal(r: super::membership::Refusal) -> XrpcError {
         Refusal::InvalidRequest => "Invalid request",
         Refusal::SpaceNotFound => "The caller's community space does not exist, or fails the policy check",
         Refusal::ProfileNotFound => "The profile space could not be synced",
+        Refusal::BlocksNotFound => "The block space could not be synced",
     };
     let status = if r == Refusal::NotAllowed { StatusCode::FORBIDDEN } else { StatusCode::BAD_REQUEST };
     XrpcError::new(status, r.word(), message)
@@ -261,6 +264,16 @@ async fn register_profile(State(s): State<UmbraeState>, ConnectInfo(peer): Conne
     let input = body_of(&body)?;
     let token = input.delegation_token.filter(|t| !t.is_empty()).ok_or_else(|| XrpcError::invalid("Error: delegationToken is required"))?;
     settle(REGISTER_PROFILE, s.umbrae.register_profile(&caller, &input.key, &token).await)?;
+    Ok(answer(&json!({})))
+}
+
+/// `registerBlocks` (Umbrae v0.10.6): the caller's block space, synced on
+/// its delegation; members only, on the `private` bucket by caller.
+async fn register_blocks(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, REGISTER_BLOCKS).await?;
+    let input = body_of(&body)?;
+    let token = input.delegation_token.filter(|t| !t.is_empty()).ok_or_else(|| XrpcError::invalid("Error: delegationToken is required"))?;
+    settle(REGISTER_BLOCKS, s.umbrae.register_blocks(&caller, &input.key, &token).await)?;
     Ok(answer(&json!({})))
 }
 

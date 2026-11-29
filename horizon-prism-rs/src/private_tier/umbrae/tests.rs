@@ -1107,6 +1107,10 @@ mod following;
 #[path = "v090_tests.rs"]
 mod v090;
 
+/// Umbrae v0.10.6.
+#[path = "v0106_tests.rs"]
+mod v0106;
+
 /// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.
 #[path = "twin_reposts_tests.rs"]
 mod twin_reposts;

@@ -482,6 +482,35 @@ async fn follow_requests_and_access() {
     w.db.drop_db().await;
 }
 
+/// Umbrae v0.10.6: Alice blocks Bob (approved) and Dan in hidden mode.
+/// Bob gets no `write` and no posts, and reads `requested`; Dan's request
+/// is taken, never listed, and reads `requested`. Unblocked, Bob passes
+/// again.
+#[tokio::test]
+async fn hidden_blocks_lock_out_without_telling() {
+    let Some(w) = world("umbrae_pa_hidden_blocks").await else { return };
+    let bs = umbrae::space::blocks_space(ALICE).expect("blocks");
+    w.host.group(&bs, &umbrae::space::only_me_policy(), &[]);
+    let block = |s: &str| json!({"$type": "app.bsky.graph.block", "subject": s, "createdAt": AT});
+    w.host.put(&bs, ALICE, "app.bsky.graph.block", &tid(50), &block(BOB));
+    w.host.put(&bs, ALICE, "app.bsky.graph.block", &tid(51), &block(DAN));
+    let token = w.host.delegation(ALICE, &bs);
+    let answer = w.u.put_delegations(ALICE, vec![super::super::delegations::Entry { space: bs.to_string(), token }]).await.expect("call");
+    assert_eq!(answer.results[0].1, super::super::delegations::Status::Ok);
+    assert_eq!(w.u.check_access(&w.space, Some(BOB), None).await.0, Answer::NONE, "no write");
+    assert!(w.records(BOB).await.is_empty());
+    assert_eq!(w.u.get_access(BOB, ALICE).await.expect("db"), Ok("requested"));
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db"), Ok("requested"));
+    assert_eq!(w.u.get_access(DAN, ALICE).await.expect("db"), Ok("requested"));
+    let (list, _) = w.u.list_requests(ALICE, 50, None).await.expect("db").expect("owner");
+    assert!(list.is_empty(), "never listed to the owner");
+    w.host.delete(&bs, ALICE, "app.bsky.graph.block", &tid(50));
+    w.sync_all().await;
+    assert_eq!(w.u.check_access(&w.space, Some(BOB), None).await.0, Answer { read: false, write: true });
+    assert_eq!(w.records(BOB).await.len(), 2);
+    w.db.drop_db().await;
+}
+
 /// The moderator bypass is the moderation paths only: a private post's
 /// record versions are served to moderation whatever the rules, while
 /// `checkAccess` and the reads know nothing of moderators.

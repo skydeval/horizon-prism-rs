@@ -375,10 +375,15 @@ impl Umbrae {
                 // Umbrae v0.9.0: replies, likes and reposts of an everyone
                 // post go into its space, so an admitted account reads and
                 // writes; Prism's everyone-space labelers write only.
+                // Umbrae v0.10.6: nothing for an account the owner blocks in
+                // hidden mode, or that so blocks the owner; a lookup that
+                // fails denies. A labeler keeps its write.
                 if repo == space.authority() {
                     (Answer::FULL, "owner", None)
                 } else if self.everyone_labelers().contains(repo) {
                     (Answer::WRITE, "labeler", None)
+                } else if super::blocklists::hides(&self.pool, space.authority(), repo).await.unwrap_or(true) || super::blocklists::hides(&self.pool, repo, space.authority()).await.unwrap_or(true) {
+                    (Answer::NONE, "hidden_block", None)
                 } else if sets.is_member(repo) {
                     (Answer::FULL, "admitted", None)
                 } else {
@@ -782,7 +787,7 @@ impl Umbrae {
 
     /// After `did` left a community or was removed: when it's a member of
     /// none here and not an account Prism admits, its held profile space
-    /// goes (v2 §8).
+    /// goes (v2 §8), and its block space (Umbrae v0.10.6).
     ///
     /// # Errors
     ///
@@ -798,6 +803,7 @@ impl Umbrae {
         if admitted {
             return Ok(());
         }
+        self.drop_blocks(did).await?;
         let Ok(space) = umbrae::space::profile_space(did) else { return Ok(()) };
         if let Some(h) = self.held_space(&space.to_string()) {
             sqlx::query("DELETE FROM private_spaces WHERE id = $1").bind(h.id).execute(&self.pool).await?;

@@ -367,9 +367,10 @@ impl Umbrae {
 
     /// Whether `viewer` may see `held` now: a hidden-post space, live (or
     /// the viewer is its authority), and `can_view_space`. A profile space
-    /// is no hidden-post space: its profile is served by its audiences.
+    /// is no hidden-post space: its profile is served by its audiences; nor
+    /// is a block space.
     pub(crate) fn may_see(&self, viewer: &str, held: &Held, ctx: &Ctx, now: DateTime<Utc>) -> bool {
-        !matches!(held.kind, Kind::Labeler | Kind::Profile)
+        !matches!(held.kind, Kind::Labeler | Kind::Profile | Kind::Blocks)
             && self.kind_served(held.kind)
             && (held.live(self.cfg.serve_stale_mins, now) || viewer == held.space.authority())
             && can_view_space(Some(viewer), &self.seen_state(viewer, held), ctx)
@@ -410,7 +411,7 @@ impl Umbrae {
         let everyone = self.switches().everyone;
         self.all_held()
             .values()
-            .filter(|h| !matches!(h.kind, Kind::Labeler | Kind::Profile | Kind::Private) && (h.space.authority() == viewer || readable.contains(&h.id) || (h.kind == Kind::Everyone && everyone)))
+            .filter(|h| !matches!(h.kind, Kind::Labeler | Kind::Profile | Kind::Private | Kind::Blocks) && (h.space.authority() == viewer || readable.contains(&h.id) || (h.kind == Kind::Everyone && everyone)))
             .cloned()
             .collect()
     }
@@ -513,11 +514,15 @@ impl Umbrae {
         }
         // Quotes by an account the quoted post's author lists: blocked
         // embeds, for every viewer, by one lookup.
+        // A pair only in a block space (Umbrae v0.10.6) is never a notice:
+        // its quote is `#viewNotFound`.
         let mut listed: HashSet<(String, String)> = HashSet::new();
+        let mut hidden_only: HashSet<(String, String)> = HashSet::new();
         if quotes {
             let pairs: Vec<(String, String)> =
                 shown.iter().filter_map(|(row, _, _, record)| Some((blocklists::uri_author(&quote_of(record)?.0)?, row.repo.clone()))).collect();
             listed = blocklists::listed(&self.pool, &pairs).await?;
+            hidden_only = blocklists::hidden_only(&self.pool, &pairs).await?;
         }
         let blocked_quote = |row: &PostRow, target: &str| blocklists::uri_author(target).filter(|a| listed.contains(&(a.clone(), row.repo.clone())));
         // The hidden posts quoted, as a direct fetch shows them; and those
@@ -621,7 +626,7 @@ impl Umbrae {
             } else if quotes {
                 quote_of(&record).map(|(target, media)| {
                     let inner = if let Some(author) = blocked_quote(&row, &target) {
-                        blocklists::view_blocked(&target, &author)
+                        if hidden_only.contains(&(author.clone(), row.repo.clone())) { quote_not_found(&target) } else { blocklists::view_blocked(&target, &author) }
                     } else if !umbrae_core::uri::is_space_uri(&target) {
                         // Public: hydrated by the route, this when it fails.
                         quote_not_found(&target)
@@ -965,7 +970,8 @@ impl Umbrae {
     /// Of `uris`, the posts in community spaces the viewer gets the
     /// placeholder for (`referenced_post` says `Unavailable`): deleted, not
     /// held, its author no longer a writer, or its space failing the
-    /// policy check. A block is never one.
+    /// policy check. A block is never one, unless it is only a hidden
+    /// block (Umbrae v0.10.6), which never shows as one.
     pub(crate) async fn unavailable(&self, viewer: &str, uris: &[String]) -> Result<HashSet<String>, sqlx::Error> {
         let wanted: Vec<String> = uris.iter().filter(|u| SpaceRecordUri::parse(u).is_ok_and(|p| umbrae::space::is_community_space(p.space()))).cloned().collect::<HashSet<_>>().into_iter().collect();
         let mut out = HashSet::new();
@@ -976,13 +982,18 @@ impl Umbrae {
         let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
         dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
         let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let public = ctx.public();
         let now = Utc::now();
         let have: HashMap<String, i64> = rows.iter().map(|r| (r.uri.clone(), r.space_id)).collect();
         for u in wanted {
             let Ok(p) = SpaceRecordUri::parse(&u) else { continue };
             let held = have.get(&u).and_then(|id| self.held(*id)).filter(|h| self.kind_served(h.kind) && (h.live(self.cfg.serve_stale_mins, now) || viewer == h.space.authority()));
             let state = held.as_ref().map(|h| self.seen_state(viewer, h));
-            if umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx) == umbrae::community::ReferencedPost::Unavailable {
+            // A hidden block (Umbrae v0.10.6) is never a notice: blocked
+            // only with the block spaces' pairs in, it is the placeholder.
+            let shown = umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx);
+            let hidden = shown == umbrae::community::ReferencedPost::Blocked && umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &public) != umbrae::community::ReferencedPost::Blocked;
+            if shown == umbrae::community::ReferencedPost::Unavailable || hidden {
                 out.insert(u);
             }
         }

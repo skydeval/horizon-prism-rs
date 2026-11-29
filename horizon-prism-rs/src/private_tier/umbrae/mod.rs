@@ -102,6 +102,9 @@ pub(crate) enum Kind {
     /// umbrae-private-accounts v1): read only by Prism, served only under
     /// its owner's rules.
     Private,
+    /// An account's block space (key `blocks`, Umbrae v0.10.6): its hidden
+    /// blocks, read on the owner's delegation; enforced, never served.
+    Blocks,
 }
 
 impl Kind {
@@ -111,6 +114,7 @@ impl Kind {
             umbrae::SPACE_TYPE if umbrae::space::is_community_space(space) => Some(Self::Community),
             umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::EVERYONE_SKEY => Some(Self::Everyone),
             umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::PROFILE_SKEY => Some(Self::Profile),
+            umbrae::SPACE_TYPE if space.skey() == umbrae_lexicons::BLOCKS_SKEY => Some(Self::Blocks),
             umbrae::SPACE_TYPE => Some(Self::Group),
             umbrae::LABELER_SPACE_TYPE => Some(Self::Labeler),
             private_accounts::PRIVATE_SPACE_TYPE if space.skey() == private_accounts::PRIVATE_SKEY => Some(Self::Private),
@@ -127,6 +131,7 @@ impl Kind {
             Self::Everyone => "everyone",
             Self::Profile => "profile",
             Self::Private => "private",
+            Self::Blocks => "blocks",
         }
     }
 
@@ -139,6 +144,7 @@ impl Kind {
             "everyone" => Some(Self::Everyone),
             "profile" => Some(Self::Profile),
             "private" => Some(Self::Private),
+            "blocks" => Some(Self::Blocks),
             _ => None,
         }
     }
@@ -396,6 +402,12 @@ pub(crate) async fn start(
         let resync = umbrae.resync_v073().await.map_err(|e| format!("queueing the Umbrae v0.7.3 re-sync: {e}"))?;
         if !resync.is_empty() {
             tracing::info!(event = "umbrae_v073_resync", spaces = resync.len(), "every held profile space is synced in full once for v0.7.3");
+        }
+        // Umbrae v0.10.6's records, once: every held space but labelers
+        // and private spaces.
+        let resync = umbrae.resync_v0106().await.map_err(|e| format!("queueing the Umbrae v0.10.6 re-sync: {e}"))?;
+        if !resync.is_empty() {
+            tracing::info!(event = "umbrae_v0106_resync", spaces = resync.len(), "every held space is synced in full once for v0.10.6");
         }
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
