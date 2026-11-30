@@ -1111,12 +1111,12 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.10.10` (the private timeline and getAdmitting).
+/// The pin: the vendored export is Umbrae `v0.10.11` (notifications for private accounts).
 #[test]
-fn umbrae_is_pinned_at_v0_10_10() {
+fn umbrae_is_pinned_at_v0_10_11() {
     let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
     let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.10.10", "commit 076ac7679ccc7a2bae6a043637397bf25bd60d81"]);
+    assert_eq!(lines, ["tag v0.10.11", "commit 3c24e39f9e27dd2f536836e2f211332f4a122709"]);
 }
 
 /// Umbrae v0.7.4: the one hidden profile in the owner's profile space.
