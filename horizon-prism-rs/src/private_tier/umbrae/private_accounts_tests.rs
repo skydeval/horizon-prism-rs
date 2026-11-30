@@ -1030,3 +1030,83 @@ async fn umbrae_v0108_access_public_and_hidden_blocks() {
     assert_eq!(w.access(BOB).await, blocked);
     w.db.drop_db().await;
 }
+
+// `tools.umbrae.private.getAdmitting` and `getTimeline`.
+
+impl World {
+    /// `owner` private here too, with no rules record and no followers
+    /// space: its approvals in its space admit.
+    async fn also_private(&self, owner: &str) -> SpaceRef {
+        let space = private_space(owner).expect("space");
+        self.host.account(owner);
+        self.host.group(&space, &managed_policy(OWN), &[]);
+        assert_eq!(self.u.register_private(owner, None).await.expect("db"), Ok("none"));
+        self.sync_all().await;
+        space
+    }
+
+    /// Alice's rules: approved followers, and the accounts she follows.
+    async fn following_too(&self) {
+        let rules = json!({"$type": RULES, "allow": [{"$type": umbrae_lexicons::PRIVATE_RULE_APPROVED_FOLLOWERS}, {"$type": RULE_FOLLOWING}], "createdAt": AT});
+        self.host.put(&self.space, ALICE, RULES, "self", &rules);
+        self.sync_all().await;
+    }
+
+    async fn admitting(&self, caller: &str, actors: &[&str]) -> Vec<String> {
+        let actors: Vec<String> = actors.iter().map(|a| (*a).to_string()).collect();
+        self.u.admitting(caller, &actors).await.expect("db")
+    }
+
+    /// `getAdmitting` names exactly the actors `getAccess` answers `owner`
+    /// or `allowed` for, for every caller.
+    async fn admitting_matches_access(&self) {
+        let all = [ALICE, BOB, CAROL, DAN];
+        for caller in all {
+            let mut want = Vec::new();
+            for actor in all {
+                if matches!(self.u.get_access(caller, actor).await.expect("db").map(|a| a.state), Ok("owner" | "allowed")) {
+                    want.push(actor.to_string());
+                }
+            }
+            assert_eq!(self.admitting(caller, &all).await, want, "{caller}");
+        }
+    }
+}
+
+/// `getAdmitting`: the private accounts the caller may see now, in the
+/// order asked and each once: an approved follower's, one a rule admits it
+/// to, its own; never one that doesn't admit it, one not private here, or
+/// one with a block either way, public or hidden. As `getAccess` throughout.
+#[tokio::test]
+async fn umbrae_admitting_names_who_the_caller_may_see() {
+    let Some(w) = world("umbrae_pa_admitting").await else { return };
+    let carols = w.also_private(CAROL).await;
+    w.host.put(&carols, CAROL, pa::APPROVAL, &tid(40), &approval_of(DAN, AT));
+    w.sync_all().await;
+    assert_eq!(w.admitting(BOB, &[ALICE, CAROL, DAN, ALICE]).await, [ALICE], "admitted; not admitted; not private; once");
+    assert_eq!(w.admitting(DAN, &[CAROL, ALICE]).await, [CAROL]);
+    assert_eq!(w.admitting(ALICE, &[BOB, ALICE, CAROL]).await, [ALICE], "the owner");
+    assert_eq!(w.admitting(CAROL, &[CAROL, ALICE]).await, [CAROL]);
+    assert!(w.admitting(BOB, &[DAN]).await.is_empty(), "nobody private");
+    w.admitting_matches_access().await;
+    // A rule admits Dan to Alice's: she follows him.
+    w.following_too().await;
+    crate::test_support::graph::follow(&w.u.pool, ALICE, DAN, "3kfollowadm1").await;
+    assert_eq!(w.admitting(DAN, &[ALICE, CAROL]).await, [ALICE, CAROL]);
+    w.admitting_matches_access().await;
+    // A block either way leaves the account out: public, then hidden.
+    crate::test_support::graph::block(&w.u.pool, ALICE, BOB, "3kblockadm01").await;
+    assert!(w.admitting(BOB, &[ALICE]).await.is_empty(), "the owner blocks the caller");
+    w.unblock_all().await;
+    crate::test_support::graph::block(&w.u.pool, DAN, CAROL, "3kblockadm02").await;
+    assert_eq!(w.admitting(DAN, &[ALICE, CAROL]).await, [ALICE], "the caller blocks the owner");
+    w.admitting_matches_access().await;
+    w.unblock_all().await;
+    assert_eq!(w.admitting(BOB, &[ALICE]).await, [ALICE]);
+    w.hidden_block(ALICE, BOB, 74).await;
+    w.hidden_block(DAN, ALICE, 75).await;
+    assert!(w.admitting(BOB, &[ALICE]).await.is_empty(), "hidden, the owner's");
+    assert_eq!(w.admitting(DAN, &[ALICE, CAROL]).await, [CAROL], "hidden, the caller's");
+    w.admitting_matches_access().await;
+    w.db.drop_db().await;
+}

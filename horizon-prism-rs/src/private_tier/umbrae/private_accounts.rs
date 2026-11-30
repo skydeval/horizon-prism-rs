@@ -16,6 +16,8 @@ pub use umbrae_lexicons::{
 
 /// Prism's own notifications read for owners.
 pub const LIST_NOTIFICATIONS: &str = "app.nearhorizon.umbrae.listPrivateNotifications";
+/// Not in the pinned lexicons yet (Umbrae v0.10.10).
+pub const GET_ADMITTING: &str = "tools.umbrae.private.getAdmitting";
 /// `getRecords`' union members.
 pub const RECORD_DEF: &str = "tools.umbrae.private.getRecords#record";
 pub const NOT_FOUND_DEF: &str = "tools.umbrae.private.getRecords#notFound";

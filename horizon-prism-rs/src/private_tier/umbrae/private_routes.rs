@@ -15,7 +15,7 @@ use axum::response::Response;
 use serde_json::json;
 
 use super::private_accounts as pa;
-use super::private_serve::{DEFAULT_PAGE, MAX_PAGE, MAX_URIS, Refusal};
+use super::private_serve::{DEFAULT_PAGE, MAX_ACTORS, MAX_PAGE, MAX_URIS, Refusal};
 use super::routes::{UmbraeState, private_json};
 use crate::xrpc::auth::Params;
 use crate::xrpc::errors::XrpcError;
@@ -32,6 +32,7 @@ pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
         .route(&p(pa::UNFOLLOW), post(unfollow))
         .route(&p(pa::LIST_REQUESTS), get(list_requests))
         .route(&p(pa::GET_ACCESS), get(get_access))
+        .route(&p(pa::GET_ADMITTING), get(get_admitting))
         .route(&p(pa::LIST_RECORDS), get(list_records))
         .route(&p(pa::GET_RECORDS), get(get_records))
         .route(&p(pa::LIST_INTERACTIONS), get(list_interactions))
@@ -214,6 +215,23 @@ async fn get_access(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo
     let actor = did_of(params.one("actor"), "actor")?;
     let access = settled(pa::GET_ACCESS, s.umbrae.get_access(&did, &actor).await?)?;
     Ok(super::routes::private_vary(&access.body()))
+}
+
+/// `GET tools.umbrae.private.getAdmitting?actors`: of 1 to 100 actors, the
+/// private accounts here the caller may see now, `{admitting: [did]}`.
+async fn get_admitting(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::GET_ADMITTING).await?;
+    let params = Params::parse(query.as_deref());
+    let actors = params.all("actors");
+    if actors.is_empty() || actors.len() > MAX_ACTORS {
+        return Err(XrpcError::invalid(format!("Error: actors must be 1 to {MAX_ACTORS} DIDs")));
+    }
+    for a in &actors {
+        did_of(Some(a), "actors")?;
+    }
+    let admitting = s.umbrae.admitting(&did, &actors).await?;
+    super::reads(pa::GET_ADMITTING, "ok");
+    Ok(super::routes::private_vary(&json!({"admitting": admitting})))
 }
 
 async fn list_records(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {

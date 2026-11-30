@@ -37,6 +37,8 @@ pub(crate) const MAX_PAGE: u32 = 100;
 pub(crate) const DEFAULT_PAGE: u32 = 50;
 /// `getRecords` takes this many URIs at most.
 pub(crate) const MAX_URIS: usize = 25;
+/// `getAdmitting` takes this many actors at most.
+pub(crate) const MAX_ACTORS: usize = 100;
 
 /// Why a private-account call was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,6 +422,69 @@ const SIGHTED: &str = "SELECT r.rkey, r.value, s.seen FROM private_space_records
      LEFT JOIN private_umbrae_approval_sightings s ON (s.space_id, s.repo, s.collection, s.rkey) = (r.space_id, r.repo, r.collection, r.rkey) \
      WHERE r.space_id = $1 AND r.repo = $2 AND r.collection = $3 AND r.checked = 'pa_approval'";
 
+/// The approvals naming one account in many spaces, with their first
+/// sightings: `(space, repo, rkey, value, seen)`.
+const SIGHTED_OF: &str = "SELECT r.space_id, r.repo, r.rkey, r.value, s.seen FROM private_space_records r \
+     LEFT JOIN private_umbrae_approval_sightings s ON (s.space_id, s.repo, s.collection, s.rkey) = (r.space_id, r.repo, r.collection, r.rkey) \
+     WHERE r.checked = 'pa_approval' AND r.reply_parent = $1 AND r.space_id = ANY($2) AND r.collection = $3";
+
+/// A row of [`SIGHTED_OF`].
+type SightedOf = (i64, String, String, Vec<u8>, Option<i64>);
+
+/// What [`Umbrae::admits_many`] decides for one viewer and one owner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Admitted {
+    /// The viewer passes the owner's rules now, as [`Umbrae::admits`].
+    pub admits: bool,
+    /// `getAccess`' `following`: admitted, and by `#approvedFollowers`.
+    pub following: bool,
+}
+
+/// A stored rules value as the rules: one that fails validation is
+/// `Rules::default()`, the owner alone.
+fn rules_from(h: &Held, value: &[u8]) -> Rules {
+    let Ok(uri) = h.space.record(h.space.authority(), pa::RULES, pa::PRIVATE_SKEY) else { return Rules::default() };
+    match drisl::decode(value) {
+        Ok(drisl::Value::Map(m)) => match umbrae_lexicons::validate_private_record(&uri, &m) {
+            Ok(Some(PrivateRecord::Rules(r))) => r,
+            _ => Rules::default(),
+        },
+        _ => Rules::default(),
+    }
+}
+
+/// Whether `viewer` is an approved follower of `h`'s owner, from the
+/// owner's approvals naming it (`records`), its unfollow on record and,
+/// only when neither settles it, its membership of the followers space
+/// (`member`): the decision of [`Umbrae::approved`].
+fn approved_from(h: &Held, viewer: &str, rules: Option<&Rules>, records: &Sighted, unfollowed: Option<Unfollowed>, member: impl FnOnce() -> Tri) -> Tri {
+    let owner = h.space.authority();
+    let unfollows: std::collections::BTreeMap<(String, String), Unfollowed> = unfollowed.iter().map(|u| ((owner.to_string(), viewer.to_string()), *u)).collect();
+    if umbrae::private::approved_followers_since(&h.space, records.iter().map(|(u, m, s)| (u, m, *s)), &unfollows).contains(viewer) {
+        return Tri::Yes;
+    }
+    if rules.is_some_and(|r| r.approvals_in_space) || unfollowed.is_some() {
+        return Tri::No;
+    }
+    match member() {
+        Tri::Yes => Tri::Yes,
+        _ => Tri::No,
+    }
+}
+
+/// The rules that admit: `#approvedFollowers` with no rules record.
+fn allow_of(rules: Option<&Rules>) -> Vec<Rule> {
+    rules.map_or_else(|| vec![Rule::ApprovedFollowers], |r| r.allow.clone())
+}
+
+/// The owner's own lists its rules name, each once.
+fn lists_of(owner: &str, allow: &[Rule]) -> Vec<String> {
+    let mut lists: Vec<String> = allow.iter().filter_map(|r| if let Rule::List(l) = r && l.did == owner { Some(l.to_string()) } else { None }).collect();
+    lists.sort_unstable();
+    lists.dedup();
+    lists
+}
+
 impl Umbrae {
     /// The live switch `umbrae.private_accounts.enabled`; off until the
     /// live settings are handed over.
@@ -452,9 +517,28 @@ impl Umbrae {
         }
         let space = umbrae::space::private_space(owner).ok()?;
         let h = self.held_space(&space.to_string()).filter(|h| h.kind == Kind::Private)?;
-        let own = self.own_ref();
-        let sound = h.state.policy.as_ref().is_some_and(|p| umbrae::space::check_private_policy(&h.space, &own, p).is_ok());
-        (sound && !h.state.deleted && h.live(self.cfg.serve_stale_mins, Utc::now())).then_some(h)
+        self.private_served(&h, &self.own_ref(), Utc::now()).then_some(h)
+    }
+
+    /// Whether a held private space is served now: its policy names this
+    /// app (`own`), it isn't deleted, and it synced within
+    /// `serve_stale_mins`.
+    fn private_served(&self, h: &Held, own: &str, now: DateTime<Utc>) -> bool {
+        let sound = h.state.policy.as_ref().is_some_and(|p| umbrae::space::check_private_policy(&h.space, own, p).is_ok());
+        sound && !h.state.deleted && h.live(self.cfg.serve_stale_mins, now)
+    }
+
+    /// [`Self::private_held`] for many owners in one pass over the held
+    /// spaces, by owner.
+    pub(crate) fn private_held_many(&self, owners: &HashSet<&str>) -> HashMap<String, Arc<Held>> {
+        let (own, now) = (self.own_ref(), Utc::now());
+        let registered = self.private_owners.load();
+        self.all_held()
+            .values()
+            .filter(|h| h.kind == Kind::Private && pa::is_private_space(&h.space))
+            .filter(|h| owners.contains(h.space.authority()) && registered.contains(h.space.authority()) && self.private_served(h, &own, now))
+            .map(|h| (h.space.authority().to_string(), Arc::clone(h)))
+            .collect()
     }
 
     /// The owner's rules record, `None` with none; one that fails
@@ -467,16 +551,7 @@ impl Umbrae {
             .bind(pa::PRIVATE_SKEY)
             .fetch_optional(&self.pool)
             .await?;
-        let Some(value) = value else { return Ok(None) };
-        let Ok(uri) = h.space.record(h.space.authority(), pa::RULES, pa::PRIVATE_SKEY) else { return Ok(Some(Rules::default())) };
-        let rules = match drisl::decode(&value) {
-            Ok(drisl::Value::Map(m)) => match umbrae_lexicons::validate_private_record(&uri, &m) {
-                Ok(Some(PrivateRecord::Rules(r))) => r,
-                _ => Rules::default(),
-            },
-            _ => Rules::default(),
-        };
-        Ok(Some(rules))
+        Ok(value.map(|v| rules_from(h, &v)))
     }
 
     /// Whether `viewer` is an approved follower of `owner` (Umbrae v0.9.1):
@@ -496,17 +571,7 @@ impl Umbrae {
             sqlx::query_as(&format!("{SIGHTED} AND r.reply_parent = $4")).bind(h.id).bind(owner).bind(pa::APPROVAL).bind(viewer).fetch_all(&self.pool).await?;
         let records = sighted(h, rows);
         let unfollowed = unfollow_of(&self.pool, owner, viewer).await?;
-        let unfollows: std::collections::BTreeMap<(String, String), Unfollowed> = unfollowed.iter().map(|u| ((owner.to_string(), viewer.to_string()), *u)).collect();
-        if umbrae::private::approved_followers_since(&h.space, records.iter().map(|(u, m, s)| (u, m, *s)), &unfollows).contains(viewer) {
-            return Ok(Tri::Yes);
-        }
-        if rules.is_some_and(|r| r.approvals_in_space) || unfollowed.is_some() {
-            return Ok(Tri::No);
-        }
-        Ok(match self.followers_member(owner, viewer) {
-            Tri::Yes => Tri::Yes,
-            _ => Tri::No,
-        })
+        Ok(approved_from(h, viewer, rules, &records, unfollowed, || self.followers_member(owner, viewer)))
     }
 
     /// Whether `viewer` is a reading member of `owner`'s followers space,
@@ -517,10 +582,29 @@ impl Umbrae {
     /// in `checkAccess` and every read alike.
     fn followers_member(&self, owner: &str, viewer: &str) -> Tri {
         let Ok(space) = SpaceRef::new(owner, umbrae::SPACE_TYPE, umbrae_lexicons::FOLLOWERS_SKEY) else { return Tri::Unknown };
+        self.held_space(&space.to_string()).map_or(Tri::Unknown, |h| self.followers_read(&h, viewer, Utc::now()))
+    }
+
+    /// [`Self::followers_member`] of the held followers space `h`.
+    fn followers_read(&self, h: &Held, viewer: &str, now: DateTime<Utc>) -> Tri {
         let window = self.cfg.private_accounts.followers_stale_hours.saturating_mul(60);
-        let held = self.held_space(&space.to_string()).filter(|h| h.kind == Kind::Group && h.live(window, Utc::now()));
-        let Some(h) = held.filter(|h| h.state.policy.as_ref().is_some_and(|p| umbrae::space::check_policy(&h.space, p).is_ok())) else { return Tri::Unknown };
+        let sound = h.kind == Kind::Group && h.live(window, now) && h.state.policy.as_ref().is_some_and(|p| umbrae::space::check_policy(&h.space, p).is_ok());
+        if !sound {
+            return Tri::Unknown;
+        }
         if h.state.members.get(viewer).is_some_and(|a| a.read) { Tri::Yes } else { Tri::No }
+    }
+
+    /// [`Self::followers_member`] for `viewer` and many owners in one pass
+    /// over the held spaces, by owner; an owner with no held followers
+    /// space is absent, `Unknown`.
+    pub(super) fn followers_members(&self, owners: &HashSet<&str>, viewer: &str) -> HashMap<String, Tri> {
+        let now = Utc::now();
+        self.all_held()
+            .values()
+            .filter(|h| h.kind != Kind::Labeler && h.space.space_type() == umbrae::SPACE_TYPE && h.space.skey() == umbrae_lexicons::FOLLOWERS_SKEY && owners.contains(h.space.authority()))
+            .map(|h| (h.space.authority().to_string(), self.followers_read(h, viewer, now)))
+            .collect()
     }
 
     /// Public follows `(a follows b, b follows a)`.
@@ -625,6 +709,145 @@ impl Umbrae {
         k.blocked = self.blocked_between(owner, viewer, memo).await?;
         k.active = self.active_of(viewer).await?;
         Ok(can_view_private(Some(viewer), owner, rules.as_ref(), &k, &k))
+    }
+
+    /// [`Self::admits`] for one viewer and many owners, in a fixed number
+    /// of statements however many owners: the owners' rules, their
+    /// approvals naming the viewer and its unfollows, the follows either
+    /// way, the owners' lists it is on, and for the owners whose rules it
+    /// passes, the blocks (stored, list and hidden in one load, then
+    /// Farsight for the pairs not known clear) and its status. Each owner is
+    /// decided by `can_view_private` as [`Self::decide_now`] decides one,
+    /// and remembered in `memo`. An owner not served here admits nobody but
+    /// itself.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn admits_many(&self, viewer: &str, owners: &[String], memo: &mut Memo) -> Result<HashMap<String, Admitted>, sqlx::Error> {
+        let mut out: HashMap<String, Admitted> = owners.iter().map(|o| (o.clone(), Admitted { admits: o == viewer, following: false })).collect();
+        let wanted: HashSet<&str> = owners.iter().map(String::as_str).filter(|o| *o != viewer).collect();
+        let held = self.private_held_many(&wanted);
+        if held.is_empty() {
+            return Ok(out);
+        }
+        let ids: Vec<i64> = held.values().map(|h| h.id).collect();
+        let rows: Vec<(i64, String, Vec<u8>)> =
+            sqlx::query_as("SELECT space_id, repo, value FROM private_space_records WHERE space_id = ANY($1) AND collection = $2 AND rkey = $3 AND checked IN ('pa_rules', 'invalid')")
+                .bind(&ids)
+                .bind(pa::RULES)
+                .bind(pa::PRIVATE_SKEY)
+                .fetch_all(&self.pool)
+                .await?;
+        let mut rules: HashMap<&str, Rules> = HashMap::new();
+        for (owner, h) in &held {
+            if let Some((_, _, value)) = rows.iter().find(|(id, repo, _)| *id == h.id && repo == owner) {
+                rules.insert(owner.as_str(), rules_from(h, value));
+            }
+        }
+        let allow: HashMap<&str, Vec<Rule>> = held.keys().map(|o| (o.as_str(), allow_of(rules.get(o.as_str())))).collect();
+        // Approvals: one read of the rows naming the viewer, one of its
+        // unfollows; the followers spaces from memory.
+        let approving: Vec<&str> = allow.iter().filter(|(_, a)| a.contains(&Rule::ApprovedFollowers)).map(|(o, _)| *o).collect();
+        let mut approved: HashMap<&str, Tri> = HashMap::new();
+        if !approving.is_empty() {
+            let spaces: Vec<i64> = approving.iter().filter_map(|o| held.get(*o)).map(|h| h.id).collect();
+            let rows: Vec<SightedOf> = sqlx::query_as(SIGHTED_OF).bind(viewer).bind(&spaces).bind(pa::APPROVAL).fetch_all(&self.pool).await?;
+            let unfollows: HashMap<String, Option<i64>> =
+                sqlx::query_as::<_, (String, Option<i64>)>("SELECT owner_did, requested FROM private_umbrae_unfollows WHERE account_did = $1 AND owner_did = ANY($2)")
+                    .bind(viewer)
+                    .bind(&approving)
+                    .fetch_all(&self.pool)
+                    .await?
+                    .into_iter()
+                    .collect();
+            let members = self.followers_members(&approving.iter().copied().collect(), viewer);
+            for owner in approving.iter().copied() {
+                let Some(h) = held.get(owner) else { continue };
+                let own: Vec<(String, Vec<u8>, Option<i64>)> = rows.iter().filter(|r| r.0 == h.id && r.1 == owner).map(|r| (r.2.clone(), r.3.clone(), r.4)).collect();
+                let unfollowed = unfollows.get(owner).map(|r| unfollowed_of(*r));
+                let member = || members.get(owner).copied().unwrap_or(Tri::Unknown);
+                approved.insert(owner, approved_from(h, viewer, rules.get(owner), &sighted(h, own), unfollowed, member));
+            }
+        }
+        // Follows either way: `(owner follows viewer, viewer follows owner)`.
+        let following: Vec<&str> = allow.iter().filter(|(_, a)| a.iter().any(|r| matches!(r, Rule::Following | Rule::Mutuals))).map(|(o, _)| *o).collect();
+        let mut follows: HashMap<String, (bool, bool)> = HashMap::new();
+        if !following.is_empty() {
+            let edge = crate::private_tier::schema::follow_edge;
+            let sql = format!("SELECT u.d, {}, {} FROM unnest($2::text[]) AS u (d)", edge("u.d", "$1"), edge("$1", "u.d"));
+            let rows: Vec<(String, bool, bool)> = sqlx::query_as(&sql).bind(viewer).bind(&following).fetch_all(&self.pool).await?;
+            follows = rows.into_iter().map(|(o, ov, vo)| (o, (ov, vo))).collect();
+        }
+        // The owners' own lists the viewer is on.
+        let lists: HashMap<&str, Vec<String>> = allow.iter().map(|(o, a)| (*o, lists_of(o, a))).collect();
+        let mut named: Vec<&String> = lists.values().flatten().filter(|l| matches!(crate::db::ids::uri_parts(l), crate::db::ids::UriParts::Whole { .. })).collect();
+        named.sort_unstable();
+        named.dedup();
+        let on: HashSet<String> = if named.is_empty() {
+            HashSet::new()
+        } else {
+            sqlx::query_scalar::<_, String>(
+                "SELECT u.l FROM unnest($1::text[]) AS u (l) CROSS JOIN LATERAL ref_of(u.l) k \
+                 WHERE k.coll = $3 AND EXISTS (SELECT 1 FROM list_items i WHERE i.author = k.author AND i.list_rkey = k.rkey \
+                   AND i.subject = (SELECT s.id FROM dids s WHERE s.did = $2))",
+            )
+            .bind(&named)
+            .bind(viewer)
+            .bind(crate::db::ids::COLL_LIST)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .collect()
+        };
+        // The rules first, as if unblocked and active.
+        let mut known: HashMap<&str, Known> = HashMap::new();
+        for owner in held.keys() {
+            let mut k = Known { viewer: viewer.to_string(), approved: approved.get(owner.as_str()).copied().unwrap_or(Tri::Unknown), follows: HashMap::new(), lists: HashMap::new(), blocked: Tri::No, active: Tri::Yes };
+            if let Some((ov, vo)) = follows.get(owner) {
+                k.follows.insert((owner.clone(), viewer.to_string()), *ov);
+                k.follows.insert((viewer.to_string(), owner.clone()), *vo);
+            }
+            for l in lists.get(owner.as_str()).into_iter().flatten() {
+                k.lists.insert(l.clone(), on.contains(l));
+            }
+            if can_view_private(Some(viewer), owner, rules.get(owner.as_str()), &k, &k) {
+                known.insert(owner.as_str(), k);
+            } else {
+                memo.admits.insert((owner.clone(), viewer.to_string()), false);
+            }
+        }
+        if known.is_empty() {
+            return Ok(out);
+        }
+        // Blocks and status, for the owners whose rules pass.
+        let passing: Vec<String> = known.keys().map(|o| (*o).to_string()).collect();
+        let unsettled: Vec<String> = passing.iter().filter(|o| !memo.blocks.contains_key(&pair_key(o, viewer))).cloned().collect();
+        if !unsettled.is_empty() {
+            let ctx = Ctx::load(&self.pool, Some(viewer), &unsettled, false).await?;
+            let mut blocks: HashMap<&String, Tri> = unsettled.iter().map(|o| (o, ctx.blocked(o, viewer))).collect();
+            let unknown: Vec<(String, String)> = blocks.iter().filter(|(_, t)| **t == Tri::Unknown).map(|(o, _)| ((*o).clone(), viewer.to_string())).collect();
+            let checks = self.hydrator.get().and_then(|h| h.farsight()).map(|f| f.checks().clone());
+            if let Some(checks) = checks.filter(|_| !unknown.is_empty()) {
+                let not_clear = crate::private_tier::farsight_gate::not_clear(&self.pool, &checks, &memo.farsight, &unknown).await?;
+                for pair in unknown.iter().filter(|p| !not_clear.contains(*p)) {
+                    blocks.insert(&pair.0, Tri::No);
+                }
+            }
+            for (o, t) in blocks {
+                memo.blocks.insert(pair_key(o, viewer), t);
+            }
+        }
+        let active = self.active_of(viewer).await?;
+        for (owner, mut k) in known {
+            k.blocked = memo.blocks.get(&pair_key(owner, viewer)).copied().unwrap_or(Tri::Unknown);
+            k.active = active;
+            let admits = can_view_private(Some(viewer), owner, rules.get(owner), &k, &k);
+            memo.admits.insert((owner.to_string(), viewer.to_string()), admits);
+            let following = admits && k.approved == Tri::Yes && allow.get(owner).is_some_and(|a| a.contains(&Rule::ApprovedFollowers));
+            out.insert(owner.to_string(), Admitted { admits, following });
+        }
+        Ok(out)
     }
 
     /// [`Self::sees`] with a request's memo of its own: a label's subject.
@@ -1133,6 +1356,23 @@ impl Umbrae {
             return Ok(Ok(Access::plain("owner")));
         }
         Ok(Ok(self.access_of(caller, actor).await?))
+    }
+
+    /// `getAdmitting`: of `actors`, in the order given and each once, the
+    /// private accounts here the caller may see now, those `getAccess`
+    /// answers `owner` or `allowed` for. An actor not private here, one the
+    /// rules don't admit the caller to, and one with a block either way of
+    /// any kind (or not known clear) are left out alike. Decided in one
+    /// batch ([`Self::admits_many`]).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn admitting(&self, caller: &str, actors: &[String]) -> Result<Vec<String>, sqlx::Error> {
+        let mut seen = HashSet::new();
+        let private: Vec<String> = actors.iter().filter(|a| self.is_private_owner(a) && seen.insert(a.as_str())).cloned().collect();
+        let got = self.admits_many(caller, &private, &mut Memo::default()).await?;
+        Ok(private.into_iter().filter(|a| got.get(a).is_some_and(|g| g.admits)).collect())
     }
 
     /// One served record: `{uri, cid, author, value}` with the value as
