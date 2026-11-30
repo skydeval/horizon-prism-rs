@@ -750,3 +750,34 @@ async fn community_lists_reach_members() {
     assert!(w.u.lists(DAN, None, Some("other"), None, 50, None).await.expect("lists").items.is_empty(), "another key");
     w.db.drop_db().await;
 }
+
+/// A mention in a community post notifies members only: Carol, outside the
+/// community, gets no item and no unread count; made a member, she gets it.
+#[tokio::test]
+async fn community_mentions_need_membership() {
+    let Some(w) = world("umbrae_cv2_mentions").await else { return };
+    w.u.mentions_ready.store(true, std::sync::atomic::Ordering::Relaxed);
+    let notes = |who: &'static str| {
+        let u = Arc::clone(&w.u);
+        async move {
+            let (page, _) = u.notifications(who, 100, None).await.expect("notifications");
+            let unread = u.unread_count(who).await.expect("unread");
+            (page.items.iter().map(|n| (n["reason"].as_str().unwrap_or_default().to_string(), n["uri"].as_str().unwrap_or_default().to_string())).collect::<Vec<_>>(), unread)
+        }
+    };
+    assert_eq!(notes(CAROL).await, (Vec::new(), 0), "the first call seeds the seen time");
+    let a = w.make(ALICE, OWN);
+    // Dated ahead, so it is first seen now however it syncs.
+    let facet = json!({"index": {"byteStart": 0, "byteEnd": 1}, "features": [{"$type": "app.bsky.richtext.facet#mention", "did": CAROL}]});
+    w.host.put(&a, ALICE, POST, &tid(100), &json!({"$type": POST, "text": "@carol", "createdAt": "2099-01-01T00:00:00.000Z", "facets": [facet]}));
+    w.u.renew_communities().await.expect("renew");
+    w.sync_all().await;
+    let p = a.record(ALICE, POST, &tid(100)).expect("u").to_string();
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_mentions WHERE uri = $1 AND mentioned_did = $2").bind(&p).bind(CAROL).fetch_one(&w.u.pool).await.expect("n");
+    assert_eq!(stored, 1, "stored");
+    assert!(w.sees(DAN, &p).await, "a member sees the post");
+    assert_eq!(notes(CAROL).await, (Vec::new(), 0), "not a member");
+    assert!(w.u.admin_set_member(w.id, CAROL, Role::Reader, "did:plc:operator").await.expect("db"));
+    assert_eq!(notes(CAROL).await, (vec![("mention".to_string(), p)], 1), "a member now");
+    w.db.drop_db().await;
+}

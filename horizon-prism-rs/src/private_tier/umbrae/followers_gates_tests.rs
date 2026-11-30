@@ -1270,3 +1270,65 @@ async fn post_gates_read_directly() {
     assert_eq!(w.u.post_gates(CAROL, std::slice::from_ref(&t)).await.expect("gates"), json!({"gates": []}));
     w.db.drop_db().await;
 }
+
+/// An Umbrae post dated ahead, so it is first seen now however it syncs,
+/// mentioning `did`.
+fn mention_of(text: &str, did: &str) -> Value {
+    let facet = json!({"index": {"byteStart": 0, "byteEnd": 1}, "features": [{"$type": "app.bsky.richtext.facet#mention", "did": did}]});
+    json!({"$type": POST, "text": text, "createdAt": "2099-01-01T00:00:00.000Z", "facets": [facet]})
+}
+
+/// A mention in an Umbrae post notifies only someone who reads its space:
+/// Carol, mentioned in Bob's followers space she isn't in and in Alice's
+/// only-me space, gets no item and no unread count; added to the followers
+/// space, she gets that one.
+#[tokio::test]
+async fn mentions_notify_only_readers_of_the_space() {
+    let Some(w) = world("umbrae_followers_gates_mention_spaces").await else { return };
+    let unread = |who: &'static str| {
+        let u = Arc::clone(&w.u);
+        async move { u.unread_count(who).await.expect("unread") }
+    };
+    assert_eq!(unread(CAROL).await, 0, "the first call seeds the seen time");
+    let bf = followers_space(BOB).expect("followers");
+    w.host.account(BOB);
+    w.host.group(&bf, &group_policy(None), &[(ERIN, true, true)]);
+    w.host.put(&bf, BOB, POST, &tid(300), &mention_of("for followers", CAROL));
+    let (_, bfid) = delegate(&w.host, &w.u, BOB, &bf).await;
+    let bfid = bfid.expect("followers");
+    w.sync(bfid).await;
+    w.host.put(&w.am, ALICE, POST, &tid(301), &mention_of("a note", CAROL));
+    w.sync(w.amid).await;
+    let b300 = bf.record(BOB, POST, &tid(300)).expect("uri").to_string();
+    let stored: Vec<String> = sqlx::query_scalar("SELECT uri FROM private_space_mentions WHERE mentioned_did = $1 ORDER BY uri COLLATE \"C\"").bind(CAROL).fetch_all(&w.u.pool).await.expect("rows");
+    assert_eq!(stored.len(), 2, "both stored");
+    assert!(w.notes(CAROL).await.is_empty(), "in neither space");
+    assert_eq!(unread(CAROL).await, 0);
+    // Erin reads the followers space and isn't mentioned.
+    assert!(w.notes(ERIN).await.is_empty());
+    // Carol is added to Bob's followers space.
+    w.host.group(&bf, &group_policy(None), &[(ERIN, true, true), (CAROL, true, false)]);
+    w.sync(bfid).await;
+    assert_eq!(w.notes(CAROL).await, [("mention".to_string(), b300)], "the followers space's, never the only-me space's");
+    assert_eq!(unread(CAROL).await, 1);
+    w.db.drop_db().await;
+}
+
+/// An Umbrae reply whose parent is a public (`at://`) post by Bob gives Bob
+/// no reply notification.
+#[tokio::test]
+async fn a_reply_to_a_public_post_notifies_nobody() {
+    let Some(w) = world("umbrae_followers_gates_public_parent").await else { return };
+    w.u.unread_count(BOB).await.expect("unread");
+    let cid = w.host.put(&w.g, BOB, POST, &tid(320), &post("bob here"));
+    let public = format!("at://{BOB}/app.bsky.feed.post/3kpublicpost1");
+    let parent = sref(&public, &cid);
+    w.host.put(&w.g, ERIN, POST, &tid(321), &json!({"$type": POST, "text": "re", "createdAt": "2099-01-01T00:00:00.000Z", "reply": {"root": parent, "parent": parent}}));
+    w.sync(w.gid).await;
+    let e321 = w.g.record(ERIN, POST, &tid(321)).expect("uri").to_string();
+    let held: (String, Option<String>) = sqlx::query_as("SELECT checked, reply_parent FROM private_space_records WHERE uri = $1").bind(&e321).fetch_one(&w.u.pool).await.expect("row");
+    assert_eq!(held, ("post".to_string(), Some(public)), "held as a reply to the public post");
+    assert!(w.notes(BOB).await.is_empty(), "no reply item");
+    assert_eq!(w.u.unread_count(BOB).await.expect("unread"), 0);
+    w.db.drop_db().await;
+}
