@@ -778,25 +778,42 @@ impl Umbrae {
     }
 
     /// `getImage` of a held labeler's profile image: the bytes, checked
-    /// against `cid`.
+    /// against `cid`. A connection or transport failure, a timeout or a 5xx
+    /// is asked once more, with a token minted anew.
     pub(crate) async fn labeler_image_bytes(&self, lab: &Labeler, cid: &str) -> Result<Vec<u8>, BlobError> {
         let Some(service) = self.labelers().and_then(|l| l.service.clone()) else { return Err(BlobError::Unavailable) };
         let Ok(want) = Cid::parse(cid) else { return Err(BlobError::NotFound) };
         let Ok((origin, _)) = service.base().await else { return Err(BlobError::Unavailable) };
         let cap = usize::try_from(self.cfg.blob_max_bytes).unwrap_or(usize::MAX);
-        let answer = service.calls.call(Call::post(&service.key, &service.did, &direct_base(&origin), GET_IMAGE, &json!({"labeler": lab.id, "cid": cid}), TIMEOUT, cap)).await;
-        let got = match answer {
-            Ok(a) if a.status == 200 => {
-                if Cid::for_raw(&a.body) == want {
-                    Ok(a.body)
-                } else {
-                    Err(BlobError::Mismatch)
+        let base = direct_base(&origin);
+        let body = json!({"labeler": lab.id, "cid": cid});
+        let mut again = true;
+        let got = loop {
+            let answer = service.calls.call(Call::post(&service.key, &service.did, &base, GET_IMAGE, &body, TIMEOUT, cap)).await;
+            let (outcome, status, retry) = match &answer {
+                Ok(a) if a.status == 200 && Cid::for_raw(&a.body) == want => break Ok(answer.map(|a| a.body).unwrap_or_default()),
+                Ok(a) if a.status == 200 => {
+                    tracing::warn!(event = "umbrae_labeler_image_failed", outcome = "mismatch", status = a.status, retrying = false, "cairn's getImage did not answer with the image");
+                    break Err(BlobError::Mismatch);
                 }
+                Ok(a) => ("status", a.status, (500..600).contains(&a.status)),
+                Err(CallError::TooLarge) => ("too_large", 0, false),
+                Err(CallError::Timeout) => ("timeout", 0, true),
+                Err(CallError::Failed(why)) if why.starts_with("connection failed") => ("connect", 0, true),
+                Err(CallError::Failed(why)) if why.starts_with("transport error") => ("transport", 0, true),
+                Err(CallError::Failed(_)) => ("failed", 0, false),
+            };
+            let retrying = retry && again;
+            tracing::warn!(event = "umbrae_labeler_image_failed", outcome, status, retrying, "cairn's getImage did not answer with the image");
+            if retrying {
+                again = false;
+                continue;
             }
-            Ok(a) if a.status == 400 => Err(BlobError::NotFound),
-            Ok(_) => Err(BlobError::Unavailable),
-            Err(CallError::TooLarge) => Err(BlobError::TooLarge),
-            Err(_) => Err(BlobError::Unavailable),
+            break match answer {
+                Ok(a) if a.status == 400 => Err(BlobError::NotFound),
+                Err(CallError::TooLarge) => Err(BlobError::TooLarge),
+                _ => Err(BlobError::Unavailable),
+            };
         };
         metrics::counter!(super::metric::BLOB_FETCHES, "for" => "labeler", "outcome" => got.as_ref().map_or_else(|e| e.word(), |_| "ok")).increment(1);
         got

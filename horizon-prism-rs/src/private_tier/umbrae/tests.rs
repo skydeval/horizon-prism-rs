@@ -970,6 +970,38 @@ mod labelers {
         db.drop_db().await;
     }
 
+    /// getImage is asked once more after a 5xx, a timeout or a connection
+    /// failure, with a token minted anew; a second failure is unavailable;
+    /// a 400 and an over-size image are not asked again.
+    #[tokio::test]
+    async fn labeler_image_is_asked_once_more() {
+        let Some((db, u, l, stub)) = setup("umbrae_labelers_image_retry").await else { return };
+        stub.answer(LIST_LABELERS, listed(&[(A, "labels_only", "active")]));
+        stub.answer(PULL_RECORDS, page(vec![profile(A)], "1"));
+        stub.answer(PULL_RECORDS, page(vec![], "1"));
+        u.labeler_round(&l).await;
+        let cid = Cid::for_raw(&image()).to_string();
+        let (lab, _) = u.labeler_image(CAROL, A, &cid).await.expect("q").expect("found");
+        let asked = || stub.calls_of(GET_IMAGE).len();
+        stub.answer(GET_IMAGE, error(502, "UpstreamFailure", "x"));
+        stub.answer(GET_IMAGE, Ok(Answer { status: 200, body: image() }));
+        assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Ok(image()));
+        assert_eq!(asked(), 2, "a 502 is asked again");
+        let calls = stub.calls_of(GET_IMAGE);
+        assert_ne!(calls[0].claims.get("jti"), calls[1].claims.get("jti"), "each call has its own token");
+        stub.answer(GET_IMAGE, Err(CallError::Timeout));
+        stub.answer(GET_IMAGE, Err(CallError::Failed("connection failed: x".into())));
+        assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Err(BlobError::Unavailable));
+        assert_eq!(asked(), 4, "two failures, no third call");
+        stub.answer(GET_IMAGE, error(400, "ImageNotFound", "x"));
+        assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Err(BlobError::NotFound));
+        assert_eq!(asked(), 5, "a 400 is not asked again");
+        stub.answer(GET_IMAGE, Err(CallError::TooLarge));
+        assert_eq!(u.labeler_image_bytes(&lab, &cid).await, Err(BlobError::TooLarge));
+        assert_eq!(asked(), 6, "an over-size image is not asked again");
+        db.drop_db().await;
+    }
+
     /// A community labeler (Umbrae v0.8.0): held when its policy names this
     /// Prism; its labels, its getLabelers entry and its images reach only
     /// the members of the communities whose labeler setting names it, and
