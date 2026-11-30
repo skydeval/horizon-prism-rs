@@ -46,6 +46,8 @@ pub mod upstream;
 #[cfg(test)]
 mod compact_notify_tests;
 #[cfg(test)]
+mod extra_labels_tests;
+#[cfg(test)]
 mod interactions_tests;
 #[cfg(test)]
 mod compact_ref_tests;
@@ -1136,10 +1138,17 @@ impl Hydrator {
                 Err(error) => tracing::warn!(event = "full_labels_read_failed", %error, "reading third-party labels failed; views carry the operator's labels only"),
             }
         }
-        // Umbrae labelers' labels: only for a marked request's viewer.
+        // Umbrae labelers' labels: only for a marked request's viewer. One
+        // whose source, subject and value a view already carries is left
+        // out.
         if let (Some(extra), Ok(viewer)) = (self.inner.extra_labels.get(), EXTRA_LABELS_VIEWER.try_with(Clone::clone)) {
             for (subject, labels) in extra.labels(&viewer, subjects).await {
-                out.entry(subject).or_default().extend(labels);
+                let held = out.entry(subject).or_default();
+                for label in labels {
+                    if !held.iter().any(|l| ["src", "uri", "val"].iter().all(|k| l.get(*k) == label.get(*k))) {
+                        held.push(label);
+                    }
+                }
             }
         }
         Ok(out)
