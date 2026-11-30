@@ -257,3 +257,95 @@ async fn v043_full_pull_runs_once() {
     assert!(!again.pull_state().full_pending, "once only");
     w.db.drop_db().await;
 }
+
+/// A public twin: cairn lists a public moderation labeler's Umbrae side
+/// under the labeler's public DID with `public: true`. It is held, shown to
+/// every ready member in getLabelers with `public: true` (no other entry
+/// carries the field), its labels reach hidden post views with `src` that
+/// DID, and the marker survives a restart; an entry that is public and a
+/// community labeler at once is left out, its records ignored.
+#[tokio::test]
+async fn public_twin_is_shown_to_every_ready_member() {
+    use super::super::context::Ctx;
+    const TWIN: &str = "did:plc:umbraetwinpppppppppppppp";
+    const BOTH: &str = "did:plc:umbraetwinqqqqqqqqqqqqqq";
+    const OWN: &str = "did:web:prism.example#umbrae_app";
+    let Some(w) = world("umbrae_public_twin").await else { return };
+    let stub = Arc::new(Stub::default());
+    let service = Arc::new(LabelService {
+        did: SERVICE.into(),
+        key: crate::moderation::profiles::tests::key(),
+        docs: Arc::new(OnlyService),
+        calls: Arc::clone(&stub) as Arc<dyn Calls>,
+        records: Arc::new(crate::moderation::profiles::tests::Records::default()),
+        kryphocron: Vec::new(),
+        profiles: None,
+    });
+    let l = Arc::new(Labelers::new(Some(service), RevealHolders::new(None, None)));
+    let _ = w.u.labelers.set(Arc::clone(&l));
+    stub.answer(
+        LIST_LABELERS,
+        crate::moderation::cairn::testing::json(
+            200,
+            &json!({"labelers": [
+                {"id": TWIN, "kind": "moderation", "state": "active", "public": true},
+                {"id": A, "kind": "labels_only", "state": "active"},
+                {"id": BOTH, "kind": "moderation", "state": "active", "public": true, "community": {"app": OWN, "key": "art"},
+                 "policy": {"$type": "com.atproto.managedspace.policy", "managingApp": OWN, "publishPolicy": true}},
+            ]}),
+        ),
+    );
+    let by = |labeler: &str, rkey: &str, uri: &str, val: &str| {
+        json!({"labeler": labeler, "collection": "tools.umbrae.label", "rkey": rkey, "value": {
+            "$type": "tools.umbrae.label", "ver": 1, "src": labeler, "uri": uri, "val": val, "cts": "2026-11-13T11:00:00.000Z"}})
+    };
+    stub.answer(
+        PULL_RECORDS,
+        page(vec![by(TWIN, "3mbaaaaaaacc2", &w.e1, "rude"), by(TWIN, "3mbaaaaaaacc3", &w.r1, "spam"), by(A, "3mbaaaaaaacc4", &w.e1, "spoiler"), by(BOTH, "3mbaaaaaaacc5", &w.e1, "gore")], "1"),
+    );
+    stub.answer(PULL_RECORDS, page(vec![], "1"));
+    w.u.labeler_round(&l).await;
+    assert_eq!(l.all().len(), 2, "the public community entry is left out");
+    assert!(l.by_id(BOTH).is_none());
+    let twin = l.by_id(TWIN).expect("held");
+    assert!(twin.public && !twin.community && twin.writer.is_none());
+    assert!(!l.by_id(A).expect("held").public);
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_labels").fetch_one(&w.u.pool).await.expect("n");
+    assert_eq!(stored, 3, "the left-out entry's label is ignored");
+    // getLabelers: every ready member sees it, marked; the other entry
+    // carries no `public`.
+    for viewer in [ALICE, BOB, CAROL, ERIN] {
+        let view = w.u.labelers_view(viewer).await.expect("view");
+        let ls = view["labelers"].as_array().expect("list");
+        assert_eq!(ls.len(), 2, "{viewer}");
+        let entry = |did: &str| ls.iter().find(|x| x["did"] == did).cloned().expect("listed");
+        let t = entry(TWIN);
+        assert_eq!((t["public"].as_bool(), t["kind"].as_str(), t["state"].as_str()), (Some(true), Some("moderation"), Some("active")), "{viewer}");
+        assert!(entry(A).get("public").is_none(), "{viewer}");
+    }
+    // Hidden post views: its labels, `src` the public DID.
+    let asked = [w.r1.clone(), w.e1.clone()];
+    let from = |m: &std::collections::HashMap<String, Vec<Value>>, uri: &str| -> Vec<String> {
+        let mut v: Vec<String> = m.get(uri).into_iter().flatten().filter(|x| x["src"] == TWIN).filter_map(|x| x["val"].as_str().map(str::to_string)).collect();
+        v.sort();
+        v
+    };
+    for viewer in [ALICE, CAROL, ERIN] {
+        let got = w.u.hidden_post_labels(Some(viewer), &asked, &Ctx::default()).await.expect("labels");
+        assert_eq!((from(&got, &w.e1), from(&got, &w.r1)), (vec!["rude".to_string()], vec!["spam".to_string()]), "{viewer}");
+        assert_eq!(vals(&got, &w.e1), ["rude", "spoiler"], "{viewer}");
+    }
+    // Not a ready member: none of an Umbrae labeler's.
+    let got = w.u.hidden_post_labels(Some(DAVE), &asked, &Ctx::default()).await.expect("labels");
+    assert!(from(&got, &w.e1).is_empty() && from(&got, &w.r1).is_empty());
+    // The marker survives a restart.
+    let again = Labelers::new(None, RevealHolders::new(None, None));
+    assert_eq!(w.u.load_labelers(&again).await.expect("load"), 2);
+    assert!(again.by_id(TWIN).expect("held").public && !again.by_id(A).expect("held").public);
+    // A row marked public and community at once is not held.
+    sqlx::query("UPDATE private_spaces SET labeler_community = true WHERE authority = $1 AND kind = 'labeler'").bind(TWIN).execute(&w.u.pool).await.expect("mark");
+    let closed = Labelers::new(None, RevealHolders::new(None, None));
+    assert_eq!(w.u.load_labelers(&closed).await.expect("load"), 1);
+    assert!(closed.by_id(TWIN).is_none());
+    w.db.drop_db().await;
+}

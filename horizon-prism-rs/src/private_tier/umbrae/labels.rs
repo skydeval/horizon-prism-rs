@@ -374,7 +374,8 @@ impl Umbrae {
     /// `getLabelers` for a ready member: each held labeler (active or
     /// retired) `viewer` may see ([`Self::sees_labeler`]) while the pull is
     /// live, by its id as opaque text, with its kind, state, profile
-    /// (images as bare CIDs), policies and reasons.
+    /// (images as bare CIDs), policies and reasons. A public twin carries
+    /// `public: true`; no other entry carries the field.
     ///
     /// # Errors
     ///
@@ -393,6 +394,9 @@ impl Umbrae {
             .fetch_all(&mut *conn)
             .await?;
             let mut v = json!({"did": lab.id, "kind": lab.kind.as_str(), "state": lab.state.as_str()});
+            if lab.public {
+                v["public"] = json!(true);
+            }
             for (checked, value) in rows {
                 let Some(mut j) = super::json::block_to_json(&value) else { continue };
                 match checked.as_str() {

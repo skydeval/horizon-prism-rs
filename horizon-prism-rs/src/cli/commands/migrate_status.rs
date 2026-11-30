@@ -247,6 +247,8 @@ mod tests {
             "0105_umbrae_list_mutes",
             // Umbrae v0.10.7: unfollows of private accounts, approvals' first sightings.
             "0106_umbrae_private_unfollows",
+            // Umbrae public labelers: a public moderation labeler's twin.
+            "0107_umbrae_public_labelers",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
