@@ -251,6 +251,8 @@ mod tests {
             "0107_umbrae_public_labelers",
             // Umbrae private accounts: the timeline's order, approvals by subject.
             "0108_umbrae_private_timeline",
+            // Umbrae private accounts: notifications (seen time, targets, follow rows).
+            "0109_umbrae_pa_notifications",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
