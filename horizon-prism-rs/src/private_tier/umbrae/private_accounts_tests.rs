@@ -1110,3 +1110,280 @@ async fn umbrae_admitting_names_who_the_caller_may_see() {
     w.admitting_matches_access().await;
     w.db.drop_db().await;
 }
+
+fn dated(text: &str, created_at: &str) -> Value {
+    json!({"$type": POST, "text": text, "createdAt": created_at})
+}
+
+fn repost_of(subject: &str, cid: &str, created_at: &str) -> Value {
+    json!({"$type": pa::REPOST, "subject": {"uri": subject, "cid": cid}, "createdAt": created_at})
+}
+
+fn record_uris(items: &[Value]) -> Vec<String> {
+    items.iter().filter_map(|i| i["record"]["uri"].as_str().map(str::to_string)).collect()
+}
+
+/// Every item of `caller`'s timeline, page by page.
+async fn timeline(u: &Umbrae, caller: &str, limit: u32) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut cursor: Option<(i64, String)> = None;
+    for _ in 0..50 {
+        let (items, next) = u.private_timeline(caller, limit, cursor.take()).await.expect("db");
+        assert!(items.len() <= limit as usize);
+        assert_eq!(next.is_some(), items.len() == limit as usize, "a cursor exactly when the page is full");
+        out.extend(items);
+        match next {
+            Some(c) => cursor = Some(super::super::private_timeline::cursor_place(&c).expect("a place")),
+            None => return out,
+        }
+    }
+    panic!("the pages never end");
+}
+
+impl World {
+    /// The URIs of `caller`'s whole timeline, in order.
+    async fn feed(&self, caller: &str) -> Vec<String> {
+        record_uris(&timeline(&self.u, caller, 50).await)
+    }
+
+    /// Carol private here too, Bob her approved follower, with one post.
+    async fn carol_too(&self) -> SpaceRef {
+        let carols = self.also_private(CAROL).await;
+        self.host.put(&carols, CAROL, pa::APPROVAL, &tid(40), &approval_of(BOB, AT));
+        self.host.put(&carols, CAROL, POST, &tid(6), &dated("carol", "2026-11-25T10:00:00.000Z"));
+        self.sync_all().await;
+        carols
+    }
+}
+
+/// Who feeds a timeline: an account the caller may see and follows. An
+/// approved follower gets its posts, the raw items `listRecords` gives; so
+/// does the owner; an account admitted only by another rule gets nothing
+/// until it follows publicly; a public follower not admitted gets nothing;
+/// an unfollow ends it.
+#[tokio::test]
+async fn umbrae_timeline_feeds_from_followed_accounts() {
+    let Some(w) = world("umbrae_pa_timeline_feeds").await else { return };
+    let both = [w.uri(ALICE, 2), w.uri(ALICE, 1)];
+    let items = timeline(&w.u, BOB, 50).await;
+    assert_eq!(record_uris(&items), both, "an approved follower, newest first");
+    let (listed, _) = w.u.list_private_records(BOB, ALICE, POST, 50, None).await.expect("db").expect("served");
+    assert_eq!(items.iter().map(|i| i["record"].clone()).collect::<Vec<_>>(), listed, "the items listRecords gives");
+    assert!(items.iter().all(|i| i["sortAt"] == json!(AT)), "createdAt, the earlier time");
+    assert_eq!(w.feed(ALICE).await, both, "the owner's own");
+    assert!(w.feed(CAROL).await.is_empty());
+    assert!(w.feed(DAN).await.is_empty());
+    // Dan admitted by the following rule alone: he may see, and gets nothing.
+    w.following_too().await;
+    crate::test_support::graph::follow(&w.u.pool, ALICE, DAN, "3kfollowtml1").await;
+    assert_eq!(w.access(DAN).await, Access { state: "allowed", following: false });
+    assert!(w.feed(DAN).await.is_empty(), "admitted by a rule, not following");
+    // He follows her publicly: her posts.
+    crate::test_support::graph::follow(&w.u.pool, DAN, ALICE, "3kfollowtml2").await;
+    assert_eq!(w.feed(DAN).await, both, "admitted, and a public follower");
+    // Carol follows publicly and isn't admitted.
+    crate::test_support::graph::follow(&w.u.pool, CAROL, ALICE, "3kfollowtml3").await;
+    assert!(w.feed(CAROL).await.is_empty(), "a public follower not admitted");
+    assert_eq!(w.feed(BOB).await, both, "the rules changed nothing for a follower");
+    // Bob unfollows.
+    assert_eq!(w.u.unfollow(BOB, ALICE).await.expect("db"), Ok(NONE));
+    assert!(w.feed(BOB).await.is_empty(), "unfollowed");
+    w.db.drop_db().await;
+}
+
+/// The order is the earlier of `createdAt` and Prism's first sighting,
+/// across accounts: a post dated long ago sorts there though first seen now,
+/// one dated in the future sorts at its sighting. Pages are stable whatever
+/// their size, and a repost of a post the caller can't see is left out.
+#[tokio::test]
+async fn umbrae_timeline_orders_by_the_earlier_time_and_pages() {
+    let Some(w) = world("umbrae_pa_timeline_order").await else { return };
+    let carols = w.carol_too().await;
+    w.host.put(&carols, CAROL, pa::APPROVAL, &tid(41), &approval_of(DAN, AT));
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    w.host.put(&w.space, ALICE, POST, &tid(5), &dated("old", "2026-11-20T10:00:00.000Z"));
+    w.host.put(&carols, CAROL, POST, &tid(7), &dated("ahead", "2099-01-01T00:00:00.000Z"));
+    // Another space's record is named by its public alias.
+    w.host.put(&carols, CAROL, pa::REPOST, &tid(8), &repost_of(&format!("at://{ALICE}/{POST}/{}", tid(1)), &cid, "2026-11-26T10:00:00.000Z"));
+    // Alice, whom Carol approved, replies in Carol's space: any private
+    // space served here, by a feeding account.
+    let carol = |n: u64, collection: &str| carols.record(CAROL, collection, &tid(n)).expect("uri").to_string();
+    let carol_cid = w.host.put(&carols, CAROL, POST, &tid(6), &dated("carol", "2026-11-25T10:00:00.000Z")).to_string();
+    w.host.put(&carols, CAROL, pa::APPROVAL, &tid(43), &approval_of(ALICE, AT));
+    let mut there = reply(&carol(6, POST), &carol(6, POST), &carol_cid);
+    there["createdAt"] = json!("2026-11-22T10:00:00.000Z");
+    w.host.put(&carols, ALICE, POST, &tid(11), &there);
+    let alice_there = carols.record(ALICE, POST, &tid(11)).expect("uri").to_string();
+    let before = chrono::Utc::now();
+    w.sync_all().await;
+    let want = [carol(7, POST), w.uri(ALICE, 2), w.uri(ALICE, 1), carol(8, pa::REPOST), carol(6, POST), alice_there.clone(), w.uri(ALICE, 5)];
+    let all = timeline(&w.u, BOB, 50).await;
+    assert_eq!(record_uris(&all), want);
+    let at = |i: usize| chrono::DateTime::parse_from_rfc3339(all[i]["sortAt"].as_str().expect("sortAt")).expect("time").with_timezone(&chrono::Utc);
+    assert!(at(0) >= before - chrono::TimeDelta::seconds(1) && at(0) <= chrono::Utc::now(), "a future date sorts at the first sighting");
+    assert_eq!(all[6]["sortAt"], json!("2026-11-20T10:00:00.000Z"), "an old post keeps its place");
+    assert_eq!(all[3]["sortAt"], json!("2026-11-26T10:00:00.000Z"), "a repost by its own createdAt");
+    assert_eq!(all[3]["record"]["value"]["$type"], json!(pa::REPOST));
+    for limit in [1, 2, 4, 7] {
+        assert_eq!(record_uris(&timeline(&w.u, BOB, limit).await), want, "limit {limit}");
+    }
+    // Dan follows Carol alone: Alice's reply there isn't his to get.
+    assert!(!w.feed(DAN).await.contains(&alice_there), "not by an account that feeds him");
+    // Dan follows Carol alone: her repost of Alice's post is left out.
+    assert_eq!(w.feed(DAN).await, [carol(7, POST), carol(6, POST)], "a repost of a post the caller can't see");
+    w.db.drop_db().await;
+}
+
+/// Left out: an account the caller mutes through a subscribed list, one
+/// with a block either way, a reply its root's threadgate gates, a quote
+/// the quoted post's postgate detaches, and a taken-down record. Each for
+/// that caller only where it is the caller's own doing.
+#[tokio::test]
+async fn umbrae_timeline_leaves_out_muted_blocked_gated_and_taken_down() {
+    let Some(w) = world("umbrae_pa_timeline_filters").await else { return };
+    let carols = w.carol_too().await;
+    let carol = |n: u64| carols.record(CAROL, POST, &tid(n)).expect("uri").to_string();
+    let all = [w.uri(ALICE, 2), w.uri(ALICE, 1), carol(6)];
+    assert_eq!(w.feed(BOB).await, all);
+    // A mute, one way.
+    sqlx::query("INSERT INTO private_umbrae_mutes (space_id, owner, muted) VALUES ((SELECT min(id) FROM private_spaces), $1, $2)").bind(BOB).bind(CAROL).execute(&w.u.pool).await.expect("mute");
+    assert_eq!(w.feed(BOB).await, all[..2], "muted");
+    assert_eq!(w.feed(CAROL).await, [carol(6)], "her own");
+    sqlx::query("DELETE FROM private_umbrae_mutes").execute(&w.u.pool).await.expect("unmute");
+    // A block either way.
+    crate::test_support::graph::block(&w.u.pool, BOB, CAROL, "3kblocktml01").await;
+    assert_eq!(w.feed(BOB).await, all[..2], "the caller blocks the author");
+    w.unblock_all().await;
+    crate::test_support::graph::block(&w.u.pool, ALICE, BOB, "3kblocktml02").await;
+    assert_eq!(w.feed(BOB).await, [carol(6)], "the author blocks the caller");
+    w.unblock_all().await;
+    assert_eq!(w.feed(BOB).await, all);
+    // Carol replies to Alice's post and quotes it, in her own space; Alice
+    // gates the thread and detaches the quote.
+    // Named from Carol's space by its public alias.
+    let root = format!("at://{ALICE}/{POST}/{}", tid(1));
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    w.host.put(&carols, CAROL, POST, &tid(9), &json!({"$type": POST, "text": "re", "createdAt": "2026-11-24T10:00:00.000Z", "reply": {"root": {"uri": root, "cid": cid}, "parent": {"uri": root, "cid": cid}}}));
+    w.host.put(&carols, CAROL, POST, &tid(10), &json!({"$type": POST, "text": "q", "createdAt": "2026-11-23T10:00:00.000Z", "embed": {"$type": "app.bsky.embed.record", "record": {"uri": root, "cid": cid}}}));
+    w.sync_all().await;
+    let more = [w.uri(ALICE, 2), w.uri(ALICE, 1), carol(6), carol(9), carol(10)];
+    assert_eq!(w.feed(BOB).await, more);
+    w.host.put(&w.space, ALICE, umbrae_lexicons::BSKY_THREADGATE, &tid(1), &json!({"$type": umbrae_lexicons::BSKY_THREADGATE, "post": w.uri(ALICE, 1), "allow": [], "createdAt": AT}));
+    w.host.put(&w.space, ALICE, umbrae_lexicons::BSKY_POSTGATE, &tid(1), &json!({"$type": umbrae_lexicons::BSKY_POSTGATE, "post": w.uri(ALICE, 1), "embeddingRules": [{"$type": "app.bsky.feed.postgate#disableRule"}], "detachedEmbeddingUris": [], "createdAt": AT}));
+    w.sync_all().await;
+    assert_eq!(w.feed(BOB).await, all, "the gated reply and the detached quote");
+    assert_eq!(w.feed(CAROL).await, [carol(6), carol(9), carol(10)], "not for their author");
+    // A repost of a public post is dropped only for a block with its
+    // author that Prism knows of.
+    let public = format!("at://{DAN}/{POST}/3kpublicpost1");
+    w.host.put(&carols, CAROL, pa::REPOST, &tid(12), &repost_of(&public, &cid, "2026-11-22T10:00:00.000Z"));
+    w.sync_all().await;
+    let reposted = carols.record(CAROL, pa::REPOST, &tid(12)).expect("uri").to_string();
+    assert_eq!(w.feed(BOB).await, [all.as_slice(), std::slice::from_ref(&reposted)].concat(), "a public subject shows");
+    crate::test_support::graph::block(&w.u.pool, BOB, DAN, "3kblocktml03").await;
+    assert_eq!(w.feed(BOB).await, all, "a block with the reposted author");
+    // Alice takes her own post down.
+    w.host.put(&w.space, ALICE, "com.atproto.label.record", &tid(60), &json!({"$type": "com.atproto.label.record", "uri": w.uri(ALICE, 2), "val": "!takedown", "cts": AT}));
+    w.sync_all().await;
+    assert_eq!(w.records(BOB).await, [w.uri(ALICE, 1)], "taken down");
+    assert_eq!(w.feed(BOB).await, [w.uri(ALICE, 1), carol(6)], "taken down");
+    assert_eq!(w.feed(ALICE).await, [w.uri(ALICE, 1)], "for its owner too");
+    w.db.drop_db().await;
+}
+
+/// Over HTTP: both methods are GET with service auth for their own NSID at
+/// this app, bare or `#umbrae_app`; `actors` takes 1 to 100 DIDs; a cursor
+/// opens only for the caller it was sealed for; with the switch off both
+/// answer 503.
+#[tokio::test]
+async fn umbrae_admitting_and_timeline_over_http() {
+    use std::net::SocketAddr;
+
+    use super::super::{readers, routes};
+    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::xrpc::handlers::membership::MembershipSettings;
+
+    let Some(w) = world("umbrae_pa_timeline_http").await else { return };
+    let fetcher = StubFetcher::default();
+    for did in [BOB, CAROL] {
+        fetcher.set_key(did, signing_key(20));
+    }
+    let (auth, _drainer) = verifier(fetcher, 100, 16);
+    let app = crate::xrpc::AppState {
+        hydrator: crate::hydration::testing::hydrator(&w.u.pool, crate::aggregations::ScopeSets::default()),
+        auth: Arc::new(auth),
+        limits: crate::xrpc::RateLimits::new(),
+        enroller: None,
+        trusted_proxy: "172.30.0.10".parse().expect("ip"),
+        did_document: Arc::new(json!({})),
+        membership: MembershipSettings::default(),
+    };
+    let state = routes::UmbraeState {
+        app: app.clone(),
+        umbrae: Arc::clone(&w.u),
+        window: Arc::default(),
+        floors: crate::config::PrivateReadFloors::default(),
+        blobs: Arc::new(tokio::sync::Semaphore::new(1)),
+        blob_viewers: Arc::default(),
+        readers: readers::Readers::new(None, Vec::new(), None),
+    };
+    let cfg = crate::xrpc::router::FinalConfig { not_ready_retry_secs: 7, public: crate::honest_501::PublicMessages::default() };
+    let router = crate::xrpc::router::finalize(routes::router(state, true), app, cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve") });
+    let aud = format!("did:web:{AUDIENCE_HOST}");
+    let token = |who: &str, aud: &str, lxm: &str| mint(&signing_key(20), who, aud, Some(lxm));
+    let get = |method: &'static str, query: String, token: Option<String>| async move {
+        let mut r = reqwest::Client::new().get(format!("http://{addr}/xrpc/{method}?{query}"));
+        if let Some(t) = token {
+            r = r.header("authorization", format!("Bearer {t}"));
+        }
+        let r = r.send().await.expect("request");
+        let cache = r.headers().get("cache-control").and_then(|v| v.to_str().ok()).map(str::to_string);
+        (r.status().as_u16(), cache, r.json::<Value>().await.unwrap_or(Value::Null))
+    };
+    let (admitting, feed) = (pa::GET_ADMITTING, pa::GET_TIMELINE);
+    assert_eq!((admitting, feed), ("tools.umbrae.private.getAdmitting", "tools.umbrae.private.getTimeline"));
+    // getAdmitting.
+    let (status, cache, v) = get(admitting, format!("actors={ALICE}&actors={CAROL}"), Some(token(BOB, &aud, admitting))).await;
+    assert_eq!((status, cache.as_deref()), (200, Some("private, no-store")), "{v}");
+    assert_eq!(v, json!({"admitting": [ALICE]}));
+    let app_aud = format!("{aud}#umbrae_app");
+    let (status, _, v) = get(admitting, format!("actors={ALICE}"), Some(token(CAROL, &app_aud, admitting))).await;
+    assert_eq!((status, &v), (200, &json!({"admitting": []})), "at #umbrae_app");
+    let many: Vec<String> = (0..101).map(|_| format!("actors={ALICE}")).collect();
+    for bad in [String::new(), "actors=nope".to_string(), many.join("&")] {
+        let (status, _, v) = get(admitting, bad, Some(token(BOB, &aud, admitting))).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{v}");
+    }
+    assert_eq!(get(admitting, format!("actors={ALICE}"), None).await.0, 401);
+    assert_eq!(get(admitting, format!("actors={ALICE}"), Some(token(BOB, &aud, feed))).await.0, 401, "another method's token");
+    // getTimeline: a page and its cursor, bound to the caller.
+    let (status, cache, v) = get(feed, "limit=1".to_string(), Some(token(BOB, &aud, feed))).await;
+    assert_eq!((status, cache.as_deref()), (200, Some("private, no-store")), "{v}");
+    assert_eq!(v["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(v["items"][0]["record"]["uri"], json!(w.uri(ALICE, 2)));
+    assert_eq!(v["items"][0]["sortAt"], json!(AT));
+    let cursor = v["cursor"].as_str().expect("cursor").to_string();
+    let (status, _, v) = get(feed, format!("limit=1&cursor={cursor}"), Some(token(BOB, &app_aud, feed))).await;
+    assert_eq!((status, &v["items"][0]["record"]["uri"]), (200, &json!(w.uri(ALICE, 1))), "{v}");
+    for (who, bad) in [(CAROL, cursor.clone()), (BOB, "nope".to_string())] {
+        let (status, _, v) = get(feed, format!("cursor={bad}"), Some(token(who, &aud, feed))).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "a cursor that doesn't open: {v}");
+    }
+    let (status, _, v) = get(feed, String::new(), Some(token(CAROL, &aud, feed))).await;
+    assert_eq!((status, &v), (200, &json!({"items": []})), "nothing, and no cursor");
+    for bad in ["limit=0", "limit=101"] {
+        let (status, _, v) = get(feed, bad.to_string(), Some(token(BOB, &aud, feed))).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{v}");
+    }
+    assert_eq!(get(feed, String::new(), None).await.0, 401);
+    // The switch off: 503, before anything else.
+    w.u.live.get().expect("live").update(|v| v.umbrae_private_accounts_enabled = false);
+    for (method, query, lxm) in [(admitting, format!("actors={ALICE}"), admitting), (feed, String::new(), feed)] {
+        let (status, _, v) = get(method, query, Some(token(BOB, &aud, lxm))).await;
+        assert_eq!((status, v["error"].as_str()), (503, Some("Unavailable")), "{v}");
+    }
+    w.db.drop_db().await;
+}

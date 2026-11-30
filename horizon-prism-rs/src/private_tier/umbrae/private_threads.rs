@@ -18,14 +18,15 @@
 //!   A like's or repost's value is rebuilt from its row, so its `cid` is the
 //!   rebuilt value's.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use umbrae_core::drisl;
+use umbrae_core::uri::SpaceRecordUri;
 
-use super::Umbrae;
+use super::{Held, Umbrae};
 use super::private_accounts as pa;
 use super::private_serve::Memo;
 use crate::hydration::ts;
@@ -105,6 +106,33 @@ pub(crate) fn postgate_of(author: &str, value: Option<&Value>) -> PaPostgate {
     let disabled = v.get("embeddingRules").and_then(Value::as_array).is_some_and(|r| r.iter().any(|x| x.get("$type").and_then(Value::as_str) == Some(DISABLE_RULE)));
     PaPostgate { author: author.to_string(), disabled, detached: strings(v, "detachedEmbeddingUris") }
 }
+
+/// The gate on a root post's thread, from the root's stored row (its
+/// `reply_root` and value) and the gate's (`checked` and value): none for a
+/// root that is itself a reply, or with no gate row.
+fn threadgate_from(owner: &str, root: Option<(Option<String>, Vec<u8>)>, gate: Option<(String, Vec<u8>)>) -> Option<Arc<PaGate>> {
+    if root.as_ref().is_some_and(|(r, _)| r.is_some()) {
+        return None;
+    }
+    let (checked, value) = gate?;
+    let value = if checked == "pa_threadgate" { super::json::block_to_json_exact(&value) } else { None };
+    let mut g = threadgate_of(owner, value.as_ref());
+    if g.mention {
+        g.mentions = root.and_then(|(_, v)| super::json::block_to_json_exact(&v)).map(|v| mentions_of(&v)).unwrap_or_default();
+    }
+    Some(Arc::new(g))
+}
+
+/// A post's postgate from its stored row (`checked` and value).
+fn postgate_from(author: &str, gate: Option<(String, Vec<u8>)>) -> Option<Arc<PaPostgate>> {
+    let (checked, value) = gate?;
+    let value = if checked == "pa_postgate" { super::json::block_to_json_exact(&value) } else { None };
+    Some(Arc::new(postgate_of(author, value.as_ref())))
+}
+
+/// A stored row a gate is read from: space, repo, collection, rkey,
+/// `checked`, `reply_root`, value.
+type GateRow = (i64, String, String, String, String, Option<String>, Vec<u8>);
 
 /// The accounts a post's facets mention.
 fn mentions_of(post: &Value) -> HashSet<String> {
@@ -213,14 +241,7 @@ impl Umbrae {
                 .bind(p.rkey())
                 .fetch_optional(&self.pool)
                 .await?;
-                if let Some((checked, value)) = row {
-                    let value = if checked == "pa_threadgate" { super::json::block_to_json_exact(&value) } else { None };
-                    let mut g = threadgate_of(&owner, value.as_ref());
-                    if g.mention {
-                        g.mentions = root_row.and_then(|(_, v)| super::json::block_to_json_exact(&v)).map(|v| mentions_of(&v)).unwrap_or_default();
-                    }
-                    gate = Some(Arc::new(g));
-                }
+                gate = threadgate_from(&owner, root_row, row);
             }
         }
         memo.threadgates.insert(key, gate.clone());
@@ -252,13 +273,67 @@ impl Umbrae {
             .bind(p.rkey())
             .fetch_optional(&self.pool)
             .await?;
-            if let Some((checked, value)) = row {
-                let value = if checked == "pa_postgate" { super::json::block_to_json_exact(&value) } else { None };
-                gate = Some(Arc::new(postgate_of(p.author(), value.as_ref())));
-            }
+            gate = postgate_from(p.author(), row);
         }
         memo.postgates.insert(key, gate.clone());
         Ok(gate)
+    }
+
+    /// Read ahead the threadgates of `roots` and the postgates of `quoted`
+    /// (either form) into `memo`, in one statement, as
+    /// [`Self::pa_threadgate`] and [`Self::pa_postgate`] read one. `held` is
+    /// the served private spaces by owner.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn gates_ahead(&self, roots: &[&str], quoted: &[&str], held: &HashMap<String, Arc<Held>>, memo: &mut Memo) -> Result<(), sqlx::Error> {
+        let roots: Vec<SpaceRecordUri> = roots.iter().filter_map(|u| pa::as_private(u)).filter(|p| !memo.threadgates.contains_key(&p.to_string())).collect();
+        let quoted: Vec<SpaceRecordUri> = quoted.iter().filter_map(|u| pa::as_private(u)).filter(|p| !memo.postgates.contains_key(&p.to_string())).collect();
+        // The space a root's gate is read in, and a quoted post's.
+        let rooted = |p: &SpaceRecordUri| held.get(p.space().authority()).filter(|_| p.author() == p.space().authority() && p.collection() == pa::POST).cloned();
+        let gated = |p: &SpaceRecordUri| held.get(p.space().authority()).filter(|_| p.collection() == pa::POST).cloned();
+        let mut keys: Vec<(i64, &str, &str, &str)> = Vec::new();
+        for p in &roots {
+            if let Some(h) = rooted(p) {
+                keys.push((h.id, p.author(), pa::POST, p.rkey()));
+                keys.push((h.id, p.author(), THREADGATE, p.rkey()));
+            }
+        }
+        for p in &quoted {
+            if let Some(h) = gated(p) {
+                keys.push((h.id, p.author(), POSTGATE, p.rkey()));
+            }
+        }
+        let rows: Vec<GateRow> = if keys.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT space_id, repo, collection, rkey, checked, reply_root, value FROM private_space_records \
+                 WHERE (space_id, repo, collection, rkey) IN (SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])) \
+                   AND checked IN ('pa_post', 'pa_threadgate', 'pa_postgate', 'invalid')",
+            )
+            .bind(keys.iter().map(|k| k.0).collect::<Vec<i64>>())
+            .bind(keys.iter().map(|k| k.1).collect::<Vec<&str>>())
+            .bind(keys.iter().map(|k| k.2).collect::<Vec<&str>>())
+            .bind(keys.iter().map(|k| k.3).collect::<Vec<&str>>())
+            .fetch_all(&self.pool)
+            .await?
+        };
+        let find = |id: i64, repo: &str, collection: &str, rkey: &str| rows.iter().find(|r| r.0 == id && r.1 == repo && r.2 == collection && r.3 == rkey);
+        for p in &roots {
+            let gate = rooted(p).and_then(|h| {
+                let root = find(h.id, p.author(), pa::POST, p.rkey()).filter(|r| r.4 == "pa_post").map(|r| (r.5.clone(), r.6.clone()));
+                let gate = find(h.id, p.author(), THREADGATE, p.rkey()).map(|r| (r.4.clone(), r.6.clone()));
+                threadgate_from(p.author(), root, gate)
+            });
+            memo.threadgates.insert(p.to_string(), gate);
+        }
+        for p in &quoted {
+            let gate = gated(p).and_then(|h| postgate_from(p.author(), find(h.id, p.author(), POSTGATE, p.rkey()).map(|r| (r.4.clone(), r.6.clone()))));
+            memo.postgates.insert(p.to_string(), gate);
+        }
+        Ok(())
     }
 
     /// Whether gate `g` lets `r` reply: the owner always; with no `allow`,

@@ -33,6 +33,7 @@ pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
         .route(&p(pa::LIST_REQUESTS), get(list_requests))
         .route(&p(pa::GET_ACCESS), get(get_access))
         .route(&p(pa::GET_ADMITTING), get(get_admitting))
+        .route(&p(pa::GET_TIMELINE), get(get_timeline))
         .route(&p(pa::LIST_RECORDS), get(list_records))
         .route(&p(pa::GET_RECORDS), get(get_records))
         .route(&p(pa::LIST_INTERACTIONS), get(list_interactions))
@@ -232,6 +233,31 @@ async fn get_admitting(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectI
     let admitting = s.umbrae.admitting(&did, &actors).await?;
     super::reads(pa::GET_ADMITTING, "ok");
     Ok(super::routes::private_vary(&json!({"admitting": admitting})))
+}
+
+/// `GET tools.umbrae.private.getTimeline?limit&cursor`: the posts and
+/// reposts of the private accounts the caller follows, newest first by
+/// `(sortAt, uri)`, `{items: [{record, sortAt}], cursor?}`; the cursor is
+/// the last item's place, sealed for the method and the caller, given
+/// exactly when the page is full.
+async fn get_timeline(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let viewer = caller(&s, &headers, peer, pa::GET_TIMELINE).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let limit = limit_of(&params)?;
+    // A cursor that doesn't open or read is `InvalidRequest`.
+    let bad = || XrpcError::invalid("Error: cursor is not valid");
+    let after = match params.one("cursor").filter(|c| !c.is_empty()) {
+        Some(c) => {
+            let plain = s.umbrae.open_cursor(pa::GET_TIMELINE, &viewer, "", c).map_err(|_| bad())?;
+            Some(super::private_timeline::cursor_place(&plain).ok_or_else(bad)?)
+        }
+        None => None,
+    };
+    let got = s.umbrae.private_timeline(&viewer, limit, after).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    super::reads(pa::GET_TIMELINE, "ok");
+    Ok(page(&s, pa::GET_TIMELINE, &viewer, "", "items", got))
 }
 
 async fn list_records(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {

@@ -8,7 +8,7 @@ use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae_lexicons::{PrivateRecord, PublicUri, Target};
 
 pub use umbrae_lexicons::{
-    BSKY_LIKE as LIKE, BSKY_POST as POST, BSKY_REPOST as REPOST, PRIVATE_GET_ACCESS as GET_ACCESS, PRIVATE_GET_BLOB as GET_BLOB, PRIVATE_GET_RECORDS as GET_RECORDS,
+    BSKY_LIKE as LIKE, BSKY_POST as POST, BSKY_REPOST as REPOST, PRIVATE_GET_ACCESS as GET_ACCESS, PRIVATE_GET_ADMITTING as GET_ADMITTING, PRIVATE_GET_TIMELINE as GET_TIMELINE, PRIVATE_GET_BLOB as GET_BLOB, PRIVATE_GET_RECORDS as GET_RECORDS,
     PRIVATE_LIST_INTERACTIONS as LIST_INTERACTIONS, PRIVATE_LIST_RECORDS as LIST_RECORDS, PRIVATE_LIST_REQUESTS as LIST_REQUESTS, PRIVATE_REGISTER as REGISTER,
     PRIVATE_REQUEST_FOLLOW as REQUEST_FOLLOW, PRIVATE_RULES as RULES, PRIVATE_SPACE_TYPE, PRIVATE_UNFOLLOW as UNFOLLOW, PRIVATE_UNREGISTER as UNREGISTER, PRIVATE_WITHDRAW_REQUEST as WITHDRAW_REQUEST,
     PRIVATE_APPROVAL as APPROVAL, SELF_RKEY as PRIVATE_SKEY,
@@ -16,8 +16,6 @@ pub use umbrae_lexicons::{
 
 /// Prism's own notifications read for owners.
 pub const LIST_NOTIFICATIONS: &str = "app.nearhorizon.umbrae.listPrivateNotifications";
-/// Not in the pinned lexicons yet (Umbrae v0.10.10).
-pub const GET_ADMITTING: &str = "tools.umbrae.private.getAdmitting";
 /// `getRecords`' union members.
 pub const RECORD_DEF: &str = "tools.umbrae.private.getRecords#record";
 pub const NOT_FOUND_DEF: &str = "tools.umbrae.private.getRecords#notFound";

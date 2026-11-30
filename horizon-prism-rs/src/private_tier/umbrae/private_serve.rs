@@ -126,6 +126,16 @@ pub(crate) struct Memo {
     rules: HashMap<String, Option<Rules>>,
     /// What an owner's rules need of an account, by `(owner, account)`.
     facts: HashMap<(String, String), Facts>,
+    /// Whether a private record is held and not taken down, by its
+    /// `at:space` URI, where a page read it ahead.
+    pub(super) present: HashMap<String, bool>,
+}
+
+impl Memo {
+    /// Whether `owner`'s rules are already decided for `viewer`.
+    pub(super) fn decided(&self, owner: &str, viewer: &str) -> bool {
+        owner == viewer || self.admits.contains_key(&(owner.to_string(), viewer.to_string()))
+    }
 }
 
 /// What an owner's rules need of one account, for `private_read` (Umbrae
@@ -214,11 +224,11 @@ pub(crate) struct PaRow {
 const ROW: &str = "repo, collection, rkey, uri, cid, value, first_at";
 
 /// The text of a page cursor: `<unix micros>|<key>`.
-fn cursor_text(at: DateTime<Utc>, key: &str) -> String {
+pub(super) fn cursor_text(at: DateTime<Utc>, key: &str) -> String {
     format!("{}|{key}", at.timestamp_micros())
 }
 
-fn cursor_parts(text: &str) -> Option<(DateTime<Utc>, String)> {
+pub(super) fn cursor_parts(text: &str) -> Option<(DateTime<Utc>, String)> {
     let (m, k) = text.split_once('|')?;
     Some((DateTime::from_timestamp_micros(m.parse().ok()?)?, k.to_string()))
 }
@@ -436,8 +446,13 @@ type SightedOf = (i64, String, String, Vec<u8>, Option<i64>);
 pub(crate) struct Admitted {
     /// The viewer passes the owner's rules now, as [`Umbrae::admits`].
     pub admits: bool,
-    /// `getAccess`' `following`: admitted, and by `#approvedFollowers`.
+    /// `getAccess`' `following` (`umbrae::private::private_following`):
+    /// admitted, and by `#approvedFollowers`; never the owner itself.
     pub following: bool,
+    /// The owner feeds the viewer's timeline (`umbrae::private::feeds`):
+    /// itself, or admitted and followed, as an approved follower or by a
+    /// public follow. Decided only when the batch is asked for it.
+    pub feeds: bool,
 }
 
 /// A stored rules value as the rules: one that fails validation is
@@ -711,6 +726,40 @@ impl Umbrae {
         Ok(can_view_private(Some(viewer), owner, rules.as_ref(), &k, &k))
     }
 
+    /// [`Self::active_of`] for many accounts, in two statements.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(super) async fn active_many(&self, dids: &[String]) -> Result<HashMap<String, Tri>, sqlx::Error> {
+        let known: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT d.did, a.account_status FROM dids d JOIN actors a ON a.id = d.id WHERE d.did = ANY($1)").bind(dids).fetch_all(&self.pool).await?;
+        let mut out: HashMap<String, Tri> = known.into_iter().filter_map(|(d, s)| s.map(|s| (d, tri(s == "active")))).collect();
+        let rest: Vec<String> = dids.iter().filter(|d| !out.contains_key(*d)).cloned().collect();
+        if rest.is_empty() {
+            return Ok(out);
+        }
+        let rows: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as("SELECT did, status, checked_at FROM private_space_writers WHERE did = ANY($1)").bind(&rest).fetch_all(&self.pool).await?;
+        let now = Utc::now();
+        for (did, status, at) in rows {
+            if now - at <= SERVE_AGE {
+                out.insert(
+                    did,
+                    match status.as_str() {
+                        "active" => Tri::Yes,
+                        "unknown" => Tri::Unknown,
+                        _ => Tri::No,
+                    },
+                );
+            }
+        }
+        let unseen: Vec<String> = rest.into_iter().filter(|d| !out.contains_key(d)).collect();
+        if !unseen.is_empty() {
+            self.writers.note(&unseen);
+        }
+        Ok(out)
+    }
+
     /// [`Self::admits`] for one viewer and many owners, in a fixed number
     /// of statements however many owners: the owners' rules, their
     /// approvals naming the viewer and its unfollows, the follows either
@@ -724,8 +773,8 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn admits_many(&self, viewer: &str, owners: &[String], memo: &mut Memo) -> Result<HashMap<String, Admitted>, sqlx::Error> {
-        let mut out: HashMap<String, Admitted> = owners.iter().map(|o| (o.clone(), Admitted { admits: o == viewer, following: false })).collect();
+    pub(crate) async fn admits_many(&self, viewer: &str, owners: &[String], feeding: bool, memo: &mut Memo) -> Result<HashMap<String, Admitted>, sqlx::Error> {
+        let mut out: HashMap<String, Admitted> = owners.iter().map(|o| (o.clone(), Admitted { admits: o == viewer, following: false, feeds: feeding && o == viewer })).collect();
         let wanted: HashSet<&str> = owners.iter().map(String::as_str).filter(|o| *o != viewer).collect();
         let held = self.private_held_many(&wanted);
         if held.is_empty() {
@@ -771,7 +820,8 @@ impl Umbrae {
             }
         }
         // Follows either way: `(owner follows viewer, viewer follows owner)`.
-        let following: Vec<&str> = allow.iter().filter(|(_, a)| a.iter().any(|r| matches!(r, Rule::Following | Rule::Mutuals))).map(|(o, _)| *o).collect();
+        // Public follows only (`follows`); a hidden follow is never read.
+        let following: Vec<&str> = allow.iter().filter(|(_, a)| feeding || a.iter().any(|r| matches!(r, Rule::Following | Rule::Mutuals))).map(|(o, _)| *o).collect();
         let mut follows: HashMap<String, (bool, bool)> = HashMap::new();
         if !following.is_empty() {
             let edge = crate::private_tier::schema::follow_edge;
@@ -844,8 +894,9 @@ impl Umbrae {
             k.active = active;
             let admits = can_view_private(Some(viewer), owner, rules.get(owner), &k, &k);
             memo.admits.insert((owner.to_string(), viewer.to_string()), admits);
-            let following = admits && k.approved == Tri::Yes && allow.get(owner).is_some_and(|a| a.contains(&Rule::ApprovedFollowers));
-            out.insert(owner.to_string(), Admitted { admits, following });
+            let following = umbrae::private::private_following(Some(viewer), owner, rules.get(owner), &k, &k);
+            let feeds = feeding && umbrae::private::feeds(Some(viewer), owner, rules.get(owner), &k, &k);
+            out.insert(owner.to_string(), Admitted { admits, following, feeds });
         }
         Ok(out)
     }
@@ -919,7 +970,7 @@ impl Umbrae {
     /// between owner, viewer and author (stored, list, hidden, then
     /// Farsight). `Blocked` lifts only the block between the viewer and
     /// the record's author.
-    async fn read_of(&self, h: &Held, uri: &SpaceRecordUri, viewer: &str, memo: &mut Memo) -> Result<PrivateRead, sqlx::Error> {
+    pub(super) async fn read_of(&self, h: &Held, uri: &SpaceRecordUri, viewer: &str, memo: &mut Memo) -> Result<PrivateRead, sqlx::Error> {
         let owner = h.space.authority();
         let author = uri.author();
         let rules = self.rules_memo(h, memo).await?;
@@ -1371,7 +1422,7 @@ impl Umbrae {
     pub(crate) async fn admitting(&self, caller: &str, actors: &[String]) -> Result<Vec<String>, sqlx::Error> {
         let mut seen = HashSet::new();
         let private: Vec<String> = actors.iter().filter(|a| self.is_private_owner(a) && seen.insert(a.as_str())).cloned().collect();
-        let got = self.admits_many(caller, &private, &mut Memo::default()).await?;
+        let got = self.admits_many(caller, &private, false, &mut Memo::default()).await?;
         Ok(private.into_iter().filter(|a| got.get(a).is_some_and(|g| g.admits)).collect())
     }
 
@@ -1387,7 +1438,7 @@ impl Umbrae {
     /// the quoted private post's postgate detaches for the viewer carries
     /// `detached: true`.
     #[allow(clippy::too_many_arguments)]
-    async fn item_value(&self, uri: &str, cid: &str, author: &str, collection: &str, value: Value, viewer: &str, memo: &mut Memo) -> Result<Value, sqlx::Error> {
+    pub(super) async fn item_value(&self, uri: &str, cid: &str, author: &str, collection: &str, value: Value, viewer: &str, memo: &mut Memo) -> Result<Value, sqlx::Error> {
         let mut unavailable: Vec<&str> = Vec::new();
         let slots: [(&str, Option<String>); 4] = match collection {
             pa::POST => [
@@ -1428,7 +1479,11 @@ impl Umbrae {
         if !self.is_private_owner(&owner) {
             return Ok(true);
         }
-        Ok(self.held_row(&p).await?.is_some_and(|_| true) && self.sees(&owner, p.author(), viewer, memo).await?)
+        let held = match memo.present.get(&p.to_string()) {
+            Some(held) => *held,
+            None => self.held_row(&p).await?.is_some(),
+        };
+        Ok(held && self.sees(&owner, p.author(), viewer, memo).await?)
     }
 
     /// The held row at `uri` in its owner's served private space.
