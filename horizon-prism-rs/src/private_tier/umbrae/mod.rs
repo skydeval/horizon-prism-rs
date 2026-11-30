@@ -36,6 +36,7 @@ pub(crate) mod moves;
 pub(crate) mod notifications;
 pub(crate) mod notify;
 pub(crate) mod private_accounts;
+pub(crate) mod private_notifications;
 pub(crate) mod private_routes;
 pub(crate) mod private_serve;
 pub(crate) mod private_threads;
@@ -428,6 +429,12 @@ pub(crate) async fn start(
             match backfill.backfill_mentions().await {
                 Ok(rows) => tracing::info!(event = "umbrae_mentions_backfilled", rows, "Umbrae mentions are derived"),
                 Err(error) => tracing::warn!(event = "umbrae_mentions_backfill_failed", %error, "the Umbrae mention backfill failed; hidden mention notifications are off until the next start"),
+            }
+            // Whom the records held in private accounts' spaces before
+            // Umbrae v0.10.11 notify, once.
+            match backfill.backfill_private_notifications().await {
+                Ok(rows) => tracing::info!(event = "umbrae_private_notifications_backfilled", rows, "the notification targets in private accounts' spaces are derived"),
+                Err(error) => tracing::warn!(event = "umbrae_private_notifications_backfill_failed", %error, "the backfill of notification targets in private accounts' spaces failed; it runs again at the next start"),
             }
         }));
         let readers = readers::Readers::load(pool, readers_service, u.hidden_post_readers.clone()).await.map_err(|e| format!("loading the hidden-post readers: {e}"))?;

@@ -224,6 +224,9 @@ impl Umbrae {
         // Its seen row, and every mention of it (its own posts'
         // mentions went with the records).
         sqlx::query("DELETE FROM private_umbrae_seen WHERE did = $1").bind(did).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM private_umbrae_private_seen WHERE did = $1").bind(did).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM private_umbrae_notify_targets WHERE recipient = $1").bind(did).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM private_umbrae_follow_notes WHERE owner_did = $1 OR account_did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_mentions WHERE mentioned_did = $1").bind(did).execute(&mut *tx).await?;
         // Its hidden block lists' pairs (its only-me space went
         // above), and every pair listing it.

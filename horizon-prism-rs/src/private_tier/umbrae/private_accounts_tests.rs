@@ -1387,3 +1387,609 @@ async fn umbrae_admitting_and_timeline_over_http() {
     }
     w.db.drop_db().await;
 }
+
+// `tools.umbrae.private.listNotifications`, `getUnreadCount` and
+// `updateSeen` (Umbrae v0.10.11).
+
+fn mentioning(mut v: Value, did: &str) -> Value {
+    let facet = json!({"index": {"byteStart": 0, "byteEnd": 1}, "features": [{"$type": "app.bsky.richtext.facet#mention", "did": did}]});
+    match v.get_mut("facets").and_then(Value::as_array_mut) {
+        Some(f) => f.push(facet),
+        None => v["facets"] = json!([facet]),
+    }
+    v
+}
+
+fn like_of(subject: &str, cid: &str) -> Value {
+    json!({"$type": pa::LIKE, "subject": {"uri": subject, "cid": cid}, "createdAt": AT})
+}
+
+fn ms_text(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Every notification `caller` is listed, page by page, of `reasons` (all
+/// with none); a cursor exactly when the page is full.
+async fn notifications(u: &Umbrae, caller: &str, reasons: &[&str], limit: u32) -> Vec<Value> {
+    let words: Vec<String> = reasons.iter().map(|r| (*r).to_string()).collect();
+    let wanted = super::super::private_notifications::wanted(&words);
+    let mut out = Vec::new();
+    let mut cursor: Option<(i64, String)> = None;
+    for _ in 0..300 {
+        let (items, next, _) = u.list_private_notifications(caller, wanted.as_deref(), limit, cursor.take()).await.expect("db");
+        assert!(items.len() <= limit as usize);
+        assert_eq!(next.is_some(), items.len() == limit as usize, "a cursor exactly when the page is full");
+        out.extend(items);
+        match next {
+            Some(c) => cursor = Some(super::super::private_timeline::cursor_place(&c).expect("a place")),
+            None => return out,
+        }
+    }
+    panic!("the pages never end");
+}
+
+/// `(reason, author, URI, reasonSubject)` of items; a follow item's URI is
+/// empty, as is a missing subject.
+type Kind4 = (String, String, String, String);
+
+fn kinds(items: &[Value]) -> Vec<Kind4> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    items.iter().map(|i| (text(&i["reason"]), text(&i["author"]["did"]), text(&i["uri"]), text(&i["reasonSubject"]))).collect()
+}
+
+fn kind(reason: &str, author: &str, uri: &str, subject: &str) -> Kind4 {
+    (reason.to_string(), author.to_string(), uri.to_string(), subject.to_string())
+}
+
+fn mention(author: &str, uri: &str) -> Kind4 {
+    kind("mention", author, uri, "")
+}
+
+impl World {
+    /// `caller`'s notifications, in order.
+    async fn notes(&self, caller: &str) -> Vec<Kind4> {
+        kinds(&notifications(&self.u, caller, &[], 50).await)
+    }
+
+    /// `caller`'s notifications, sorted.
+    async fn noted(&self, caller: &str) -> Vec<Kind4> {
+        let mut got = self.notes(caller).await;
+        got.sort();
+        got
+    }
+
+    async fn unread(&self, caller: &str) -> usize {
+        self.u.private_unread_count(caller).await.expect("db")
+    }
+
+    /// The stored notification targets, `(uri, recipient, reason)`.
+    async fn targets(&self) -> Vec<(String, String, String)> {
+        sqlx::query_as("SELECT uri, recipient, reason FROM private_umbrae_notify_targets ORDER BY uri COLLATE \"C\", recipient COLLATE \"C\"").fetch_all(&self.u.pool).await.expect("rows")
+    }
+
+    /// Nothing in the member-gated Umbrae notifications for `who`, and no
+    /// Umbrae mention row at all.
+    async fn umbrae_shows_nothing(&self, who: &str) {
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_mentions").fetch_one(&self.u.pool).await.expect("count");
+        assert_eq!(held, 0, "a private account's post writes no Umbrae mention row");
+        self.u.mentions_ready.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (page, _) = self.u.notifications(who, 100, None).await.expect("notifications");
+        assert!(page.items.is_empty() && page.next.is_none(), "{who}: {:?}", page.items);
+        // The first count seeds the seen time at now; with it a day back,
+        // everything held would count.
+        self.u.unread_count(who).await.expect("unread");
+        sqlx::query("UPDATE private_umbrae_seen SET seen_at = now() - interval '1 day' WHERE did = $1").bind(who).execute(&self.u.pool).await.expect("seen");
+        assert_eq!(self.u.unread_count(who).await.expect("unread"), 0, "{who}");
+        sqlx::query("DELETE FROM private_umbrae_seen WHERE did = $1").bind(who).execute(&self.u.pool).await.expect("seen");
+    }
+
+    /// `(reason, author)` of the older `listPrivateNotifications`' items.
+    async fn older(&self, owner: &str) -> Vec<(String, String)> {
+        let (items, next) = self.u.private_notifications(owner, 100, None).await.expect("db");
+        assert!(next.is_none());
+        let mut got: Vec<(String, String)> = items.iter().map(|i| (i["reason"].as_str().unwrap_or_default().to_string(), i["author"].as_str().unwrap_or_default().to_string())).collect();
+        got.sort();
+        got
+    }
+
+    /// Bob out of Alice's followers space; Carol in it.
+    async fn carol_for_bob(&self) {
+        self.host.group(&self.followers, &group_policy(None), &[(CAROL, true, false)]);
+        self.host.delete(&self.followers, ALICE, umbrae_core::policy::MEMBER_RECORD, &umbrae_core::policy::did_to_record_key(BOB));
+        self.sync_all().await;
+    }
+}
+
+/// A Private-account post mentioning accounts: an admitted one gets a
+/// `mention` and counts it; one not admitted gets nothing though the post
+/// names it, then the item once admitted; the author never; an account that
+/// loses access loses the item; a taken-down post notifies nobody. The
+/// targets are derived at sync, follow edits, and go with the record. An
+/// approval nobody asked for gives no `follow-approved`. The member-gated
+/// Umbrae notifications and the older owner-only read show none of it.
+#[tokio::test]
+async fn umbrae_private_mentions_reach_the_admitted() {
+    let Some(w) = world("umbrae_pa_mentions").await else { return };
+    let hi = mentioning(mentioning(mentioning(post("hi"), BOB), CAROL), ALICE);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(3), &hi).to_string();
+    w.sync_all().await;
+    let p3 = w.uri(ALICE, 3);
+    let row = |who: &str| (p3.clone(), who.to_string(), "mention".to_string());
+    assert_eq!(w.targets().await, [row(BOB), row(CAROL)], "the author skipped");
+    // Bob, admitted: the item, with the record's stored value, at the
+    // earlier of its createdAt and first sighting.
+    let items = notifications(&w.u, BOB, &[], 50).await;
+    assert_eq!(items, [json!({"uri": p3, "cid": cid, "author": {"did": ALICE}, "reason": "mention", "record": hi, "isRead": false, "indexedAt": AT})]);
+    assert_eq!(w.unread(BOB).await, 1);
+    // Carol, not admitted: nothing. Alice wrote it: nothing.
+    assert!(w.notes(CAROL).await.is_empty());
+    assert_eq!(w.unread(CAROL).await, 0);
+    assert!(w.notes(ALICE).await.is_empty(), "never the author's own mention");
+    assert_eq!(w.unread(ALICE).await, 0);
+    for who in [ALICE, BOB, CAROL] {
+        w.umbrae_shows_nothing(who).await;
+        assert!(w.older(who).await.is_empty(), "the older read shows no mention");
+    }
+    // Bob loses access and Carol gains it: the item moves with the rules.
+    w.carol_for_bob().await;
+    assert!(w.notes(BOB).await.is_empty(), "no longer admitted");
+    assert_eq!(w.unread(BOB).await, 0);
+    assert_eq!(w.notes(CAROL).await, [mention(ALICE, &p3)], "admitted now");
+    assert_eq!(w.unread(CAROL).await, 1);
+    // She unfollows: gone again.
+    assert_eq!(w.u.unfollow(CAROL, ALICE).await.expect("db"), Ok(NONE));
+    assert!(w.notes(CAROL).await.is_empty(), "unfollowed");
+    assert_eq!(w.unread(CAROL).await, 0);
+    // Approvals in the space: approved unasked, then the approval removed.
+    w.approvals_only().await;
+    w.approve(40, BOB).await;
+    assert_eq!(w.notes(BOB).await, [mention(ALICE, &p3)], "approved, and no follow-approved nobody asked for");
+    w.host.delete(&w.space, ALICE, pa::APPROVAL, &tid(40));
+    w.sync_all().await;
+    assert!(w.notes(BOB).await.is_empty(), "the approval removed");
+    w.approve(41, BOB).await;
+    assert_eq!(w.unread(BOB).await, 1);
+    // The owner takes the post down: nobody is notified of it.
+    w.host.put(&w.space, ALICE, "com.atproto.label.record", &tid(60), &json!({"$type": "com.atproto.label.record", "uri": p3, "val": "!takedown", "cts": AT}));
+    w.sync_all().await;
+    assert!(w.notes(BOB).await.is_empty(), "taken down");
+    assert_eq!(w.unread(BOB).await, 0);
+    // An edit dropping a mention drops its row; a withheld post's rows go;
+    // a deleted post's rows go.
+    w.host.put(&w.space, ALICE, POST, &tid(3), &mentioning(post("hi"), CAROL));
+    w.host.put(&w.space, ALICE, POST, &tid(4), &mentioning(post("again"), BOB));
+    w.host.put(&w.space, ALICE, POST, &tid(5), &mentioning(post("more"), BOB));
+    w.sync_all().await;
+    let (p4, p5) = (w.uri(ALICE, 4), w.uri(ALICE, 5));
+    let m = |uri: &str, who: &str| (uri.to_string(), who.to_string(), "mention".to_string());
+    assert_eq!(w.targets().await, [m(&p3, CAROL), m(&p4, BOB), m(&p5, BOB)]);
+    assert_eq!(w.notes(BOB).await, [mention(ALICE, &p5), mention(ALICE, &p4)], "at one time, by URI");
+    sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&p4).execute(&w.u.pool).await.expect("takedown");
+    super::super::takedown::withhold(&w.u.pool, super::super::takedown::Removal::for_lane(), &p4).await.expect("withhold");
+    assert_eq!(w.targets().await, [m(&p3, CAROL), m(&p5, BOB)], "withheld");
+    assert_eq!(w.notes(BOB).await, [mention(ALICE, &p5)], "withheld");
+    w.host.delete(&w.space, ALICE, POST, &tid(5));
+    w.sync_all().await;
+    assert_eq!(w.targets().await, [m(&p3, CAROL)], "gone with their records");
+    assert!(w.notes(BOB).await.is_empty());
+    // Unregistered: nothing is held, and nothing is listed.
+    w.u.unregister_private(ALICE).await.expect("db");
+    assert!(w.targets().await.is_empty());
+    assert!(w.notes(BOB).await.is_empty());
+    w.db.drop_db().await;
+}
+
+/// Record notifications follow `getRecords`: shown while the author passes
+/// the rules and no block stands, public or hidden, between any two of
+/// owner, recipient and author. A reply notifies the parent's author and
+/// the root's, once each, `reply` over `mention`; its subject is given
+/// where it lives now. Gates are the client's: a gated reply still
+/// notifies. A muted author notifies of nothing.
+#[tokio::test]
+async fn umbrae_private_notifications_follow_blocks_and_authors() {
+    let Some(w) = world("umbrae_pa_notification_blocks").await else { return };
+    w.all_follow().await;
+    let root = w.uri(ALICE, 1);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    w.host.put(&w.space, ALICE, POST, &tid(3), &mentioning(post("hi"), BOB));
+    let carol_cid = w.host.put(&w.space, CAROL, POST, &tid(4), &mentioning(mentioning(reply(&root, &root, &cid), BOB), ALICE)).to_string();
+    // By its public alias.
+    let public = format!("at://{ALICE}/{POST}/{}", tid(1));
+    w.host.put(&w.space, DAN, POST, &tid(5), &mentioning(reply(&public, &public, &cid), BOB));
+    w.sync_all().await;
+    let (a3, c4, d5, b6) = (w.uri(ALICE, 3), w.uri(CAROL, 4), w.uri(DAN, 5), w.uri(BOB, 6));
+    // Bob replies to Carol's reply in Alice's thread: to Carol, the
+    // parent's author, and to Alice, the root's.
+    let mut deep = reply(&root, &c4, &cid);
+    deep["reply"]["parent"]["cid"] = json!(carol_cid);
+    w.host.put(&w.space, BOB, POST, &tid(6), &deep);
+    w.sync_all().await;
+    let all = {
+        let mut all = vec![mention(ALICE, &a3), mention(CAROL, &c4), mention(DAN, &d5)];
+        all.sort();
+        all
+    };
+    let without = |uri: &str| all.iter().filter(|m| m.2 != uri).cloned().collect::<Vec<_>>();
+    assert_eq!(w.noted(BOB).await, all);
+    assert_eq!(w.unread(BOB).await, 3);
+    // Alice: Carol's reply mentions her too, and is one item, the reply;
+    // the subject her post in its `at:space` form whichever form named it.
+    let alices = [kind("reply", BOB, &b6, &root), kind("reply", CAROL, &c4, &root), kind("reply", DAN, &d5, &root)];
+    assert_eq!(w.noted(ALICE).await, alices);
+    assert_eq!(w.unread(ALICE).await, 3);
+    assert!(notifications(&w.u, ALICE, &["mention"], 50).await.is_empty(), "a reply, so no mention");
+    assert_eq!(w.notes(CAROL).await, [kind("reply", BOB, &b6, &c4)], "the parent's author");
+    // A threadgate that admits nobody: the replies still notify.
+    w.host.put(&w.space, ALICE, umbrae_lexicons::BSKY_THREADGATE, &tid(1), &json!({"$type": umbrae_lexicons::BSKY_THREADGATE, "post": root, "allow": [], "createdAt": AT}));
+    w.sync_all().await;
+    assert_eq!(w.noted(ALICE).await, alices, "gates are the client's");
+    assert_eq!(w.noted(BOB).await, all);
+    // Bob mutes Carol through a subscribed list.
+    sqlx::query("INSERT INTO private_umbrae_mutes (space_id, owner, muted) VALUES ((SELECT min(id) FROM private_spaces), $1, $2)").bind(BOB).bind(CAROL).execute(&w.u.pool).await.expect("mute");
+    assert_eq!(w.noted(BOB).await, without(&c4), "muted");
+    assert_eq!(w.unread(BOB).await, 2);
+    sqlx::query("DELETE FROM private_umbrae_mutes").execute(&w.u.pool).await.expect("unmute");
+    // Public blocks: with an author either way, then with the owner.
+    for (n, (a, b)) in [(BOB, CAROL), (CAROL, BOB)].into_iter().enumerate() {
+        crate::test_support::graph::block(&w.u.pool, a, b, &format!("3kblockmenb0{n}")).await;
+        assert_eq!(w.noted(BOB).await, without(&c4), "{a} blocks {b}");
+        assert_eq!(w.unread(BOB).await, 2);
+        assert!(w.notes(CAROL).await.is_empty(), "{a} blocks {b}: never a notice");
+        w.unblock_all().await;
+    }
+    for (n, (a, b)) in [(ALICE, BOB), (BOB, ALICE)].into_iter().enumerate() {
+        crate::test_support::graph::block(&w.u.pool, a, b, &format!("3kblockmenc0{n}")).await;
+        assert!(w.notes(BOB).await.is_empty(), "{a} blocks {b}");
+        assert_eq!(w.unread(BOB).await, 0);
+        w.unblock_all().await;
+    }
+    // The owner blocks an author: its post is out for everyone.
+    crate::test_support::graph::block(&w.u.pool, ALICE, DAN, "3kblockmend00").await;
+    assert_eq!(w.noted(BOB).await, without(&d5), "the owner blocks the author");
+    assert_eq!(w.noted(ALICE).await, alices[..2]);
+    w.unblock_all().await;
+    assert_eq!(w.noted(BOB).await, all);
+    // A hidden block with an author, then lifted.
+    w.hidden_block(CAROL, BOB, 70).await;
+    assert_eq!(w.noted(BOB).await, without(&c4), "hidden, the author's");
+    assert_eq!(w.unread(BOB).await, 2);
+    w.host.delete(&umbrae::space::blocks_space(CAROL).expect("blocks"), CAROL, "app.bsky.graph.block", &tid(70));
+    w.sync_all().await;
+    assert_eq!(w.noted(BOB).await, all);
+    // An author who no longer passes the rules.
+    assert_eq!(w.u.unfollow(DAN, ALICE).await.expect("db"), Ok(NONE));
+    assert_eq!(w.noted(BOB).await, without(&d5), "its author no longer passes");
+    assert_eq!(w.noted(ALICE).await, alices[..2]);
+    // The owner takes Carol's reply down: it notifies nobody, and Bob's
+    // reply to it has no subject left for Carol; Alice still has his.
+    w.host.put(&w.space, ALICE, "com.atproto.label.record", &tid(60), &json!({"$type": "com.atproto.label.record", "uri": c4, "val": "!takedown", "cts": AT}));
+    w.sync_all().await;
+    assert_eq!(w.notes(BOB).await, [mention(ALICE, &a3)], "taken down");
+    assert_eq!(w.notes(ALICE).await, alices[..1], "for the owner too");
+    assert!(w.notes(CAROL).await.is_empty(), "her reply is gone from the space");
+    // A hidden block by the owner.
+    w.hidden_block(ALICE, BOB, 71).await;
+    assert!(w.notes(BOB).await.is_empty(), "hidden, the owner's");
+    assert_eq!(w.unread(BOB).await, 0);
+    w.umbrae_shows_nothing(BOB).await;
+    w.db.drop_db().await;
+}
+
+/// Who gets what: the author of a record replied to, liked or mentioned,
+/// in whichever private space; a pending request, its owner alone; an
+/// approval that resolved a request, the follower alone, and only while it
+/// follows. All merge in one order that pages whatever the page size, and
+/// `reasons` keeps the reasons named. The older owner-only read is as it
+/// was. The count is capped at 100. The backfill derives what the sync
+/// derives, once.
+#[tokio::test]
+async fn umbrae_private_notifications_merge_filter_and_page() {
+    let Some(w) = world("umbrae_pa_notification_pages").await else { return };
+    let carols = w.carol_too().await;
+    w.host.put(&carols, CAROL, pa::APPROVAL, &tid(43), &approval_of(ALICE, AT));
+    let root = w.uri(ALICE, 1);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    w.host.put(&w.space, BOB, POST, &tid(3), &reply(&root, &root, &cid));
+    w.host.put(&w.space, BOB, pa::LIKE, &tid(4), &like_of(&root, &cid));
+    w.host.put(&carols, CAROL, POST, &tid(7), &mentioning(mentioning(mentioning(post("all"), ALICE), BOB), DAN));
+    // Bob replies to Carol in her space and mentions Alice: a reply to
+    // Carol, a mention to Alice. Carol likes his reply.
+    let carol = |who: &str, n: u64| carols.record(who, POST, &tid(n)).expect("uri").to_string();
+    let carol_cid = w.host.put(&carols, CAROL, POST, &tid(6), &dated("carol", "2026-11-25T10:00:00.000Z")).to_string();
+    let bob_cid = w.host.put(&carols, BOB, POST, &tid(8), &mentioning(reply(&carol(CAROL, 6), &carol(CAROL, 6), &carol_cid), ALICE)).to_string();
+    w.host.put(&carols, CAROL, pa::LIKE, &tid(9), &like_of(&carol(BOB, 8), &bob_cid));
+    w.sync_all().await;
+    // Dan asks both. Each owner is told; Dan isn't.
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert_eq!(w.u.request_follow(DAN, CAROL).await.expect("db").map(|a| a.state), Ok("requested"));
+    let bobs_reply = kind("reply", BOB, &carol(BOB, 8), &carol(CAROL, 6));
+    assert_eq!(w.noted(CAROL).await, [kind("follow-request", DAN, "", ""), bobs_reply.clone()]);
+    assert!(w.notes(DAN).await.is_empty(), "a request is its owner's alone");
+    // Carol approves him: her request item goes, and he gets the approval
+    // and, now admitted, her older mention of him.
+    w.host.put(&carols, CAROL, pa::APPROVAL, &tid(44), &approval_of(DAN, AT));
+    w.sync_all().await;
+    assert_eq!(w.notes(CAROL).await, [bobs_reply], "her approvals notify her of nothing");
+    assert_eq!(w.noted(DAN).await, [kind("follow-approved", CAROL, "", ""), mention(CAROL, &carol(CAROL, 7))]);
+    let liked = w.space.record(BOB, pa::LIKE, &tid(4)).expect("uri").to_string();
+    let mut want = vec![
+        kind("reply", BOB, &w.uri(BOB, 3), &root),
+        kind("like", BOB, &liked, &root),
+        kind("follow-request", DAN, "", ""),
+        mention(CAROL, &carol(CAROL, 7)),
+        mention(BOB, &carol(BOB, 8)),
+    ];
+    want.sort();
+    assert_eq!(w.noted(ALICE).await, want, "Carol approved her unasked: no follow-approved");
+    assert_eq!(w.unread(ALICE).await, 5);
+    // The follow items carry no record.
+    let asked = notifications(&w.u, ALICE, &["follow-request"], 50).await;
+    assert_eq!(asked, [json!({"author": {"did": DAN}, "reason": "follow-request", "isRead": false, "indexedAt": asked[0]["indexedAt"]})]);
+    let approved = notifications(&w.u, DAN, &["follow-approved"], 50).await;
+    assert_eq!(approved, [json!({"author": {"did": CAROL}, "reason": "follow-approved", "isRead": false, "indexedAt": approved[0]["indexedAt"]})]);
+    // One order, whatever the page size and filter.
+    let all = w.notes(ALICE).await;
+    for limit in [1, 2, 3, 5] {
+        assert_eq!(kinds(&notifications(&w.u, ALICE, &[], limit).await), all, "limit {limit}");
+    }
+    let of = |reasons: &'static [&'static str]| {
+        let (u, all) = (Arc::clone(&w.u), all.clone());
+        async move {
+            let got = kinds(&notifications(&u, ALICE, reasons, 2).await);
+            assert_eq!(got, all.into_iter().filter(|k| reasons.contains(&k.0.as_str())).collect::<Vec<_>>(), "{reasons:?}");
+            got.len()
+        }
+    };
+    assert_eq!(of(&["mention"]).await, 2);
+    assert_eq!(of(&["reply"]).await, 1, "Bob's reply to Carol is a mention to Alice");
+    assert_eq!(of(&["like", "follow-request"]).await, 2);
+    assert_eq!(of(&["follow-approved", "quote", "repost"]).await, 0);
+    assert_eq!(of(&["nothing"]).await, 0, "a word that is no reason names none");
+    // Bob: the mention, and the like of his reply in Carol's space. Carol
+    // approved him unasked, so no follow-approved.
+    let mut bobs = vec![mention(CAROL, &carol(CAROL, 7)), kind("like", CAROL, &carols.record(CAROL, pa::LIKE, &tid(9)).expect("uri").to_string(), &carol(BOB, 8))];
+    bobs.sort();
+    assert_eq!(w.noted(BOB).await, bobs);
+    for who in [ALICE, BOB, DAN] {
+        w.umbrae_shows_nothing(who).await;
+    }
+    // The older read: the owner's own, as before, and nothing for others.
+    assert_eq!(w.older(ALICE).await, [("like".to_string(), BOB.to_string()), ("reply".to_string(), BOB.to_string()), ("request".to_string(), DAN.to_string())]);
+    assert!(w.older(BOB).await.is_empty() && w.older(DAN).await.is_empty());
+    let (items, _) = w.u.private_notifications(ALICE, 100, None).await.expect("db");
+    let reply_item = items.iter().find(|i| i["reason"] == "reply").expect("reply");
+    assert_eq!(reply_item["record"]["uri"], json!(w.uri(BOB, 3)), "its record wrapper");
+    assert!(reply_item["record"]["value"].is_object() && reply_item["author"].is_string() && reply_item.get("isRead").is_none() && reply_item.get("uri").is_none());
+    // The backfill writes what the sync wrote, once.
+    let synced = w.targets().await;
+    assert_eq!(synced.len(), 8);
+    sqlx::query("DELETE FROM private_umbrae_notify_targets").execute(&w.u.pool).await.expect("clear");
+    assert!(notifications(&w.u, ALICE, &["mention", "reply", "like"], 50).await.is_empty());
+    assert_eq!(w.u.backfill_private_notifications().await.expect("backfill"), 8);
+    assert_eq!(w.targets().await, synced);
+    assert_eq!(w.notes(ALICE).await, all);
+    assert_eq!(w.u.backfill_private_notifications().await.expect("again"), 0, "done once");
+    // The cap.
+    for n in 0..105 {
+        w.host.put(&w.space, ALICE, POST, &tid(200 + n), &mentioning(post("many"), BOB));
+    }
+    w.sync_all().await;
+    assert_eq!(w.unread(BOB).await, 100, "capped");
+    assert_eq!(notifications(&w.u, BOB, &[], 100).await.len(), 107);
+    assert_eq!(notifications(&w.u, BOB, &[], 7).await.len(), 107);
+    // Bob and Dan unfollow Carol: her space no longer admits them, and her
+    // approval of Dan no longer shows.
+    assert_eq!(w.u.unfollow(BOB, CAROL).await.expect("db"), Ok(NONE));
+    assert_eq!(notifications(&w.u, BOB, &[], 100).await.len(), 105);
+    assert_eq!(w.u.unfollow(DAN, CAROL).await.expect("db"), Ok(NONE));
+    assert!(w.notes(DAN).await.is_empty(), "no longer following");
+    w.db.drop_db().await;
+}
+
+/// Read state is Prism's own clock: nothing is read until a seen time is
+/// stored; then an item is unread only when Prism first saw it after
+/// `seenAt` and its `createdAt` is less than an hour before it, so a late
+/// arrival is unread though its `indexedAt` is before `seenAt`, and old
+/// history arriving is read. `updateSeen` never moves the time backwards or
+/// past now.
+#[tokio::test]
+async fn umbrae_private_notifications_read_by_prisms_clock() {
+    let Some(w) = world("umbrae_pa_notification_seen").await else { return };
+    w.host.put(&w.space, ALICE, POST, &tid(3), &mentioning(post("hi"), BOB));
+    w.sync_all().await;
+    let page = |u: Arc<Umbrae>| async move {
+        let (items, _, seen) = u.list_private_notifications(BOB, None, 50, None).await.expect("db");
+        (items.iter().map(|i| (i["uri"].as_str().unwrap_or_default().to_string(), i["isRead"].as_bool().expect("isRead"))).collect::<Vec<_>>(), seen)
+    };
+    let p = |n: u64| w.uri(ALICE, n);
+    assert_eq!(page(Arc::clone(&w.u)).await, (vec![(p(3), false)], None), "no seen time yet");
+    assert_eq!(w.unread(BOB).await, 1);
+    // A seen time ahead of the clock is taken as now.
+    let before = chrono::Utc::now().timestamp_millis();
+    w.u.update_private_seen(BOB, before + 86_400_000).await.expect("seen");
+    let seen = w.u.private_seen(BOB).await.expect("db").expect("stored");
+    assert!(seen >= before && seen <= chrono::Utc::now().timestamp_millis(), "clamped to now");
+    assert_eq!(page(Arc::clone(&w.u)).await, (vec![(p(3), true)], Some(seen)), "the round trip");
+    assert_eq!(w.unread(BOB).await, 0);
+    // Never backwards.
+    w.u.update_private_seen(BOB, seen - 3 * 86_400_000).await.expect("seen");
+    assert_eq!(w.u.private_seen(BOB).await.expect("db"), Some(seen));
+    // Three posts arrive after it: old history, one written five minutes
+    // before the seen time, and one written now.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let at = |ms: i64| ms_text(chrono::DateTime::from_timestamp_millis(ms).expect("time"));
+    w.host.put(&w.space, ALICE, POST, &tid(4), &mentioning(post("old"), BOB));
+    w.host.put(&w.space, ALICE, POST, &tid(5), &mentioning(dated("late", &at(seen - 300_000)), BOB));
+    w.host.put(&w.space, ALICE, POST, &tid(6), &mentioning(dated("new", &at(chrono::Utc::now().timestamp_millis())), BOB));
+    w.sync_all().await;
+    let first: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT min(first_at) FROM private_space_records WHERE uri = ANY($1)").bind(vec![p(4), p(5), p(6)]).fetch_one(&w.u.pool).await.expect("at");
+    assert!(first.timestamp_millis() > seen, "first seen after the seen time");
+    let (items, _) = page(Arc::clone(&w.u)).await;
+    assert_eq!(items, [(p(6), false), (p(5), false), (p(4), true), (p(3), true)], "by indexedAt; the late one unread before seenAt");
+    assert_eq!(w.unread(BOB).await, 2);
+    let late = notifications(&w.u, BOB, &[], 50).await.into_iter().find(|i| i["uri"] == json!(p(5))).expect("late");
+    assert_eq!(late["indexedAt"], json!(at(seen - 300_000)), "the earlier of createdAt and the first sighting");
+    // Seen again: all read.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    w.u.update_private_seen(BOB, chrono::Utc::now().timestamp_millis()).await.expect("seen");
+    assert_eq!(w.unread(BOB).await, 0);
+    assert!(page(Arc::clone(&w.u)).await.0.iter().all(|(_, read)| *read));
+    // A request after it is unread to its owner.
+    assert_eq!(w.u.private_seen(ALICE).await.expect("db"), None, "each caller's own");
+    w.u.update_private_seen(ALICE, chrono::Utc::now().timestamp_millis()).await.expect("seen");
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(w.u.request_follow(DAN, ALICE).await.expect("db").map(|a| a.state), Ok("requested"));
+    assert_eq!(w.unread(ALICE).await, 1);
+    // A purge drops the seen time.
+    w.u.purge_account(BOB).await.expect("purge");
+    assert_eq!(w.u.private_seen(BOB).await.expect("db"), None);
+    w.db.drop_db().await;
+}
+
+/// Over HTTP: the three methods take service auth for their own NSID at
+/// this app, bare or `#umbrae_app`, from any caller, a member here or not;
+/// `listNotifications` and `getUnreadCount` are GETs, `updateSeen` a POST
+/// whose `seenAt` must be a datetime; a cursor opens only for the caller
+/// and filter it was sealed for; with the switch off all answer 503. The
+/// older `listPrivateNotifications` still answers its owners alone.
+#[tokio::test]
+async fn umbrae_private_notifications_over_http() {
+    use std::net::SocketAddr;
+
+    use super::super::{readers, routes};
+    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::xrpc::handlers::membership::MembershipSettings;
+
+    let Some(w) = world("umbrae_pa_notifications_http").await else { return };
+    w.all_follow().await;
+    w.host.put(&w.space, ALICE, POST, &tid(3), &mentioning(mentioning(post("hi"), BOB), CAROL));
+    w.host.put(&w.space, ALICE, POST, &tid(4), &mentioning(post("again"), BOB));
+    w.sync_all().await;
+    // Carol is no member of this Prism. With no block index here to clear
+    // a non-member, no space admits her, so she is listed nothing; her
+    // calls are served all the same.
+    sqlx::query("DELETE FROM members WHERE did = $1").bind(CAROL).execute(&w.u.pool).await.expect("member");
+    let fetcher = StubFetcher::default();
+    for did in [BOB, CAROL, DAN] {
+        fetcher.set_key(did, signing_key(20));
+    }
+    let (auth, _drainer) = verifier(fetcher, 100, 16);
+    let app = crate::xrpc::AppState {
+        hydrator: crate::hydration::testing::hydrator(&w.u.pool, crate::aggregations::ScopeSets::default()),
+        auth: Arc::new(auth),
+        limits: crate::xrpc::RateLimits::new(),
+        enroller: None,
+        trusted_proxy: "172.30.0.10".parse().expect("ip"),
+        did_document: Arc::new(json!({})),
+        membership: MembershipSettings::default(),
+    };
+    let state = routes::UmbraeState {
+        app: app.clone(),
+        umbrae: Arc::clone(&w.u),
+        window: Arc::default(),
+        floors: crate::config::PrivateReadFloors::default(),
+        blobs: Arc::new(tokio::sync::Semaphore::new(1)),
+        blob_viewers: Arc::default(),
+        readers: readers::Readers::new(None, Vec::new(), None),
+    };
+    let cfg = crate::xrpc::router::FinalConfig { not_ready_retry_secs: 7, public: crate::honest_501::PublicMessages::default() };
+    let router = crate::xrpc::router::finalize(routes::router(state, true), app, cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve") });
+    let aud = format!("did:web:{AUDIENCE_HOST}");
+    let app_aud = format!("{aud}#umbrae_app");
+    let token = |who: &str, aud: &str, lxm: &str| mint(&signing_key(20), who, aud, Some(lxm));
+    let get = |method: &'static str, query: String, token: Option<String>| async move {
+        let mut r = reqwest::Client::new().get(format!("http://{addr}/xrpc/{method}?{query}"));
+        if let Some(t) = token {
+            r = r.header("authorization", format!("Bearer {t}"));
+        }
+        let r = r.send().await.expect("request");
+        let cache = r.headers().get("cache-control").and_then(|v| v.to_str().ok()).map(str::to_string);
+        (r.status().as_u16(), cache, r.json::<Value>().await.unwrap_or(Value::Null))
+    };
+    let send = |method: &'static str, body: Option<Value>, token: Option<String>| async move {
+        let mut r = reqwest::Client::new().post(format!("http://{addr}/xrpc/{method}"));
+        if let Some(t) = token {
+            r = r.header("authorization", format!("Bearer {t}"));
+        }
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let r = r.send().await.expect("request");
+        (r.status().as_u16(), r.json::<Value>().await.unwrap_or(Value::Null))
+    };
+    let (list, count, seen, older) = (pa::NOTIFICATIONS_LIST, pa::NOTIFICATIONS_UNREAD, pa::NOTIFICATIONS_SEEN, pa::LIST_NOTIFICATIONS);
+    assert_eq!((list, count, seen), ("tools.umbrae.private.listNotifications", "tools.umbrae.private.getUnreadCount", "tools.umbrae.private.updateSeen"));
+    assert_eq!(older, "app.nearhorizon.umbrae.listPrivateNotifications");
+    // The list: full pages each carry a cursor, bound to the caller and the
+    // filter; the page after the last is empty, with none.
+    let (status, cache, v) = get(list, "limit=1".to_string(), Some(token(BOB, &aud, list))).await;
+    assert_eq!((status, cache.as_deref()), (200, Some("private, no-store")), "{v}");
+    assert_eq!(kinds(v["notifications"].as_array().expect("notifications")), [mention(ALICE, &w.uri(ALICE, 4))]);
+    assert!(v.get("seenAt").is_none(), "no seen time yet");
+    let cursor = v["cursor"].as_str().expect("cursor").to_string();
+    let (status, _, v) = get(list, format!("limit=1&cursor={cursor}"), Some(token(BOB, &app_aud, list))).await;
+    assert_eq!((status, kinds(v["notifications"].as_array().expect("notifications"))), (200, vec![mention(ALICE, &w.uri(ALICE, 3))]), "at #umbrae_app: {v}");
+    let last = v["cursor"].as_str().expect("a full page").to_string();
+    let (status, _, v) = get(list, format!("limit=1&cursor={last}"), Some(token(BOB, &aud, list))).await;
+    assert_eq!((status, &v), (200, &json!({"notifications": []})), "nothing after the last");
+    for (who, query) in [(CAROL, format!("cursor={cursor}")), (BOB, format!("cursor={cursor}&reasons=mention")), (BOB, "cursor=nope".to_string())] {
+        let (status, _, v) = get(list, query, Some(token(who, &aud, list))).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "a cursor that doesn't open: {v}");
+    }
+    let (status, _, v) = get(list, "reasons=mention&reasons=like".to_string(), Some(token(BOB, &aud, list))).await;
+    assert_eq!((status, v["notifications"].as_array().map(Vec::len)), (200, Some(2)), "{v}");
+    let (status, _, v) = get(list, "reasons=reply".to_string(), Some(token(BOB, &aud, list))).await;
+    assert_eq!((status, &v), (200, &json!({"notifications": []})));
+    for who in [CAROL, DAN] {
+        let (status, _, v) = get(list, String::new(), Some(token(who, &aud, list))).await;
+        assert_eq!((status, &v), (200, &json!({"notifications": []})), "{who}");
+    }
+    for bad in ["limit=0", "limit=101"] {
+        let (status, _, v) = get(list, bad.to_string(), Some(token(BOB, &aud, list))).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{v}");
+    }
+    assert_eq!(get(list, String::new(), None).await.0, 401);
+    assert_eq!(get(list, String::new(), Some(token(BOB, &aud, count))).await.0, 401, "another method's token");
+    // The count, and the seen time.
+    let (status, cache, v) = get(count, String::new(), Some(token(BOB, &aud, count))).await;
+    assert_eq!((status, cache.as_deref(), &v), (200, Some("private, no-store"), &json!({"count": 2})));
+    let (status, _, v) = get(count, String::new(), Some(token(BOB, &app_aud, count))).await;
+    assert_eq!((status, &v), (200, &json!({"count": 2})), "at #umbrae_app");
+    let (status, _, v) = get(count, String::new(), Some(token(CAROL, &aud, count))).await;
+    assert_eq!((status, &v), (200, &json!({"count": 0})), "not a member here");
+    assert_eq!(get(count, String::new(), None).await.0, 401);
+    for bad in [None, Some(json!({})), Some(json!({"seenAt": "yesterday"})), Some(json!({"seenAt": 5}))] {
+        let (status, v) = send(seen, bad, Some(token(BOB, &aud, seen))).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{v}");
+    }
+    assert_eq!(send(seen, Some(json!({"seenAt": "2026-11-27T10:00:00.000Z"})), None).await.0, 401);
+    assert_eq!(send(seen, Some(json!({"seenAt": "2026-11-27T10:00:00.000Z"})), Some(token(BOB, &aud, count))).await.0, 401, "another method's token");
+    let now = ms_text(chrono::Utc::now());
+    for who in [BOB, CAROL] {
+        let (status, v) = send(seen, Some(json!({"seenAt": now})), Some(token(who, &app_aud, seen))).await;
+        assert_eq!((status, &v), (200, &json!({})), "{who}");
+        let (status, _, v) = get(count, String::new(), Some(token(who, &aud, count))).await;
+        assert_eq!((status, &v), (200, &json!({"count": 0})), "{who}");
+        assert!(w.u.private_seen(who).await.expect("db").is_some(), "stored for any caller: {who}");
+    }
+    let (status, v) = send(seen, Some(json!({"seenAt": "2020-01-01T00:00:00Z"})), Some(token(BOB, &aud, seen))).await;
+    assert_eq!((status, &v), (200, &json!({})));
+    let (status, _, v) = get(list, String::new(), Some(token(BOB, &aud, list))).await;
+    assert_eq!((status, v["seenAt"].as_str()), (200, Some(now.as_str())), "never backwards: {v}");
+    assert!(v["notifications"].as_array().expect("notifications").iter().all(|n| n["isRead"] == true), "{v}");
+    // The older read: its owners alone, and nothing of a mention.
+    let (status, _, v) = get(older, String::new(), Some(token(BOB, &aud, older))).await;
+    assert_eq!((status, &v), (200, &json!({"notifications": []})));
+    // The switch off: 503, before anything else.
+    w.u.live.get().expect("live").update(|v| v.umbrae_private_accounts_enabled = false);
+    for method in [list, count] {
+        let (status, _, v) = get(method, String::new(), Some(token(BOB, &aud, method))).await;
+        assert_eq!((status, v["error"].as_str()), (503, Some("Unavailable")), "{v}");
+    }
+    let (status, v) = send(seen, Some(json!({"seenAt": now})), Some(token(BOB, &aud, seen))).await;
+    assert_eq!((status, v["error"].as_str()), (503, Some("Unavailable")), "{v}");
+    w.db.drop_db().await;
+}

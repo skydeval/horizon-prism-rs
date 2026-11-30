@@ -51,12 +51,12 @@ const MAX_READ: usize = 400;
 
 /// SQL: a timestamp as Unix milliseconds, rounded down. Immutable, so the
 /// index `private_space_records_pa_timeline` holds it.
-fn ms_sql(t: &str) -> String {
+pub(super) fn ms_sql(t: &str) -> String {
     format!("(floor(extract(epoch from ({t} - timestamptz '1970-01-01 00:00:00+00')) * 1000))::bigint")
 }
 
 /// SQL: a row's place, the earlier of its `createdAt` and first sighting.
-fn sort_sql() -> String {
+pub(super) fn sort_sql() -> String {
     ms_sql("LEAST(r.first_at, COALESCE(r.created_at, r.first_at))")
 }
 
@@ -168,7 +168,7 @@ impl Umbrae {
     /// taken down in its owner's served private space (`served`, by owner),
     /// as `held_row` answers one; remembered in `memo`. Returns the held
     /// ones that are posts.
-    async fn presence(&self, refs: &[SpaceRecordUri], served: &HashMap<String, Arc<Held>>, memo: &mut Memo) -> Result<HashSet<String>, sqlx::Error> {
+    pub(super) async fn presence(&self, refs: &[SpaceRecordUri], served: &HashMap<String, Arc<Held>>, memo: &mut Memo) -> Result<HashSet<String>, sqlx::Error> {
         let uris: Vec<String> = refs.iter().map(ToString::to_string).collect();
         if uris.is_empty() {
             return Ok(HashSet::new());

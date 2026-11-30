@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use umbrae::private::{PrivateInputs, PrivateRead, Unfollowed, can_view_private, private_read};
+use umbrae::private::{PrivateInputs, PrivateRead, Unfollowed, can_view_private, follow_approved_shown, follow_request_shown, notification_shown, private_read};
 use umbrae::{Tri, ViewContext};
 use umbrae_core::drisl;
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
@@ -321,6 +321,24 @@ impl ViewContext for Known {
     }
 }
 
+/// [`Known`] with the owner's own status, which a follower's
+/// `follow-approved` notification needs.
+struct OwnerToo<'a> {
+    known: &'a Known,
+    owner: &'a str,
+    active: Tri,
+}
+
+impl ViewContext for OwnerToo<'_> {
+    fn is_active(&self, did: &str) -> Tri {
+        if did == self.owner { self.active } else { self.known.is_active(did) }
+    }
+
+    fn blocked(&self, a: &str, b: &str) -> Tri {
+        self.known.blocked(a, b)
+    }
+}
+
 /// A private-space row's blob refs, rewritten after its upsert: the blob
 /// rows cascade with the record row on delete.
 pub(crate) async fn write_blobs(conn: &mut sqlx::PgConnection, space_id: i64, r: &RowOut) -> Result<(), sqlx::Error> {
@@ -392,7 +410,13 @@ pub(crate) async fn settle_approval(conn: &mut sqlx::PgConnection, space_id: i64
         .await?;
     let unfollowed = unfollow_of(&mut *conn, owner, subject).await?;
     if unfollowed.is_none_or(|u| u.counts(seen.and_then(|s| u64::try_from(s).ok()))) {
-        sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(owner).bind(subject).execute(conn).await?;
+        let resolved = sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1 AND requester_did = $2").bind(owner).bind(subject).execute(&mut *conn).await?.rows_affected();
+        // The follower's `follow-approved` notification: only when a
+        // pending request was resolved, never for an approval nobody asked
+        // for.
+        if resolved > 0 {
+            super::private_notifications::follow_row(conn, owner, subject, umbrae::private::NotifyReason::FollowApproved).await?;
+        }
     }
     Ok(())
 }
@@ -407,7 +431,7 @@ async fn unfollow_of<'c, E: sqlx::PgExecutor<'c>>(conn: E, owner: &str, account:
 
 /// A stored `requested` as the library's state: none stands, a negative
 /// one (never written) as well.
-fn unfollowed_of(requested: Option<i64>) -> Unfollowed {
+pub(super) fn unfollowed_of(requested: Option<i64>) -> Unfollowed {
     match requested.and_then(|r| u64::try_from(r).ok()) {
         Some(at) => Unfollowed::Requested(at),
         None => Unfollowed::Standing,
@@ -416,9 +440,9 @@ fn unfollowed_of(requested: Option<i64>) -> Unfollowed {
 
 /// An owner's held approval rows with their first sightings, as the
 /// library takes them.
-type Sighted = Vec<(SpaceRecordUri, std::collections::BTreeMap<String, drisl::Value>, Option<u64>)>;
+pub(super) type Sighted = Vec<(SpaceRecordUri, std::collections::BTreeMap<String, drisl::Value>, Option<u64>)>;
 
-fn sighted(h: &Held, rows: Vec<(String, Vec<u8>, Option<i64>)>) -> Sighted {
+pub(super) fn sighted(h: &Held, rows: Vec<(String, Vec<u8>, Option<i64>)>) -> Sighted {
     let owner = h.space.authority();
     rows.into_iter()
         .filter_map(|(rkey, value, seen)| match drisl::decode(&value) {
@@ -699,12 +723,26 @@ impl Umbrae {
     async fn decide_now(&self, owner: &str, viewer: &str, memo: &mut Memo) -> Result<bool, sqlx::Error> {
         let Some(h) = self.private_held(owner) else { return Ok(false) };
         let rules = self.rules_of(&h).await?;
-        let allow: Vec<Rule> = rules.as_ref().map_or_else(|| vec![Rule::ApprovedFollowers], |r| r.allow.clone());
         // The rules first, as if unblocked and active: blocks and status
         // are looked up only when a rule passes.
+        let mut k = self.rules_known(&h, rules.as_ref(), viewer).await?;
+        if !can_view_private(Some(viewer), owner, rules.as_ref(), &k, &k) {
+            return Ok(false);
+        }
+        k.blocked = self.blocked_between(owner, viewer, memo).await?;
+        k.active = self.active_of(viewer).await?;
+        Ok(can_view_private(Some(viewer), owner, rules.as_ref(), &k, &k))
+    }
+
+    /// What `h`'s owner's rules need of `viewer` (its approval, the follows
+    /// between them, the owner's lists it is on), as if unblocked and
+    /// active.
+    async fn rules_known(&self, h: &Held, rules: Option<&Rules>, viewer: &str) -> Result<Known, sqlx::Error> {
+        let owner = h.space.authority();
+        let allow: Vec<Rule> = rules.map_or_else(|| vec![Rule::ApprovedFollowers], |r| r.allow.clone());
         let mut k = Known { viewer: viewer.to_string(), approved: Tri::Unknown, follows: HashMap::new(), lists: HashMap::new(), blocked: Tri::No, active: Tri::Yes };
         if allow.contains(&Rule::ApprovedFollowers) {
-            k.approved = self.approved(&h, viewer, rules.as_ref()).await?;
+            k.approved = self.approved(h, viewer, rules).await?;
         }
         if allow.iter().any(|r| matches!(r, Rule::Following | Rule::Mutuals)) {
             let (ov, vo) = self.follows_between(owner, viewer).await?;
@@ -718,12 +756,30 @@ impl Umbrae {
             let on = crate::db::lists::on_list(&self.pool, &text, viewer).await?;
             k.lists.insert(text, on);
         }
-        if !can_view_private(Some(viewer), owner, rules.as_ref(), &k, &k) {
-            return Ok(false);
-        }
-        k.blocked = self.blocked_between(owner, viewer, memo).await?;
-        k.active = self.active_of(viewer).await?;
-        Ok(can_view_private(Some(viewer), owner, rules.as_ref(), &k, &k))
+        Ok(k)
+    }
+
+    /// Whether the owner's `follow-request` notification for `requester`'s
+    /// pending request shows (`umbrae::private::follow_request_shown`): the
+    /// requester active, and no block either way, list and hidden blocks
+    /// among them.
+    pub(super) async fn follow_request_ok(&self, owner: &str, requester: &str, memo: &mut Memo) -> Result<bool, sqlx::Error> {
+        let blocked = self.blocked_between(owner, requester, memo).await?;
+        let k = Known { viewer: requester.to_string(), approved: Tri::Unknown, follows: HashMap::new(), lists: HashMap::new(), blocked, active: self.active_of(requester).await? };
+        Ok(follow_request_shown(owner, requester, &k, &k))
+    }
+
+    /// Whether `follower`'s `follow-approved` notification from `owner`
+    /// shows (`umbrae::private::follow_approved_shown`): the owner served
+    /// here and active, and the follower `following` now.
+    pub(super) async fn follow_approved_ok(&self, owner: &str, follower: &str, memo: &mut Memo) -> Result<bool, sqlx::Error> {
+        let Some(h) = self.private_held(owner) else { return Ok(false) };
+        let rules = self.rules_memo(&h, memo).await?;
+        let mut known = self.rules_known(&h, rules.as_ref(), follower).await?;
+        known.blocked = self.blocked_between(owner, follower, memo).await?;
+        known.active = self.active_of(follower).await?;
+        let ctx = OwnerToo { known: &known, owner, active: self.active_of(owner).await? };
+        Ok(follow_approved_shown(follower, owner, rules.as_ref(), &known, &ctx))
     }
 
     /// [`Self::active_of`] for many accounts, in two statements.
@@ -971,6 +1027,22 @@ impl Umbrae {
     /// Farsight). `Blocked` lifts only the block between the viewer and
     /// the record's author.
     pub(super) async fn read_of(&self, h: &Held, uri: &SpaceRecordUri, viewer: &str, memo: &mut Memo) -> Result<PrivateRead, sqlx::Error> {
+        let (rules, known) = self.read_known(h, uri, viewer, false, memo).await?;
+        Ok(private_read(Some(viewer), uri, rules.as_ref(), &known, &known))
+    }
+
+    /// Whether a notification of the held record at `uri` in `h`'s private
+    /// space shows to `recipient` now (`umbrae::private::notification_shown`):
+    /// not its own record, the author active (the owner included), and
+    /// `private_read` showing it the record.
+    pub(super) async fn notify_shown(&self, h: &Held, uri: &SpaceRecordUri, recipient: &str, memo: &mut Memo) -> Result<bool, sqlx::Error> {
+        let (rules, known) = self.read_known(h, uri, recipient, true, memo).await?;
+        Ok(notification_shown(recipient, uri, rules.as_ref(), &known, &known))
+    }
+
+    /// The rules and inputs [`Self::read_of`] decides with; with
+    /// `owner_too`, the owner's own status as well.
+    async fn read_known(&self, h: &Held, uri: &SpaceRecordUri, viewer: &str, owner_too: bool, memo: &mut Memo) -> Result<(Option<Rules>, ReadKnown), sqlx::Error> {
         let owner = h.space.authority();
         let author = uri.author();
         let rules = self.rules_memo(h, memo).await?;
@@ -980,14 +1052,26 @@ impl Umbrae {
                 facts.insert(did.to_string(), self.facts_of(h, rules.as_ref(), did, memo).await?);
             }
         }
+        if owner_too {
+            // The owner passes its own rules; only its status is asked.
+            let key = (owner.to_string(), owner.to_string());
+            let own = match memo.facts.get(&key) {
+                Some(f) => f.clone(),
+                None => {
+                    let f = Facts { approved: Tri::Unknown, follows: None, lists: HashMap::new(), active: self.active_of(owner).await? };
+                    memo.facts.insert(key, f.clone());
+                    f
+                }
+            };
+            facts.insert(owner.to_string(), own);
+        }
         let mut blocks = HashMap::new();
         for (a, b) in [(owner, viewer), (owner, author), (viewer, author)] {
             if a != b {
                 blocks.insert(pair_key(a, b), self.blocked_between(a, b, memo).await?);
             }
         }
-        let known = ReadKnown { owner: owner.to_string(), facts, blocks };
-        Ok(private_read(Some(viewer), uri, rules.as_ref(), &known, &known))
+        Ok((rules, ReadKnown { owner: owner.to_string(), facts, blocks }))
     }
 
     /// The block notice for `uri` by `author` to `viewer`, which way the
@@ -1105,6 +1189,7 @@ impl Umbrae {
         sqlx::query("DELETE FROM private_umbrae_private_accounts WHERE did = $1").bind(owner).execute(&self.pool).await?;
         sqlx::query("DELETE FROM private_umbrae_follow_requests WHERE owner_did = $1").bind(owner).execute(&self.pool).await?;
         sqlx::query("DELETE FROM private_umbrae_unfollows WHERE owner_did = $1").bind(owner).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM private_umbrae_follow_notes WHERE owner_did = $1").bind(owner).execute(&self.pool).await?;
         self.load_private().await?;
         if let Ok(space) = umbrae::space::private_space(owner) {
             let gone: Vec<i64> = sqlx::query_scalar("DELETE FROM private_spaces WHERE uri = $1 RETURNING id").bind(space.to_string()).fetch_all(&self.pool).await?;
@@ -1218,7 +1303,11 @@ impl Umbrae {
             return Ok(Ok(Access { state: "allowed", following: true }));
         }
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO private_umbrae_follow_requests (owner_did, requester_did) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(actor).bind(caller).execute(&mut *tx).await?;
+        let taken = sqlx::query("INSERT INTO private_umbrae_follow_requests (owner_did, requester_did) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(actor).bind(caller).execute(&mut *tx).await?.rows_affected();
+        // The owner's `follow-request` notification, at this request.
+        if taken > 0 {
+            super::private_notifications::follow_row(&mut tx, actor, caller, umbrae::private::NotifyReason::FollowRequest).await?;
+        }
         // A standing unfollow ends at this request; one already ended keeps
         // its earlier point, so approvals seen since still count.
         sqlx::query("UPDATE private_umbrae_unfollows SET requested = nextval('private_umbrae_private_order'), updated_at = now() WHERE owner_did = $1 AND account_did = $2 AND requested IS NULL")

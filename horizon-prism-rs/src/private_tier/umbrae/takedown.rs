@@ -33,13 +33,16 @@ impl Removal {
 }
 
 /// Withhold the posts, likes and reposts of space `$1` matching `filter`, deleting
-/// their mentions (content) in the same statement; counts the rows.
+/// their mentions and notification targets (content) in the same statement;
+/// counts the rows.
 fn withhold_statement(filter: &str) -> String {
     format!(
         "WITH w AS (UPDATE private_space_records SET checked = 'withheld', value = '\\x'::bytea, created_at = NULL, reply_root = NULL, reply_parent = NULL, quote = NULL \
                     WHERE space_id = $1 AND {filter} AND checked IN ('post', 'like', 'repost', 'profile', 'feed', 'pa_post', 'pa_like', 'pa_repost') RETURNING space_id, repo, collection, rkey), \
               d AS (DELETE FROM private_space_mentions m USING w \
-                    WHERE (m.space_id, m.repo, m.collection, m.rkey) = (w.space_id, w.repo, w.collection, w.rkey)) \
+                    WHERE (m.space_id, m.repo, m.collection, m.rkey) = (w.space_id, w.repo, w.collection, w.rkey)), \
+              n AS (DELETE FROM private_umbrae_notify_targets t USING w \
+                    WHERE (t.space_id, t.repo, t.collection, t.rkey) = (w.space_id, w.repo, w.collection, w.rkey)) \
          SELECT count(*) FROM w"
     )
 }

@@ -12,9 +12,11 @@ pub use umbrae_lexicons::{
     PRIVATE_LIST_INTERACTIONS as LIST_INTERACTIONS, PRIVATE_LIST_RECORDS as LIST_RECORDS, PRIVATE_LIST_REQUESTS as LIST_REQUESTS, PRIVATE_REGISTER as REGISTER,
     PRIVATE_REQUEST_FOLLOW as REQUEST_FOLLOW, PRIVATE_RULES as RULES, PRIVATE_SPACE_TYPE, PRIVATE_UNFOLLOW as UNFOLLOW, PRIVATE_UNREGISTER as UNREGISTER, PRIVATE_WITHDRAW_REQUEST as WITHDRAW_REQUEST,
     PRIVATE_APPROVAL as APPROVAL, SELF_RKEY as PRIVATE_SKEY,
+    PRIVATE_GET_UNREAD_COUNT as NOTIFICATIONS_UNREAD, PRIVATE_LIST_NOTIFICATIONS as NOTIFICATIONS_LIST, PRIVATE_UPDATE_SEEN as NOTIFICATIONS_SEEN,
 };
 
-/// Prism's own notifications read for owners.
+/// Prism's own, older notifications read for owners; the notifications are
+/// `tools.umbrae.private.listNotifications`.
 pub const LIST_NOTIFICATIONS: &str = "app.nearhorizon.umbrae.listPrivateNotifications";
 /// `getRecords`' union members.
 pub const RECORD_DEF: &str = "tools.umbrae.private.getRecords#record";

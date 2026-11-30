@@ -515,6 +515,7 @@ pub(crate) async fn apply_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
     super::private_serve::settle_approval(conn, space_id, r).await?;
     super::gates::write_row(conn, space_id, r).await?;
     super::feeds::write_row(conn, space_id, r).await?;
+    super::private_notifications::write_targets(conn, space_id, r, gone).await?;
     sqlx::query("DELETE FROM private_space_mentions WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")
         .bind(space_id)
         .bind(&r.repo)
@@ -917,6 +918,8 @@ impl Umbrae {
             for r in records {
                 match &r.checked {
                     Checked::Hidden(Record::Post(_)) => lookup.extend(mentions_of(&super::json::to_json(&D::Map(r.value.clone())), r.uri.author())),
+                    // Whom a record in a private account's space would notify.
+                    Checked::Private(_) => lookup.extend(umbrae::private::notify_targets(&r.uri, &r.value).into_iter().map(|t| t.recipient)),
                     // A follow of a deleted account is not held.
                     Checked::Hidden(Record::Follow(f)) => {
                         lookup.insert(f.subject.clone());

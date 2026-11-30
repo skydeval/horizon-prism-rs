@@ -1,6 +1,7 @@
 //! The private-account methods at the serving app (umbrae-private-accounts
-//! v1 §5, §7, §8, §11): `tools.umbrae.private.*` and Prism's notifications
-//! read, each with service auth (`iss` the caller, `aud` this Prism bare or
+//! v1 §5, §7, §8, §11): `tools.umbrae.private.*` (its notifications
+//! among them) and Prism's older notifications read for owners, each with
+//! service auth (`iss` the caller, `aud` this Prism bare or
 //! `#umbrae_app`, `lxm` the method), the `private` bucket, and the live
 //! switch on (else 503). Callers need not be admitted, since viewers are
 //! usually at another app; `register` and `unregister` need an owner
@@ -39,6 +40,9 @@ pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
         .route(&p(pa::LIST_INTERACTIONS), get(list_interactions))
         .route(&p(pa::GET_BLOB), get(get_blob))
         .route(&p(pa::LIST_NOTIFICATIONS), get(list_notifications))
+        .route(&p(pa::NOTIFICATIONS_LIST), get(notifications_list))
+        .route(&p(pa::NOTIFICATIONS_UNREAD), get(notifications_unread))
+        .route(&p(pa::NOTIFICATIONS_SEEN), post(notifications_seen))
 }
 
 fn unavailable() -> XrpcError {
@@ -343,4 +347,68 @@ async fn list_notifications(State(s): State<UmbraeState>, ConnectInfo(peer): Con
     let got = s.umbrae.private_notifications(&did, limit, after.as_deref()).await?;
     super::reads(pa::LIST_NOTIFICATIONS, "ok");
     Ok(page(&s, pa::LIST_NOTIFICATIONS, &did, "", "notifications", got))
+}
+
+/// `GET tools.umbrae.private.listNotifications?limit&cursor&reasons`
+/// (Umbrae v0.10.11): the caller's notifications from the private spaces
+/// served here, newest first, `{notifications, cursor?, seenAt?}`. `reasons`
+/// keeps only the reasons named; the cursor is the last item's place, sealed
+/// for the method, the caller and the filter, given exactly when the page is
+/// full; `seenAt` is the caller's stored seen time, absent with none.
+async fn notifications_list(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::NOTIFICATIONS_LIST).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let limit = limit_of(&params)?;
+    let wanted = super::private_notifications::wanted(&params.all("reasons"));
+    let scope = wanted.as_ref().map(|w| format!("reasons:{}", w.join(","))).unwrap_or_default();
+    // A cursor that doesn't open or read is `InvalidRequest`.
+    let bad = || XrpcError::invalid("Error: cursor is not valid");
+    let after = match params.one("cursor").filter(|c| !c.is_empty()) {
+        Some(c) => {
+            let plain = s.umbrae.open_cursor(pa::NOTIFICATIONS_LIST, &did, &scope, c).map_err(|_| bad())?;
+            Some(super::private_timeline::cursor_place(&plain).ok_or_else(bad)?)
+        }
+        None => None,
+    };
+    let (items, next, seen) = s.umbrae.list_private_notifications(&did, wanted.as_deref(), limit, after).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    super::reads(pa::NOTIFICATIONS_LIST, "ok");
+    let mut body = json!({"notifications": items});
+    if let Some(c) = next.as_deref().and_then(|k| s.umbrae.seal_cursor(pa::NOTIFICATIONS_LIST, &did, &scope, k)) {
+        body["cursor"] = json!(c);
+    }
+    if let Some(seen) = seen {
+        body["seenAt"] = json!(umbrae::private::datetime_ms(seen));
+    }
+    Ok(super::routes::private_vary(&body))
+}
+
+/// `GET tools.umbrae.private.getUnreadCount`: how many of the caller's
+/// notifications are unread, `{count}`, at most 100.
+async fn notifications_unread(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::NOTIFICATIONS_UNREAD).await?;
+    let start = std::time::Instant::now();
+    let count = s.umbrae.private_unread_count(&did).await?;
+    super::routes::floor(start, s.floors.get_unread_count).await;
+    super::reads(pa::NOTIFICATIONS_UNREAD, "ok");
+    Ok(super::routes::private_vary(&json!({"count": count})))
+}
+
+#[derive(serde::Deserialize)]
+struct SeenIn {
+    #[serde(rename = "seenAt")]
+    seen_at: String,
+}
+
+/// `POST tools.umbrae.private.updateSeen {seenAt}`: the caller's seen time,
+/// for any caller; never later than now, never moved backwards. A `seenAt`
+/// that isn't a datetime is refused.
+async fn notifications_seen(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let did = caller(&s, &headers, peer, pa::NOTIFICATIONS_SEEN).await?;
+    let input: SeenIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: seenAt is required"))?;
+    let at = umbrae::private::parse_datetime_ms(&input.seen_at).ok_or_else(|| XrpcError::invalid("Error: seenAt must be a datetime"))?;
+    s.umbrae.update_private_seen(&did, at).await?;
+    super::reads(pa::NOTIFICATIONS_SEEN, "ok");
+    Ok(private_json(StatusCode::OK, &json!({})))
 }
