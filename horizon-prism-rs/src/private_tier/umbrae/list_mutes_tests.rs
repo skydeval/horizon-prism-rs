@@ -108,6 +108,11 @@ impl World {
         self.u.reply_counts(viewer, &[uri.to_string()]).await.expect("counts").get(uri).copied()
     }
 
+    /// The post view's `replyCount`.
+    async fn replied(&self, viewer: &str, uri: &str) -> Option<u64> {
+        self.u.posts(viewer, &[uri.to_string()]).await.expect("posts")["posts"][0]["replyCount"].as_u64()
+    }
+
     async fn sees(&self, viewer: &str, uri: &str) -> bool {
         self.u.posts(viewer, &[uri.to_string()]).await.expect("posts")["posts"].as_array().is_some_and(|a| !a.is_empty())
     }
@@ -159,6 +164,7 @@ async fn a_mute_list_mutes_one_way() {
     assert!(w.feed(ERIN).await.contains(&(w.c1.clone(), rp.clone())));
     assert_eq!(w.thread_replies(ERIN, &w.e1).await, vec![r1.clone()]);
     assert_eq!(w.count(ERIN, &w.e1).await, Some(1));
+    assert_eq!(w.replied(ERIN, &w.e1).await, Some(1));
     let notes = w.notes(ERIN).await;
     assert!(notes.contains(&r1) && notes.contains(&like), "{notes:?}");
 
@@ -174,6 +180,8 @@ async fn a_mute_list_mutes_one_way() {
     assert!(w.posts_in_feed(ERIN).await.contains(&w.c1));
     assert!(w.thread_replies(ERIN, &w.e1).await.is_empty());
     assert_eq!(w.count(ERIN, &w.e1).await, None);
+    assert_eq!(w.replied(ERIN, &w.e1).await, Some(0), "a muted reply isn't counted");
+    assert_eq!(w.replied(CAROL, &w.e1).await, Some(1));
     assert!(w.u.get_replies(ERIN, &w.e1, 6).await.expect("replies").is_empty());
     let notes = w.notes(ERIN).await;
     assert!(!notes.contains(&r1) && !notes.contains(&like), "{notes:?}");

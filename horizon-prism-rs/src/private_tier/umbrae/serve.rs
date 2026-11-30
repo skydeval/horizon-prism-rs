@@ -547,6 +547,9 @@ impl Umbrae {
         let passed = self.gated(viewer, rows, lists, now).await?;
         let uris: Vec<String> = passed.iter().map(|(r, ..)| r.uri.clone()).collect();
         let tallies = self.tallies(viewer, &uris, now).await?;
+        // The replies each post's thread would list (not for a view built
+        // only to be embedded, which carries no counts).
+        let replied = if quotes { self.view_reply_counts(viewer, &passed.iter().map(|(r, ..)| (r.uri.clone(), r.space_id)).collect::<Vec<_>>()).await? } else { HashMap::new() };
         let handles = self.handles(&passed.iter().map(|(r, ..)| r.repo.clone()).collect::<Vec<_>>()).await?;
         let mut shown = Vec::new();
         for (row, adm, post_labels) in passed {
@@ -750,6 +753,9 @@ impl Umbrae {
                 "labels": post_labels,
                 "space": space,
             });
+            if quotes {
+                view["replyCount"] = json!(replied.get(&row.uri).copied().unwrap_or(0));
+            }
             if let Some(e) = embed {
                 view["embed"] = e;
             }
@@ -1279,7 +1285,6 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn reply_counts(&self, viewer: &str, parents: &[String]) -> Result<HashMap<String, usize>, sqlx::Error> {
-        let mut out = HashMap::new();
         let mut asked: Vec<String> = Vec::new();
         for p in parents {
             if asked.contains(p) {
@@ -1291,26 +1296,71 @@ impl Umbrae {
             asked.push(p.clone());
         }
         let vis = self.visible(viewer, None, None).await?;
-        if asked.is_empty() || vis.none_allowed() {
+        if asked.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.count_replies(viewer, &vis, &asked, None).await
+    }
+
+    /// A post view's `replyCount` for each of `posts` (`(uri, space_id)`,
+    /// posts the viewer is already shown): the direct replies
+    /// `getPostThread` and `getReplies` list under it, read from the
+    /// spaces `thread_visible` gives for the post's space (its own, or its
+    /// community's) and not, as `getReplyCounts` reads, from every space
+    /// the viewer sees. A zero is left out. One statement over the page.
+    async fn view_reply_counts(&self, viewer: &str, posts: &[(String, i64)]) -> Result<HashMap<String, usize>, sqlx::Error> {
+        if posts.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let vis = self.visible(viewer, None, None).await?;
+        let held = self.all_held();
+        let (mut parents, mut scope_p, mut scope_s) = (Vec::new(), Vec::new(), Vec::new());
+        for (uri, space_id) in posts {
+            if parents.contains(uri) {
+                continue;
+            }
+            let Some(h) = held.get(space_id) else { continue };
+            let before = scope_s.len();
+            if h.kind == Kind::Community {
+                scope_s.extend(vis.spaces.iter().copied().filter(|id| held.get(id).is_some_and(|o| o.kind == Kind::Community && umbrae::access::in_same_community(&h.state, &o.state))));
+            } else if vis.spaces.contains(space_id) {
+                scope_s.push(*space_id);
+            }
+            if scope_s.len() > before {
+                scope_p.resize(scope_s.len(), uri.clone());
+                parents.push(uri.clone());
+            }
+        }
+        if parents.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.count_replies(viewer, &vis, &parents, Some((&scope_p, &scope_s))).await
+    }
+
+    /// Per parent of `asked`, the direct replies of `vis` the viewer may
+    /// see, by `getReplies`' top-level rows and filter (at most 100 each);
+    /// with `scope`, only those in a space paired with their parent there.
+    async fn count_replies(&self, viewer: &str, vis: &Visible, asked: &[String], scope: Option<(&[String], &[i64])>) -> Result<HashMap<String, usize>, sqlx::Error> {
+        let mut out = HashMap::new();
+        if vis.none_allowed() {
             return Ok(out);
         }
-        let rows: Vec<(String, i64, String, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
+        let scoped = if scope.is_some() { " AND (p.parent, x.space_id) IN (SELECT * FROM unnest($6::text[], $7::bigint[]))" } else { "" };
+        let sql = format!(
             "SELECT p.parent, r.space_id, r.repo, r.uri, r.cid, r.cid_at FROM unnest($1::text[]) AS p(parent) \
              CROSS JOIN LATERAL (SELECT {POST_COLUMNS} FROM private_space_records x \
-               WHERE x.checked = 'post' AND x.reply_parent = p.parent AND {} AND {} AND NOT {} AND {} \
+               WHERE x.checked = 'post' AND x.reply_parent = p.parent AND {} AND {} AND NOT {} AND {}{scoped} \
                ORDER BY x.created_at, x.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}) AS r",
             restricted("x.", "$2", "$3", "$4"),
             blocklists::not_listed_by("x.repo", &["x.reply_parent", "x.reply_root"]),
             gates::gated_sql("x.repo", "x.uri", "x.reply_root", "$5", self.cfg.serve_stale_mins),
             super::lists::not_muted_sql("$5", "x.repo")
-        ))
-        .bind(&asked)
-        .bind(&vis.spaces)
-        .bind(&vis.pair_s)
-        .bind(&vis.pair_r)
-        .bind(viewer)
-        .fetch_all(&self.pool)
-        .await?;
+        );
+        let mut q = sqlx::query_as::<_, (String, i64, String, String, String, DateTime<Utc>)>(&sql).bind(asked).bind(&vis.spaces).bind(&vis.pair_s).bind(&vis.pair_r).bind(viewer);
+        if let Some((p, s)) = scope {
+            q = q.bind(p).bind(s);
+        }
+        let rows = q.fetch_all(&self.pool).await?;
         let parent_of: HashMap<String, String> = rows.iter().map(|(p, _, _, u, ..)| (u.clone(), p.clone())).collect();
         let post_rows: Vec<PostRow> = rows.into_iter().map(|(_, space_id, repo, uri, cid, cid_at)| PostRow { space_id, repo, uri, cid, cid_at }).collect();
         for (row, ..) in self.gated(viewer, post_rows, true, Utc::now()).await? {

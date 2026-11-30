@@ -135,6 +135,11 @@ impl World {
         self.u.reply_counts(viewer, &[uri.to_string()]).await.expect("counts").get(uri).copied().unwrap_or(0)
     }
 
+    /// The post view's `replyCount`, as `getPosts` gives it.
+    async fn replied(&self, viewer: &str, uri: &str) -> Option<u64> {
+        self.view(viewer, uri).await.expect("seen")["replyCount"].as_u64()
+    }
+
     /// Post URIs and repost URIs of a feed's first page.
     async fn feed(&self, viewer: &str, actor: Option<&str>) -> Vec<String> {
         let page = match actor {
@@ -563,6 +568,7 @@ impl World {
         let shown = self.replies(CAROL, &t.a1).await;
         assert_eq!(self.thread(CAROL, &t.a1).await, shown, "getPostThread");
         assert_eq!(self.count(CAROL, &t.a1).await, shown.len(), "getReplyCounts");
+        assert_eq!(self.replied(CAROL, &t.a1).await, u64::try_from(shown.len()).ok(), "replyCount");
         let feed = self.feed(CAROL, None).await;
         let notes = self.notes(ALICE).await;
         let mut out = Vec::new();
@@ -657,6 +663,60 @@ async fn threadgates() {
     assert_eq!(w.admitted(&t).await, everyone);
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM private_umbrae_threadgates").fetch_one(&w.u.pool).await.expect("n");
     assert_eq!(left, 0, "the gate row went with its record");
+    w.db.drop_db().await;
+}
+
+/// A post view's `replyCount` is the number of top-level replies
+/// `getReplies` and `getPostThread` list under it for the viewer, in every
+/// read; 0 is emitted; a blocked author's reply isn't counted; a reply
+/// held in another space counts for `getReplyCounts` only.
+#[tokio::test]
+async fn reply_counts_on_post_views() {
+    let Some(w) = world("umbrae_followers_gates_reply_counts").await else { return };
+    let (g, f) = (&w.g, &w.f);
+    let pc = w.host.put(g, ALICE, POST, &tid(100), &post("root"));
+    let p = g.record(ALICE, POST, &tid(100)).expect("u").to_string();
+    let bc = w.host.put(g, BOB, POST, &tid(201), &reply("bob", (&p, &pc), (&p, &pc), &later(1)));
+    let b = g.record(BOB, POST, &tid(201)).expect("u").to_string();
+    w.host.put(g, DAVE, POST, &tid(202), &reply("dave", (&p, &pc), (&p, &pc), &later(2)));
+    let d = g.record(DAVE, POST, &tid(202)).expect("u").to_string();
+    w.host.put(g, ERIN, POST, &tid(203), &reply("under bob", (&b, &bc), (&p, &pc), &later(3)));
+    // In the followers space, to the group's post: not held as a reply by
+    // sync, so the row is made one here.
+    w.host.put(f, BOB, POST, &tid(204), &reply("elsewhere", (&p, &pc), (&p, &pc), &later(4)));
+    w.sync_all().await;
+    let elsewhere = f.record(BOB, POST, &tid(204)).expect("u").to_string();
+    assert_eq!(w.checked(&elsewhere).await, "invalid");
+    sqlx::query("UPDATE private_space_records SET checked = 'post', reply_parent = $1, reply_root = $1, created_at = now() WHERE uri = $2")
+        .bind(&p)
+        .bind(&elsewhere)
+        .execute(&w.u.pool)
+        .await
+        .expect("held as a reply");
+    for viewer in [ALICE, BOB, CAROL, ERIN, HAL] {
+        let listed = w.replies(viewer, &p).await;
+        assert_eq!(listed, vec![b.clone(), d.clone()], "{viewer}");
+        assert_eq!(w.replied(viewer, &p).await, Some(2), "{viewer}: getPosts");
+        assert_eq!(w.replied(viewer, &b).await, Some(1), "{viewer}: a reply's own");
+        assert_eq!(w.replied(viewer, &d).await, Some(0), "{viewer}: 0 is emitted");
+        let (node, _) = w.u.thread(viewer, &p, 6, 80).await.expect("thread").expect("found");
+        assert_eq!(node["post"]["replyCount"], 2, "{viewer}: getPostThread");
+        for n in node["replies"].as_array().expect("replies") {
+            assert_eq!(n["post"]["replyCount"].as_u64(), u64::try_from(n["replies"].as_array().expect("nested").len()).ok(), "{viewer}: getReplies");
+        }
+        for page in [w.u.feed(viewer, None, 100, None).await.expect("feed"), w.u.author_feed(viewer, ALICE, 100, None).await.expect("author feed")] {
+            let item = page.items.iter().find(|i| i["post"]["uri"] == p.as_str() && i.get("reason").is_none()).expect("in the feed");
+            assert_eq!(item["post"]["replyCount"], 2, "{viewer}: feeds");
+        }
+    }
+    // getReplyCounts reads every space the viewer sees; the view doesn't.
+    assert_eq!(w.count(ERIN, &p).await, 3);
+    assert_eq!(w.count(HAL, &p).await, 2);
+    // Erin blocks Dave: his reply is neither listed nor counted, for her.
+    crate::test_support::graph::block(&w.u.pool, ERIN, DAVE, "3kblockaaaa51").await;
+    assert_eq!(w.replies(ERIN, &p).await, vec![b.clone()]);
+    assert_eq!(w.replied(ERIN, &p).await, Some(1));
+    assert_eq!(w.replied(HAL, &p).await, Some(2));
     w.db.drop_db().await;
 }
 
