@@ -502,3 +502,37 @@ async fn the_close_sweep_drops_only_what_umbrae_users_alone_kept() {
     assert_eq!(left, 0, "its row goes");
     db.drop_db().await;
 }
+
+/// Health: the counts after a sweep's refresh, by authority; the records
+/// warning past `warn_records` and never at 0; Farsight's absence shown.
+#[tokio::test]
+async fn health_counts_and_warnings() {
+    use super::super::health::records_warning;
+    let Some((db, host, u, space)) = setup("umbrae_open_health").await else { return };
+    host.put(&space, ALICE, "tools.umbrae.post", &tid(100), &post("x"));
+    let (_, id) = delegate(&host, &u, BOB, &space).await;
+    u.sync_one(id.expect("id"), false).await.expect("sync");
+    people(&u.pool, &[ALICE]).await;
+    host.account(DAVE);
+    let mine = umbrae::space::group_space(DAVE, "3miiiiiiiiii2").expect("space");
+    host.group(&mine, &umbrae::space::group_policy(None), &[]);
+    host.put(&mine, DAVE, "tools.umbrae.post", &tid(100), &post("y"));
+    host.put(&mine, DAVE, "tools.umbrae.post", &tid(101), &post("z"));
+    let (_, id) = delegate(&host, &u, DAVE, &mine).await;
+    u.sync_one(id.expect("id"), false).await.expect("sync");
+    sqlx::query("INSERT INTO umbrae_open_users (did) VALUES ($1)").bind(DAVE).execute(&u.pool).await.expect("user");
+    ban(&u, FRANK).await;
+    switches(&u, true);
+    assert_eq!(u.facts().await.expect("facts").open_counts.at, None, "nothing counted before a sweep");
+    let c = u.refresh_open_counts().await.expect("counts");
+    assert_eq!((c.users, c.bans_held, c.bans_purged, c.spaces_member, c.spaces_open), (1, 1, 0, 1, 1));
+    let open_records: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id WHERE s.authority = $1").bind(DAVE).fetch_one(&u.pool).await.expect("n");
+    assert!(open_records >= 2 && c.records_open == open_records && c.records_member >= 1, "{c:?}");
+    let f = u.facts().await.expect("facts");
+    assert_eq!(f.open_counts, c);
+    assert!(f.open && !f.farsight, "no Farsight configured");
+    let total = u64::try_from(c.records()).expect("n");
+    assert!(records_warning(&c, total - 1).is_some_and(|w| w.contains(&format!("holds {total} Umbrae records"))));
+    assert!(records_warning(&c, total).is_none() && records_warning(&c, 0).is_none());
+    db.drop_db().await;
+}

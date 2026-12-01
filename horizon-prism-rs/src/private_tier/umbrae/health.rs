@@ -1,7 +1,8 @@
 //! What Health, the admin Umbrae page and the gauges read (design §18,
 //! §26.8): space counts by state, the keys, the labelers
 //! by local id with their counts and the pull's state, the hidden-post
-//! readers' copy. Never a hidden post or a member list.
+//! readers' copy; open access's counts, kept in memory from the hourly
+//! sweep. Never a hidden post or a member list.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +41,29 @@ pub(crate) struct LabelerFacts {
     pub labels: i64,
 }
 
+/// Open access's counts, from the last hourly sweep: Umbrae users, bans,
+/// and held spaces and records by their authority, a member's or an
+/// Umbrae user's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct OpenCounts {
+    pub users: i64,
+    pub bans_held: i64,
+    pub bans_purged: i64,
+    pub spaces_member: i64,
+    pub spaces_open: i64,
+    pub records_member: i64,
+    pub records_open: i64,
+    /// When counted; `None` before the first sweep.
+    pub at: Option<DateTime<Utc>>,
+}
+
+impl OpenCounts {
+    /// Every held Umbrae record counted.
+    pub(crate) fn records(&self) -> i64 {
+        self.records_member + self.records_open
+    }
+}
+
 /// The facts.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
@@ -63,6 +87,12 @@ pub(crate) struct Facts {
     pub readers_from_service: bool,
     /// `blob_concurrency × blob_max_bytes`.
     pub blob_bytes: u64,
+    /// Open access: the switch, its counts, the records warning's bound
+    /// (0: never), and whether Farsight is configured (the block step).
+    pub open: bool,
+    pub open_counts: OpenCounts,
+    pub warn_records: u64,
+    pub farsight: bool,
 }
 
 async fn counts(u: &Umbrae) -> Result<Counts, sqlx::Error> {
@@ -126,7 +156,55 @@ impl Umbrae {
             f.readers_from_service = r.has_service();
             f.readers = r.copy().map(|c| (c.outcome, c.fetched_at));
         }
+        f.open = self.open_access();
+        f.open_counts = self.open_counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        f.warn_records = self.live.get().map_or(0, |l| l.load().umbrae_open_warn_records);
+        f.farsight = self.hydrator.get().is_some_and(|h| h.farsight().is_some());
         Ok(f)
+    }
+
+    /// Count open access's numbers again, keep them in memory and set the
+    /// gauges: the hourly sweep's, never a page load's.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn refresh_open_counts(&self) -> Result<OpenCounts, sqlx::Error> {
+        let (users, bans_held, bans_purged): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM umbrae_open_users o WHERE NOT EXISTS (SELECT 1 FROM members m WHERE m.did = o.did)), \
+                    (SELECT count(*) FROM umbrae_bans WHERE purged_at IS NULL), (SELECT count(*) FROM umbrae_bans WHERE purged_at IS NOT NULL)",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        // By authority: a member's, or an Umbrae user's that isn't one.
+        let owner = "CASE WHEN EXISTS (SELECT 1 FROM members m WHERE m.did = s.authority) THEN 'member' \
+                     WHEN EXISTS (SELECT 1 FROM umbrae_open_users o WHERE o.did = s.authority) THEN 'open' END";
+        let spaces: Vec<(Option<String>, i64)> =
+            sqlx::query_as(&format!("SELECT {owner}, count(*) FROM private_spaces s WHERE NOT s.deleted AND s.kind <> 'labeler' GROUP BY 1")).fetch_all(&self.pool).await?;
+        let records: Vec<(Option<String>, i64)> = sqlx::query_as(&format!(
+            "SELECT {owner}, count(*) FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id WHERE NOT s.deleted AND s.kind <> 'labeler' GROUP BY 1"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        let of = |rows: &[(Option<String>, i64)], who: &str| rows.iter().filter(|(o, _)| o.as_deref() == Some(who)).map(|(_, n)| *n).sum::<i64>();
+        let counts = OpenCounts {
+            users,
+            bans_held,
+            bans_purged,
+            spaces_member: of(&spaces, "member"),
+            spaces_open: of(&spaces, "open"),
+            records_member: of(&records, "member"),
+            records_open: of(&records, "open"),
+            at: Some(Utc::now()),
+        };
+        #[allow(clippy::cast_precision_loss)]
+        {
+            metrics::gauge!(metric::OPEN_USERS).set(counts.users as f64);
+            metrics::gauge!(metric::HELD_RECORDS, "owner" => "member").set(counts.records_member as f64);
+            metrics::gauge!(metric::HELD_RECORDS, "owner" => "open").set(counts.records_open as f64);
+        }
+        *self.open_counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = counts.clone();
+        Ok(counts)
     }
 
     /// Keep the gauges current, every minute, until aborted.
@@ -136,6 +214,13 @@ impl Umbrae {
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     }
+}
+
+/// Past `warn_records` (0: never) held Umbrae records, a warning.
+#[must_use]
+pub(crate) fn records_warning(c: &OpenCounts, warn_records: u64) -> Option<String> {
+    let n = u64::try_from(c.records()).unwrap_or(0);
+    (warn_records > 0 && n > warn_records).then(|| format!("Prism holds {n} Umbrae records; consider a larger disk, umbrae.repo_max_bytes, or turning open Umbrae off."))
 }
 
 /// A due space over an hour old is worth a warning.

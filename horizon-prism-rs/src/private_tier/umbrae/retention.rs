@@ -116,6 +116,9 @@ impl Umbrae {
                 Ok(_) => {}
                 Err(error) => tracing::warn!(event = "umbrae_sweep_failed", %error, "the Umbrae retention sweep failed"),
             }
+            if let Err(error) = self.refresh_open_counts().await {
+                tracing::warn!(event = "umbrae_open_counts_failed", %error, "open Umbrae's counts could not be read; Health shows the last ones");
+            }
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     }

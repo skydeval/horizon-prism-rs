@@ -92,6 +92,8 @@ pub mod metric {
     pub const BLOB_FETCHES: &str = "umbrae_blob_fetches_total";
     pub const LABELS: &str = "umbrae_labels";
     pub const READS: &str = "umbrae_reads_total";
+    pub const OPEN_USERS: &str = "umbrae_open_users";
+    pub const HELD_RECORDS: &str = "umbrae_held_records";
 }
 
 /// What a space is, by its type and key.
@@ -239,6 +241,8 @@ pub(crate) struct Umbrae {
     pub(crate) bans: std::sync::OnceLock<crate::private_tier::umbrae_bans::Bans>,
     /// When each Umbrae user's use was last written (open access).
     pub(crate) open_stamps: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// Open access's counts from the last hourly sweep.
+    pub(crate) open_counts: std::sync::Mutex<health::OpenCounts>,
 }
 
 impl Umbrae {
@@ -277,6 +281,7 @@ impl Umbrae {
             everyone_labelers: ArcSwap::from_pointee(BTreeSet::new()),
             bans: std::sync::OnceLock::new(),
             open_stamps: std::sync::Mutex::new(HashMap::new()),
+            open_counts: std::sync::Mutex::new(health::OpenCounts::default()),
         })
     }
 

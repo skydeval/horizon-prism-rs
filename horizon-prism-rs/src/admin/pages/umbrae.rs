@@ -51,6 +51,8 @@ struct UmbraePage {
     pulled: String,
     pull_error: Option<String>,
     counts: String,
+    /// Open Umbrae's counts from the last sweep, in words.
+    open: String,
     problem: Option<String>,
     /// The `[umbrae]` settings, the tuning knobs folded.
     settings: SettingsBlock,
@@ -173,6 +175,19 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     };
     let g = &facts.groups;
     let counts = format!("Groups and only-me spaces: {} live, {} due for a delegation, {} failing, {} stale, {} pending.", g.live, g.due, g.failing, g.stale, g.pending);
+    let c = &facts.open_counts;
+    let open = format!(
+        "Open Umbrae is {}. Umbrae users: {}. Bans: {} held for moderators, {} purged. Spaces held: {} members', {} Umbrae users'. Umbrae records held: {} members', {} Umbrae users'. {}",
+        if facts.open { "on" } else { "off" },
+        c.users,
+        c.bans_held,
+        c.bans_purged,
+        c.spaces_member,
+        c.spaces_open,
+        c.records_member,
+        c.records_open,
+        c.at.map_or_else(|| "Counted at the next hourly sweep.".to_string(), |t| format!("Counted {}.", crate::hydration::ts(t))),
+    );
     let service = facts.labeler_service.clone().map_or_else(|| "None: no Umbrae labelers.".to_string(), |d| format!("Labeler service: {d}"));
     let pulled = match facts.pulled_at {
         None => "Not pulled yet.".to_string(),
@@ -209,6 +224,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             pulled,
             pull_error,
             counts,
+            open,
             problem: q.problem,
             settings,
             people,

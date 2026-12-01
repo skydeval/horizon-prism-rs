@@ -1330,8 +1330,9 @@ pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
 
 /// The Umbrae lines (design §18, §26.8): off says so; on,
 /// a summary of the hidden-post side (amber without its state key), with
-/// warnings for spaces waiting over an hour for a delegation and blocks a
-/// non-member's posts depend on; the labelers' line, amber when cairn's
+/// warnings for spaces waiting over an hour for a delegation and, without
+/// Farsight, blocks a non-member's posts depend on; open Umbrae's counts
+/// from the last sweep, amber past `umbrae.open_access.warn_records`; the labelers' line, amber when cairn's
 /// list or the pull fails or the pull is stale. Never a refusal.
 pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health::UmbraeHealth>) -> Vec<Check> {
     use crate::private_tier::umbrae::NotRunning;
@@ -1358,7 +1359,29 @@ pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health
             Some(w) => Check::new(NAME, Level::Amber, format!("{summary} {w}")),
             None => Check::new(NAME, Level::Ok, summary),
         }));
-        out.push(Check::new("Umbrae blocks", Level::Amber, "Blocks by accounts that are not members are not known to Prism: their Umbrae posts, and groups they author, are shown to nobody but their authors."));
+        out.push(link(if f.farsight {
+            Check::new("Umbrae blocks", Level::Ok, "Blocks with accounts that aren't members come from Farsight on each read; a pair Farsight can't answer stays hidden.")
+        } else {
+            Check::new("Umbrae blocks", Level::Amber, "Farsight is not configured: blocks with accounts that aren't members aren't known, so their Umbrae posts stay hidden, and Umbrae users see little.")
+        }));
+        let c = &f.open_counts;
+        let counted = c.at.map_or_else(|| "not counted yet".to_string(), |t| format!("counted {}", crate::hydration::ts(t)));
+        let open = format!(
+            "Open Umbrae {}: {} Umbrae user{}; bans: {} held for moderators, {} purged; spaces: {} members', {} Umbrae users'; records: {} members', {} Umbrae users' ({counted}).",
+            if f.open { "on" } else { "off" },
+            c.users,
+            if c.users == 1 { "" } else { "s" },
+            c.bans_held,
+            c.bans_purged,
+            c.spaces_member,
+            c.spaces_open,
+            c.records_member,
+            c.records_open,
+        );
+        out.push(link(match crate::private_tier::umbrae::health::records_warning(c, f.warn_records) {
+            Some(w) => Check::new("Open Umbrae", Level::Amber, format!("{open} {w}")),
+            None => Check::new("Open Umbrae", Level::Info, open),
+        }));
     } else {
         out.push(link(Check::new(NAME, Level::Amber, "Umbrae posts need APP_UMBRAE_STATE_KEY_HEX; Umbrae labelers run without it.")));
     }
