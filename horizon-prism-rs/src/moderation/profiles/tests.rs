@@ -240,9 +240,6 @@ async fn failures_keep_the_answer() {
     stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &twin_answer(None, &["a"])));
     p.poll(K, Role::Kryphocron).await;
     let good = profiles.get(K).expect("kept");
-    // cutover: a 404 from the new name asks the old, which this source
-    // does not serve either.
-    stub.answer(GET_PRIVATE_PROFILE, Ok(Answer { status: 404, body: Vec::new() }));
     let mut since = None;
     for (a, word) in [
         (error(401, "AuthenticationRequired", "no"), outcome::REFUSED),
@@ -332,34 +329,4 @@ fn webp_images_are_taken() {
     assert_eq!(sniff(b"RIFF\x10\x00\x00\x00WAVE"), None, "another RIFF");
     let r = serde_json::json!({"cid": "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku", "mimeType": "image/webp", "size": 12});
     assert_eq!(image_ref(&r).and_then(|v| v["mimeType"].as_str().map(str::to_string)).as_deref(), Some("image/webp"));
-}
-
-/// cutover: a cairn before the rename (46f61f9) serves only the old names:
-/// the new name's 404 asks the old one, each token's `lxm` the name it
-/// calls, and the next read asks the old name alone.
-#[tokio::test]
-async fn an_old_cairn_is_read_by_the_old_names() {
-    let Some(db) = fresh_db("profiles_old_names").await else { return };
-    let profiles = start(&db.pool, &sources()).await.expect("start");
-    let stub = Arc::new(Stub::default());
-    let img = png(100);
-    stub.answer(GET_KRYPHOCRON_PROFILE, Ok(Answer { status: 404, body: Vec::new() }));
-    stub.answer(GET_KRYPHOCRON_PROFILE_BLOB, error(501, "MethodNotImplemented", "no"));
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(Some(&img), &["a"])));
-    stub.answer(GET_PRIVATE_PROFILE_BLOB, Ok(Answer { status: 200, body: img.clone() }));
-    let p = poller(&db.pool, &profiles, &stub, Arc::default());
-    assert_eq!(p.poll(K, Role::Kryphocron).await, outcome::OK);
-    assert!(profiles.image(K, &bytes_cid(&img)).is_some());
-    let method = |c: &crate::moderation::cairn::testing::Seen| c.url.split("/xrpc/").nth(1).unwrap_or_default().split('?').next().unwrap_or_default().to_string();
-    let calls: Vec<(String, Value)> = stub.calls().iter().map(|c| (method(c), c.claims["lxm"].clone())).collect();
-    for (m, lxm) in &calls {
-        assert_eq!(lxm, m, "each token names the method it calls");
-    }
-    let names: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
-    assert_eq!(names, [GET_KRYPHOCRON_PROFILE, GET_PRIVATE_PROFILE, GET_KRYPHOCRON_PROFILE_BLOB, GET_PRIVATE_PROFILE_BLOB]);
-    // The next read: the old name only.
-    assert_eq!(p.poll(K, Role::Kryphocron).await, outcome::UNCHANGED);
-    let after: Vec<String> = stub.calls().iter().skip(calls.len()).map(method).collect();
-    assert_eq!(after, [GET_PRIVATE_PROFILE]);
-    db.drop_db().await;
 }

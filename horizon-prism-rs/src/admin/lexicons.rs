@@ -59,16 +59,13 @@ mod tests {
     /// The moderation lexicons, vendored from their publisher: each file's
     /// SHA-256 as committed here. A change to a vendored file fails the pin
     /// below; the copy must stay byte for byte what was published.
-    const VENDORED_MODERATION_SHA256: [(&str, &str); 10] = [
+    const VENDORED_MODERATION_SHA256: [(&str, &str); 9] = [
         ("tools/cairn/appview/checkCommunityMembership.json", "7e4b726c7c4f64eff61cb790afd39c680dc32ce83861765b54293b71e2f6166d"),
         ("tools/cairn/appview/defs.json", "facb29f2504ac3d9f11c82108143284bfb74960c8cd8ad8897c31f6afbb35ec6"),
         ("tools/cairn/appview/getMemberships.json", "940f8cf5c60b4d5dab7f4f982fb4117b8fefb9146ea5578063f3a5f174c7d2e7"),
         ("tools/cairn/appview/getRecordVersions.json", "d1cd1e172712b3de6088bef101f92eb738d738c1e929193adf29e4b480d5e834"),
         ("tools/cairn/appview/getRestoreStates.json", "d47ff5533d0cc8337db40c0f7491d743b593c894c947a636d89c908354e1b6db"),
         ("tools/cairn/appview/listKryphocronPosts.json", "83b1814f0735f67da722039c520da0aeb1c32283640588b7d2702a92eac50eae"),
-        // cutover: the old name's file (cairn before 46f61f9), kept while both
-        // names are served; defs.json no longer has the #privatePostItem it refs.
-        ("tools/cairn/appview/listPrivatePosts.json", "a5e92155b20efb0dab148a49366a7938d10bce142fa61b10fca11b48fd0ea87f"),
         ("tools/cairn/team/defs.json", "82e2e4ce15ed2d1b58f30a1d54ede4c467accdcfcce30ae490f59d3257043888"),
         ("tools/cairn/team/getMyPermissions.json", "4d499558736d21ac0f6e6d0a01c1a371733bd7530832815d390cb2266647da92"),
         ("tools/cairn/team/getRevealHolders.json", "b2c62a48c9927987cbc987c47f1b955ee34e7b56f6ced3d33b38403e8bee151e"),
@@ -77,15 +74,13 @@ mod tests {
     /// The SHA-256 of each lexicon file as cairn publishes it (cairn-mod
     /// commits f5d8967, 15ef761, 539c410, 413ebfc, 406040d and 46f61f9). `None` is not yet
     /// published; each `Some` must equal the vendored copy's hash.
-    const CAIRN_PUBLISHED_SHA256: [(&str, Option<&str>); 10] = [
+    const CAIRN_PUBLISHED_SHA256: [(&str, Option<&str>); 9] = [
         ("tools/cairn/appview/checkCommunityMembership.json", Some("7e4b726c7c4f64eff61cb790afd39c680dc32ce83861765b54293b71e2f6166d")),
         ("tools/cairn/appview/defs.json", Some("facb29f2504ac3d9f11c82108143284bfb74960c8cd8ad8897c31f6afbb35ec6")),
         ("tools/cairn/appview/getMemberships.json", Some("940f8cf5c60b4d5dab7f4f982fb4117b8fefb9146ea5578063f3a5f174c7d2e7")),
         ("tools/cairn/appview/getRecordVersions.json", Some("d1cd1e172712b3de6088bef101f92eb738d738c1e929193adf29e4b480d5e834")),
         ("tools/cairn/appview/getRestoreStates.json", Some("d47ff5533d0cc8337db40c0f7491d743b593c894c947a636d89c908354e1b6db")),
         ("tools/cairn/appview/listKryphocronPosts.json", Some("83b1814f0735f67da722039c520da0aeb1c32283640588b7d2702a92eac50eae")),
-        // cutover: the old name's file.
-        ("tools/cairn/appview/listPrivatePosts.json", Some("a5e92155b20efb0dab148a49366a7938d10bce142fa61b10fca11b48fd0ea87f")),
         ("tools/cairn/team/defs.json", Some("82e2e4ce15ed2d1b58f30a1d54ede4c467accdcfcce30ae490f59d3257043888")),
         ("tools/cairn/team/getMyPermissions.json", Some("4d499558736d21ac0f6e6d0a01c1a371733bd7530832815d390cb2266647da92")),
         ("tools/cairn/team/getRevealHolders.json", Some("b2c62a48c9927987cbc987c47f1b955ee34e7b56f6ced3d33b38403e8bee151e")),

@@ -22,7 +22,7 @@ use sqlx::PgPool;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
-use super::cairn::{Call, CallError, Calls, Renamed, origin};
+use super::cairn::{Call, CallError, Calls, origin};
 use super::records::RecordReader;
 use super::subscriber::{LabelerDocs, Role};
 use crate::kryphocron_glue::ServiceKey;
@@ -33,9 +33,6 @@ pub const KEY_PREFIX: &str = "moderation_profile:";
 pub const GET_KRYPHOCRON_PROFILE: &str = "tools.cairn.labeler.getKryphocronProfile";
 /// One of its images.
 pub const GET_KRYPHOCRON_PROFILE_BLOB: &str = "tools.cairn.labeler.getKryphocronProfileBlob";
-// cutover: the old names, called when a cairn does not serve the new ones.
-pub const GET_PRIVATE_PROFILE: &str = "tools.cairn.labeler.getPrivateProfile";
-pub const GET_PRIVATE_PROFILE_BLOB: &str = "tools.cairn.labeler.getPrivateProfileBlob";
 /// The largest image kept.
 pub const MAX_IMAGE_BYTES: usize = 1_000_000;
 const PROFILE_CAP: usize = 1 << 20;
@@ -507,14 +504,12 @@ pub struct Poller {
     /// Per source: when it was last read, and when it is next due.
     last: HashMap<String, Instant>,
     due: HashMap<String, Instant>,
-    // cutover: which sources answer only the old names.
-    renamed: Renamed,
 }
 
 impl Poller {
     #[must_use]
     pub fn new(pool: PgPool, profiles: Profiles, docs: Arc<dyn LabelerDocs>, calls: Arc<dyn Calls>, key: ServiceKey, records: Arc<dyn RecordReader>) -> Self {
-        Self { pool, profiles, docs, calls, key, records, timing: Timing::default(), last: HashMap::new(), due: HashMap::new(), renamed: Renamed::default() }
+        Self { pool, profiles, docs, calls, key, records, timing: Timing::default(), last: HashMap::new(), due: HashMap::new() }
     }
 
     #[must_use]
@@ -666,9 +661,8 @@ impl Poller {
             Ok(b) => b,
             Err(word) => return Read::Not(word),
         };
-        let make = |m: &'static str| Call::get(&self.key, did, &base, m, &[], PROFILE_TIMEOUT, PROFILE_CAP);
-        // cutover: the new name, else the old.
-        match self.renamed.call(self.calls.as_ref(), &base, GET_KRYPHOCRON_PROFILE, GET_PRIVATE_PROFILE, make).await {
+        let call = Call::get(&self.key, did, &base, GET_KRYPHOCRON_PROFILE, &[], PROFILE_TIMEOUT, PROFILE_CAP);
+        match self.calls.call(call).await {
             Ok(a) if a.status == 200 => {
                 let Ok(raw) = serde_json::from_slice::<Value>(&a.body) else { return Read::Not(outcome::INVALID) };
                 match check_answer(did, &raw, now) {
@@ -699,9 +693,8 @@ impl Poller {
         let Ok(base) = self.base(did).await else { return };
         for (_, v) in wanted {
             let (Some(cid), Some(mime), Some(size)) = (v["cid"].as_str(), v["mimeType"].as_str(), v["size"].as_u64()) else { continue };
-            let make = |m: &'static str| Call::get(&self.key, did, &base, m, &[("cid", cid)], IMAGE_TIMEOUT, PROFILE_CAP);
-            // cutover: the new name, else the old.
-            let bytes = match self.renamed.call(self.calls.as_ref(), &base, GET_KRYPHOCRON_PROFILE_BLOB, GET_PRIVATE_PROFILE_BLOB, make).await {
+            let call = Call::get(&self.key, did, &base, GET_KRYPHOCRON_PROFILE_BLOB, &[("cid", cid)], IMAGE_TIMEOUT, PROFILE_CAP);
+            let bytes = match self.calls.call(call).await {
                 Ok(a) if a.status == 200 => a.body,
                 _ => continue,
             };

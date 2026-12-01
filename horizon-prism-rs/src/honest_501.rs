@@ -371,8 +371,6 @@ pub const KEPT_METHODS: &[&str] = &[
     "tools.cairn.appview.getRestoreStates",
     "tools.cairn.appview.getRecordVersions",
     "tools.cairn.appview.listKryphocronPosts",
-    // cutover: the old name.
-    "tools.cairn.appview.listPrivatePosts",
     "tools.cairn.appview.checkCommunityMembership",
     // Served in every public-indexing mode, as Thread Lens is.
     "app.nearhorizon.aster.getPost",
@@ -565,13 +563,13 @@ mod tests {
     fn public_and_kept_methods_classify_every_served_method() {
         use crate::xrpc::rate_limit::SERVED;
 
-        assert_eq!((PUBLIC_METHODS.len(), KEPT_METHODS.len()), (56, 82));
+        assert_eq!((PUBLIC_METHODS.len(), KEPT_METHODS.len()), (56, 81));
         let public: BTreeSet<&str> = PUBLIC_METHODS.iter().map(|m| m.nsid).collect();
         let kept: BTreeSet<&str> = KEPT_METHODS.iter().copied().collect();
-        assert_eq!((public.len(), kept.len()), (56, 82), "no NSID twice");
+        assert_eq!((public.len(), kept.len()), (56, 81), "no NSID twice");
         assert!(public.is_disjoint(&kept));
         let served: BTreeSet<&str> = SERVED.iter().map(|s| s.nsid).collect();
-        assert_eq!(served.len(), 138);
+        assert_eq!(served.len(), 137);
         // Private posting's methods are kept, in the `private` family.
         for &(nsid, _) in PRIVATE_POSTING_METHODS {
             assert!(kept.contains(nsid), "{nsid}");

@@ -185,7 +185,7 @@ pub(super) async fn world(name: &str) -> Option<World> {
 
 /// A followers space is a group: its read members see its posts, replies,
 /// likes, reposts and quotes, get its notifications, and lose it when
-/// removed; `listPrivatePosts` reads it; `getSpaces` lists it as a group.
+/// removed; `listKryphocronPosts` reads it; `getSpaces` lists it as a group.
 /// Any other non-TID key stays its authority's only, as v0.4.1 held a
 /// followers space.
 #[tokio::test]
@@ -221,7 +221,7 @@ async fn a_followers_space_is_a_group() {
     let listed = spaces["spaces"].as_array().expect("spaces").iter().find(|s| s["uri"] == f.to_string().as_str()).cloned().expect("listed");
     assert_eq!(listed["kind"], "group");
     let held = w.u.list_hidden(crate::private_tier::umbrae::duty::ListBy::Author(ALICE), ("infinity", ""), 50).await.expect("list");
-    assert!(held.iter().any(|i| i.1 == p), "listPrivatePosts reads it");
+    assert!(held.iter().any(|i| i.1 == p), "listKryphocronPosts reads it");
     // A follower removed loses it.
     w.host.delete(f, ALICE, MEMBER_RECORD, &did_to_record_key(ERIN));
     w.sync(w.fid).await;

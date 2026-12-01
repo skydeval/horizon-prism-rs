@@ -141,55 +141,6 @@ impl Calls for NetClient {
     }
 }
 
-// cutover: cairn renamed the methods Prism calls (46f61f9) and keeps no
-// aliases. Prism calls the new name first and falls back to the old one;
-// drop this, and call the new names directly, once every cairn is renamed.
-
-/// How long a base that only answered the old name is called by it alone.
-const OLD_NAME_FOR: Duration = Duration::from_secs(60 * 60);
-
-/// Whether an answer says the method is not served: `404`, `501` or
-/// `MethodNotImplemented`.
-#[must_use]
-pub fn not_served(answer: &Result<Answer, CallError>) -> bool {
-    // cutover: only the fallback below reads this.
-    answer.as_ref().is_ok_and(|a| a.status == 404 || a.status == 501 || xrpc_error(&a.body).0.as_deref() == Some("MethodNotImplemented"))
-}
-
-/// The bases that answered only a method's old name, and since when, so
-/// the new name is not asked again on every call. Clones share one map.
-#[derive(Clone, Default)]
-pub struct Renamed(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, &'static str), std::time::Instant>>>);
-
-impl Renamed {
-    /// `new` at `base` (the call [`Call`] `make` builds for a name, its
-    /// token minted for that name); on a not-served answer, `old`. A base
-    /// whose old name answered when the new one did not is called by the
-    /// old name for an hour, then the new is tried again; if the old name
-    /// stops being served before that, the new is called at once.
-    pub async fn call(&self, calls: &dyn Calls, base: &str, new: &'static str, old: &'static str, make: impl Fn(&'static str) -> Call) -> Result<Answer, CallError> {
-        let key = (base.to_string(), new);
-        let cached = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).is_some_and(|at| at.elapsed() < OLD_NAME_FOR);
-        if cached {
-            let answer = calls.call(make(old)).await;
-            if !not_served(&answer) {
-                return answer;
-            }
-            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
-            return calls.call(make(new)).await;
-        }
-        let answer = calls.call(make(new)).await;
-        if !not_served(&answer) {
-            return answer;
-        }
-        let fallback = calls.call(make(old)).await;
-        if !not_served(&fallback) && fallback.is_ok() {
-            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, std::time::Instant::now());
-        }
-        fallback
-    }
-}
-
 /// An XRPC error answer's `error` and `message`, when the body is one.
 #[must_use]
 pub fn xrpc_error(body: &[u8]) -> (Option<String>, Option<String>) {
@@ -293,61 +244,5 @@ mod tests {
         assert_eq!(origin(Some("http://labeler.example")), Err("not_https"));
         assert_eq!(origin(None), Err("no_endpoint"));
         assert_eq!(origin(Some("not a url")), Err("endpoint"));
-    }
-
-    /// cutover: the new name first; on 404 or `MethodNotImplemented` the
-    /// old, each with its own `lxm`; a base that answered only the old name
-    /// is called by it alone after, until the old name stops being served.
-    #[tokio::test]
-    async fn a_renamed_method_falls_back_to_its_old_name() {
-        const NEW: &str = "tools.cairn.team.getNew";
-        const OLD: &str = "tools.cairn.team.getOld";
-        let key = ServiceKey::new("prism.example", &[7; 32]).expect("key");
-        let key = &key;
-        let make = |base: &'static str| move |m: &'static str| Call::get(key,"did:web:cairn.example", base, m, &[], Duration::from_secs(1), 1024);
-        let ok = testing::json(200, &serde_json::json!({"ok": true}));
-
-        // A renamed cairn: the new name answers; the old is never asked.
-        let stub = testing::Stub::default();
-        let renamed = Renamed::default();
-        stub.answer(NEW, ok.clone());
-        assert_eq!(renamed.call(&stub, "https://new.example", NEW, OLD, make("https://new.example")).await, ok);
-        assert_eq!((stub.calls_of(NEW).len(), stub.calls_of(OLD).len()), (1, 0));
-        assert_eq!(stub.calls_of(NEW)[0].claims["lxm"], NEW);
-
-        // An old cairn: 404, then the old name, with its own lxm; after,
-        // the old name alone.
-        let stub = testing::Stub::default();
-        stub.answer(NEW, testing::json(404, &serde_json::json!({})));
-        stub.answer(OLD, ok.clone());
-        assert_eq!(renamed.call(&stub, "https://old.example", NEW, OLD, make("https://old.example")).await, ok);
-        assert_eq!(stub.calls_of(OLD)[0].claims["lxm"], OLD);
-        assert_eq!(renamed.call(&stub, "https://old.example", NEW, OLD, make("https://old.example")).await, ok);
-        assert_eq!((stub.calls_of(NEW).len(), stub.calls_of(OLD).len()), (1, 2));
-
-        // MethodNotImplemented falls back too.
-        let stub = testing::Stub::default();
-        stub.answer(NEW, testing::error(501, "MethodNotImplemented", "no"));
-        stub.answer(OLD, ok.clone());
-        assert_eq!(Renamed::default().call(&stub, "https://b.example", NEW, OLD, make("https://b.example")).await, ok);
-        let stub = testing::Stub::default();
-        stub.answer(NEW, testing::error(400, "MethodNotImplemented", "no"));
-        stub.answer(OLD, ok.clone());
-        assert_eq!(Renamed::default().call(&stub, "https://b.example", NEW, OLD, make("https://b.example")).await, ok);
-
-        // The old cairn renamed: the old name is not served, the new is
-        // called at once and asked first from then on.
-        let stub = testing::Stub::default();
-        stub.answer(OLD, testing::json(404, &serde_json::json!({})));
-        stub.answer(NEW, ok.clone());
-        assert_eq!(renamed.call(&stub, "https://old.example", NEW, OLD, make("https://old.example")).await, ok);
-        assert_eq!(renamed.call(&stub, "https://old.example", NEW, OLD, make("https://old.example")).await, ok);
-        assert_eq!((stub.calls_of(NEW).len(), stub.calls_of(OLD).len()), (2, 1));
-
-        // Another answer from the new name (a refusal) is final.
-        let stub = testing::Stub::default();
-        stub.answer(NEW, testing::json(401, &serde_json::json!({})));
-        assert_eq!(Renamed::default().call(&stub, "https://c.example", NEW, OLD, make("https://c.example")).await.map(|a| a.status), Ok(401));
-        assert!(stub.calls_of(OLD).is_empty());
     }
 }

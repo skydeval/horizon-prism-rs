@@ -18,12 +18,10 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::aster::holders::{Kept, Read, apply};
-use crate::moderation::cairn::{Answer, Call, CallError, Renamed, direct_base};
+use crate::moderation::cairn::{Answer, Call, CallError, direct_base};
 use crate::moderation::label_service::LabelService;
 
 pub const GET_UMBRAE_POST_READERS: &str = "tools.cairn.team.getUmbraePostReaders";
-// cutover: the old name, called when a cairn does not serve the new one.
-pub const GET_HIDDEN_POST_READERS: &str = "tools.cairn.team.getHiddenPostReaders";
 /// The copy's `worker_state` key.
 pub const KEY: &str = "umbrae_hidden_post_readers";
 pub const MAX_HOLDERS: usize = 1000;
@@ -73,14 +71,12 @@ pub(crate) struct Readers {
     service: Option<Arc<LabelService>>,
     listed: Vec<String>,
     copy: Arc<RwLock<Option<Kept>>>,
-    // cutover: whether the cairn answers only the old name.
-    renamed: Renamed,
 }
 
 impl Readers {
     /// With a label service its kept copy decides; else `listed`.
     pub(crate) fn new(service: Option<Arc<LabelService>>, listed: Vec<String>, copy: Option<Kept>) -> Self {
-        Self { service, listed, copy: Arc::new(RwLock::new(copy)), renamed: Renamed::default() }
+        Self { service, listed, copy: Arc::new(RwLock::new(copy)) }
     }
 
     /// Whether `did` may read hidden posts.
@@ -120,12 +116,7 @@ impl Readers {
         let service = self.service.as_ref()?;
         let did = service.did.clone();
         let answer = match service.base().await {
-            Ok((base, _)) => {
-                let direct = direct_base(&base);
-                let make = |m: &'static str| Call::get(&service.key, &did, &direct, m, &[], TIMEOUT, CAP);
-                // cutover: the new name, else the old.
-                self.renamed.call(service.calls.as_ref(), &direct, GET_UMBRAE_POST_READERS, GET_HIDDEN_POST_READERS, make).await
-            }
+            Ok((base, _)) => service.calls.call(Call::get(&service.key, &did, &direct_base(&base), GET_UMBRAE_POST_READERS, &[], TIMEOUT, CAP)).await,
             Err(()) => Err(CallError::Failed("no usable endpoint".to_string())),
         };
         let read = read_answer(answer);

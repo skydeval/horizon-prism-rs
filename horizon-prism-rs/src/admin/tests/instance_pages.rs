@@ -171,7 +171,7 @@ async fn instance_page_and_lexicons() {
     assert_eq!(v["id"], "app.nearhorizon.actor.getMembership");
     assert_admin_headers(&lex, "lexicon");
     // The vendored moderation lexicons, at their own paths.
-    for name in ["defs", "getMemberships", "getRecordVersions", "getRestoreStates", "listKryphocronPosts", "listPrivatePosts"] {
+    for name in ["defs", "getMemberships", "getRecordVersions", "getRestoreStates", "listKryphocronPosts"] {
         let lex = get(&alice, &url(&format!("/admin/lexicons/tools/cairn/appview/{name}.json"))).await;
         assert_eq!(lex.status, 200, "{name}: {}", lex.body);
         let v: Value = serde_json::from_str(&lex.body).expect("json");

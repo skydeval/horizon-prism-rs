@@ -1,5 +1,5 @@
 //! The moderation methods' record reads over HTTP: `getRecordVersions` for
-//! kryphocron posts and stored public records, `listPrivatePosts`, their
+//! kryphocron posts and stored public records, `listKryphocronPosts`, their
 //! refusals before any lookup, `degraded`, and their routing.
 
 use std::sync::atomic::Ordering;
@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use base64::Engine;
 
 use super::*;
-use crate::private_tier::moderation::{FILTERS_FOR_TESTS, GET_RECORD_VERSIONS, LIST_KRYPHOCRON_POSTS, LIST_PRIVATE_POSTS, ListCursor, listing_for_tests};
+use crate::private_tier::moderation::{FILTERS_FOR_TESTS, GET_RECORD_VERSIONS, LIST_KRYPHOCRON_POSTS, ListCursor, listing_for_tests};
 use crate::xrpc::handlers::membership::MembershipSettings;
 use crate::xrpc::handlers::moderation::CACHE_CONTROL;
 
@@ -71,16 +71,12 @@ async fn versions(base: &str, uri: &str, cid: Option<&str>) -> (u16, Value) {
     (status, v)
 }
 
-/// `listKryphocronPosts` as the service; `listPrivatePosts`, its old name,
-/// answers the same.
+/// `listKryphocronPosts` as the service.
 async fn listing(base: &str, query: &str) -> (u16, Value) {
     let (status, cache, v) = call(base, LIST_KRYPHOCRON_POSTS, query, Some(&token(SERVICE, LIST_KRYPHOCRON_POSTS))).await;
     if status == 200 {
         assert_eq!(cache.as_deref(), Some(CACHE_CONTROL));
     }
-    // cutover: the old name, the same answer.
-    let (old_status, _, old) = call(base, LIST_PRIVATE_POSTS, query, Some(&token(SERVICE, LIST_PRIVATE_POSTS))).await;
-    assert_eq!((old_status, &old), (status, &v), "the old name answers as the new: {query}");
     (status, v)
 }
 
@@ -168,8 +164,6 @@ async fn refusals_come_before_any_lookup() {
     let cases = [
         (GET_RECORD_VERSIONS, format!("?uri={}", urlencode(&post)), vec![String::new(), "?uri=not-a-uri".to_string(), format!("?uri={}&cid=nope", urlencode(&post))]),
         (LIST_KRYPHOCRON_POSTS, format!("?author={ALICE}"), vec![String::new(), "?author=nope".to_string(), format!("?author={ALICE}&quoteOf={}", urlencode(&post))]),
-        // cutover: the old name.
-        (LIST_PRIVATE_POSTS, format!("?author={ALICE}"), vec![String::new(), "?author=nope".to_string(), format!("?author={ALICE}&quoteOf={}", urlencode(&post))]),
     ];
     for (method, good, malformed) in &cases {
         let resolved = fetcher.calls.load(Ordering::SeqCst);
@@ -197,12 +191,6 @@ async fn refusals_come_before_any_lookup() {
         // Another moderation method's `lxm` is refused.
         let (status, _, _) = call(&base, method, good, Some(&token(SERVICE, "tools.cairn.appview.getMemberships"))).await;
         assert_eq!(status, 401, "{method}");
-    }
-    // cutover: the listing's two names each want their own `lxm`.
-    let good = format!("?author={ALICE}");
-    for (method, other) in [(LIST_KRYPHOCRON_POSTS, LIST_PRIVATE_POSTS), (LIST_PRIVATE_POSTS, LIST_KRYPHOCRON_POSTS)] {
-        let (status, _, v) = call(&base, method, &good, Some(&token(SERVICE, other))).await;
-        assert_eq!(status, 401, "{method} with {other}'s lxm: {v}");
     }
     db.drop_db().await;
 }
@@ -446,7 +434,7 @@ fn uris(v: &Value) -> Vec<String> {
     v["posts"].as_array().expect("posts").iter().map(|p| p["uri"].as_str().expect("uri").to_string()).collect()
 }
 
-/// `listPrivatePosts`. Each filter; the parameter rules; paging with
+/// `listKryphocronPosts`. Each filter; the parameter rules; paging with
 /// no repeat or skip across equal `createdAt`; a verified item's clear
 /// fields and an unverified one's from the columns; quotes by the clear
 /// field and by the embed; parents of the same rkey in two collections
@@ -645,7 +633,7 @@ async fn routed_in_every_mode_and_charged_by_the_callers_did() {
         axum::serve(listener, routes.into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve");
     });
     let base = format!("http://{addr}");
-    for method in [GET_RECORD_VERSIONS, LIST_KRYPHOCRON_POSTS, LIST_PRIVATE_POSTS] {
+    for method in [GET_RECORD_VERSIONS, LIST_KRYPHOCRON_POSTS] {
         assert!(crate::honest_501::KEPT_METHODS.contains(&method));
         assert!(crate::honest_501::public_method(method).is_none());
         let served = SERVED.iter().find(|s| s.nsid == method).expect("served");
@@ -657,16 +645,22 @@ async fn routed_in_every_mode_and_charged_by_the_callers_did() {
             assert_eq!((status, v["error"].as_str()), (401, Some("AuthRequired")), "{mode:?} {method}: the handler's own answer");
         }
     }
+    // The listing's old name is not served.
+    let old = "tools.cairn.appview.listPrivatePosts";
+    assert!(!crate::honest_501::KEPT_METHODS.contains(&old) && !SERVED.iter().any(|s| s.nsid == old));
+    set_mode(app.hydrator.scope(), PublicMode::On).await;
+    let (status, _, v) = call(&base, old, &format!("?author={ALICE}"), Some(&token(SERVICE, old))).await;
+    assert_eq!((status, v["error"].as_str()), (501, Some("MethodNotImplemented")), "{v}");
     // Burst 2 per caller DID: the third call of one service is limited,
     // another service's is not.
     let query = format!("?author={ALICE}");
     for _ in 0..2 {
-        let (status, _, v) = call(&base, LIST_PRIVATE_POSTS, &query, Some(&token(SERVICE, LIST_PRIVATE_POSTS))).await;
+        let (status, _, v) = call(&base, LIST_KRYPHOCRON_POSTS, &query, Some(&token(SERVICE, LIST_KRYPHOCRON_POSTS))).await;
         assert_eq!(status, 200, "{v}");
     }
-    let (status, _, v) = call(&base, LIST_PRIVATE_POSTS, &query, Some(&token(SERVICE, LIST_PRIVATE_POSTS))).await;
+    let (status, _, v) = call(&base, LIST_KRYPHOCRON_POSTS, &query, Some(&token(SERVICE, LIST_KRYPHOCRON_POSTS))).await;
     assert_eq!((status, v["error"].as_str()), (429, Some("RateLimitExceeded")));
-    let (status, _, _) = call(&base, LIST_PRIVATE_POSTS, &query, Some(&token(KRYPHO, LIST_PRIVATE_POSTS))).await;
+    let (status, _, _) = call(&base, LIST_KRYPHOCRON_POSTS, &query, Some(&token(KRYPHO, LIST_KRYPHOCRON_POSTS))).await;
     assert_eq!(status, 200);
     db.drop_db().await;
 }
