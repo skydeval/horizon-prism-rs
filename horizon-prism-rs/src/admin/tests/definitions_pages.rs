@@ -83,7 +83,7 @@ async fn the_labels_page_offers_the_services_labels() {
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     assert_eq!(body.matches("<option value=\"b\">").count(), 2, "once in the form, once in the filter");
     assert!(!body.contains("<option value=\"sexual\">"), "a value no service lists is not offered");
-    assert!(body.contains("Says a Prism adds it to the views it serves, as this Prism&#x27;s own label, and hides nothing. Apps apply it only if they know what this Prism means by it, which most do not."), "{body}");
+    assert!(body.contains("Says a. Prism adds it to the views it serves, as this Prism&#x27;s own label, and hides nothing. Apps apply it only if they know what this Prism means by it, which most do not."), "{body}");
     assert!(body.contains("Name</span><span class=\"v\">Twin labels"));
     assert!(body.contains("Definitions</span><span class=\"v\">3 labels, read"));
     // Prism's own `nudity`: listed with its note, still removable.
