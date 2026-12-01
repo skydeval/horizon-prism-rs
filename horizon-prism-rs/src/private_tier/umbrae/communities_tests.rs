@@ -200,7 +200,7 @@ async fn members_spaces_are_one_community() {
 /// another member's space never does.
 #[tokio::test]
 async fn new_posts_in_a_community_need_all() {
-    use super::super::notifications::NOTIFICATION_PREFS;
+    use umbrae_lexicons::NOTIFICATION_PREFS;
     let Some(w) = world("umbrae_cv2_new_posts").await else { return };
     let (a, b) = (w.make(ALICE, OWN), w.make(BOB, OWN));
     let pc = w.host.put(&a, ALICE, POST, &tid(90), &post("alice was here"));

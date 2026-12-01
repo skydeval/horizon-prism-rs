@@ -13,7 +13,8 @@ use umbrae_core::uri::SpaceRef;
 use super::super::Umbrae;
 use super::super::engine::Synced;
 use super::super::fake::{Host, tid};
-use super::super::notifications::{NOTIFICATION_PREFS, NewPosts};
+use super::super::notifications::NewPosts;
+use umbrae_lexicons::NOTIFICATION_PREFS;
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::serving::people;
 use crate::test_support::TestDb;
@@ -177,7 +178,7 @@ async fn new_posts_follow_the_preference() {
     w.host.put(&w.g, BOB, NOTIFICATION_PREFS, umbrae_lexicons::SELF_RKEY, &prefs(Some("all")));
     w.sync().await;
     let word: String = sqlx::query_scalar("SELECT checked FROM private_space_records WHERE space_id = $1 AND collection = $2").bind(w.gid).bind(NOTIFICATION_PREFS).fetch_one(&w.u.pool).await.expect("row");
-    assert_eq!(word, "other");
+    assert_eq!(word, "invalid", "refused by the validator");
     w.set(BOB, Some(prefs(Some("groups")))).await;
     assert_eq!(w.pref(BOB).await, NewPosts::Groups);
     assert!(w.posts(BOB).await.is_empty(), "first seen before the record");

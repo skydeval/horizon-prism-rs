@@ -114,6 +114,9 @@ pub(crate) fn checked_word(c: &Checked) -> &'static str {
         Checked::Hidden(Record::FeedGenerator(_)) => "feed_generator",
         Checked::Hidden(Record::Starterpack(_)) => "starterpack",
         Checked::Hidden(Record::ListOptOut(_)) => "list_opt_out",
+        // Umbrae v0.10.13: the owner's notification choices, validated at
+        // `self` in their only-me space only.
+        Checked::Hidden(Record::NotificationPrefs(_)) => "notify_prefs",
         Checked::Labeler(l) => labeler_word(l),
         // Umbrae v0.9.0: an in-space label, in a group or private space.
         Checked::SpaceLabel(_) => "space_label",
@@ -424,14 +427,6 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
         // Its subject where a like keeps its own; an ignored one (another
         // space, `neg`) has none and never applies.
         Checked::SpaceLabel(l) => reply_parent = l.record().map(ToString::to_string),
-        // The owner's new-post notification preference: at `self` in their
-        // only-me space, by the owner; anywhere else another app's record.
-        Checked::Other if record.uri.collection() == super::notifications::NOTIFICATION_PREFS => {
-            let space = record.uri.space();
-            if umbrae::space::is_only_me(space) && author == space.authority() && record.uri.rkey() == umbrae_lexicons::SELF_RKEY {
-                checked = "notify_prefs";
-            }
-        }
         _ => {}
     }
     let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();
