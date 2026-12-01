@@ -5,7 +5,7 @@
 //! hidden post by its local ids only ([`super::routes::opaque_subject`]),
 //! or `hidden` when the input named none.
 //!
-//! The rows live in the `aster_views` table (migration `0067`, with the
+//! The rows live in the `aster_views` table (migration `0075`, with the
 //! `kind` column of `0077`), as `kind = 'hidden'`.
 
 use sqlx::PgPool;

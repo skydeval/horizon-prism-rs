@@ -347,13 +347,13 @@ async fn values_verify_at_ingest_and_are_repaired_from_the_pds() {
     db.drop_db().await;
 }
 
-/// Migration 0066 over a database without it: one repair per post, `cid_at`
+/// Migration 0074 over a database without it: one repair per post, `cid_at`
 /// from the first index time, the ordered indexes; again, nothing doubled.
 /// A release before it changing a post's CID clears the value. Every delete
 /// of a post takes its repair.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn migration_0066_queues_every_post_and_deletes_take_the_repairs() {
+async fn migration_0074_queues_every_post_and_deletes_take_the_repairs() {
     let test = "private-values-migration";
     let Some(db) = fresh_db(test).await else {
         return;
@@ -366,7 +366,7 @@ async fn migration_0066_queues_every_post_and_deletes_take_the_repairs() {
     put(&f, WriteSource::Firehose, ALICE, NSID_POST_PRIVATE, "3kmigrate111", REV, &cid_of(&pds_form(&firehose)), firehose.clone()).await;
     let posts = [f.private_post(ALICE, "3kmigrate222", &aud, None).await, f.private_post(BOB, "3kmigrate333", &aud, None).await];
 
-    // Back to the release before 0066.
+    // Back to the release before 0074.
     for sql in [
         "DROP TRIGGER private_posts_cid_changed ON private_posts",
         "DROP FUNCTION private_posts_cid_changed()",
@@ -377,14 +377,14 @@ async fn migration_0066_queues_every_post_and_deletes_take_the_repairs() {
         "CREATE INDEX private_posts_parent ON private_posts (reply_parent_uri)",
         "CREATE INDEX private_posts_quote ON private_posts (quote_uri) WHERE quote_uri IS NOT NULL",
         "UPDATE private_posts SET indexed_at = '2026-10-01T00:00:00Z'",
-        "DELETE FROM _sqlx_migrations WHERE version = 66",
+        "DELETE FROM _sqlx_migrations WHERE version = 74",
     ] {
         exec(p, sql).await;
     }
     for table in ["posts", "lists", "starter_packs", "threadgates", "postgates", "nearhorizon_poll_posts", "labeler_services", "actor_self_records", "actors"] {
         exec(p, &format!("ALTER TABLE {table} DROP COLUMN updated_at")).await;
     }
-    crate::db::migrations::MIGRATOR.run(p).await.expect("0066 applies");
+    crate::db::migrations::MIGRATOR.run(p).await.expect("0074 applies");
     let total = count(p, "SELECT count(*) FROM private_posts").await;
     assert_eq!(total, 3);
     assert_eq!(count(p, "SELECT count(*) FROM private_value_repairs").await, total, "one repair per post");
@@ -407,18 +407,18 @@ async fn migration_0066_queues_every_post_and_deletes_take_the_repairs() {
     assert_eq!(stored(p, &verified).await.map(|r| r.1), Some(true));
 
     // Again: nothing doubled, one trigger.
-    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 66").await;
-    crate::db::migrations::MIGRATOR.run(p).await.expect("0066 again");
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 74").await;
+    crate::db::migrations::MIGRATOR.run(p).await.expect("0074 again");
     assert_eq!(count(p, "SELECT count(*) FROM private_value_repairs").await, total - 1);
     assert_eq!(count(p, "SELECT count(*) FROM pg_trigger WHERE tgname = 'private_posts_cid_changed'").await, 1);
 
-    // A release before 0066 changing the CID and not the value: the value
+    // A release before 0074 changing the CID and not the value: the value
     // goes and `cid_at` moves; the fill queues it on the next upgrade.
     exec(p, &format!("UPDATE private_posts SET cid = 'bafyolderrelease', rev = '{REV3}' WHERE uri = '{verified}'")).await;
     assert_eq!(stored(p, &verified).await, Some((None, false)));
     assert_eq!(count(p, &format!("SELECT count(*) FROM private_posts WHERE uri = '{verified}' AND cid_at <> indexed_at")).await, 1);
-    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 66").await;
-    crate::db::migrations::MIGRATOR.run(p).await.expect("0066 once more");
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 74").await;
+    crate::db::migrations::MIGRATOR.run(p).await.expect("0074 once more");
     assert_eq!(repair(p, &verified).await.map(|r| r.0), Some("bafyolderrelease".to_string()));
 
     // Every delete takes the repair: the author's delete, an account's

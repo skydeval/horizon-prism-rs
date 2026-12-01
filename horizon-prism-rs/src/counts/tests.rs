@@ -686,33 +686,33 @@ async fn how_far_behind_is_taken_for_the_trial_samples() {
     db.drop_db().await;
 }
 
-/// A database at migration 0074 (what an earlier release leaves,
+/// A database at migration 0068 (what 0.2.1 leaves,
 /// its counts made at once) migrates to the count log: the counts stay as they were, the
 /// deferral and its fail-safe are gone, and from then on a like is logged
 /// and counted by a fold.
 #[tokio::test]
-async fn a_database_at_0074_migrates_to_the_count_log() {
-    let Some(db) = crate::test_support::empty_db("counts_from_0074").await else {
+async fn a_database_at_0068_migrates_to_the_count_log() {
+    let Some(db) = crate::test_support::empty_db("counts_from_0068").await else {
         return;
     };
     let p = &db.pool;
-    let dir = std::env::temp_dir().join(format!("hprs-migrations-0074-{}", db.name()));
+    let dir = std::env::temp_dir().join(format!("hprs-migrations-0068-{}", db.name()));
     std::fs::create_dir_all(&dir).expect("dir");
     for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).expect("migrations").flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if name.as_str() < "0075" {
+        if name.as_str() < "0069" {
             std::fs::copy(e.path(), dir.join(&name)).expect("copy");
         }
     }
-    let old = sqlx::migrate::Migrator::new(dir.as_path()).await.expect("the migrations to 0074");
-    old.run(p).await.expect("migrate to 0074");
+    let old = sqlx::migrate::Migrator::new(dir.as_path()).await.expect("the 0.2.1 migrations");
+    old.run(p).await.expect("migrate to 0068");
     let id = |did: String| async move { sqlx::query_scalar::<_, i32>("INSERT INTO dids (did) VALUES ($1) RETURNING id").bind(did).fetch_one(p).await.expect("did") };
     let (a, b, c) = (id(crate::indexing::full_check::seeded_did(1)).await, id(crate::indexing::full_check::seeded_did(2)).await, id(crate::indexing::full_check::seeded_did(3)).await);
     like(p, b, 1, a, 5).await;
     sqlx::query("INSERT INTO follows (author, rkey, subject, rev, created_at) VALUES ($1, 1, $2, 1, now())").bind(b).bind(a).execute(p).await.expect("follow");
     sqlx::query("INSERT INTO worker_state (key, value, updated_at) VALUES ('writer_counts_left', '2'::jsonb, now())").execute(p).await.expect("fail-safe count");
     assert_eq!(like_count(p, a, 5).await, Some(1), "0.2.1 counts at once");
-    crate::db::migrations::MIGRATOR.run(p).await.expect("migrate to 0075");
+    crate::db::migrations::MIGRATOR.run(p).await.expect("migrate to the latest");
     assert_eq!(like_count(p, a, 5).await, Some(1), "the counts stay");
     let followers: i32 = sqlx::query_scalar("SELECT followers_count FROM actor_counts WHERE id = $1").bind(a).fetch_one(p).await.expect("followers");
     assert_eq!(followers, 1);

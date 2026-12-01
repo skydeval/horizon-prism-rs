@@ -156,32 +156,32 @@ mod tests {
             "0060_compact_actors",
             // Each operator's admin font.
             "0061_admin_font",
+            "0062_full_indexing",
+            // Full trials and their record.
+            "0063_full_trials",
+            "0064_full_crawl",
+            "0065_full_labels",
+            // A full trial's record of its fill's jobs.
+            "0066_full_trial_jobs",
+            // Counts deferred inside a writer transaction.
+            "0067_deferred_counts",
+            // A full trial's capacity samples.
+            "0068_full_trial_samples",
+            // Counts from a log, folded in the background.
+            "0069_count_log",
             // Moderation services' labels.
-            "0062_moderation_labels",
+            "0070_moderation_labels",
             // Their takedowns.
-            "0063_takedowns",
+            "0071_takedowns",
             // Their roles: public and kryphocron services.
-            "0064_moderation_roles",
+            "0072_moderation_roles",
             // Who took each takedown down.
-            "0065_takedown_sources",
+            "0073_takedown_sources",
             // Kryphocron posts' values and their repairs; public records'
             // last CID change.
-            "0066_private_values",
+            "0074_private_values",
             // The hidden-post read log's table.
-            "0067_aster_views",
-            "0068_full_indexing",
-            // Full trials and their record.
-            "0069_full_trials",
-            "0070_full_crawl",
-            "0071_full_labels",
-            // A full trial's record of its fill's jobs.
-            "0072_full_trial_jobs",
-            // Counts deferred inside a writer transaction.
-            "0073_deferred_counts",
-            // A full trial's capacity samples.
-            "0074_full_trial_samples",
-            // Counts from a log, folded in the background.
-            "0075_count_log",
+            "0075_aster_views",
             // Where a sign-in continues.
             "0076_admin_return_to",
             // Umbrae: spaces, their records, members, writers and labels.

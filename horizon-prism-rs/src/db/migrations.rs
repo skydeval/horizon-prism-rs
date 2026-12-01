@@ -4,6 +4,16 @@
 //! writing anything. Pending migrations are applied only when
 //! `APP_ALLOW_STARTUP_MIGRATE=1`; otherwise, and on any checksum mismatch,
 //! startup stops with exit code 78.
+//!
+//! **Renumbered migrations.** Released databases number 0062–0069 as 0.2.2
+//! does. Pre-release builds of 0.3.0 applied the same fourteen files in
+//! another order: the six now at 0070–0075 as 0062–0067, and 0.2.2's eight
+//! as 0068–0075. Before anything else the gate reads `_sqlx_migrations`'
+//! rows 0062–0075 ([`layout`]): when every one carries the checksum of the
+//! file it names now, nothing changes; when every one carries the checksum
+//! of the file [`RENUMBERED`] moves it to, the rows are renumbered in one
+//! transaction (under `APP_ALLOW_STARTUP_MIGRATE=1`, like any migration),
+//! matched by checksum alone; anything else stops the start.
 
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
@@ -80,6 +90,10 @@ pub enum GateError {
         dirty: Vec<i64>,
         unknown: Vec<i64>,
     },
+    #[error("applied migrations 0062-0075 match neither numbering: {0}")]
+    Layout(String),
+    #[error("applied migrations 0062-0075 are numbered as a pre-release build numbered them, and APP_ALLOW_STARTUP_MIGRATE is not 1")]
+    Renumber,
     #[error("applying migrations failed: {0}")]
     Apply(#[from] sqlx::migrate::MigrateError),
     #[error("reading migration state failed: {0}")]
@@ -93,7 +107,7 @@ impl GateError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::Database(_) => 1,
-            Self::Pending(_) | Self::Inconsistent { .. } | Self::Apply(_) => {
+            Self::Pending(_) | Self::Inconsistent { .. } | Self::Layout(_) | Self::Renumber | Self::Apply(_) => {
                 MIGRATION_GATE_EXIT_CODE
             }
         }
@@ -162,14 +176,118 @@ pub async fn applied_migrations(pool: &PgPool) -> Result<Vec<AppliedMigration>, 
     .await
 }
 
+/// Pre-release numbering → current numbering of the fourteen migrations
+/// 0062–0075 (see the module docs).
+pub const RENUMBERED: [(i64, i64); 14] = [
+    (62, 70),
+    (63, 71),
+    (64, 72),
+    (65, 73),
+    (66, 74),
+    (67, 75),
+    (68, 62),
+    (69, 63),
+    (70, 64),
+    (71, 65),
+    (72, 66),
+    (73, 67),
+    (74, 68),
+    (75, 69),
+];
+
+/// How a database numbers 0062–0075.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Layout {
+    /// As the embedded files do (or none of them applied).
+    Current,
+    /// As a pre-release build did: these `(old, new)` moves fix it.
+    Renumber(Vec<(i64, i64)>),
+}
+
+fn renumbered(old: i64) -> Option<i64> {
+    RENUMBERED.iter().find(|(o, _)| *o == old).map(|(_, n)| *n)
+}
+
+/// Which numbering `applied`'s rows 0062–0075 follow, by checksum alone.
+///
+/// # Errors
+///
+/// In words, when the rows follow neither: a row whose checksum is neither
+/// its current file's nor its renumbered file's, or rows of both kinds.
+pub fn layout(known: &[KnownMigration], applied: &[AppliedMigration]) -> Result<Layout, String> {
+    let checksum = |v: i64| known.iter().find(|k| k.version == v).map(|k| k.checksum.as_slice());
+    let rows: Vec<&AppliedMigration> = applied.iter().filter(|a| renumbered(a.version).is_some()).collect();
+    let current = rows.iter().all(|a| checksum(a.version) == Some(a.checksum.as_slice()));
+    if current {
+        return Ok(Layout::Current);
+    }
+    let old = rows.iter().all(|a| renumbered(a.version).and_then(checksum) == Some(a.checksum.as_slice()));
+    if old {
+        let mut moves: Vec<(i64, i64)> = rows.iter().filter_map(|a| renumbered(a.version).map(|n| (a.version, n))).collect();
+        moves.sort_unstable();
+        return Ok(Layout::Renumber(moves));
+    }
+    let odd: Vec<i64> = rows
+        .iter()
+        .filter(|a| checksum(a.version) != Some(a.checksum.as_slice()))
+        .map(|a| a.version)
+        .collect();
+    Err(format!("rows {odd:?} do not carry the checksum of the file now numbered so, and the rows are not all numbered as before"))
+}
+
+/// Renumber a pre-release database's rows 0062–0075, in one transaction
+/// that reads them again under a lock and matches each by checksum.
+/// Returns the moves made (none when another start already made them).
+///
+/// # Errors
+///
+/// A database error, or [`GateError::Layout`] when the rows read under the
+/// lock follow neither numbering.
+pub async fn renumber(pool: &PgPool) -> Result<Vec<(i64, i64)>, GateError> {
+    let known = known_migrations(&MIGRATOR);
+    let mut tx = pool.begin().await?;
+    sqlx::query("LOCK TABLE _sqlx_migrations IN EXCLUSIVE MODE").execute(&mut *tx).await?;
+    let applied: Vec<AppliedMigration> =
+        sqlx::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version").fetch_all(&mut *tx).await?;
+    let moves = match layout(&known, &applied).map_err(GateError::Layout)? {
+        Layout::Current => return Ok(Vec::new()),
+        Layout::Renumber(moves) => moves,
+    };
+    for (old, _) in &moves {
+        sqlx::query("UPDATE _sqlx_migrations SET version = -version WHERE version = $1").bind(old).execute(&mut *tx).await?;
+    }
+    for (old, new) in &moves {
+        let description = known.iter().find(|k| k.version == *new).map(|k| k.description.clone()).unwrap_or_default();
+        sqlx::query("UPDATE _sqlx_migrations SET version = $2, description = $3 WHERE version = $1")
+            .bind(-old)
+            .bind(new)
+            .bind(description)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(moves)
+}
+
 /// The current gate plan (used by `migrate status`, read-only).
 ///
 /// # Errors
 ///
 /// Any database error.
 pub async fn status(pool: &PgPool) -> Result<GatePlan, sqlx::Error> {
-    let applied = applied_migrations(pool).await?;
-    Ok(plan(&known_migrations(&MIGRATOR), &applied))
+    let known = known_migrations(&MIGRATOR);
+    let mut applied = applied_migrations(pool).await?;
+    // A pre-release numbering is shown as it will be after the start's
+    // renumbering.
+    if let Ok(Layout::Renumber(moves)) = layout(&known, &applied) {
+        for a in &mut applied {
+            if let Some((_, new)) = moves.iter().find(|(old, _)| *old == a.version) {
+                a.version = *new;
+            }
+        }
+        applied.sort_by_key(|a| a.version);
+    }
+    Ok(plan(&known, &applied))
 }
 
 /// The §4.3 startup gate.
@@ -183,6 +301,27 @@ pub async fn status(pool: &PgPool) -> Result<GatePlan, sqlx::Error> {
 ///
 /// [`GateError`]; the caller exits with [`GateError::exit_code`].
 pub async fn enforce_gate(pool: &PgPool, allow_apply: bool) -> Result<GateOutcome, GateError> {
+    match layout(&known_migrations(&MIGRATOR), &applied_migrations(pool).await?) {
+        Ok(Layout::Current) => {}
+        Ok(Layout::Renumber(moves)) => {
+            if !allow_apply {
+                tracing::error!(
+                    event = "migrations_renumber_pending",
+                    moves = ?moves,
+                    "applied migrations 0062-0075 are numbered as a pre-release build numbered them; start once with APP_ALLOW_STARTUP_MIGRATE=1 to renumber them",
+                );
+                return Err(GateError::Renumber);
+            }
+            let made = renumber(pool).await?;
+            if !made.is_empty() {
+                tracing::info!(event = "migrations_renumbered", moves = ?made, "applied migrations 0062-0075 renumbered to the released numbering");
+            }
+        }
+        Err(why) => {
+            tracing::error!(event = "migrations_layout_unknown", reason = %why, "applied migrations 0062-0075 match neither numbering; refusing to start");
+            return Err(GateError::Layout(why));
+        }
+    }
     let plan = status(pool).await?;
     if plan.is_inconsistent() {
         tracing::error!(
@@ -349,6 +488,169 @@ mod tests {
         assert_eq!(first.name(), "0001_initial");
         let names: Vec<String> = all.iter().map(|m| m.name()).collect();
         assert_eq!(names[1], "0002_private_reply_cids");
+    }
+
+    /// The fourteen moves are a permutation of 0062–0075.
+    #[test]
+    fn the_renumbering_is_a_permutation() {
+        let mut old: Vec<i64> = RENUMBERED.iter().map(|(o, _)| *o).collect();
+        let mut new: Vec<i64> = RENUMBERED.iter().map(|(_, n)| *n).collect();
+        old.sort_unstable();
+        new.sort_unstable();
+        assert_eq!(old, (62..=75).collect::<Vec<_>>());
+        assert_eq!(new, old);
+        let names: Vec<String> = known_migrations(&MIGRATOR).into_iter().filter(|m| (62..=75).contains(&m.version)).map(|m| m.name()).collect();
+        assert_eq!(names[0], "0062_full_indexing");
+        assert_eq!(names[7], "0069_count_log");
+        assert_eq!(names[8], "0070_moderation_labels");
+    }
+
+    /// Layouts by checksum: current, renumbered (all or a prefix), mixed or
+    /// unknown refused.
+    #[test]
+    fn layouts_are_told_by_checksum() {
+        let known: Vec<KnownMigration> = (60..=77).map(|v| known(v, u8::try_from(v).expect("small"))).collect();
+        let cur = |v: i64| applied(v, u8::try_from(v).expect("small"), true);
+        let old = |v: i64| applied(v, u8::try_from(renumbered(v).expect("moved")).expect("small"), true);
+        let all_current: Vec<AppliedMigration> = (60..=77).map(cur).collect();
+        assert_eq!(layout(&known, &all_current), Ok(Layout::Current));
+        assert_eq!(layout(&known, &[cur(60), cur(61)]), Ok(Layout::Current), "none of 0062-0075 applied");
+        let mut pre: Vec<AppliedMigration> = (60..=61).map(cur).collect();
+        pre.extend((62..=75).map(old));
+        pre.extend((76..=77).map(cur));
+        assert_eq!(layout(&known, &pre), Ok(Layout::Renumber(RENUMBERED.iter().copied().sorted())));
+        // A pre-release database that stopped at its 0064.
+        let partial: Vec<AppliedMigration> = (60..=61).map(cur).chain((62..=64).map(old)).collect();
+        assert_eq!(layout(&known, &partial), Ok(Layout::Renumber(vec![(62, 70), (63, 71), (64, 72)])));
+        // Mixed: one row of each numbering.
+        assert!(layout(&known, &[cur(62), old(63)]).is_err());
+        // Unknown: a checksum of neither file.
+        assert!(layout(&known, &[cur(62), applied(63, 200, true)]).is_err());
+    }
+
+    trait Sorted {
+        fn sorted(self) -> Vec<(i64, i64)>;
+    }
+
+    impl<I: Iterator<Item = (i64, i64)>> Sorted for I {
+        fn sorted(self) -> Vec<(i64, i64)> {
+            let mut v: Vec<(i64, i64)> = self.collect();
+            v.sort_unstable();
+            v
+        }
+    }
+
+    /// Copy the embedded files below `upto` into a folder of their own.
+    fn files_below(name: &str, upto: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hprs-migrations-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).expect("migrations").flatten() {
+            let file = e.file_name().to_string_lossy().to_string();
+            if file.as_str() < upto {
+                std::fs::copy(e.path(), dir.join(&file)).expect("copy");
+            }
+        }
+        dir
+    }
+
+    /// A fresh database migrates through the gate; a 0.2.2 database
+    /// (0001–0069 as released) upgrades through it.
+    #[tokio::test]
+    async fn fresh_and_released_databases_migrate() {
+        let Some(db) = crate::test_support::empty_db("migrations_fresh").await else {
+            return;
+        };
+        let all = known_migrations(&MIGRATOR).len();
+        match enforce_gate(&db.pool, true).await.expect("fresh") {
+            GateOutcome::Applied(names) => assert_eq!(names.len(), all),
+            GateOutcome::UpToDate => panic!("nothing applied"),
+        }
+        assert_eq!(enforce_gate(&db.pool, false).await.expect("again"), GateOutcome::UpToDate);
+        db.drop_db().await;
+
+        let Some(db) = crate::test_support::empty_db("migrations_from_022").await else {
+            return;
+        };
+        let dir = files_below(&format!("022-{}", db.name()), "0070");
+        sqlx::migrate::Migrator::new(dir.as_path()).await.expect("0.2.2's migrations").run(&db.pool).await.expect("migrate as 0.2.2");
+        assert!(matches!(enforce_gate(&db.pool, false).await, Err(GateError::Pending(_))));
+        match enforce_gate(&db.pool, true).await.expect("upgrade") {
+            GateOutcome::Applied(names) => {
+                assert_eq!(names.first().map(String::as_str), Some("0070_moderation_labels"));
+                assert_eq!(names.len(), all - 69);
+            }
+            GateOutcome::UpToDate => panic!("nothing applied"),
+        }
+        assert!(!status(&db.pool).await.expect("status").is_inconsistent());
+        db.drop_db().await;
+    }
+
+    /// Rewrite a migrated database's rows 0062–0075 to the pre-release
+    /// numbering.
+    async fn as_pre_release(pool: &PgPool) {
+        let mut tx = pool.begin().await.expect("tx");
+        sqlx::query("UPDATE _sqlx_migrations SET version = -version WHERE version BETWEEN 62 AND 75").execute(&mut *tx).await.expect("park");
+        for (old, new) in RENUMBERED {
+            sqlx::query("UPDATE _sqlx_migrations SET version = $1 WHERE version = $2").bind(old).bind(-new).execute(&mut *tx).await.expect("move");
+        }
+        tx.commit().await.expect("commit");
+    }
+
+    async fn rows(pool: &PgPool) -> Vec<(i64, Vec<u8>, String)> {
+        sqlx::query_as("SELECT version, checksum, description FROM _sqlx_migrations WHERE version BETWEEN 62 AND 75 ORDER BY version")
+            .fetch_all(pool)
+            .await
+            .expect("rows")
+    }
+
+    /// A database in the pre-release numbering: refused without the flag
+    /// and left alone; with it, renumbered once by checksum, then up to
+    /// date; `migrate status` shows it as it will be.
+    #[tokio::test]
+    async fn a_pre_release_database_is_renumbered() {
+        let Some(db) = crate::test_support::fresh_db("migrations_renumber").await else {
+            return;
+        };
+        let p = &db.pool;
+        let want = rows(p).await;
+        as_pre_release(p).await;
+        let before = rows(p).await;
+        assert_ne!(before, want);
+        assert!(!status(p).await.expect("status").is_inconsistent(), "status shows the renumbered view");
+        assert!(matches!(enforce_gate(p, false).await, Err(GateError::Renumber)));
+        assert_eq!(rows(p).await, before, "nothing written without the flag");
+        assert_eq!(enforce_gate(p, true).await.expect("renumbered"), GateOutcome::UpToDate);
+        let after = rows(p).await;
+        assert_eq!(after.iter().map(|r| (r.0, &r.1)).collect::<Vec<_>>(), want.iter().map(|r| (r.0, &r.1)).collect::<Vec<_>>());
+        let known = known_migrations(&MIGRATOR);
+        assert!(after.iter().all(|r| known.iter().any(|k| k.version == r.0 && k.description == r.2)), "{after:?}");
+        assert!(renumber(p).await.expect("again").is_empty(), "once only");
+        assert_eq!(enforce_gate(p, false).await.expect("plain start"), GateOutcome::UpToDate);
+        db.drop_db().await;
+    }
+
+    /// Rows 0062–0075 of both numberings at once, or of an unknown file,
+    /// stop the start and are left alone.
+    #[tokio::test]
+    async fn a_mixed_or_unknown_layout_is_refused() {
+        let Some(db) = crate::test_support::fresh_db("migrations_layout_refused").await else {
+            return;
+        };
+        let p = &db.pool;
+        let known = known_migrations(&MIGRATOR);
+        let sum = |v: i64| known.iter().find(|k| k.version == v).map(|k| k.checksum.clone()).expect("known");
+        // Mixed: 0062 carries the pre-release 0062's checksum, the rest are current.
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = $1 WHERE version = 62").bind(sum(70)).execute(p).await.expect("mix");
+        assert!(matches!(enforce_gate(p, true).await, Err(GateError::Layout(_))));
+        assert_eq!(rows(p).await.iter().find(|r| r.0 == 62).map(|r| r.1.clone()), Some(sum(70)), "left alone");
+        // Unknown: a checksum of no file.
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = $1 WHERE version = 62").bind(vec![7u8; 48]).execute(p).await.expect("unknown");
+        let refused = enforce_gate(p, true).await;
+        assert!(matches!(refused, Err(GateError::Layout(_))), "{refused:?}");
+        assert_eq!(GateError::Layout(String::new()).exit_code(), 78);
+        assert_eq!(GateError::Renumber.exit_code(), 78);
+        db.drop_db().await;
     }
 
     #[test]

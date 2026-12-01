@@ -1,6 +1,6 @@
 //! The role binding at read time (rows stored however they came apply only
 //! under the role that takes their subject), the Rust and SQL forms
-//! agreeing, migration 0064 over a database at 0063, and the services'
+//! agreeing, migration 0072 over a database at 0071, and the services'
 //! stored labels read for a client only through `shown`, from the private
 //! tier's decoration pass.
 
@@ -237,8 +237,8 @@ async fn failing_takedowns_split_by_subject_kind() {
     db.drop_db().await;
 }
 
-/// 0062's view, before roles.
-const VIEW_0062: &str = "CREATE OR REPLACE VIEW enforced_labels AS \
+/// 0070's view, before roles.
+const VIEW_0070: &str = "CREATE OR REPLACE VIEW enforced_labels AS \
   SELECT subject, val FROM labels WHERE val IN ('!takedown', '!hide') \
   UNION ALL \
   SELECT e.uri, CASE e.val WHEN '!suspend' THEN '!takedown' ELSE e.val END \
@@ -250,27 +250,27 @@ async fn exec(pool: &PgPool, sql: &str) {
     sqlx::query(sql).execute(pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-/// 0064 over a database at 0063 with a public source's two takedowns, of a
+/// 0072 over a database at 0071 with a public source's two takedowns, of a
 /// public post and of a kryphocron post: every source reads public, the
 /// view keeps the first and not the second, and the first start restores
 /// the second. Applied again it changes nothing (one constraint), and with
 /// its record removed the earlier release's migrations are consistent.
 #[tokio::test]
-async fn migration_0064_over_0063() {
-    let Some(db) = fresh_db("moderation_migration_0064").await else { return };
+async fn migration_0072_over_0071() {
+    let Some(db) = fresh_db("moderation_migration_0072").await else { return };
     let p = &db.pool;
-    exec(p, VIEW_0062).await;
+    exec(p, VIEW_0070).await;
     exec(p, "ALTER TABLE moderation_sources DROP COLUMN role").await;
-    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 64").await;
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 72").await;
     let kryphocron_post = kpost(A, "3kaaaaaaaaaa2");
     sqlx::query("INSERT INTO moderation_sources (did) VALUES ($1)").bind(PUBLIC).execute(p).await.expect("source");
     for subject in [post(A), kryphocron_post.clone()] {
         put(p, PUBLIC, &subject, "!takedown", "NULL").await;
         sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&subject).execute(p).await.expect("takedown");
     }
-    assert_eq!(enforced(p, &kryphocron_post).await, ["!takedown"], "before 0064 it applied");
+    assert_eq!(enforced(p, &kryphocron_post).await, ["!takedown"], "before 0072 it applied");
 
-    crate::db::migrations::MIGRATOR.run(p).await.expect("0064 applies");
+    crate::db::migrations::MIGRATOR.run(p).await.expect("0072 applies");
     let roles: Vec<String> = sqlx::query_scalar("SELECT role FROM moderation_sources").fetch_all(p).await.expect("roles");
     assert_eq!(roles, ["public"]);
     assert_eq!(enforced(p, &post(A)).await, ["!takedown"]);
@@ -281,17 +281,17 @@ async fn migration_0064_over_0063() {
     assert_eq!(state(post(A)).await, "active");
     assert_eq!(state(kryphocron_post).await, "restoring");
 
-    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 64").await;
-    crate::db::migrations::MIGRATOR.run(p).await.expect("0064 again");
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version = 72").await;
+    crate::db::migrations::MIGRATOR.run(p).await.expect("0072 again");
     let checks: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_constraint WHERE conrelid = 'moderation_sources'::regclass AND contype = 'c'")
         .fetch_one(p)
         .await
         .expect("constraints");
     assert_eq!(checks, 1);
 
-    // Back to the release before 0064: the later records go too.
-    exec(p, "DELETE FROM _sqlx_migrations WHERE version >= 64").await;
-    let earlier: Vec<_> = crate::db::migrations::known_migrations(&crate::db::migrations::MIGRATOR).into_iter().filter(|m| m.version < 64).collect();
+    // Back to the release before 0072: the later records go too.
+    exec(p, "DELETE FROM _sqlx_migrations WHERE version >= 72").await;
+    let earlier: Vec<_> = crate::db::migrations::known_migrations(&crate::db::migrations::MIGRATOR).into_iter().filter(|m| m.version < 72).collect();
     let plan = crate::db::migrations::plan(&earlier, &crate::db::migrations::applied_migrations(p).await.expect("applied"));
     assert!(!plan.is_inconsistent() && plan.pending.is_empty(), "{plan:?}");
     db.drop_db().await;

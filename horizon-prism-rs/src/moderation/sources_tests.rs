@@ -323,7 +323,7 @@ async fn t3a_the_trigger_and_the_union() {
     e.db.drop_db().await;
 }
 
-/// 0065's fill over rows of each state: a standing row gets its holders in
+/// 0073's fill over rows of each state: a standing row gets its holders in
 /// force under their role (one that negated in the cycle is left out); a
 /// restore every bound service with a verified `!takedown` row, negated or
 /// not; a kryphocron record a public service holds, nothing. Run again it
@@ -367,7 +367,7 @@ async fn t3a_the_migration_fills_sources() {
         row_in(s, state).await;
     }
 
-    let migration = include_str!("../../migrations/0065_takedown_sources.sql");
+    let migration = include_str!("../../migrations/0073_takedown_sources.sql");
     sqlx::raw_sql(migration).execute(p).await.expect("fill");
     let src = |s: String| async move { sources(p, &s).await.expect("row").1 };
     assert_eq!(src(standing.clone()).await, [SERVICE]);
