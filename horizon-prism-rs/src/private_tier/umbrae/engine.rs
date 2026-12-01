@@ -424,6 +424,14 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
         // Its subject where a like keeps its own; an ignored one (another
         // space, `neg`) has none and never applies.
         Checked::SpaceLabel(l) => reply_parent = l.record().map(ToString::to_string),
+        // The owner's new-post notification preference: at `self` in their
+        // only-me space, by the owner; anywhere else another app's record.
+        Checked::Other if record.uri.collection() == super::notifications::NOTIFICATION_PREFS => {
+            let space = record.uri.space();
+            if umbrae::space::is_only_me(space) && author == space.authority() && record.uri.rkey() == umbrae_lexicons::SELF_RKEY {
+                checked = "notify_prefs";
+            }
+        }
         _ => {}
     }
     let mut value = drisl::encode(&D::Map(record.value.clone())).unwrap_or_default();

@@ -17,6 +17,13 @@
 //!   of nothing (`super::lists`).
 //! - Mentions come from a backfill until it has run once; until then the
 //!   mention source is skipped.
+//! - New Umbrae posts (`post`), opt-in by the viewer's preference record
+//!   in their own only-me space (Prism stores none): top-level posts in
+//!   the group spaces (`groups`), or the group, community and everyone
+//!   spaces (`all`), the viewer can read, first seen after Prism first saw
+//!   the record's current version. Decided on every read: changing the
+//!   record to off hides them, and the post's own gates apply as a
+//!   mention's do.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -25,8 +32,8 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 
-use super::Umbrae;
 use super::blocklists;
+use super::{Kind, Umbrae};
 use super::gates;
 use super::context::Ctx;
 use super::cursor::Keyset;
@@ -52,13 +59,15 @@ type HeldPost = (String, String, String, String, Vec<u8>, DateTime<Utc>);
 /// A notification's source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 /// The order is the tie-break at one key, and reply, then quote, then
-/// mention is the dedupe preference for one post (§29.7).
+/// mention, then a new post is the dedupe preference for one post (see
+/// §29.7).
 pub(crate) enum Reason {
     Reply,
     Quote,
     Mention,
     Like,
     Repost,
+    Post,
 }
 
 impl Reason {
@@ -69,17 +78,61 @@ impl Reason {
             Self::Mention => "mention",
             Self::Like => "like",
             Self::Repost => "repost",
+            Self::Post => "post",
         }
     }
 
     /// The stored `checked` word of this source's rows.
     fn checked(self) -> &'static str {
         match self {
-            Self::Reply | Self::Quote | Self::Mention => "post",
+            Self::Reply | Self::Quote | Self::Mention | Self::Post => "post",
             Self::Like => "like",
             Self::Repost => "repost",
         }
     }
+}
+
+/// The new-post preference record's collection (Umbrae v0.10.13), at
+/// `self` in its owner's only-me space.
+pub(crate) const NOTIFICATION_PREFS: &str = "tools.umbrae.notificationPrefs";
+
+/// The viewer's new-post preference: which spaces' new top-level Umbrae
+/// posts notify them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NewPosts {
+    Off,
+    Groups,
+    All,
+}
+
+impl NewPosts {
+    /// A record value's `newPosts`: no value, none or an unknown one is off.
+    pub(crate) fn of(value: Option<&Value>) -> Self {
+        match value.and_then(|v| v.get("newPosts")).and_then(Value::as_str) {
+            Some("groups") => Self::Groups,
+            Some("all") => Self::All,
+            _ => Self::Off,
+        }
+    }
+
+    /// Whether a space of `kind` is covered: groups (followers spaces are
+    /// groups), and with `all` communities and everyone spaces. Never a
+    /// private account's space or an only-me space.
+    fn covers(self, kind: Kind) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Groups => kind == Kind::Group,
+            Self::All => matches!(kind, Kind::Group | Kind::Community | Kind::Everyone),
+        }
+    }
+}
+
+/// The new-post source for one read: the covered spaces of the viewer's
+/// readable ones, and Prism's first sighting of the preference's current
+/// version.
+struct PostSource {
+    vis: Visible,
+    since: DateTime<Utc>,
 }
 
 /// One source row.
@@ -147,6 +200,43 @@ impl Umbrae {
         Ok(())
     }
 
+    /// The viewer's new-post preference, from the record at `self` in
+    /// their own only-me space while it is held and live, with Prism's
+    /// first sighting of its current version (`cid_at`); off with no such
+    /// record, no space held, or a value that is not `groups` or `all`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn notify_prefs(&self, viewer: &str) -> Result<(NewPosts, Option<DateTime<Utc>>), sqlx::Error> {
+        let Ok(only_me) = umbrae::space::only_me_space(viewer) else { return Ok((NewPosts::Off, None)) };
+        let Some(own) = self.held_space(&only_me.to_string()).filter(|h| h.kind == Kind::OnlyMe && h.live(self.cfg.serve_stale_mins, Utc::now())) else {
+            return Ok((NewPosts::Off, None));
+        };
+        let row: Option<(Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT value, cid_at FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4 AND checked = 'notify_prefs'",
+        )
+        .bind(own.id)
+        .bind(viewer)
+        .bind(NOTIFICATION_PREFS)
+        .bind(umbrae_lexicons::SELF_RKEY)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((value, at)) = row else { return Ok((NewPosts::Off, None)) };
+        Ok((NewPosts::of(super::json::block_to_json(&value).as_ref()), Some(at)))
+    }
+
+    /// The new-post source for this read: `None` while the preference is
+    /// off or covers none of the viewer's readable spaces.
+    async fn post_source(&self, viewer: &str, vis: &Visible) -> Result<Option<PostSource>, sqlx::Error> {
+        let (pref, since) = self.notify_prefs(viewer).await?;
+        let Some(since) = since.filter(|_| pref != NewPosts::Off) else { return Ok(None) };
+        let held = self.all_held();
+        let mut vis = vis.clone();
+        vis.retain(|id| held.get(&id).is_some_and(|h| pref.covers(h.kind)));
+        Ok((!vis.none_allowed()).then_some(PostSource { vis, since }))
+    }
+
     /// One source's rows newest first, older than `before`, newer than
     /// `after`, at most `n`.
     async fn source(&self, reason: Reason, viewer: &str, vis: &Visible, before: Option<&Keyset>, after: Option<DateTime<Utc>>, n: i64) -> Result<Vec<Note>, sqlx::Error> {
@@ -191,6 +281,15 @@ impl Umbrae {
                  ORDER BY m.first_at DESC, m.uri COLLATE \"C\" DESC LIMIT $8",
                 restricted("m.", "$2", "$3", "$4")
             ),
+            // A new top-level Umbrae post in a covered space (`vis` is the
+            // covered part); a reply never.
+            Reason::Post => format!(
+                "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, NULL::text AS subject FROM private_space_records r \
+                 WHERE r.checked = 'post' AND r.reply_parent IS NULL AND r.repo <> $1 AND {}{unmuted} \
+                   AND (r.first_at, r.uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND r.first_at > $7::text::timestamptz \
+                 ORDER BY r.first_at DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
+                restricted("r.", "$2", "$3", "$4")
+            ),
         };
         let rows: Vec<NoteRow> = sqlx::query_as(&sql)
             .bind(viewer)
@@ -206,10 +305,16 @@ impl Umbrae {
         Ok(rows.into_iter().map(|row| Note { reason, row }).collect())
     }
 
-    fn reasons(&self) -> Vec<Reason> {
-        let mut r = vec![Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost];
+    /// The sources of this read, each with its spaces and lower bound: the
+    /// new-post source only with `posts`, over its covered spaces, after
+    /// both `after` and the preference's cut-off.
+    fn reasons<'a>(&self, vis: &'a Visible, posts: Option<&'a PostSource>, after: Option<DateTime<Utc>>) -> Vec<(Reason, &'a Visible, Option<DateTime<Utc>>)> {
+        let mut r: Vec<(Reason, &Visible, Option<DateTime<Utc>>)> = [Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost].into_iter().map(|x| (x, vis, after)).collect();
         if self.mentions_ready() {
-            r.push(Reason::Mention);
+            r.push((Reason::Mention, vis, after));
+        }
+        if let Some(p) = posts {
+            r.push((Reason::Post, &p.vis, Some(after.map_or(p.since, |a| a.max(p.since)))));
         }
         r
     }
@@ -236,7 +341,7 @@ impl Umbrae {
         let subject_ok: HashSet<String> = subject_rows.iter().filter(|r| r.repo == viewer && self.admit(viewer, r, &ctx, now).is_some()).map(|r| r.uri.clone()).collect();
         let mut admitted = Vec::new();
         for n in notes {
-            if n.row.subject.as_ref().is_some_and(|s| !subject_ok.contains(s)) || (n.reason != Reason::Mention && n.row.subject.is_none()) {
+            if n.row.subject.as_ref().is_some_and(|s| !subject_ok.contains(s)) || (!matches!(n.reason, Reason::Mention | Reason::Post) && n.row.subject.is_none()) {
                 continue;
             }
             if let Some(a) = self.admit(viewer, &n.post_row(), &ctx, now) {
@@ -258,20 +363,22 @@ impl Umbrae {
             }
             let record = match n.reason {
                 Reason::Like | Reason::Repost => self.record_value(&adm, n.reason.checked()).await?,
-                Reason::Reply | Reason::Quote | Reason::Mention => self.value(&adm).await?,
+                Reason::Reply | Reason::Quote | Reason::Mention | Reason::Post => self.value(&adm).await?,
             };
             let Some(record) = record else { continue };
             kept.push((n, record));
         }
         // One post is one notification: a reply, else a quote, else a
-        // mention (after gating, so a dropped reply leaves its quote).
+        // mention, else a new post (after gating, so a dropped reply
+        // leaves its quote).
         let of = |r: Reason| -> HashSet<String> { kept.iter().filter(|(n, _)| n.reason == r).map(|(n, _)| n.row.uri.clone()).collect() };
-        let (replies, quotes) = (of(Reason::Reply), of(Reason::Quote));
+        let (replies, quotes, mentions) = (of(Reason::Reply), of(Reason::Quote), of(Reason::Mention));
         let mut out = Vec::new();
         for (n, record) in kept {
             let shadowed = match n.reason {
                 Reason::Quote => replies.contains(&n.row.uri),
                 Reason::Mention => replies.contains(&n.row.uri) || quotes.contains(&n.row.uri),
+                Reason::Post => quotes.contains(&n.row.uri) || mentions.contains(&n.row.uri),
                 _ => false,
             };
             if shadowed {
@@ -309,13 +416,14 @@ impl Umbrae {
         if vis.none_allowed() {
             return Ok((page, seen));
         }
+        let posts = self.post_source(viewer, &vis).await?;
         let mut key = cursor;
         let mut last_emitted: Option<Keyset> = None;
         for _ in 0..ROUNDS {
             let mut notes = Vec::new();
             let mut frontier: Option<Keyset> = None;
-            for reason in self.reasons() {
-                let got = self.source(reason, viewer, &vis, key.as_ref(), None, w).await?;
+            for (reason, v, after) in self.reasons(&vis, posts.as_ref(), None) {
+                let got = self.source(reason, viewer, v, key.as_ref(), after, w).await?;
                 if got.len() == usize::try_from(w).unwrap_or(usize::MAX)
                     && let Some(last) = got.last().map(Note::key)
                     && frontier.as_ref().is_none_or(|f| newest_first(&last, f) == Ordering::Less)
@@ -369,9 +477,10 @@ impl Umbrae {
         if vis.none_allowed() {
             return Ok(0);
         }
+        let posts = self.post_source(viewer, &vis).await?;
         let mut notes = Vec::new();
-        for reason in self.reasons() {
-            notes.extend(self.source(reason, viewer, &vis, None, Some(seen), UNREAD_READ).await?);
+        for (reason, v, after) in self.reasons(&vis, posts.as_ref(), Some(seen)) {
+            notes.extend(self.source(reason, viewer, v, None, after, UNREAD_READ).await?);
         }
         notes.sort_by(|a, b| newest_first(&a.key(), &b.key()).then(a.reason.cmp(&b.reason)));
         Ok(self.gate(viewer, notes, seen).await?.len().min(UNREAD_CAP))
