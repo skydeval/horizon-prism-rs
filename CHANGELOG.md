@@ -52,16 +52,31 @@ Umbrae support.
 - **Raised request limits**: accounts on the Request limits page's list get
   `rate_limits.raised_factor` (10) times every per-account limit. Changes
   apply at once.
+- **Moderation services** (`[moderation] services`, Labels page): Prism
+  reads each service's label stream and enforces its `!takedown`,
+  `!suspend` and `!hide` as it does the operator's own labels.
+- **Kryphocron moderation services** (`[moderation] kryphocron_services`):
+  their labels apply to kryphocron records only. Health checks both lists.
+- **Takedowns remove**: a service's `!takedown` removes what Prism stores of
+  its subject; when it ends, Prism fetches the subject again from its PDS.
+- **Moderation methods** for those services, rate class `moderation`:
+  `tools.cairn.appview.getMemberships`, `getRestoreStates`,
+  `getRecordVersions`, `listKryphocronPosts`, `getUmbraeBlob` and
+  `checkCommunityMembership`.
+- **Record versions**: kryphocron posts keep their record exactly as its
+  CID names it; public records note when their CID last changed.
+- **Labels on views**: a kryphocron post's view carries its moderation
+  services' labels other than takedowns, suspensions and hides
+  (`private.moderationLabels`).
 
 ### Changed
 
 - A block list or mute list never applies to an account its subscriber
   follows, in Umbrae and kryphocron reads alike. A block of one account
   still does.
-- `tools.cairn.appview.listPrivatePosts` is now
-  `tools.cairn.appview.listKryphocronPosts`, with the same parameters and
-  answer. The old name is no longer served; a moderation service's token
-  names the new one in `lxm`.
+- A signed-in caller under a takedown gets `400 AccountTakedown`.
+- The kryphocron and API guides say audiences are held by Horizon-Prism,
+  not written to the author's repository.
 
 **Upgrade:** migrations 0070 to 0112; start once with
 `APP_ALLOW_STARTUP_MIGRATE=1`. Back up first: going back to 0.2.2 needs the
@@ -202,144 +217,6 @@ Everything before full indexing: the phases below, then this.
 
 ### Added
 
-- **Kryphocron labels on views.** A kryphocron post's view carries its
-  kryphocron moderation services' labels, other than takedowns,
-  suspensions and hides, for readers allowed to read it: `src` the
-  service's DID, no `cid` or `exp`, `cts` the view's `indexedAt`. Feature
-  `private.moderationLabels`. No other answer or header carries them.
-- **Moderation services' record reads.** New methods
-  `tools.cairn.appview.getRecordVersions` (`?uri=…&cid=…`) and
-  `tools.cairn.appview.listPrivatePosts` (exactly one of `author`,
-  `replyParent` or `quoteOf`; `limit` up to 25; `cursor`). The first
-  answers the version Horizon-Prism holds now of a kryphocron post or a
-  stored public record (posts, profiles, lists, starter packs, gates, polls,
-  labeler services, self records): its exact value when it re-encodes to
-  its CID, when that CID became current, and whether the relays are
-  behind; anything not held now is `RecordNotFound`. The second lists the
-  kryphocron posts held now, newest first, with their clear fields only.
-  Both serve hidden records and non-members' posts, and only to
-  `moderation.services` entries (not `kryphocron_services`); same auth and
-  `moderation` rate class as `getMemberships`.
-
-- **Kryphocron posts' exact values.** Each stored kryphocron post now keeps
-  its record exactly as its CID names it, checked at ingest by encoding it
-  again. A record that arrives in a form that cannot be checked (the relay's
-  JSON cannot tell an unknown bytes field from a string) is fetched again
-  from its author's PDS: at most 4 calls at once under the host's backfill
-  budget, given up after 8 tries, when the PDS no longer has that version,
-  or when the account is gone. A post a moderation service took down is
-  never fetched. Values are stored uncompressed, never with a trained
-  dictionary. Public posts, profiles, lists, starter packs, gates, polls,
-  labeler services and self records now note when their CID last changed.
-  Storage shows the values; Health has a "Kryphocron post values" check.
-  New metrics `private_values_cid_mismatch_total{source}` and
-  `private_value_repairs_total{outcome}`. `getRecordVersions` serves them.
-  **Upgrade:** start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration
-  0074). It rewrites each kryphocron post row once and rebuilds three of
-  that table's indexes, holding it locked until done, then queues every
-  stored kryphocron post for a fetch from its PDS; the public tables gain
-  their column without a rewrite. **Going back** to an earlier release
-  needs the 0074 row removed from `_sqlx_migrations`; the columns, table
-  and trigger it added can stay, and upgrading again queues what that
-  release wrote.
-
-- **Moderation services' restore states.** New method
-  `tools.cairn.appview.getRestoreStates` (`?subjects=…`, at most 100 DIDs
-  or record at-URIs): per subject, whether Prism is removing it, holds it
-  removed, is fetching it again, finished that fetch (and how), or gave up,
-  with the latest answer and its times. A caller sees only subjects its own
-  verified `!takedown` took down, of the kind its list takes; anything
-  else answers `none`. `services` entries may call it, and
-  `kryphocron_services` entries may call it and no other moderation method.
-  Same auth and `moderation` rate class as `getMemberships`; lexicon under
-  `lexicons/tools/cairn/appview/`. A kryphocron record its author deleted
-  during its takedown now waits the not-found window before it counts as
-  deleted, as a record never stored here does. **Upgrade:** start once with
-  `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0073, which records who took
-  each takedown down; takedowns already finished or being undone are
-  credited to every configured service with a verified `!takedown` of the
-  subject, standing or negated). **Going back** to an earlier release
-  needs the 0073 row removed from `_sqlx_migrations`; the column and
-  trigger it added can stay.
-- **Kryphocron moderation services.** `[moderation] kryphocron_services`
-  names moderation services by DID (also on the admin Labels page, typed
-  word `moderation`; applied at restart) that label
-  [kryphocron](https://github.com/skydeval/kryphocron) records. Prism reads
-  their label streams with its service token, a fresh one per connect, and
-  applies their labels to `tools.kryphocron.*` records only; a
-  `services` entry's labels now apply only to accounts and other records.
-  A label for a subject its list does not take is dropped and counted as
-  misrouted. Neither list's labels are served to clients. A
-  `kryphocron_services` entry may not call `getMemberships`. In either
-  list a repeated DID is set aside; a DID in both keeps its public role.
-  Moving a service between the lists ends the takedowns it made under the
-  other and reads its stream again from the start. Labels shows the two
-  groups apart, each service's last connect error, how long it has been
-  behind its head and its misrouted labels, and the takedowns' part on
-  kryphocron records; Health has a second check, "Kryphocron moderation
-  labels", and both now fail on a service behind its head over 5 minutes
-  or a misrouted label in the last 24 hours; Look up shows each service's
-  list. New gauge `moderation_labels_at_head{src, role}`. **Upgrade:**
-  start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0072). Every
-  configured service reads as public; a public service's stored labels on
-  kryphocron records stop applying, and the takedowns they made are
-  fetched again at that start. **Going back** to an earlier release needs
-  the 0072 row removed from `_sqlx_migrations` (the column and view it
-  added can stay); that release unbinds the kryphocron services, so what
-  they took down is fetched again and served while it runs.
-- **Moderation services' takedowns remove.** A configured service's
-  verified `!takedown` now removes what Prism stores of its subject: the
-  record (whatever its CID), or every record of the account, public and
-  kryphocron, with what is derived from them and every copy of their
-  content Prism keeps, cached or not. Prism refuses to index it again while
-  the label stands, and leaves no tombstone. What only Prism holds stays:
-  others' likes, follows and notifications pointing at it (without the
-  record's content), the account's audiences, membership and settings, and
-  a post's own threadgate and postgate. When the takedown ends (negated,
-  expired, dropped by the service's replay, or the service taken off
-  `moderation.services`), Prism fetches the subject again from its PDS.
-  While the PDS still takes it down, Prism retries for
-  `moderation.restore_wait_hours` (24); on a plain not-found, for
-  `moderation.restore_notfound_hours` (1), then counts it deleted.
-  `!suspend`, `!hide` and the operator's own takedowns still only hide.
-  Labels shows the takedowns, and Health fails on one in work for over an
-  hour that is not waiting on a PDS. **Upgrade:** start once with
-  `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0071). **Going back** to an
-  earlier release needs the database restored from before the upgrade, or
-  the 0071 row removed from `_sqlx_migrations` and `takedowns` dropped;
-  what was removed comes back only as its authors write again.
-- **Moderation services' labels.** Prism subscribes to each configured
-  moderation service's `com.atproto.label.subscribeLabels` stream (endpoint
-  and key from its DID document; `https` only), from the start of its
-  history, and enforces what it labels as it does the operator's own, in
-  every indexing mode: `!takedown` hides an account or record, `!suspend`
-  on an account hides it as a takedown, and `!hide` collapses a record.
-  Labels whose signature does not verify are kept and never apply. A
-  signed-in caller under a takedown (the operator's or a service's) is now
-  refused with `400 AccountTakedown` on every method; the moderation
-  methods are not. Notifications from a taken-down account or record are
-  no longer listed, counted or pushed, public or private. Labels
-  shows a card per service, Health a
-  "Moderation labels" check, Look up each label's source. **Upgrade:**
-  start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0070). **Going
-  back** to an earlier release needs the database restored from before the
-  upgrade, or the 0070 row removed from `_sqlx_migrations` and the
-  `enforced_labels` view, `external_labels` and `moderation_sources`
-  dropped.
-- **Moderation services.** `[moderation] services` names moderation
-  services by DID (also on the admin Labels page; adding one asks for the
-  typed word `moderation`; applied at restart). Each may call
-  `tools.cairn.appview.getMemberships`: whether each DID is a ready member,
-  and the indexing scope Prism applies. It enrolls and fetches nothing.
-  Callers authenticate with a service token from the service's DID, bare
-  or as `<did>#atproto_labeler` signed with its `#atproto_label` key; that
-  form works on these methods only. Anyone else is refused before anything
-  is resolved or read. New rate class `moderation` (20/s, burst 100, per
-  service). The moderation lexicons are vendored in
-  `lexicons/tools/cairn/appview/`; `getRecordVersions` and
-  `listPrivatePosts` answer `501` until they ship. kryphocron is taken from
-  its repository at a pinned commit for the labeler-form token check.
-  Nothing changes until a service is configured.
 - **Admin fonts.** Appearance offers Atkinson Hyperlegible (default), the
   device's font or IBM Plex. **Upgrade:** start once with
   `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0061). **Going back** to an
@@ -360,13 +237,6 @@ Everything before full indexing: the phases below, then this.
 
 ### Changed
 
-- **Audience docs.** The kryphocron guide, the API guide and
-  `requestRecord`'s description now say that audiences are held by
-  Horizon-Prism and managed with the audience methods, not written to the
-  author's repository.
-- **Failing takedowns on Health.** A takedown in work over an hour whose
-  latest attempt failed in Prism fails its moderation labels check, waiting
-  on its PDS or not, and shows on the Takedowns card.
 - **Admin:** Relays, Account lookups · lodestar, Profiles and caching and
   Request limits pages; About this server keeps only facts about the
   server.
@@ -532,13 +402,6 @@ Everything before full indexing: the phases below, then this.
 
 ### Fixed
 
-- **Moderation label streams:** a label stream whose sequence restarted
-  could end its replay before the service resent its labels, restoring their
-  takedowns; a replay now ends by silence only after a frame of its own. A
-  Prism restarted mid-replay no longer waits for a new label to end it. A
-  reconnect after an outage no longer reads as at the stream's head before
-  the backlog arrives, and a first read of a service with no labels yet
-  reaches its head after 2 minutes.
 - **Thread Lens:** a parent the ordinary thread view reports as blocked, but
   that is deleted or missing, reads as `deleted` or `not-found`, not
   `blocked`. When the chain stops at such a post, the thread's root comes
