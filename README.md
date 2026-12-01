@@ -10,6 +10,9 @@ It is a stack you run yourself, not a hosted service. This README calls it Horiz
 - **[Kryphocron](https://github.com/skydeval/kryphocron).** Posts shown to an audience the author picks. See [kryphocron](docs/design/kryphocron.md).
 - **Thread Lens.** A thread view that can show replies the ordinary view leaves out. See [Thread Lens](docs/design/thread-lens.md).
 - **Refract.** Optional. See [Refract](docs/design/refract.md).
+- **[Umbrae](https://github.com/skydeval/umbrae).** Optional. Umbrae posts, communities and private accounts, and Umbrae labelers. See [configuration](docs/configuration.md#umbrae).
+- **Verification badges.** Optional. Badges from the verifiers the operator trusts.
+- **Horizon Amp.** Who may use it, music lists synced between a member's devices, and shared songs.
 - **Pronouns and plural systems.** Served for any account without sign-in. See [pronouns and plural](docs/design/pronouns-and-plural.md).
 - **Community scope.** Indexes members and the accounts they touch, not the whole network. Public indexing can be turned off.
 - **Operator tools.** A web admin UI and an `admin` CLI.

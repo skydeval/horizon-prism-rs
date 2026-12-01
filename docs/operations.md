@@ -42,6 +42,9 @@ Key metrics:
 | `account_suspended_total{relay}` | Suspended or taken-down accounts a takedown relay reported. |
 | `identity_refresher_dropped_total` | Waiting handle checks dropped because the identity refresher's queue was over `identity.refresher_queue_max`. Account and deletion checks are never dropped. |
 | `full_options_set_aside` | Full indexing options that could not hold as written and fell back; Health names each. |
+| `umbrae_spaces{kind,state}`, `umbrae_syncs_total{kind,outcome}`, `umbrae_repo_failures_total{reason}` | Umbrae content held by state, syncs by outcome, and failed downloads (if Umbrae is on). |
+| `umbrae_notify_total{kind,matched}`, `umbrae_delegations_total{outcome}`, `umbrae_labels{state}` | Notifications and confirmations from Umbrae hosts, delegations from members' clients, and Umbrae labels in effect. |
+| `label_requests_total{event,outcome}`, `label_service_check{outcome}` | Labels and takedowns sent to `moderation.label_service`, and its latest role check (1 for the current outcome). |
 
 ## Full network
 
@@ -144,6 +147,16 @@ reverse_proxy app:3030 {
 ```
 
 Use the header your CDN sets (`CF-Connecting-IP` is Cloudflare's). Without this, everyone behind one edge shares one address's limits.
+
+## Umbrae
+
+With `[umbrae] enabled` (see [configuration](configuration.md#umbrae)):
+
+- **State key.** Umbrae posts need `APP_UMBRAE_STATE_KEY_HEX` (`openssl rand -hex 32`). Set the same key on every replica and back it up with `.env`; the Umbrae credentials and notify tokens in the database are sealed under it. With another key they do not open, and that content is not synced until it is delegated again. Without a key, Umbrae labelers still run and the log has `umbrae_no_state_key`.
+- **Client key.** `APP_UMBRAE_CLIENT_KEY_HEX` signs Prism's client attestations. `APP_UMBRAE_CLIENT_KEY_PREVIOUS_HEX` and `APP_UMBRAE_CLIENT_KEY_NEXT_HEX` are published in the client metadata beside it; only the current key signs. A key's `kid` is its thumbprint, so it changes with the key.
+- **Public endpoints.** Umbrae hosts call `/xrpc/com.atproto.space.confirmRegistration` and `/xrpc/com.atproto.space.notifySpaceUpdate` with no auth; PDSes call `/xrpc/com.atproto.managedspace.checkAccess` with the owner's service token; both read `/.well-known/did.json` and `/umbrae/client-metadata.json`. Keep them reachable: behind a CDN, do not challenge or block them. They are exempt from the global per-IP limit (a host sends everything from one address); past 200 notifications a second the rest are answered without a lookup.
+- **Clients** call `app.nearhorizon.umbrae.*` directly with the `Atproto-Umbrae-Direct` header; a proxy must pass it.
+- **Backups.** The Umbrae tables are private-tier tables: back them up with the members and private-tier rows, and the state key with them.
 
 ## Logs
 
