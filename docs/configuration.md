@@ -33,6 +33,8 @@ Only these stop a start (exit 78):
 | `APP_CORRELATION_KEY_HEX` | Audit correlation key, from `admin keygen`. Without it a key is made at each start. |
 | `APP_PRIVATE_CURSOR_KEY_HEX` | Cursor key for kryphocron feeds. Same on every replica. Without it a key is made at each start, and cursors stop working at a restart. |
 | `APP_SYSTEM_ACCOUNTS_KEY_HEX` | Optional. Switches system accounts on and seals their lists. 64 hex (`admin keygen` or `openssl rand -hex 32`). Same on every replica; keep it once lists exist (below). |
+| `APP_UMBRAE_STATE_KEY_HEX` | Optional. Seals Umbrae's stored credentials and notify tokens. 64 hex (`openssl rand -hex 32`). Without it, `[umbrae]` runs Umbrae labelers only (below). Same on every replica; keep it ([operations](operations.md#umbrae)). |
+| `APP_UMBRAE_CLIENT_KEY_HEX` | Optional. 64 hex: the P-256 key Prism signs its Umbrae client attestations with; its metadata is at `/umbrae/client-metadata.json`. `APP_UMBRAE_CLIENT_KEY_PREVIOUS_HEX` and `APP_UMBRAE_CLIENT_KEY_NEXT_HEX` are published beside it; the next key signs nothing. |
 | `APP_ALLOW_STARTUP_MIGRATE` | `1` only while applying migrations. |
 | `FARSIGHT_TOKEN` | Farsight API key, only if Farsight is used. |
 | `CADDY_ACME_EMAIL` | Certificate contact. |
@@ -64,7 +66,10 @@ Only these stop a start (exit 78):
 | `[thread_outline]` | Who replied to whom, for Thread Lens. Off by default; see below. |
 | `[farsight]` | Block-list index (optional), with its fallback and memory. |
 | `[refract]` | Refract (optional, off by default). |
-| `[moderation]` | The moderation services this Prism serves. See below. |
+| `[moderation]` | The moderation services this Prism serves, and where its labels go. See below. |
+| `[umbrae]` | Umbrae (optional, off by default). See below. |
+| `[verification]` | Verification badges (off by default). See below. |
+| `[music]` | Horizon Amp. See below. |
 | `[plural]` | Pronouns and plural-system reads. |
 | `[lists]` | Members' own list mutes and list blocks. |
 | `[search]`, `[suggestions]`, `[trends]` | Search limits; suggestion and trend rules. |
@@ -72,7 +77,7 @@ Only these stop a start (exit 78):
 | `[services.*]` | Forward contact or age assurance to a server you run. |
 | `[honest_501]`, `[features]` | Messages for methods not served; features this build lacks. |
 
-The comments in `app.toml` describe every key.
+The comments in `app.toml` describe every key it lists. `[umbrae]`, `[verification]` and `[music]` are not in it; they are described below.
 
 ## Setting up a new community
 
@@ -104,7 +109,21 @@ The Farsight fallback sends a member's DID and the accounts on their page to ano
 
 ## Music (Horizon Amp)
 
-Two modules on the admin page Modules > Music, both off by default. Each switch applies at once.
+Who gets Horizon Amp, and two modules, on the admin page Modules > Music. Each applies at once.
+
+`[music] access` says who gets Amp (`amp` in `getMembership`):
+
+| Value | Who |
+|---|---|
+| `off` | Nobody. The Amp list is kept but not used. |
+| `everyone` | Every caller; signed-out visitors through `app.nearhorizon.server.getPublicFeatures`. |
+| `signed_in` | Every signed-in account. |
+| `members` (default) | Members, ready or not, and the Amp list. |
+| `list` | The Amp list only. |
+
+The Amp list, on the Music page, adds its accounts at every value but `off`. Adding and removing are in the audit log (`music grant`, `music revoke`). Taking access away deletes nothing: a member's lists come back with it.
+
+The modules are both off by default, and stay members-only whatever `access` says. A member without Amp gets `403 AmpNotAllowed` from their methods.
 
 | Module | Setting | What it does |
 |---|---|---|
@@ -168,6 +187,8 @@ kryphocron_services = ["did:web:…"]
 
 `kryphocron_services` lists the moderation services that label [kryphocron](https://github.com/skydeval/kryphocron) records. Horizon-Prism reads their labels with its service token and applies them to kryphocron records only (`tools.kryphocron.*`) and shows their other labels on a kryphocron post's view to its readers; a `services` entry's labels apply to accounts and every other record. A label for a subject its list does not take is dropped and counted. A `kryphocron_services` entry may call only `getRestoreStates` of the moderation methods.
 
+`label_service` (empty by default; "Send labels to" on the Labels page) names one `services` entry. With it set, Prism applies none of the operator's labels itself: each add or removal is sent to that service as a moderation event, and applies when the label comes back on the service's stream. A service that answers that the subject is outside its scope leaves Prism to apply the label itself. The service must have Prism's DID on its team with `labels.apply`, `labels.system` and `takedowns`; Labels shows the hourly check of that, and `admin label service check` runs it now. The same service supplies cairn's verifier ([verification](#verification)) and, unless `umbrae.labeler_service` is set, the Umbrae labelers. A value that is not one of `services` is set aside.
+
 In either list, an entry that is not a DID, is this Prism's own DID, or repeats an earlier one, is set aside alone. A DID in both lists keeps its `services` entry; its `kryphocron_services` entry is set aside. Moving a service between the lists ends the takedowns it made under the other, and its labels are read again from the start. Both apply at restart. They can also be set on the admin Labels page, where adding a service asks you to type `moderation`. Calls are limited by `[rate_limits] moderation` (20/s, burst 100, per service).
 
 Horizon-Prism also reads each service's labels, from the `#atproto_labeler` endpoint (it must be `https`) and the `#atproto_label` key in the service's DID document, and enforces its takedowns, suspensions and hides in every indexing mode (see the [API guide](api.md#their-labels)). A service taken off its list stops applying at the next start; its stored labels are kept, so adding it back reads nothing again.
@@ -179,9 +200,66 @@ What a service takes down, Horizon-Prism removes, and fetches again from the PDS
 | `restore_wait_hours` | `24` | While the PDS still takes the subject down. At least 1. Past it the fetch is given up and shown on Labels. |
 | `restore_notfound_hours` | `1` | While the PDS answers a plain not-found. 1 to `restore_wait_hours`. Past it the record counts as deleted. |
 
+## Umbrae
+
+`[umbrae]` connects Prism to [Umbrae](https://github.com/skydeval/umbrae). Off by default; off, none of it is mounted or run. The admin pages are Private posts > Hidden posts and Modules > Communities.
+
+- **Umbrae labelers** run whenever `enabled` is on and a labeler service is set: `labeler_service`, else `moderation.label_service`. Their labels are shown to ready members only.
+- **Umbrae posts** also need `APP_UMBRAE_STATE_KEY_HEX`. With it, Prism syncs what members delegate to it, serves it to the readers each author's settings admit, and lists `#umbrae_app` in its DID document. Without it, Health and the Hidden posts page say so.
+- **Moderator reads.** `app.nearhorizon.umbrae.getHiddenPost` is open to the holders of the read permission at the cairn Prism reads (`moderation.label_service`, else `labeler_service`), read every 5 minutes. With neither set, `hidden_post_readers` lists them. Until the first answer, nobody may read. Each call is in the audit log.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Run Umbrae. |
+| `labeler_service` | `""` | The cairn whose Umbrae labelers Prism reads, by DID; empty uses `moderation.label_service`. Must be one of `moderation.services`, or it is set aside. |
+| `hidden_post_readers` | `[]` | DIDs that may call `getHiddenPost` while no cairn is read. Handles are taken on the admin page. |
+| `serve_stale_mins` | `60` | Minutes without a successful sync after which an author's Umbrae content is shown to the author only, and labelers' labels are not shown. |
+| `stale_days` | `30` | Days without a successful sync after which it is dropped (0: never). Kept while the author's host holds the account (suspended, taken down, deactivated). |
+| `blob_max_bytes` | `104857600` | The largest image or video Prism fetches. |
+| `blob_concurrency` | `8` | Fetches at once. Health warns when this times `blob_max_bytes` is over a quarter of the container's memory. |
+| `repo_max_bytes` | `16777216` | The largest copy Prism downloads in one sync. |
+| `sync_concurrency` | `4` | Syncs at once. |
+| `min_sync_gap_secs` | `2` | The least time between two syncs of the same thing. |
+| `status_default_mins` | `240` | How long a status that sets no duration is shown. |
+
+These apply at restart.
+
+`[umbrae.communities]` makes Prism the managing app of the Umbrae communities kept on Modules > Communities. Both switches apply at once and need the state key.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Answer the PDS's access checks for these communities, take joins and the other `tools.umbrae.community.*` calls, and serve community posts and feeds. Off, the PDS refuses every member. |
+| `everyone` | `false` | Answer the access checks for members' "everyone with Umbrae" content; the page's "Everyone-space labelers" may write labels into it. |
+| `removal_retry_mins` | `5` | Minutes before a writer's missing community content is looked for again. Restart. |
+| `full_sync_days` | `7` | Days between full re-syncs of each writer's community content. Restart. |
+
+`[umbrae.private_accounts]` makes Prism a serving app for Umbrae private accounts. The switches apply at once.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Serve the private accounts registered here (`tools.umbrae.private.*`) to the people each owner's rules admit. Moderators are the only bypass. Off, the PDS refuses every reader. Needs the state key and `APP_UMBRAE_CLIENT_KEY_HEX`. |
+| `takedowns` | `true` | An owner's own `!takedown` label on one of its records hides that record from everyone, the author included, until the label is deleted. |
+| `followers_stale_hours` | `24` | Hours an owner's approved followers are still used while their list cannot be synced; past it, approved followers see nothing. Restart. |
+
+## Verification
+
+`[verification]` gives verification badges. Off by default; the admin page is Modules > Verification. Every key applies at once.
+
+| Key | Meaning |
+|---|---|
+| `enabled` | Profile views carry `badges` (and the stock `verification`, which counts the default badge only); `getBadges` and `getSubjectBadges` list them (empty while off); the trusted verifiers' records are indexed. Turning it on lists every trusted verifier's records again from its PDS (at most 50,000 each). Off, nothing is shown or indexed and rows are kept. |
+| `badges` | `[[verification.badges]]`, in display order: `id`, `name` (1 to 64 characters), `description` (at most 300), `color` (`#RRGGBB`), `order` and a `design` (shape, fill, mark, outline, a dark-theme variant, or an uploaded PNG served at `/badges/<hash>.png`). The default badge, `id = "verified"`, is always there. |
+| `trusted_verifiers` | `[[verification.trusted_verifiers]]`: `did`, `kind` (`own`: its badge records name this Prism's badge ids; `foreign`, the default: only through `map`), `stock_as` (the badge its `app.bsky.graph.verification` records give, `verified` by default) and `map` (its badge ids to this Prism's). |
+
+With `moderation.label_service` set, cairn's trusted verifier is trusted too, as `own`, and wins over a line for the same DID.
+
 ## Rate limits
 
 Each request class is a token bucket: `per_sec` and `burst`. Anonymous callers are keyed by IP, signed-in callers by account, and a global per-IP bucket backs both. Classes: `anon_read`, `auth_read`, `search_anon`, `search_auth`, `write`, `private`, `thread_lens`, `index_request`, `resolve`, `refract`, `plural_anon`, `plural_auth`, `system_accounts`, `moderation`, plus the service-proxy classes. `[rate_limits.endpoint_class]` moves one method to another class.
+
+Accounts on the Raised limits list (the admin Request limits page) get `raised_factor` (default 10, 1 to 1000) times the rate and burst of every class keyed by account, except `moderation`. Classes keyed by IP, and the global per-IP bucket, stay the same. The list and the factor apply at once; each add and removal is in the audit log.
+
+`[farsight] blocks_check_rate_per_sec` (500) and `blocks_check_burst` (1000) bound the calls `app.nearhorizon.blocks.check` and kryphocron's block checks make to Farsight, apart from `rate_per_sec`.
 
 ## System-accounts key
 

@@ -1,8 +1,8 @@
 # API guide
 
-Horizon-Prism speaks XRPC over HTTPS at `https://prism.example.org/xrpc/<method>`. It serves the stock `app.bsky.*` read API for its community, a few `com.atproto.*` methods, Horizon's `app.nearhorizon.*` extensions, and the moderation methods (`tools.cairn.appview.*`). Errors use the atproto shape `{"error", "message"}`.
+Horizon-Prism speaks XRPC over HTTPS at `https://prism.example.org/xrpc/<method>`. It serves the stock `app.bsky.*` read API for its community, a few `com.atproto.*` methods, Horizon's `app.nearhorizon.*` extensions, the moderation methods (`tools.cairn.appview.*`) and, with [Umbrae](https://github.com/skydeval/umbrae) on, the `tools.umbrae.*` methods of a serving and managing app. Errors use the atproto shape `{"error", "message"}`.
 
-Lexicons for every `app.nearhorizon.*` method and record live in [`lexicons/app/nearhorizon/`](../lexicons/app/nearhorizon/). The moderation methods' lexicons are a copy of their publisher's, in [`lexicons/tools/cairn/appview/`](../lexicons/tools/cairn/appview/). The stock lexicons are atproto's own.
+Lexicons for the `app.nearhorizon.*` methods and records, other than `app.nearhorizon.umbrae.*`, live in [`lexicons/app/nearhorizon/`](../lexicons/app/nearhorizon/). The `tools.umbrae.*` lexicons are Umbrae's own. The moderation methods' lexicons are a copy of their publisher's, in [`lexicons/tools/cairn/appview/`](../lexicons/tools/cairn/appview/). The stock lexicons are atproto's own.
 
 Horizon-Prism never writes to a repository. Clients write records to their own PDS. Horizon-Prism reads them from the firehose (see [firehose-and-relays](design/firehose-and-relays.md)).
 
@@ -56,6 +56,8 @@ Any other well-formed NSID Horizon-Prism does not know answers `501 MethodNotImp
 | `com.atproto.identity.resolveHandle` | Public |
 | `com.atproto.label.queryLabels` | Public |
 | `com.atproto.repo.getRecord` | Public; needs public indexing on |
+| `com.atproto.space.confirmRegistration`, `com.atproto.space.notifySpaceUpdate` | Umbrae hosts, no auth (POST); see [Umbrae](#umbrae) |
+| `com.atproto.managedspace.checkAccess` | The PDS, with the owner's service token; see [Umbrae](#umbrae) |
 
 ## Horizon extensions (`app.nearhorizon.*`)
 
@@ -73,6 +75,12 @@ Any other well-formed NSID Horizon-Prism does not know answers `501 MethodNotImp
 | `index` | `requestRecord` (POST) | Signed in, for the caller's own records |
 | `feed` | `getAuthorPolls` | Public |
 | `constellation` | `resolveDid` | Public |
+| `blocks` | `check` (POST) | Ready member |
+| `settings` | `get`, `put` (POST) | Member (ready or not), its own settings |
+| `verification` | `getBadges`, `getSubjectBadges` | Public |
+| `server` | `getPublicFeatures` | Public |
+| `music` | `getLists`, `putLists` (POST), `getSharedSongs` | Member (ready or not) who gets Amp |
+| `umbrae` | See [Umbrae](#umbrae) | Direct calls; see there |
 
 - **private**: [kryphocron](https://github.com/skydeval/kryphocron) posts. See [kryphocron](design/kryphocron.md).
 - **threadLens**: whole-thread views that bridge across AppViews and blocks. See [thread-lens](design/thread-lens.md). A post node with `embedWhole: true` has a quote card the caller's own AppView would show (apply mutes client-side); without it, re-read the post. Needs Farsight.
@@ -81,6 +89,49 @@ Any other well-formed NSID Horizon-Prism does not know answers `501 MethodNotImp
 - **account**: system accounts, a list of the other accounts of the caller's plural system, readable only by the caller. Adding one takes a proof from that account's server (`lxm` `app.nearhorizon.account.confirmSystemAccount`). Writes and proofs need fresh tokens (at most 65 s, used once). Off, or while the operator's key is unavailable, methods answer 501. See [system-accounts](design/system-accounts.md).
 - **index.requestRecord**: index a record the caller just wrote, fetched from the caller's PDS. Answers `status` (`indexed`, `deleted`, `out_of_scope`, `unchanged`) and `caughtUp`.
 - **constellation.resolveDid**: a routing hint for a DID: its PDS, handle, home network and home AppView.
+- **blocks.check**: `{others: [did]}`, 1 to 100. The block state between the caller and each, both ways, with every list, as Farsight reports it: one result per distinct DID, in order, with `blocking` (`direct`, the caller's block record URI; `lists`), `blockedBy` (`direct`, a boolean; `lists`) and `partial`. `partial: true` means Farsight gave no answer for the pair (not configured, busy, timed out) or called it incomplete: only what it did report, and the caller's own block record, is asserted; ask Bluesky's AppView instead. A list whose record cannot be read has an empty name and cid and the moderation-list purpose. Answers are kept per caller for 60 s. Served in every indexing mode.
+- **settings**: a member's Horizon client settings, synced between its clients. A map of names (1 to 64 letters, digits, `.`, `_`, `-`) to `{value, updatedAt}`; values are any JSON, kept whole. `put` merges: per name, a later `updatedAt` wins, so an out-of-order push never rolls a setting back; `value: null` deletes. At most 256 names a put, 64 KiB a value, 256 KiB of values in all, `updatedAt` at most 5 minutes ahead; an invalid put writes nothing (`ValueTooLarge`, `SettingsTooLarge`). `Cache-Control: private, no-store`. Served in every indexing mode.
+- **verification**: the badges this Prism gives, in order with the default (`verified`) first, and each badge's design; and the badges up to 100 accounts hold (`?dids=…`), for clients that read profiles from another AppView. Profile views carry the same in a `badges` array beside the stock `verification`, which counts the default badge only. Both empty while verification is off. See [configuration](configuration.md#verification).
+- **server.getPublicFeatures**: what a signed-out visitor may use: `{features}`, today `amp` while Amp is open to everyone. Always `200`, `[]` when there is nothing; `Cache-Control: public, max-age=60`. A missing answer means an older Prism.
+- **music**: Horizon Amp. `getLists` and `putLists` keep a member's own music lists (the `settings` merge rules, keyed by list id, plus `$prefs`), with `music.sync` on. `getSharedSongs?actor=` gives the songs a member ticked "plays for others", with `music.share` on; none across a block, a takedown, or the operator turning that member's sharing off. A module that is off answers `501 MethodNotImplemented`; a caller without Amp, `403 AmpNotAllowed`. Prism stores links only.
+
+## Umbrae
+
+Served while the operator runs Umbrae (`[umbrae] enabled`, `umbrae.read` in `features`). The labeler methods need only that; everything else also needs the operator's state key, and is otherwise not served. Answers carry `Cache-Control: private, no-store`. While Umbrae runs, every response to a request with an `Authorization` header is `private, no-store` with `Vary: Authorization`.
+
+### `app.nearhorizon.umbrae.*`
+
+Called straight to Horizon-Prism, never through a PDS proxy, with a service token for the method and the header `Atproto-Umbrae-Direct: 1`. A call without the header gets the answer a non-member gets. Rate class `private`.
+
+| Methods | Who may call | Anyone else |
+|---|---|---|
+| `getLabelers` (GET), `getLabels` (POST, at most 100 subjects), `getLabelerImage` (POST) | Ready member | Empty answer (`getLabelerImage`: not found) |
+| `putDelegations`; `getSpaces` (GET); `getFeed`, `getPosts`, `getPostGates`, `getPostThread`, `getReplies`, `getReplyCounts`, `getAuthorFeed`, `getFollowingTimeline`, `getBookmarks`, `getBlob`; `getProfiles`, `getProfileImage`, `getMyProfileCopies`, `getFollows`; `listNotifications`, `getUnreadCount`, `updateSeen`; `getCommunities`, `getCommunityFeeds`, `getCommunityFeed`, `getFeedPosts`; `getLists`, `getList`, `getListSubscriptions`, `getListOptOuts`; `getVerifications`, `getFeedGenerators`, `getStarterPacks`, `getStarterPack` (POST unless marked) | Member (ready or not) | `400 NotEnrolled` |
+| `getHiddenPost` (POST) | A moderator holding the read permission (see [configuration](configuration.md#umbrae)) | `403 NotPermitted` |
+| `listPrivateNotifications` (GET) | Any account, with a token as for `tools.umbrae.private.*` | |
+
+- **putDelegations**: the member's client hands Horizon-Prism the delegations of its Umbrae content, at most 25 a call; the answer gives each entry's status, what Prism still `wanted`, and `callAgainBy`.
+- **Cursors** are sealed for the caller and method; one that does not open is `400 InvalidCursor`: load from the top.
+- **getHiddenPost** reads any Umbrae post Prism holds, for moderation, whatever the author's audience. Every call is logged before the answer; the audit log shows it by local ids only. A post withheld by moderation is not shown.
+
+### `tools.umbrae.*`
+
+Called through the caller's PDS (`atproto-proxy: did:web:prism.example.org#umbrae_app`) or directly, with a service token: `aud` Horizon-Prism's DID, bare or `#umbrae_app`; `lxm` the method. Rate class `private`. "Admitted" means a member, ready or not; others get `403 NotAdmitted`.
+
+| Family | Methods | Who may call | When off |
+|---|---|---|---|
+| `community` | `getCommunity`, `listMembers`, `listMyCommunities` (GET); `join`, `leave`, `decide`, `invite`, `remove`, `registerSpace`, `registerProfile`, `registerBlocks` (POST) | Admitted; `getCommunity` also the community's labeler account | `umbrae.communities.enabled` off: `503 Unavailable` |
+| `private` | `register` (admitted owners), `unregister`, `requestFollow`, `withdrawRequest`, `unfollow` (POST); `listRequests`, `getAccess`, `getAdmitting`, `getTimeline`, `listRecords`, `getRecords`, `listInteractions`, `getBlob`, `listNotifications`, `getUnreadCount` (GET); `updateSeen` (POST) | Any account | `umbrae.private_accounts.enabled` off: `503 Unavailable` |
+| `actor` | `getProfile`, `getProfileBlob`, `getRelationships` (GET) | Admitted | |
+| `feed` | `getFeedSkeleton` (GET) | Admitted | |
+
+A refusal names its reason (`CommunityNotFound`, `NotAllowed` (403), `JoinClosed`, `Removed`, `AccountNotFound`, `BlockedByActor`, `BlockedActor`, `RecordNotFound` and others).
+
+### Umbrae hosts and the PDS
+
+- `POST com.atproto.space.confirmRegistration` and `notifySpaceUpdate`: no auth. A notification only prompts a sync; every one answers `200 {}` after the same work, so the answer tells nothing. A confirmation echoes its challenge only when it matches, else `400 InvalidRequest`. Bodies over 16 KiB are not read. No per-IP limit; past 200 notifications a second the rest are answered without a lookup.
+- `GET com.atproto.managedspace.checkAccess?space&repo&clientId`: `{read, write}`, for the PDS, with a token from the owner (`aud` bare or `#umbrae_app`). `503` while the matching switch is off, so the PDS fails closed.
+- The DID document lists `#umbrae_app` (type `UmbraeManagingApp`) while Umbrae posts are served. `/umbrae/client-metadata.json` is the client's metadata (`404` without a client key).
 
 ## Moderation services (`tools.cairn.appview.*`)
 
@@ -91,6 +142,8 @@ Service-to-service methods for the moderation services the operator names in `[m
 | `getMemberships` (GET) | `?dids=…&dids=…`, at most 100. `publicScope` (`community` while public indexing is on or turning on; `kryphocron_only` while off, turning off, or held) and, per distinct DID in first-asked order, `status`: `member` (ready), `indexing`, `reindexing` or `notMember`. With no `dids`, the scope alone. It never enrolls a DID or fetches anything. `Cache-Control: private, no-store`. |
 | `getRestoreStates` (GET) | `?subjects=…`, at most 100: DIDs or record at-URIs as the caller labelled them. Per distinct subject, in first-asked order, `state` (`removing`, `active`, `restoring`, `restored`, `abandoned` or `none`), `lastAnswer`, and its times. Callable by `moderation.services` and `moderation.kryphocron_services` DIDs. A caller sees only subjects its own `!takedown` labels took down, of the kind its list takes; any other subject, and one not yet taken down, is `none`. Reads only Horizon-Prism's takedown state. `Cache-Control: private, no-store`. |
 | `getRecordVersions` (GET) | `?uri=…&cid=…` (`cid` optional). The version Horizon-Prism holds now of a kryphocron post or of a public record whose table keeps the record (posts, profiles, lists, starter packs, threadgates, postgates, polls, labeler services, self records): `versions` (at most one, its `value` in ATProto JSON, served only when it re-encodes to its CID; empty for another `cid`, or while its value is not yet verified), `live` (`cid`, `at`: when that CID last became current; `tracking` for public records), and `degraded`. No older versions and nothing deleted: a record not held now (never indexed, deleted, purged, taken down, likes, reposts, follows, blocks, other kryphocron records) is `400 RecordNotFound`. Served whatever its hiding state and its author's membership. `Cache-Control: private, no-store`. |
+| `getUmbraeBlob` (POST) | `{uri, cid}`: a blob referenced by an Umbrae post or profile Horizon-Prism holds, fetched from its host, with its declared type; the service checks the CID. Not a repost. `400 RecordNotFound` when no held record references it, `413 BlobTooLarge` over `umbrae.blob_max_bytes`, `503 Unavailable`. Needs Umbrae posts served. |
+| `checkCommunityMembership` (POST) | `{labeler, did}` → `{member}`: whether `did` is a member, in any role, of a community kept here whose labeler is `labeler` (its Umbrae id). False while communities are off, for an unknown labeler or a malformed DID. Needs Umbrae posts served. |
 | `listKryphocronPosts` (GET) | Exactly one of `?author=…`, `?replyParent=…` or `?quoteOf=…` (the clear quote, else the embedded record), with `limit` (1 to 25, default 25) and `cursor`. The kryphocron posts held now, newest `createdAt` first, each with `uri`, `cid`, `createdAt`, its clear fields as `value` (no `text`, `facets`, `embed` or `encodedContent`) and `verified` (false while its value is not yet verified: `value` is then built from the indexed fields), and `degraded`. Served whatever their hiding state and their authors' membership. `Cache-Control: private, no-store`. |
 
 `degraded` is true while the relays are behind: for a kryphocron post and the listing, any relay in `firehose.private_relays`; for a public record, every relay.
@@ -163,6 +216,12 @@ The call also enrolls an eligible caller, as loading the timeline does.
 | `plural.fronters` | Post records in views keep the plural fronters key |
 | `plural.read` | `plural.getRecords` and `listMembers` are served |
 | `account.systemAccounts` | The five `account.*` system-accounts methods are served, for members and non-members |
+| `umbrae.read` | Umbrae is on: the `umbrae.*` labeler methods are served, and the rest while Umbrae posts are |
+| `blocks.check` | `blocks.check` is served (listed with the kryphocron values) |
+| `client.settings` | `settings.get` and `settings.put` are served (always listed) |
+| `amp` | Horizon Amp is available to this caller |
+| `music.sync` | `music.getLists` and `putLists` are served |
+| `music.share` | `music.getSharedSongs` is served |
 
 ## Authentication
 
@@ -178,10 +237,10 @@ Horizon-Prism publishes its DID document at `/.well-known/did.json`, with the `#
 
 | Access | Methods |
 |---|---|
-| Public (no token) | Public stock reads, `resolveHandle`, `queryLabels`, `getRecord`, `getAuthorPolls`, `plural.*`, `constellation.resolveDid`. A token, if sent, must verify. |
+| Public (no token) | Public stock reads, `resolveHandle`, `queryLabels`, `getRecord`, `getAuthorPolls`, `plural.*`, `constellation.resolveDid`, `verification.*`. A token, if sent, must verify. `server.getPublicFeatures` reads no token. |
 | Signed in | `getMembership`, `index.requestRecord`, `refract.*`, `account.*`; `threadLens.*` (default) |
-| Member, ready or not | Mute management; `putAppearance` (`getAppearance` and `releaseAppearance` also serve a removed member's own retained row) |
-| Ready member | Other signed-in stock methods; `private.*` reads and writes; `threadLens.*` when limited to members |
+| Member, ready or not | Mute management; `putAppearance` (`getAppearance` and `releaseAppearance` also serve a removed member's own retained row); `settings.*`; `music.*` (with Amp); most `umbrae.*` |
+| Ready member | Other signed-in stock methods; `private.*` reads and writes; `blocks.check`; the `umbrae.*` labeler methods; `threadLens.*` when limited to members |
 
 `GET /xrpc/_health` answers anyone with `ok` and `version`. An operator with a service token for `lxm` `_health` also gets the detail.
 
@@ -198,6 +257,7 @@ Horizon-Prism publishes its DID document at `/.well-known/did.json`, with the `#
 | `501 NotImplemented` | Not served here (deferred, or public indexing off) | Use another AppView, or hide the feature |
 | `501 MethodNotImplemented` | Unknown method, or an optional family is off | Hide the feature |
 | `400 NotEnabled` | Refract is off | Hide Refract |
+| `403 AmpNotAllowed` | Horizon Amp is not available to this account | Hide Amp |
 | `429 RateLimitExceeded` | A rate limit hit; `Retry-After` and `ratelimit-reset` | Wait, then retry |
 | `502 UpstreamFailure` | An upstream lookup failed | Retry later |
 
@@ -207,4 +267,4 @@ After `NotEnrolled`, `NotReady`, or a 501 on a method `features` said was served
 
 Each request is charged to a token bucket by class: read, search, write, private, thread_lens, index_request, resolve, refract, plural, system_accounts and moderation. Anonymous calls are keyed by IP. Signed-in calls are keyed by account. A global per-IP bucket backs them all. Some costly calls take more than one token. Forwarded services have their own buckets.
 
-Every 429 carries `Retry-After`. The operator sets all numbers in `[rate_limits]` and can move a method to another class. See [configuration](configuration.md).
+Every 429 carries `Retry-After`. The operator sets all numbers in `[rate_limits]` and can move a method to another class, and can raise every per-account limit for chosen accounts. See [configuration](configuration.md).
