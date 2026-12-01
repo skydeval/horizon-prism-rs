@@ -1,7 +1,7 @@
 //! The moderation methods' record reads (`tools.cairn.appview.*`): the
 //! version of a record this Prism holds now (`getRecordVersions`), and the
 //! kryphocron posts it holds by author, reply parent or quote
-//! (`listPrivatePosts`), for a moderation service in `moderation.services`.
+//! (`listKryphocronPosts`, and `listPrivatePosts`, its old name), for a moderation service in `moderation.services`.
 //!
 //! - In this order: auth ([`authenticate_moderation`]: no token is `401
 //!   AuthRequired`; a caller not in the method's caller list, a
@@ -44,9 +44,12 @@ use crate::xrpc::handlers::moderation::{CACHE_CONTROL, ModerationResult};
 use crate::xrpc::rate_limit::Family;
 
 pub const GET_RECORD_VERSIONS: &str = "tools.cairn.appview.getRecordVersions";
+pub const LIST_KRYPHOCRON_POSTS: &str = "tools.cairn.appview.listKryphocronPosts";
+// cutover: the old name, served beside [`LIST_KRYPHOCRON_POSTS`] until cairn
+// calls only the new one.
 pub const LIST_PRIVATE_POSTS: &str = "tools.cairn.appview.listPrivatePosts";
 
-/// `listPrivatePosts`' page size: at most, and by default.
+/// `listKryphocronPosts`' page size: at most, and by default.
 pub const MAX_LIMIT: u32 = 25;
 
 /// The fields a listing item's value never carries: the encoded content and
@@ -352,7 +355,7 @@ impl ListCursor {
     }
 }
 
-/// What `listPrivatePosts` asks: the filter's column and value, the page
+/// What `listKryphocronPosts` asks: the filter's column and value, the page
 /// size, and the cursor.
 #[derive(Debug)]
 struct Listing {
@@ -471,17 +474,29 @@ impl Listed {
     }
 }
 
-/// `GET /xrpc/tools.cairn.appview.listPrivatePosts?author=…|replyParent=…|quoteOf=…`.
+/// `GET /xrpc/tools.cairn.appview.listKryphocronPosts?author=…|replyParent=…|quoteOf=…`.
+pub(super) async fn list_kryphocron_posts(State(s): State<PrivateState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(raw): RawQuery) -> ModerationResult {
+    list_posts(LIST_KRYPHOCRON_POSTS, &s, peer, &headers, raw).await
+}
+
+/// `GET /xrpc/tools.cairn.appview.listPrivatePosts`: the same listing.
+// cutover: the old name; a token's `lxm` must name it.
+pub(super) async fn list_private_posts(State(s): State<PrivateState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(raw): RawQuery) -> ModerationResult {
+    list_posts(LIST_PRIVATE_POSTS, &s, peer, &headers, raw).await
+}
+
+/// The listing under `method`, the name called: a token's `lxm` must be
+/// that name, and the charge is to it.
 ///
 /// In this order: auth; the charge (one token); the parameters parsed; then
 /// one statement, whichever the page.
-pub(super) async fn list_private_posts(State(s): State<PrivateState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(raw): RawQuery) -> ModerationResult {
+async fn list_posts(method: &'static str, s: &PrivateState, peer: SocketAddr, headers: &HeaderMap, raw: Option<String>) -> ModerationResult {
     let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
-    let caller = authenticate_moderation(&s.app, authorization, LIST_PRIVATE_POSTS).await?;
-    let ip = request_ip(&s.app, &headers, peer);
-    s.app.limits.charge(LIST_PRIVATE_POSTS, Family::Moderation, Some(&caller.did), ip)?;
+    let caller = authenticate_moderation(&s.app, authorization, method).await?;
+    let ip = request_ip(&s.app, headers, peer);
+    s.app.limits.charge(method, Family::Moderation, Some(&caller.did), ip)?;
     let Some(umbrae) = &s.umbrae else {
-        return list_kryphocron(&s, &asked_listing(&Params::parse(raw.as_deref()), false)?).await;
+        return list_kryphocron(s, &asked_listing(&Params::parse(raw.as_deref()), false)?).await;
     };
     let listing = asked_listing(&Params::parse(raw.as_deref()), true)?;
     let degraded = !s.env.watermark_fresh();
@@ -518,7 +533,7 @@ pub(super) async fn list_private_posts(State(s): State<PrivateState>, ConnectInf
     answer(body)
 }
 
-/// `listPrivatePosts` with Umbrae off: today's single statement.
+/// `listKryphocronPosts` with Umbrae off: today's single statement.
 async fn list_kryphocron(s: &PrivateState, listing: &Listing) -> ModerationResult {
     let degraded = !s.env.watermark_fresh();
     let rows = page(s.app.hydrator.pool(), listing).await?;

@@ -1,6 +1,6 @@
 //! Moderation duty (design §15): every hidden post Prism holds, of
 //! every space, whoever its members are, to the moderation services
-//! through the moderation reads, and its blobs through `getHiddenBlob`.
+//! through the moderation reads, and its blobs through `getUmbraeBlob`.
 //!
 //! - Only what is held now; a `withheld` row (taken down) is not held.
 //! - `degraded`: the space's last sync is older than 15 minutes, or it has
@@ -183,7 +183,7 @@ impl Umbrae {
             .collect())
     }
 
-    /// For `getHiddenBlob`: the held post's or profile's space, author and
+    /// For `getUmbraeBlob`: the held post's or profile's space, author and
     /// the blob's `mimeType`, when it references the blob.
     ///
     /// # Errors

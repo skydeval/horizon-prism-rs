@@ -302,6 +302,8 @@ pub fn router(state: PrivateState) -> Router {
         .route(&xrpc(LIST_AUDIENCES), get(list_audiences))
         // The moderation methods' record reads (moderation services only).
         .route(&xrpc(super::moderation::GET_RECORD_VERSIONS), get(super::moderation::get_record_versions))
+        .route(&xrpc(super::moderation::LIST_KRYPHOCRON_POSTS), get(super::moderation::list_kryphocron_posts))
+        // cutover: the old name.
         .route(&xrpc(super::moderation::LIST_PRIVATE_POSTS), get(super::moderation::list_private_posts))
         .with_state(state)
 }

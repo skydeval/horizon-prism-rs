@@ -331,6 +331,8 @@ pub const SERVED: &[Served] = &[
     served("tools.cairn.appview.getMemberships", Family::Moderation, false),
     served("tools.cairn.appview.getRestoreStates", Family::Moderation, false),
     served("tools.cairn.appview.getRecordVersions", Family::Moderation, false),
+    served("tools.cairn.appview.listKryphocronPosts", Family::Moderation, false),
+    // cutover: the old name.
     served("tools.cairn.appview.listPrivatePosts", Family::Moderation, false),
     served("tools.cairn.appview.checkCommunityMembership", Family::Moderation, false),
     // A listed account only, per DID.

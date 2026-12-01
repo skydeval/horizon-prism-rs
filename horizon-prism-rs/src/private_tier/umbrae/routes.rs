@@ -57,6 +57,9 @@ pub const GET_LABELER_IMAGE: &str = "app.nearhorizon.umbrae.getLabelerImage";
 pub const GET_LABELS: &str = "app.nearhorizon.umbrae.getLabels";
 /// `getLabels`' subjects at most.
 pub const MAX_SUBJECTS: usize = 100;
+pub const GET_UMBRAE_BLOB: &str = "tools.cairn.appview.getUmbraeBlob";
+// cutover: the old name, served beside [`GET_UMBRAE_BLOB`] until cairn calls
+// only the new one.
 pub const GET_HIDDEN_BLOB: &str = "tools.cairn.appview.getHiddenBlob";
 pub const CHECK_COMMUNITY_MEMBERSHIP: &str = "tools.cairn.appview.checkCommunityMembership";
 /// The header that marks a direct call.
@@ -167,6 +170,8 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_UNREAD_COUNT), post(get_unread_count))
         .route(&crate::admin::usage::path("private", UPDATE_SEEN), post(update_seen))
         .route(&crate::admin::usage::path("aster", GET_HIDDEN_POST), post(get_hidden_post))
+        .route(&crate::admin::usage::path("private", GET_UMBRAE_BLOB), post(get_umbrae_blob))
+        // cutover: the old name.
         .route(&crate::admin::usage::path("private", GET_HIDDEN_BLOB), post(get_hidden_blob))
         .route(&crate::admin::usage::path("private", CHECK_COMMUNITY_MEMBERSHIP), post(check_community_membership))
         .route(super::client::METADATA_PATH, axum::routing::get(client_metadata))
@@ -911,14 +916,26 @@ async fn get_following_timeline(State(s): State<UmbraeState>, ConnectInfo(peer):
     Ok(private_vary(&body))
 }
 
-/// `tools.cairn.appview.getHiddenBlob` (a moderation service only): a
+/// `tools.cairn.appview.getUmbraeBlob` (a moderation service only): a
 /// held hidden post's blob, CID-checked.
+async fn get_umbrae_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    umbrae_blob(GET_UMBRAE_BLOB, &s, peer, &headers, &body).await
+}
+
+/// `tools.cairn.appview.getHiddenBlob`: the same blob.
+// cutover: the old name; a token's `lxm` must name it.
 async fn get_hidden_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    umbrae_blob(GET_HIDDEN_BLOB, &s, peer, &headers, &body).await
+}
+
+/// The blob under `method`, the name called: a token's `lxm` must be that
+/// name, and the charge is to it.
+async fn umbrae_blob(method: &'static str, s: &UmbraeState, peer: SocketAddr, headers: &HeaderMap, body: &Bytes) -> Result<Response, XrpcError> {
     let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
-    let caller = crate::xrpc::auth::authenticate_moderation(&s.app, authorization, GET_HIDDEN_BLOB).await?;
-    let ip = crate::xrpc::auth::request_ip(&s.app, &headers, peer);
-    s.app.limits.charge(GET_HIDDEN_BLOB, crate::xrpc::rate_limit::Family::Moderation, Some(&caller.did), ip)?;
-    let input: BlobIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uri and cid are required"))?;
+    let caller = crate::xrpc::auth::authenticate_moderation(&s.app, authorization, method).await?;
+    let ip = crate::xrpc::auth::request_ip(&s.app, headers, peer);
+    s.app.limits.charge(method, crate::xrpc::rate_limit::Family::Moderation, Some(&caller.did), ip)?;
+    let input: BlobIn = super::space_uri::body(body).map_err(|_| XrpcError::invalid("Error: uri and cid are required"))?;
     let record_not_found = || XrpcError::new(StatusCode::BAD_REQUEST, "RecordNotFound", "Could not locate record");
     let Some((space_id, author, mime)) = s.umbrae.duty_blob(&input.uri, &input.cid).await? else {
         return Err(record_not_found());

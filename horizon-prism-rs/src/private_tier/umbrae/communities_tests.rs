@@ -560,6 +560,28 @@ async fn cairn_appview_check_community_membership() {
     assert!(!ask(LAB, ALICE).await, "communities off");
     live.update(|v| v.umbrae_communities_enabled = true);
     assert!(ask(LAB, ALICE).await, "on again");
+    // cutover: `getUmbraeBlob` and its old name `getHiddenBlob` are both
+    // served, the same moderation-service auth first, each wanting its own
+    // `lxm`; a body without uri and cid is then 400.
+    for (name, other) in [(routes::GET_UMBRAE_BLOB, routes::GET_HIDDEN_BLOB), (routes::GET_HIDDEN_BLOB, routes::GET_UMBRAE_BLOB)] {
+        let post = |token: String| async move {
+            let r = reqwest::Client::new()
+                .post(format!("http://{addr}/xrpc/{name}"))
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(b"{}".to_vec())
+                .send()
+                .await
+                .expect("request");
+            (r.status().as_u16(), r.json::<Value>().await.unwrap_or(Value::Null))
+        };
+        let (status, v) = post(labeler_token(SERVICE, name)).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{name}: {v}");
+        let (status, v) = post(labeler_token(SERVICE, other)).await;
+        assert_eq!(status, 401, "{name} with {other}'s lxm: {v}");
+        let (status, v) = post(labeler_token(STRANGER, name)).await;
+        assert_eq!(status, 401, "{name}, not a moderation service: {v}");
+    }
     w.db.drop_db().await;
 }
 
