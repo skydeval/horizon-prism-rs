@@ -155,6 +155,18 @@ impl Ctx {
         self.others.iter().filter(|o| self.blocked(v, o) == Tri::Unknown).map(|o| (v.to_string(), o.clone())).collect()
     }
 
+    /// Every banned DID in the snapshot not active (`Tri::No`), the
+    /// viewer included: a banned account's spaces, posts, interactions and
+    /// notifications are served to nobody, as a suspended account's.
+    pub(crate) fn mark_banned(&mut self, banned: impl Fn(&str) -> bool) {
+        if self.viewer.as_deref().is_some_and(&banned) {
+            self.viewer_active = false;
+        }
+        for did in self.others.iter().filter(|d| banned(d)) {
+            self.active.insert(did.clone(), Tri::No);
+        }
+    }
+
     /// `a` and `b` shown clear by Farsight: known not to block either way,
     /// unless Prism holds a block between them.
     pub(crate) fn mark_clear(&mut self, a: &str, b: &str) {
@@ -192,7 +204,8 @@ impl Ctx {
 }
 
 impl super::Umbrae {
-    /// [`Ctx::load`] with the Farsight step: every viewer pair left unknown
+    /// [`Ctx::load`] with Umbrae bans (a banned account not active) and
+    /// the Farsight step: every viewer pair left unknown
     /// is asked through the private reads' `blocks.check` path
     /// ([`crate::private_tier::farsight_gate::not_clear`]), whatever the
     /// open access switch says; a pair shown clear is known not to block.
@@ -203,6 +216,7 @@ impl super::Umbrae {
     /// Database errors.
     pub(crate) async fn ctx(&self, viewer: Option<&str>, dids: &[String], any_age: bool) -> Result<Ctx, sqlx::Error> {
         let mut ctx = Ctx::load(&self.pool, viewer, dids, any_age).await?;
+        ctx.mark_banned(|d| self.banned(d));
         let unknown = ctx.unknown_pairs();
         if unknown.is_empty() {
             return Ok(ctx);

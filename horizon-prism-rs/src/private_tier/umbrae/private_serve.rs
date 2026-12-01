@@ -682,6 +682,10 @@ impl Umbrae {
     /// `did`'s account status: its `actors` row, else the writer status
     /// within a day (and a check asked for when there is none).
     pub(crate) async fn active_of(&self, did: &str) -> Result<Tri, sqlx::Error> {
+        // A banned account is served to nobody, as a suspended one.
+        if self.banned(did) {
+            return Ok(Tri::No);
+        }
         let status: Option<Option<String>> = sqlx::query_scalar("SELECT account_status FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1)").bind(did).fetch_optional(&self.pool).await?;
         if let Some(Some(s)) = status {
             return Ok(if s == "active" { Tri::Yes } else { Tri::No });
@@ -1217,6 +1221,10 @@ impl Umbrae {
         let now = Utc::now();
         let mut n = 0;
         for owner in owners {
+            // A banned owner's space is frozen: not renewed.
+            if self.banned(&owner) {
+                continue;
+            }
             let Ok(space) = umbrae::space::private_space(&owner) else { continue };
             let uri = space.to_string();
             type CredRow = (Option<Vec<u8>>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64);

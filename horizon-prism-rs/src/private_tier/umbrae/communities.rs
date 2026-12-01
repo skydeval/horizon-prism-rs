@@ -568,7 +568,8 @@ impl Umbrae {
         let mut n = 0;
         for c in kept.by_key.values() {
             for (did, m) in &c.members {
-                if m.role != Role::Writer {
+                // A banned writer's space is frozen: not renewed.
+                if m.role != Role::Writer || self.banned(did) {
                     continue;
                 }
                 let Ok(space) = umbrae::space::community_space(did, &c.r#ref) else { continue };

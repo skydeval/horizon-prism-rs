@@ -14,6 +14,7 @@
 //!   DID, URI, space key, label value or token.
 
 pub(crate) mod access;
+pub(crate) mod ban_purge;
 pub(crate) mod blob;
 pub(crate) mod blocklists;
 pub(crate) mod client;
@@ -434,6 +435,7 @@ pub(crate) async fn start(
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
+        tasks.push(tokio::spawn(Arc::clone(&umbrae).run_ban_purges()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_communities()));
         // Host moves from the firehose's `#identity` events.
         if let Some(rx) = moves::listen() {

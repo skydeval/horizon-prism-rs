@@ -631,7 +631,9 @@ pub fn router(state: AdminState) -> Router {
         .route("/refract/end", route(post(pages::refract::end)))
         .route("/refract/{did}", route(get(pages::refract::moved)))
         // Shown whether or not Umbrae is on: the page says which.
-        .route("/private/umbrae", route(get(pages::umbrae::page)));
+        .route("/private/umbrae", route(get(pages::umbrae::page)))
+        .route("/private/umbrae/bans/add", route(post(pages::umbrae::ban_add)))
+        .route("/private/umbrae/bans/remove", route(post(pages::umbrae::ban_remove)));
     // Old addresses with no POST of their own answer 308 (Appearance's old
     // path, which also takes the POST, is routed above).
     for (old, new, fragment) in menu::REDIRECTS {

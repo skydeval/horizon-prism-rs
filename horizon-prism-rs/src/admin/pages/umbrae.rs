@@ -2,21 +2,25 @@
 //! not it is on): whether it runs, its setup steps and their state, the
 //! client ID, the labeler service in use and each labeler by local id with
 //! its kind, state, counts and the last pull, then the `[umbrae]`
-//! settings, the tuning knobs folded. Labeler ids are shown to the
-//! operator here only. Counts only: never a hidden post or a member list.
+//! settings, the tuning knobs folded, and the Umbrae bans (a people list:
+//! ban by handle, lift per row). Labeler ids are shown to the operator here
+//! only. Counts only: never a hidden post or a member list.
 
 use std::net::SocketAddr;
 
 use askama::Template;
+use axum::Form;
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
 
-use super::{Nav, css, render};
+use super::{Nav, Return, css, draft_back, enqueue_back, fields, problem_with, render};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::menu::PageId;
+use crate::admin::people::{PeopleList, Person};
+use crate::admin_executor::AdminCommand;
 use crate::admin::settings::view::{self, Place, SettingsBlock};
 use crate::private_tier::umbrae::NotRunning;
 use crate::private_tier::umbrae::health::{Facts, LabelerFacts, UmbraeHealth};
@@ -50,6 +54,91 @@ struct UmbraePage {
     problem: Option<String>,
     /// The `[umbrae]` settings, the tuning knobs folded.
     settings: SettingsBlock,
+    /// The Umbrae bans.
+    people: PeopleList,
+}
+
+/// The Umbrae bans' section id.
+pub const BANS_LIST: &str = "umbrae-bans";
+
+/// The page the ban forms come back to.
+const UMBRAE: &str = "/admin/private/umbrae";
+
+/// The Umbrae bans by current handle, oldest first, each with what is
+/// kept of it, and a note on a hidden-post reader: a ban takes no
+/// moderation tool away.
+async fn bans_list(state: &AdminState) -> Result<PeopleList, sqlx::Error> {
+    let bans = crate::private_tier::umbrae_bans::list(&state.pool).await?;
+    let dids: Vec<String> = bans.iter().map(|b| b.did.clone()).collect();
+    let handles = crate::admin::people::handles(state, &dids).await?;
+    let days = state.settings.live.load().umbrae_ban_retention_days;
+    let reader = |did: &str| match &state.health.umbrae {
+        Some(UmbraeHealth::Running(u)) => u.readers.get().is_some_and(|r| r.allows(did)),
+        _ => false,
+    };
+    let rows = bans
+        .iter()
+        .map(|b| {
+            let kept = match b.purged_at {
+                Some(_) => "purged".to_string(),
+                None => format!("moderators only until {}", (b.banned_at + chrono::TimeDelta::days(i64::from(days))).format("%Y-%m-%d")),
+            };
+            let note = if reader(&b.did) { format!("{kept} · still reads Umbrae posts for moderation") } else { kept };
+            Person { did: b.did.clone(), handle: handles.get(&b.did).cloned(), note }
+        })
+        .collect();
+    Ok(PeopleList {
+        id: BANS_LIST,
+        title: "Umbrae bans".to_string(),
+        help: "Accounts that may not use Umbrae through this Prism, members included. Their Umbrae posts are hidden from everyone at once and kept for moderators for the days set below, then purged. A ban takes no moderation tool away. Each ban and lift is in the Audit log.".to_string(),
+        empty: "Nobody is banned from Umbrae.".to_string(),
+        add_action: "/admin/private/umbrae/bans/add",
+        remove_action: "/admin/private/umbrae/bans/remove",
+        rows,
+    })
+}
+
+/// A ban form: a handle to ban, or a row's DID to lift.
+#[derive(Debug, Deserialize)]
+pub struct BanForm {
+    #[serde(default)]
+    pub csrf: String,
+    #[serde(default)]
+    pub input: String,
+    #[serde(default)]
+    pub did: String,
+    pub back: Option<String>,
+    pub at: Option<String>,
+}
+
+fn ban_ret(state: &AdminState, headers: &HeaderMap, form: &BanForm) -> Return {
+    Return::new(state, headers, form.back.as_deref(), form.at.as_deref(), UMBRAE)
+}
+
+/// `POST /admin/private/umbrae/bans/add`: ban one account, by handle (a
+/// DID is taken too); kept as the account's DID.
+pub async fn ban_add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(form): Form<BanForm>) -> Response {
+    let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
+        Ok(op) => op,
+        Err(response) => return response,
+    };
+    match super::members::account(&state, &form.input).await {
+        Ok(did) => enqueue_back(&state, &op, &AdminCommand::UmbraeBan { did }, ban_ret(&state, &headers, &form)).await,
+        Err(text) => draft_back(&state, &op, &ban_ret(&state, &headers, &form), fields(&[("input", &form.input)]), problem_with("input", &text)),
+    }
+}
+
+/// `POST /admin/private/umbrae/bans/remove`: lift one row's ban.
+pub async fn ban_remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(form): Form<BanForm>) -> Response {
+    let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
+        Ok(op) => op,
+        Err(response) => return response,
+    };
+    let did = form.did.trim().to_string();
+    if !proto_blue::syntax::Did::is_valid(&did) {
+        return draft_back(&state, &op, &ban_ret(&state, &headers, &form), fields(&[("did", &form.did)]), problem_with("input", "That row is not an account; reload the page."));
+    }
+    enqueue_back(&state, &op, &AdminCommand::UmbraeUnban { did }, ban_ret(&state, &headers, &form)).await
 }
 
 /// The setup steps (§26.8) with their state.
@@ -100,6 +189,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
+    let people = match bans_list(&state).await {
+        Ok(p) => p,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     render(
         StatusCode::OK,
         &UmbraePage {
@@ -118,6 +211,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             counts,
             problem: q.problem,
             settings,
+            people,
         },
     )
 }

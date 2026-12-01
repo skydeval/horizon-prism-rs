@@ -947,6 +947,19 @@ impl Umbrae {
         // `removeWriter`; a sync that carries their deletion drops them.
         let kept_labels = self.kept_label_writers(id);
         for change in &changes {
+            // Umbrae bans: a banned repo is frozen, neither stored nor
+            // deleted, its rows kept like a failed repo's; its cursor is
+            // reset at the lift, so the next sync catches up.
+            let repo_of = match change {
+                RepoChange::Replaced { repo, .. } | RepoChange::Ops { repo, .. } | RepoChange::Removed { repo } | RepoChange::Failed { repo, .. } | RepoChange::TakenDown { repo, .. } => Some(repo),
+                _ => None,
+            };
+            if let Some(repo) = repo_of
+                && self.banned(repo)
+            {
+                failed.insert(repo.clone());
+                continue;
+            }
             match change {
                 RepoChange::Replaced { repo, records } => {
                     if gone.contains(repo) {

@@ -383,3 +383,74 @@ async fn an_umbrae_user_is_noted_and_refreshed() {
     assert_eq!(uris(&u.posts(DAVE, std::slice::from_ref(&p)).await.expect("posts")), std::slice::from_ref(&p));
     db.drop_db().await;
 }
+
+/// A ban: every viewer loses the account's posts at once, the moderation
+/// path keeps them; a sync while banned neither stores nor deletes its
+/// records; a banned authority's space is hidden and survives the stale
+/// sweep. A lift serves the copy again at once, and the next sync catches
+/// up. After the retention (0 here), the copy is purged and `purged_at`
+/// set; a banned member keeps its `members` row.
+#[tokio::test]
+async fn a_ban_freezes_then_purges() {
+    let Some((db, host, u, _)) = setup("umbrae_open_bans").await else { return };
+    let space = umbrae::space::group_space(ALICE, "3mffffffffff2").expect("space");
+    host.group(&space, &umbrae::space::group_policy(None), &[(ERIN, true, true), (CAROL, true, false)]);
+    host.put(&space, ALICE, "tools.umbrae.post", &tid(100), &post("by alice"));
+    host.put(&space, ERIN, "tools.umbrae.post", &tid(101), &post("by erin"));
+    let (_, id) = delegate(&host, &u, ALICE, &space).await;
+    let id = id.expect("id");
+    u.sync_one(id, false).await.expect("sync");
+    people(&u.pool, &[ALICE, CAROL]).await;
+    writer_active(&u.pool, ERIN).await;
+    let (u, _) = with_farsight(&db, &host, |_| {}).await;
+    switches(&u, false);
+    let alice_post = space.record(ALICE, "tools.umbrae.post", &tid(100)).expect("u").to_string();
+    let erin_post = space.record(ERIN, "tools.umbrae.post", &tid(101)).expect("u").to_string();
+    let newer = space.record(ERIN, "tools.umbrae.post", &tid(102)).expect("u").to_string();
+    let all = vec![alice_post.clone(), erin_post.clone(), newer.clone()];
+    let seen = async |u: &Umbrae| uris(&u.posts(CAROL, &all).await.expect("posts"));
+    let erin_rows = async |u: &Umbrae| -> Vec<String> {
+        super::engine::rows(u, id).await.into_iter().filter(|r| r.0 == ERIN).map(|r| r.2).collect()
+    };
+    assert_eq!(seen(&u).await, [alice_post.clone(), erin_post.clone()]);
+
+    ban(&u, ERIN).await;
+    assert_eq!(seen(&u).await, std::slice::from_ref(&alice_post), "hidden from everyone at once");
+    assert!(u.held_post(&erin_post).await.expect("held").is_some(), "kept for moderators");
+    host.delete(&space, ERIN, "tools.umbrae.post", &tid(101));
+    host.put(&space, ERIN, "tools.umbrae.post", &tid(102), &post("while banned"));
+    u.sync_one(id, false).await.expect("sync");
+    assert_eq!(erin_rows(&u).await, [tid(101)], "frozen: nothing stored, nothing deleted");
+
+    // A banned authority: its space is hidden, and the stale sweep keeps it.
+    ban(&u, ALICE).await;
+    assert!(seen(&u).await.is_empty());
+    assert!(u.spaces_view(CAROL).await.expect("spaces")["spaces"].as_array().expect("a").is_empty());
+    sqlx::query("UPDATE private_spaces SET synced_at = now() - interval '400 days' WHERE id = $1").bind(id).execute(&u.pool).await.expect("age");
+    u.sweep().await.expect("sweep");
+    assert!(u.held(id).is_some(), "kept for moderators");
+    assert!(crate::private_tier::umbrae_bans::unban(&u.pool, ALICE).await.expect("lift"));
+    sqlx::query("UPDATE private_spaces SET synced_at = now() WHERE id = $1").bind(id).execute(&u.pool).await.expect("fresh");
+    u.load().await.expect("reload");
+
+    // Lifted inside the window: served at once, then caught up.
+    assert!(crate::private_tier::umbrae_bans::unban(&u.pool, ERIN).await.expect("lift"));
+    u.bans().reload(&u.pool).await.expect("reload");
+    assert_eq!(seen(&u).await, [alice_post.clone(), erin_post.clone()], "the held copy again");
+    u.sync_one(id, false).await.expect("sync");
+    assert_eq!(erin_rows(&u).await, [tid(102)], "the next sync caught up");
+
+    // Banned again with no retention: purged, the ban marked.
+    u.live.get().expect("live").update(|v| v.umbrae_ban_retention_days = 0);
+    ban(&u, ERIN).await;
+    assert_eq!(u.purge_due_bans().await.expect("purge"), 1);
+    assert!(erin_rows(&u).await.is_empty(), "its records in a member's space are gone");
+    let purged: bool = sqlx::query_scalar("SELECT purged_at IS NOT NULL FROM umbrae_bans WHERE did = $1").bind(ERIN).fetch_one(&u.pool).await.expect("row");
+    assert!(purged);
+    assert_eq!(u.purge_due_bans().await.expect("purge"), 0, "once");
+    // A banned member keeps its membership.
+    ban(&u, CAROL).await;
+    let member: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE did = $1)").bind(CAROL).fetch_one(&u.pool).await.expect("m");
+    assert!(member);
+    db.drop_db().await;
+}

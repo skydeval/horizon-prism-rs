@@ -3,6 +3,12 @@
 //! set every gate reads, kept in memory and reloaded at every ban and lift,
 //! so both apply at once. Shared by Umbrae and the admin executor, whose
 //! `umbrae ban` and `umbrae unban` commands are the audit.
+//!
+//! A ban keeps the account's Umbrae records for moderators only, frozen,
+//! for `umbrae.bans.mod_retention_days`, then Umbrae purges them; a reload
+//! wakes that round, so 0 purges at once. A lift takes the account's repo
+//! out of every space's cursor, so each space's next sync fetches it in
+//! full and catches up what was skipped while frozen.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -15,6 +21,8 @@ use sqlx::PgPool;
 #[derive(Clone, Default)]
 pub struct Bans {
     set: Arc<ArcSwap<HashSet<String>>>,
+    /// Told at every reload: the purge round looks again.
+    changed: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for Bans {
@@ -59,7 +67,14 @@ impl Bans {
     pub async fn reload(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
         let dids: Vec<String> = sqlx::query_scalar("SELECT did FROM umbrae_bans").fetch_all(pool).await?;
         self.set.store(Arc::new(dids.into_iter().collect()));
+        self.changed.notify_one();
         Ok(())
+    }
+
+    /// Resolves after the next reload (or at once, after one nobody waited
+    /// for).
+    pub async fn changed(&self) {
+        self.changed.notified().await;
     }
 }
 
@@ -74,14 +89,34 @@ pub async fn ban(pool: &PgPool, did: &str, by: &str) -> Result<bool, sqlx::Error
     Ok(done.rows_affected() == 1)
 }
 
-/// Lift `did`'s ban: whether it was banned.
+/// Lift `did`'s ban: whether it was banned. Its repo leaves every
+/// space's cursor in the same transaction, so the next syncs fetch it in
+/// full.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub async fn unban(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> {
-    let done = sqlx::query("DELETE FROM umbrae_bans WHERE did = $1").bind(did).execute(pool).await?;
+    let mut tx = pool.begin().await?;
+    let done = sqlx::query("DELETE FROM umbrae_bans WHERE did = $1").bind(did).execute(&mut *tx).await?;
+    if done.rows_affected() == 1 {
+        sqlx::query("UPDATE private_spaces SET cursor = cursor #- ARRAY['repos', $1] WHERE cursor IS NOT NULL").bind(did).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// The bans whose moderation-only copy is due for its purge: banned at
+/// least `days` ago and not purged yet.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn due(pool: &PgPool, days: u32) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT did FROM umbrae_bans WHERE purged_at IS NULL AND banned_at <= now() - make_interval(days => $1) ORDER BY banned_at")
+        .bind(i32::try_from(days).unwrap_or(i32::MAX))
+        .fetch_all(pool)
+        .await
 }
 
 /// Every ban, oldest first.

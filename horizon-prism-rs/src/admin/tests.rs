@@ -37,6 +37,8 @@ mod badge_pages;
 mod music_pages;
 // Request limits' Raised limits list.
 mod raised_limits_pages;
+// The Umbrae page's ban list.
+mod umbrae_bans_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

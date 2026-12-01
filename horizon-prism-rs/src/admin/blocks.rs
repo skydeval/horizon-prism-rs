@@ -54,6 +54,7 @@ const ACCOUNT: &[(&str, Kind)] = &[("account-state", Refreshed), ("account-actio
 const ONLY_SETTINGS: &[(&str, Kind)] = &[SETTINGS];
 const UMBRAE_COMMUNITIES: &[(&str, Kind)] = &[SETTINGS, ("everyone-labelers", Section)];
 const LIMITS: &[(&str, Kind)] = &[SETTINGS, ("raised-limits", Section)];
+const UMBRAE: &[(&str, Kind)] = &[("umbrae-bans", Section), SETTINGS];
 const PUBLIC_PAGE: &[(&str, Kind)] = &[("public-status", Refreshed), SETTINGS];
 const LOOKUPS: &[(&str, Kind)] = &[("lookups-status", Refreshed), SETTINGS];
 const INDEXING: &[(&str, Kind)] = &[("indexing-switch", Section), ("indexing-full", Refreshed), ("indexing-trial", Both), SETTINGS];
@@ -89,7 +90,8 @@ pub fn of(path: &str) -> &'static [(&'static str, Kind)] {
         Some(PageId::Blocks) => BLOCKS,
         Some(PageId::Music) => MUSIC,
         Some(PageId::UmbraeCommunities) => UMBRAE_COMMUNITIES,
-        Some(PageId::ThreadLens | PageId::Verification | PageId::Private | PageId::Umbrae | PageId::Apps | PageId::Services | PageId::Profiles) => ONLY_SETTINGS,
+        Some(PageId::Umbrae) => UMBRAE,
+        Some(PageId::ThreadLens | PageId::Verification | PageId::Private | PageId::Apps | PageId::Services | PageId::Profiles) => ONLY_SETTINGS,
         Some(PageId::Limits) => LIMITS,
         Some(PageId::PublicPage) => PUBLIC_PAGE,
         Some(PageId::AccountLookups) => LOOKUPS,

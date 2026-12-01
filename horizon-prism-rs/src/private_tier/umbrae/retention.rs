@@ -53,6 +53,10 @@ impl Umbrae {
             .fetch_all(&self.pool)
             .await?;
         for id in missing {
+            // A banned authority's copy is kept for moderators.
+            if self.held(id).is_some_and(|h| self.banned(h.space.authority())) {
+                continue;
+            }
             self.delete_space(id).await?;
             out.dropped += 1;
         }
@@ -68,6 +72,11 @@ impl Umbrae {
         .fetch_all(&self.pool)
         .await?;
         for (id, authority, failing_since) in stale {
+            // A banned authority's copy is kept for moderators until its
+            // purge.
+            if self.banned(&authority) {
+                continue;
+            }
             match self.check_status(&authority).await? {
                 StatusRead::Status(s) if s == "active" => {
                     self.delete_space(id).await?;
