@@ -7,7 +7,7 @@
 use std::path::Path as FsPath;
 
 use super::*;
-use crate::admin::menu::{self, GROUP_REDIRECTS, MENU, PAGES, PageId, REDIRECTS, TABS};
+use crate::admin::menu::{self, GROUP_REDIRECTS, MENU, PAGES, REDIRECTS, TABS};
 use crate::admin::test_support::css::{self, Rule};
 use crate::admin::test_support::html::{self, Table};
 use crate::admin::test_support::{current_item, sidebar};
@@ -562,13 +562,7 @@ fn the_docs_follow_the_menu() {
     let mut want: Vec<(String, String)> = MENU
         .iter()
         .flat_map(|(_, ids)| ids.iter())
-        .map(|id| {
-            if *id == PageId::Private {
-                ("kryphocron".to_string(), "kryphocron".to_string())
-            } else {
-                (id.section_label().unwrap_or_default().to_string(), id.title())
-            }
-        })
+        .map(|id| (id.section_label().unwrap_or_default().to_string(), id.title()))
         .collect();
     want.push(("Your account".to_string(), "Appearance".to_string()));
     assert_eq!(rows, want);
