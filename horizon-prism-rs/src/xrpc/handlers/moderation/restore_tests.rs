@@ -491,13 +491,14 @@ async fn t8_routed_and_charged_with_get_memberships() {
     let served = SERVED.iter().find(|x| x.nsid == GET_RESTORE_STATES).expect("served");
     assert_eq!((served.family, served.anonymous), (Family::Moderation, false));
     assert_eq!(crate::xrpc::rate_limit::cost(GET_RESTORE_STATES), 1);
-    assert!(crate::admin::usage::registered().iter().any(|(n, r)| n == GET_RESTORE_STATES && *r == "app"));
 
     let pool = dead_pool();
     let (mut s, _d) = lists(&pool, fetcher(), &[SERVICE], &[K]);
     bucket_of_three(&mut s);
     let scope = s.hydrator.scope().clone();
     let base = serve(s).await;
+    // Registered once the router is built, whichever test runs first.
+    assert!(crate::admin::usage::registered().iter().any(|(n, r)| n == GET_RESTORE_STATES && *r == "app"));
     for mode in [PublicMode::On, PublicMode::Off, PublicMode::Draining, PublicMode::Held, PublicMode::Filling] {
         set_mode(&scope, mode).await;
         let (status, _, v) = call(&base, GET_RESTORE_STATES, "", None).await;
