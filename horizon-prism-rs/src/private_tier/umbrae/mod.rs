@@ -235,6 +235,8 @@ pub(crate) struct Umbrae {
     pub(crate) everyone_labelers: ArcSwap<BTreeSet<String>>,
     /// The Umbrae bans, shared with the admin executor once started.
     pub(crate) bans: std::sync::OnceLock<crate::private_tier::umbrae_bans::Bans>,
+    /// When each Umbrae user's use was last written (open access).
+    pub(crate) open_stamps: std::sync::Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl Umbrae {
@@ -272,6 +274,7 @@ impl Umbrae {
             private_owners: ArcSwap::from_pointee(HashSet::new()),
             everyone_labelers: ArcSwap::from_pointee(BTreeSet::new()),
             bans: std::sync::OnceLock::new(),
+            open_stamps: std::sync::Mutex::new(HashMap::new()),
         })
     }
 

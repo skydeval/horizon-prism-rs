@@ -154,7 +154,11 @@ pub(super) async fn service_caller(s: &UmbraeState, headers: &HeaderMap, peer: S
 /// `Open`; `Banned` is 403 `Banned`, `Refused` 403 `NotAdmitted`.
 async fn admits(s: &UmbraeState, did: &str) -> Result<(), XrpcError> {
     match s.umbrae.access(did).await? {
-        UmbraeAccess::Member | UmbraeAccess::Open => Ok(()),
+        UmbraeAccess::Member => Ok(()),
+        UmbraeAccess::Open => {
+            s.umbrae.note_open_user(did).await;
+            Ok(())
+        }
         UmbraeAccess::Banned => Err(super::access::banned()),
         UmbraeAccess::Refused => Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This managing app does not admit the account")),
     }

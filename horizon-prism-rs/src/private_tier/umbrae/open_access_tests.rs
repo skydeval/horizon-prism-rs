@@ -314,3 +314,72 @@ async fn the_gates_over_http() {
     assert_eq!(statuses, [403, 403, 429]);
     db.drop_db().await;
 }
+
+const FRANK: &str = "did:plc:umbraefrankfffffffffffff";
+
+/// Posting end to end: an Umbrae user's group is synced from its own
+/// delegation; a second Umbrae user it lists reads the post; a third it
+/// doesn't list, and a ready member it doesn't list, get nothing, in
+/// notifications either; the moderation path still holds it.
+#[tokio::test]
+async fn an_umbrae_users_group_reads_to_its_listed_members_only() {
+    let Some((db, host, u, _)) = setup("umbrae_open_posting").await else { return };
+    assert_eq!(FRANK.len(), 32);
+    let space = umbrae::space::group_space(ERIN, "3mdddddddddd2").expect("space");
+    host.account(ERIN);
+    host.group(&space, &umbrae::space::group_policy(None), &[(DAVE, true, true)]);
+    host.put(&space, ERIN, "tools.umbrae.post", &tid(100), &post("for my besties"));
+    host.put(&space, DAVE, "tools.umbrae.post", &tid(101), &post("hi erin"));
+    people(&u.pool, &[CAROL]).await;
+    for d in [ERIN, DAVE, FRANK] {
+        non_member(&u.pool, d).await;
+    }
+    let (u, _) = with_farsight(&db, &host, |_| {}).await;
+    switches(&u, true);
+    let (status, id) = delegate(&host, &u, ERIN, &space).await;
+    assert_eq!(status.word(), "ok", "the Umbrae user's own delegation");
+    u.sync_one(id.expect("id"), false).await.expect("sync");
+    let p = space.record(ERIN, "tools.umbrae.post", &tid(100)).expect("u").to_string();
+    let reply = space.record(DAVE, "tools.umbrae.post", &tid(101)).expect("u").to_string();
+    let both = vec![p.clone(), reply.clone()];
+    assert_eq!(uris(&u.posts(DAVE, &both).await.expect("posts")), both, "a listed Umbrae user");
+    assert_eq!(uris(&u.posts(ERIN, &both).await.expect("posts")), both, "its author");
+    for outsider in [FRANK, CAROL] {
+        assert!(uris(&u.posts(outsider, &both).await.expect("posts")).is_empty(), "{outsider}");
+        assert!(u.spaces_view(outsider).await.expect("spaces")["spaces"].as_array().expect("a").is_empty(), "{outsider}");
+        assert!(u.notifications(outsider, 50, None).await.expect("n").0.items.is_empty(), "{outsider}");
+    }
+    assert!(u.held_post(&p).await.expect("held").is_some(), "held for the moderation paths");
+    db.drop_db().await;
+}
+
+/// An Umbrae user's use is written at most once an hour; without an
+/// `actors` row its identity refresh is queued, and until the row exists
+/// it reads nothing of its own group.
+#[tokio::test]
+async fn an_umbrae_user_is_noted_and_refreshed() {
+    let Some((db, host, u, _)) = setup("umbrae_open_noted").await else { return };
+    switches(&u, true);
+    u.note_open_user(DAVE).await;
+    let queued: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM identity_refresh WHERE did = $1)").bind(DAVE).fetch_one(&u.pool).await.expect("q");
+    assert!(queued, "the refresh that makes its actors row");
+    let first: i64 = sqlx::query_scalar("SELECT count(*) FROM umbrae_open_users WHERE did = $1").bind(DAVE).fetch_one(&u.pool).await.expect("row");
+    assert_eq!(first, 1, "written");
+    sqlx::query("DELETE FROM umbrae_open_users").execute(&u.pool).await.expect("clear");
+    u.note_open_user(DAVE).await;
+    let again: i64 = sqlx::query_scalar("SELECT count(*) FROM umbrae_open_users").fetch_one(&u.pool).await.expect("count");
+    assert_eq!(again, 0, "not again within the hour");
+    // No actors row: it reads nothing of its own group; then it does.
+    let space = umbrae::space::group_space(DAVE, "3meeeeeeeeee2").expect("space");
+    host.account(DAVE);
+    host.group(&space, &umbrae::space::group_policy(None), &[]);
+    host.put(&space, DAVE, "tools.umbrae.post", &tid(100), &post("mine"));
+    let (_, id) = delegate(&host, &u, DAVE, &space).await;
+    u.sync_one(id.expect("id"), false).await.expect("sync");
+    writer_active(&u.pool, DAVE).await;
+    let p = space.record(DAVE, "tools.umbrae.post", &tid(100)).expect("u").to_string();
+    assert!(uris(&u.posts(DAVE, std::slice::from_ref(&p)).await.expect("posts")).is_empty(), "no actors row: fail closed");
+    crate::test_support::actors::put(&u.pool, DAVE, &[("account_status", "'active'"), ("status_checked_at", "now()")]).await;
+    assert_eq!(uris(&u.posts(DAVE, std::slice::from_ref(&p)).await.expect("posts")), std::slice::from_ref(&p));
+    db.drop_db().await;
+}

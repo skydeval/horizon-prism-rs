@@ -238,13 +238,14 @@ impl Umbrae {
     /// indexed, else its PDS), bounded by [`REFRESH_BOUND`]; then, for an
     /// account Prism admits or indexes, an identity refresh queued
     /// (identity and account), which creates or refreshes its `actors` row
-    /// (endpoint, verified handle, status) as a relay event would.
+    /// (endpoint, verified handle, status) as a relay event would; an
+    /// Umbrae user (open access) is such an account too.
     /// Fail-soft: a failure is a warning and `registerSpace` answers as
     /// before. A writer Prism doesn't admit gets no `actors` row: its
     /// blocks are known only from Farsight on each read
     /// ([`super::Umbrae::ctx`]), and without an answer its posts stay
     /// hidden (fail closed).
-    async fn refresh_writer(&self, did: &str) {
+    pub(super) async fn refresh_writer(&self, did: &str) {
         match tokio::time::timeout(REFRESH_BOUND, self.check_status(did)).await {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
@@ -260,6 +261,7 @@ impl Umbrae {
              SELECT $1, $2, now() \
              WHERE EXISTS (SELECT 1 FROM members WHERE did = $1) \
                 OR EXISTS (SELECT 1 FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1)) \
+                OR EXISTS (SELECT 1 FROM umbrae_open_users WHERE did = $1) \
              ON CONFLICT (did) DO UPDATE SET reasons = identity_refresh.reasons | EXCLUDED.reasons",
         )
         .bind(did)

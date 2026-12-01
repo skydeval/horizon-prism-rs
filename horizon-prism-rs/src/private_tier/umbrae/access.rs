@@ -34,6 +34,12 @@ impl UmbraeAccess {
     }
 }
 
+/// How often an Umbrae user's use is written, at most.
+const OPEN_STAMP: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Stamps kept in memory before the old ones are let go.
+const OPEN_STAMPS_MAX: usize = 100_000;
+
 /// 403 `Banned`: the answer to a banned account on every Umbrae method.
 pub(crate) fn banned() -> XrpcError {
     XrpcError::new(StatusCode::FORBIDDEN, "Banned", "This account may not use Umbrae here")
@@ -83,6 +89,42 @@ impl Umbrae {
     /// not banned. With the switch off this is `is_member`.
     pub(crate) fn everyone_admitted(&self, did: &str, is_member: bool) -> bool {
         is_member || (self.open_access() && !self.banned(did))
+    }
+
+    /// An Umbrae user's gated call: its status looked at in the next
+    /// writer round; at most once an hour, its `umbrae_open_users` row
+    /// written, and while it has no `actors` row, the registering writer's
+    /// refresh (its status read now, bounded, and the identity refresh that
+    /// makes the row). Until the row exists it reads nothing (fail closed).
+    /// Fail-soft: a failure is a warning.
+    pub(crate) async fn note_open_user(&self, did: &str) {
+        self.writers.note(&[did.to_string()]);
+        let due = {
+            let mut stamps = self.open_stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = std::time::Instant::now();
+            if stamps.get(did).is_some_and(|t| now.duration_since(*t) < OPEN_STAMP) {
+                false
+            } else {
+                if stamps.len() >= OPEN_STAMPS_MAX {
+                    stamps.retain(|_, t| now.duration_since(*t) < OPEN_STAMP);
+                }
+                stamps.insert(did.to_string(), now);
+                true
+            }
+        };
+        if !due {
+            return;
+        }
+        let noted = sqlx::query("INSERT INTO umbrae_open_users (did) VALUES ($1) ON CONFLICT (did) DO UPDATE SET last_at = now()").bind(did).execute(&self.pool).await;
+        if let Err(error) = noted {
+            tracing::warn!(event = "umbrae_open_user_note_failed", %error, "an Umbrae user's use could not be written");
+            return;
+        }
+        let known: Result<bool, sqlx::Error> =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1))").bind(did).fetch_one(&self.pool).await;
+        if !known.unwrap_or(true) {
+            self.refresh_writer(did).await;
+        }
     }
 
     /// Who sees the Umbrae labelers: a ready member, or an Umbrae user;

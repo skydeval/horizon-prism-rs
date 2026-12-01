@@ -248,6 +248,9 @@ pub(super) async fn member(s: &UmbraeState, headers: &HeaderMap, peer: SocketAdd
     if !is_direct(headers) {
         return Err(XrpcError::not_enrolled());
     }
+    if access == UmbraeAccess::Open {
+        s.umbrae.note_open_user(&did).await;
+    }
     Ok(did)
 }
 
