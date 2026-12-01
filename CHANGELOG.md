@@ -25,16 +25,16 @@ Umbrae support.
   approvals and unfollows, the private timeline and the account's own
   notifications. Moderators are the only bypass.
 - **Profiles and follows**: an account's Umbrae profile, status and pinned
-  post to its audiences; Umbrae follows, followers spaces and the Umbrae
-  Following timeline.
-- **Lists, blocks and mutes**: Umbrae lists and block lists, and hidden
-  blocks, enforced both ways in every read, Thread Lens included.
+  post to its audiences; Umbrae follows, followers-only audiences and the
+  Umbrae Following timeline.
+- **Lists, blocks and mutes**: Umbrae lists, block lists and Umbrae blocks,
+  enforced both ways in every read, Thread Lens included.
   Subscribed mute lists mute one way; a block wins over a mute.
 - **Notifications** for Umbrae likes, reposts, quotes, replies and mentions.
   New-post notifications are opt-in, by the reader's own preference record.
 - **Labels**: Umbrae labelers read from cairn, community and public
-  labelers, labels written in a space, and kryphocron labelers' labels and
-  takedowns on Umbrae posts.
+  labelers, labels written within a community or account, and kryphocron
+  labelers' labels and takedowns on Umbrae posts.
 - **Horizon Amp music access** (`music.access`: off, everyone, signed_in,
   members (the default) or list) and the Amp list on the Music page
   (`music grant`, `music revoke`). Music lists and shared songs
@@ -65,7 +65,9 @@ Umbrae support.
 
 **Upgrade:** migrations 0070 to 0112; start once with
 `APP_ALLOW_STARTUP_MIGRATE=1`. Back up first: going back to 0.2.2 needs the
-database restored from before the upgrade.
+database restored from before the upgrade. A database already on a
+pre-release build of 0.3.0 has its migration records renumbered at that
+start.
 
 ## [0.2.2] (2026-11-12)
 
@@ -233,11 +235,11 @@ Everything before full indexing: the phases below, then this.
   New metrics `private_values_cid_mismatch_total{source}` and
   `private_value_repairs_total{outcome}`. `getRecordVersions` serves them.
   **Upgrade:** start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration
-  0066). It rewrites each kryphocron post row once and rebuilds three of
+  0074). It rewrites each kryphocron post row once and rebuilds three of
   that table's indexes, holding it locked until done, then queues every
   stored kryphocron post for a fetch from its PDS; the public tables gain
   their column without a rewrite. **Going back** to an earlier release
-  needs the 0066 row removed from `_sqlx_migrations`; the columns, table
+  needs the 0074 row removed from `_sqlx_migrations`; the columns, table
   and trigger it added can stay, and upgrading again queues what that
   release wrote.
 
@@ -253,11 +255,11 @@ Everything before full indexing: the phases below, then this.
   `lexicons/tools/cairn/appview/`. A kryphocron record its author deleted
   during its takedown now waits the not-found window before it counts as
   deleted, as a record never stored here does. **Upgrade:** start once with
-  `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0065, which records who took
+  `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0073, which records who took
   each takedown down; takedowns already finished or being undone are
   credited to every configured service with a verified `!takedown` of the
   subject, standing or negated). **Going back** to an earlier release
-  needs the 0065 row removed from `_sqlx_migrations`; the column and
+  needs the 0073 row removed from `_sqlx_migrations`; the column and
   trigger it added can stay.
 - **Kryphocron moderation services.** `[moderation] kryphocron_services`
   names moderation services by DID (also on the admin Labels page, typed
@@ -278,11 +280,11 @@ Everything before full indexing: the phases below, then this.
   labels", and both now fail on a service behind its head over 5 minutes
   or a misrouted label in the last 24 hours; Look up shows each service's
   list. New gauge `moderation_labels_at_head{src, role}`. **Upgrade:**
-  start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0064). Every
+  start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0072). Every
   configured service reads as public; a public service's stored labels on
   kryphocron records stop applying, and the takedowns they made are
   fetched again at that start. **Going back** to an earlier release needs
-  the 0064 row removed from `_sqlx_migrations` (the column and view it
+  the 0072 row removed from `_sqlx_migrations` (the column and view it
   added can stay); that release unbinds the kryphocron services, so what
   they took down is fetched again and served while it runs.
 - **Moderation services' takedowns remove.** A configured service's
@@ -302,9 +304,9 @@ Everything before full indexing: the phases below, then this.
   `!suspend`, `!hide` and the operator's own takedowns still only hide.
   Labels shows the takedowns, and Health fails on one in work for over an
   hour that is not waiting on a PDS. **Upgrade:** start once with
-  `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0063). **Going back** to an
+  `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0071). **Going back** to an
   earlier release needs the database restored from before the upgrade, or
-  the 0063 row removed from `_sqlx_migrations` and `takedowns` dropped;
+  the 0071 row removed from `_sqlx_migrations` and `takedowns` dropped;
   what was removed comes back only as its authors write again.
 - **Moderation services' labels.** Prism subscribes to each configured
   moderation service's `com.atproto.label.subscribeLabels` stream (endpoint
@@ -319,9 +321,9 @@ Everything before full indexing: the phases below, then this.
   no longer listed, counted or pushed, public or private. Labels
   shows a card per service, Health a
   "Moderation labels" check, Look up each label's source. **Upgrade:**
-  start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0062). **Going
+  start once with `APP_ALLOW_STARTUP_MIGRATE=1` (migration 0070). **Going
   back** to an earlier release needs the database restored from before the
-  upgrade, or the 0062 row removed from `_sqlx_migrations` and the
+  upgrade, or the 0070 row removed from `_sqlx_migrations` and the
   `enforced_labels` view, `external_labels` and `moderation_sources`
   dropped.
 - **Moderation services.** `[moderation] services` names moderation
