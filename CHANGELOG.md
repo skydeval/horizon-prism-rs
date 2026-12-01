@@ -11,6 +11,13 @@ released.
 
 ## [Unreleased]
 
+### Changed
+
+- `tools.cairn.appview.listPrivatePosts` is now
+  `tools.cairn.appview.listKryphocronPosts`, with the same parameters and
+  answer. The old name is no longer served; a moderation service's token
+  names the new one in `lxm`.
+
 ## [0.2.2] (2026-11-12)
 
 Counts no longer hold writers back.
