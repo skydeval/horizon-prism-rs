@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.appview.listKryphocronPosts",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "For a moderation service this AppView names: the tools.kryphocron.feed.postPrivate records this AppView holds now that match exactly one of author, replyParent or quoteOf, newest createdAt first, with clear fields only. Served whatever the hiding state and membership. Same service auth as getMemberships.",
+      "parameters": {
+        "type": "params",
+        "properties": {
+          "author": { "type": "string", "format": "did" },
+          "replyParent": { "type": "string", "format": "at-uri", "description": "Posts whose reply.parent is this URI." },
+          "quoteOf": { "type": "string", "format": "at-uri", "description": "Posts whose quote reference is this URI: the clear quote when present, else the record URI of the record-level embed." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 25, "default": 25 },
+          "cursor": { "type": "string" }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["posts", "degraded"],
+          "properties": {
+            "cursor": { "type": "string" },
+            "posts": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.appview.defs#kryphocronPostItem" } },
+            "degraded": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -37,7 +37,7 @@
         }
       }
     },
-    "privatePostItem": {
+    "kryphocronPostItem": {
       "type": "object",
       "required": ["uri", "cid", "createdAt", "value", "verified"],
       "properties": {
