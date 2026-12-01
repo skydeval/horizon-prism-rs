@@ -11,12 +11,61 @@ released.
 
 ## [Unreleased]
 
+## [0.3.0] (2026-12-01)
+
+Umbrae support.
+
+### Added
+
+- **[Umbrae](https://github.com/skydeval/umbrae) communities** (`[umbrae]`,
+  Modules > Communities): Prism syncs the communities members delegate and
+  serves their Umbrae posts, feeds, threads and media to the members allowed
+  to read them. Umbrae posts need `APP_UMBRAE_STATE_KEY_HEX`.
+- **Private accounts** (`umbrae.private_accounts.enabled`): follow requests,
+  approvals and unfollows, the private timeline and the account's own
+  notifications. Moderators are the only bypass.
+- **Profiles and follows**: an account's Umbrae profile, status and pinned
+  post to its audiences; Umbrae follows, followers spaces and the Umbrae
+  Following timeline.
+- **Lists, blocks and mutes**: Umbrae lists and block lists, and hidden
+  blocks, enforced both ways in every read, Thread Lens included.
+  Subscribed mute lists mute one way; a block wins over a mute.
+- **Notifications** for Umbrae likes, reposts, quotes, replies and mentions.
+  New-post notifications are opt-in, by the reader's own preference record.
+- **Labels**: Umbrae labelers read from cairn, community and public
+  labelers, labels written in a space, and kryphocron labelers' labels and
+  takedowns on Umbrae posts.
+- **Horizon Amp music access** (`music.access`: off, everyone, signed_in,
+  members (the default) or list) and the Amp list on the Music page
+  (`music grant`, `music revoke`). Music lists and shared songs
+  (`[music] sync`, `share`, both off by default);
+  `app.nearhorizon.server.getPublicFeatures`.
+- **Verification badges** (Modules > Verification, off by default): stock
+  verifications and `app.nearhorizon.verification.badge` records from
+  trusted verifiers and cairn's, on profile views and through
+  `app.nearhorizon.verification.getBadges` and `getSubjectBadges`.
+- **Client settings**: `app.nearhorizon.settings.get` and `put` keep a
+  member's Horizon settings between devices.
+- `app.nearhorizon.blocks.check`: Farsight's block state for Horizon, on
+  its own budget. Kryphocron reads ask Farsight about pairs with a
+  non-member side and fail closed; a gone block list blocks no one.
+- **Raised request limits**: accounts on the Request limits page's list get
+  `rate_limits.raised_factor` (10) times every per-account limit. Changes
+  apply at once.
+
 ### Changed
 
+- A block list or mute list never applies to an account its subscriber
+  follows, in Umbrae and kryphocron reads alike. A block of one account
+  still does.
 - `tools.cairn.appview.listPrivatePosts` is now
   `tools.cairn.appview.listKryphocronPosts`, with the same parameters and
   answer. The old name is no longer served; a moderation service's token
   names the new one in `lxm`.
+
+**Upgrade:** migrations 0070 to 0112; start once with
+`APP_ALLOW_STARTUP_MIGRATE=1`. Back up first: going back to 0.2.2 needs the
+database restored from before the upgrade.
 
 ## [0.2.2] (2026-11-12)
 
