@@ -383,7 +383,7 @@ impl Umbrae {
                 }
             }
         }
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         // `#privateAudience`: served only by the private space's serving
         // app, to whoever passes its owner's rules here.
         let listing: Vec<String> = if self.private_on() {
@@ -511,7 +511,7 @@ impl Umbrae {
         .await?;
         let mut dids: Vec<String> = wanted.clone();
         dids.extend(rows.iter().filter_map(|r| self.held(r.0)).map(|h| h.space.authority().to_string()));
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         // Per actor: (rank, change time, row, held, witness, value).
         let mut best: HashMap<String, Best> = HashMap::new();
@@ -573,7 +573,7 @@ impl Umbrae {
         .await?;
         let mut dids: Vec<String> = vec![viewer.to_string()];
         dids.extend(rows.iter().filter_map(|r| self.held(r.0)).map(|h| h.space.authority().to_string()));
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         let mut copies = Vec::new();
         for (space_id, uri, cid, cid_at, value) in rows {

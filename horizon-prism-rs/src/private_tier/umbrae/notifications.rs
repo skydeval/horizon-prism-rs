@@ -361,7 +361,7 @@ impl Umbrae {
             }
         }
         dids.extend(subject_rows.iter().map(|r| r.repo.clone()));
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         // Subjects the viewer may see: theirs, held, not withheld, admitted.
         let subject_ok: HashSet<String> = subject_rows.iter().filter(|r| r.repo == viewer && self.admit(viewer, r, &ctx, now).is_some()).map(|r| r.uri.clone()).collect();

@@ -247,7 +247,7 @@ impl Umbrae {
                 }
             }
         }
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         for h in cands.iter().filter(|h| self.may_see(viewer, h, &ctx, now)) {
             out.spaces.push(h.id);
@@ -360,7 +360,7 @@ impl Umbrae {
         if !reposts.is_empty() {
             let mut dids: Vec<String> = reposts.iter().map(|r| r.repo.clone()).collect();
             dids.extend(reposts.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
-            let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+            let ctx = self.ctx(Some(viewer), &dids, false).await?;
             let now = Utc::now();
             let admitted: Vec<&FeedRow> = reposts.into_iter().filter(|r| self.admit(viewer, &r.post_row(), &ctx, now).is_some()).collect();
             let items: Vec<(String, String)> = admitted.iter().map(|r| (r.uri.clone(), r.repo.clone())).collect();
@@ -502,7 +502,7 @@ impl Umbrae {
                 dids.extend(h.state.members.iter().map(|(d, _)| d.to_string()));
             }
         }
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         let mut out = Vec::new();
         for h in spaces.iter().filter(|h| self.may_see(viewer, h, &ctx, now)) {
@@ -899,7 +899,7 @@ impl Umbrae {
                 dids.push(h.space.authority().to_string());
             }
         }
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let admitted: Vec<(PostRow, Admitted)> = rows.into_iter().filter_map(|r| self.admit(viewer, &r, &ctx, now).map(|a| (r, a))).collect();
         let items: Vec<(String, String)> = admitted.iter().map(|(r, _)| (r.uri.clone(), r.repo.clone())).collect();
         let gates = crate::moderation::gate_hidden(&self.pool, &items).await?;
@@ -972,7 +972,7 @@ impl Umbrae {
                 dids.push(h.space.authority().to_string());
             }
         }
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         for (kind, space_id, repo, uri, subject) in rows {
             let Some(held) = self.held(space_id) else { continue };
             let Ok(u) = SpaceRecordUri::parse(&uri) else { continue };
@@ -1068,7 +1068,7 @@ impl Umbrae {
         let rows = self.post_rows(&wanted).await?;
         let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
         dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         let have: HashMap<String, i64> = rows.iter().map(|r| (r.uri.clone(), r.space_id)).collect();
         for u in wanted {
@@ -1092,7 +1092,7 @@ impl Umbrae {
         let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
         dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
         dids.extend(also.iter().cloned());
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         let mut posts = HashSet::new();
         for r in rows {
@@ -1477,7 +1477,7 @@ impl Umbrae {
             dids.push(s.author().to_string());
             dids.push(s.space().authority().to_string());
         }
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         let kept: Vec<_> = parsed
             .into_iter()
@@ -1529,7 +1529,7 @@ impl Umbrae {
         if let Some(h) = self.held(row.space_id) {
             dids.push(h.space.authority().to_string());
         }
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let Some(admitted) = self.admit(viewer, &row, &ctx, Utc::now()) else { return Ok(None) };
         if list {
             return Ok(self.referenced_blob(&admitted, "list", cid).await?.map(|mime| (row.space_id, row.repo, mime)));

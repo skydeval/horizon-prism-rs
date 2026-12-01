@@ -42,7 +42,6 @@ use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae::list::{ListAction, list_action};
 use umbrae_lexicons::{LIST, LISTITEM, ListSubscription, PublicUri, Purpose, Record};
 
-use super::context::Ctx;
 use super::cursor::Keyset;
 use super::serve::{MAX_LIMIT, Page, PostRow, restricted};
 use super::{Kind, Umbrae};
@@ -231,7 +230,7 @@ impl Umbrae {
         }
         let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
         dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         let handles = self.handles(&rows.iter().map(|r| r.repo.clone()).collect::<Vec<_>>()).await?;
         let mut out = Vec::new();

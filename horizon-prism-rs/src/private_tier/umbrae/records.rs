@@ -28,7 +28,6 @@ use umbrae::access::can_view_record;
 use umbrae_core::uri::SpaceRecordUri;
 use umbrae_lexicons::{LIST, LISTITEM, Record, Target};
 
-use super::context::Ctx;
 use super::cursor::Keyset;
 use super::serve::{MAX_LIMIT, Page, PostRow, restricted};
 use super::{Held, Kind, Umbrae};
@@ -127,7 +126,7 @@ impl Umbrae {
         }
         let mut dids: Vec<String> = rows.iter().map(|r| r.repo.clone()).collect();
         dids.extend(rows.iter().filter_map(|r| self.held(r.space_id)).map(|h| h.space.authority().to_string()));
-        let ctx = Ctx::load(&self.pool, Some(viewer), &dids, false).await?;
+        let ctx = self.ctx(Some(viewer), &dids, false).await?;
         let now = Utc::now();
         let items: Vec<(String, String)> = rows.iter().map(|r| (r.uri.clone(), r.repo.clone())).collect();
         let gate = crate::moderation::gate_hidden(&self.pool, &items).await?;
@@ -341,7 +340,7 @@ impl Umbrae {
         who.dedup();
         let now = Utc::now();
         for d in who {
-            let ctx = Ctx::load(&self.pool, Some(&d), &[r.repo.clone(), held.space.authority().to_string()], false).await?;
+            let ctx = self.ctx(Some(&d), &[r.repo.clone(), held.space.authority().to_string()], false).await?;
             let state = self.seen_state(&d, held);
             let sees = (held.live(self.cfg.serve_stale_mins, now) || d == held.space.authority()) && can_view_record(Some(&d), &list_uri, &state, &ctx);
             sight.insert(d, sees);

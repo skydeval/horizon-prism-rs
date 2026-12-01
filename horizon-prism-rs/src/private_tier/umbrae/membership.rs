@@ -241,7 +241,9 @@ impl Umbrae {
     /// (endpoint, verified handle, status) as a relay event would.
     /// Fail-soft: a failure is a warning and `registerSpace` answers as
     /// before. A writer Prism doesn't admit gets no `actors` row: its
-    /// blocks aren't known, so its posts stay hidden (fail closed).
+    /// blocks are known only from Farsight on each read
+    /// ([`super::Umbrae::ctx`]), and without an answer its posts stay
+    /// hidden (fail closed).
     async fn refresh_writer(&self, did: &str) {
         match tokio::time::timeout(REFRESH_BOUND, self.check_status(did)).await {
             Ok(Ok(_)) => {}

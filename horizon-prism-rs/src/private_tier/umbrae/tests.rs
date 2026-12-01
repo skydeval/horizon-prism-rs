@@ -1116,6 +1116,10 @@ mod private_accounts;
 #[path = "following_tests.rs"]
 mod following;
 
+/// Umbrae open access.
+#[path = "open_access_tests.rs"]
+mod open_access;
+
 /// Umbrae v0.9.0 and v0.10.0.
 #[path = "v090_tests.rs"]
 mod v090;

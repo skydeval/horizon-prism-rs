@@ -221,7 +221,7 @@ impl Umbrae {
         let mut authors: Vec<String> = subjects.iter().filter(|s| s.starts_with("at://")).filter_map(|s| super::blocklists::uri_author(s)).filter(|a| a != caller).collect();
         authors.sort_unstable();
         authors.dedup();
-        let ctx = Ctx::load(&self.pool, Some(caller), &authors, false).await?;
+        let ctx = self.ctx(Some(caller), &authors, false).await?;
         Ok(Subjects { posts, ctx })
     }
 

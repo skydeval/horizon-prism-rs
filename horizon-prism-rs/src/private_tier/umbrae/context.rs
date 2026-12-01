@@ -16,6 +16,10 @@
 //!   every check over this snapshot, the library's included, sees list
 //!   blocks with the exemption applied. [`Ctx::lifted`] lifts the blocks of
 //!   one pair: whether a viewer would see something but for a block.
+//! - Farsight (open access): a viewer pair left unknown is asked of
+//!   Farsight on every Umbrae read ([`super::Umbrae::ctx`]); a pair it
+//!   shows clear is known not to block both ways ([`Ctx::mark_clear`]),
+//!   after every block Prism holds. No answer leaves it unknown.
 
 use std::collections::{HashMap, HashSet};
 
@@ -40,6 +44,10 @@ pub(crate) struct Ctx {
     hidden: HashSet<(String, String)>,
     /// `(a, b)` known not to block, whatever is stored: [`Ctx::lifted`].
     lifted: HashSet<(String, String)>,
+    /// `(a, b)` Farsight shows clear: no block, unless Prism holds one.
+    clear: HashSet<(String, String)>,
+    /// The DIDs loaded besides the viewer.
+    others: Vec<String>,
 }
 
 impl Ctx {
@@ -71,13 +79,14 @@ impl Ctx {
             })
             .collect();
         let members: HashSet<String> = sqlx::query_scalar("SELECT did FROM members WHERE did = ANY($1)").bind(&all).fetch_all(pool).await?.into_iter().collect();
-        let mut ctx = Self { viewer: viewer.map(str::to_string), viewer_active: false, active, members, blocks: HashMap::new(), hidden: HashSet::new(), lifted: HashSet::new() };
+        let others: Vec<String> = all.iter().filter(|d| Some(d.as_str()) != viewer).cloned().collect();
+        let mut ctx = Self { viewer: viewer.map(str::to_string), viewer_active: false, active, members, blocks: HashMap::new(), hidden: HashSet::new(), lifted: HashSet::new(), clear: HashSet::new(), others };
         if let Some(v) = viewer {
             let status: Option<String> =
                 sqlx::query_scalar("SELECT account_status FROM actors WHERE id = (SELECT id FROM dids WHERE did = $1)").bind(v).fetch_optional(pool).await?;
             ctx.viewer_active = status.as_deref() == Some("active");
             // One statement for every DID, the same sources per pair.
-            let others: Vec<String> = all.iter().filter(|d| d.as_str() != v).cloned().collect();
+            let others = ctx.others.clone();
             for (did, a, b) in super::super::schema::blocks_with(pool, v, &others).await? {
                 ctx.blocks.insert((v.to_string(), did.clone()), a);
                 ctx.blocks.insert((did, v.to_string()), b);
@@ -100,7 +109,17 @@ impl Ctx {
     #[cfg(test)]
     pub(crate) fn fixed(viewer: &str, active: &[(&str, Tri)], members: &[&str], blocks: &[(&str, &str)]) -> Self {
         let members: HashSet<String> = members.iter().map(|s| s.to_string()).collect();
-        let mut out = Self { viewer: Some(viewer.to_string()), viewer_active: true, active: active.iter().map(|(d, t)| (d.to_string(), *t)).collect(), members, blocks: HashMap::new(), hidden: HashSet::new(), lifted: HashSet::new() };
+        let mut out = Self {
+            viewer: Some(viewer.to_string()),
+            viewer_active: true,
+            active: active.iter().map(|(d, t)| (d.to_string(), *t)).collect(),
+            members,
+            blocks: HashMap::new(),
+            hidden: HashSet::new(),
+            lifted: HashSet::new(),
+            clear: HashSet::new(),
+            others: active.iter().map(|(d, _)| d.to_string()).filter(|d| d != viewer).collect(),
+        };
         for (a, b) in blocks {
             out.blocks.insert((a.to_string(), b.to_string()), true);
         }
@@ -129,6 +148,20 @@ impl Ctx {
         out
     }
 
+    /// The viewer's pairs `(viewer, other)` whose block is unknown: those
+    /// the Farsight step asks.
+    pub(crate) fn unknown_pairs(&self) -> Vec<(String, String)> {
+        let Some(v) = self.viewer.as_deref() else { return Vec::new() };
+        self.others.iter().filter(|o| self.blocked(v, o) == Tri::Unknown).map(|o| (v.to_string(), o.clone())).collect()
+    }
+
+    /// `a` and `b` shown clear by Farsight: known not to block either way,
+    /// unless Prism holds a block between them.
+    pub(crate) fn mark_clear(&mut self, a: &str, b: &str) {
+        self.clear.insert((a.to_string(), b.to_string()));
+        self.clear.insert((b.to_string(), a.to_string()));
+    }
+
     /// Whether the snapshot holds a block-space pair `owner` → `blocked`.
     pub(crate) fn hides(&self, owner: &str, blocked: &str) -> bool {
         self.hidden.contains(&(owner.to_string(), blocked.to_string()))
@@ -148,11 +181,40 @@ impl Ctx {
         if self.hides(x, y) {
             return Some(true);
         }
-        match self.blocks.get(&(x.to_string(), y.to_string())) {
+        let key = (x.to_string(), y.to_string());
+        match self.blocks.get(&key) {
             Some(true) => Some(true),
+            _ if self.clear.contains(&key) => Some(false),
             Some(false) if self.members.contains(x) => Some(false),
             _ => None,
         }
+    }
+}
+
+impl super::Umbrae {
+    /// [`Ctx::load`] with the Farsight step: every viewer pair left unknown
+    /// is asked through the private reads' `blocks.check` path
+    /// ([`crate::private_tier::farsight_gate::not_clear`]), whatever the
+    /// open access switch says; a pair shown clear is known not to block.
+    /// Without Farsight, or with no answer, the pair stays unknown.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn ctx(&self, viewer: Option<&str>, dids: &[String], any_age: bool) -> Result<Ctx, sqlx::Error> {
+        let mut ctx = Ctx::load(&self.pool, viewer, dids, any_age).await?;
+        let unknown = ctx.unknown_pairs();
+        if unknown.is_empty() {
+            return Ok(ctx);
+        }
+        let Some(checks) = self.hydrator.get().and_then(|h| h.farsight()).map(|f| f.checks().clone()) else {
+            return Ok(ctx);
+        };
+        let not_clear = crate::private_tier::farsight_gate::not_clear(&self.pool, &checks, &crate::private_tier::farsight_gate::Memo::default(), &unknown).await?;
+        for (a, b) in unknown.iter().filter(|p| !not_clear.contains(*p)) {
+            ctx.mark_clear(a, b);
+        }
+        Ok(ctx)
     }
 }
 
@@ -188,5 +250,19 @@ mod tests {
         assert_eq!(ctx.blocked("did:plc:v", "did:plc:z"), Tri::Unknown, "not loaded");
         assert_eq!(ctx.is_active("did:plc:v"), Tri::Yes);
         assert_eq!(ctx.is_active("did:plc:z"), Tri::Unknown);
+    }
+
+    /// A pair Farsight shows clear is known both ways; a block Prism holds
+    /// still wins; the unknown pairs are the viewer's only.
+    #[test]
+    fn farsight_clear_after_held_blocks() {
+        let mut ctx = Ctx::fixed("did:plc:v", &[("did:plc:n", Tri::Yes), ("did:plc:b", Tri::Yes), ("did:plc:m", Tri::Yes)], &["did:plc:v", "did:plc:m"], &[("did:plc:b", "did:plc:v")]);
+        assert_eq!(ctx.unknown_pairs(), vec![("did:plc:v".to_string(), "did:plc:n".to_string())]);
+        ctx.mark_clear("did:plc:v", "did:plc:n");
+        ctx.mark_clear("did:plc:v", "did:plc:b");
+        assert_eq!(ctx.blocked("did:plc:v", "did:plc:n"), Tri::No, "shown clear");
+        assert_eq!(ctx.blocked("did:plc:n", "did:plc:v"), Tri::No);
+        assert_eq!(ctx.blocked("did:plc:v", "did:plc:b"), Tri::Yes, "a held block wins");
+        assert!(ctx.unknown_pairs().is_empty());
     }
 }

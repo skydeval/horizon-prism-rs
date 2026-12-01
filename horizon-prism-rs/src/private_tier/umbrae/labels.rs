@@ -234,7 +234,7 @@ impl Umbrae {
         }
         dids.sort();
         dids.dedup();
-        let ctx = if dids.is_empty() { Ctx::default() } else { Ctx::load(&self.pool, Some(viewer), &dids, false).await? };
+        let ctx = if dids.is_empty() { Ctx::default() } else { self.ctx(Some(viewer), &dids, false).await? };
         let audiences = self.audiences.load();
         let mut direct: Vec<Label> = Vec::new();
         for (space_id, uri, cid, val, cts, exp, audience) in rows {

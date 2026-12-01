@@ -21,7 +21,6 @@ use futures::StreamExt;
 use umbrae_core::tokens::{self, Expect, TokenKind};
 use umbrae_sync::{Authorize, Notify, SyncError};
 
-use super::context::Ctx;
 use super::engine::claim_row;
 use super::{Kind, Umbrae, metric, seal, unix_now};
 
@@ -326,7 +325,7 @@ impl Umbrae {
             dids.push(held.space.authority().to_string());
             picked.push((c, held));
         }
-        let ctx = Ctx::load(&self.pool, Some(caller), &dids, true).await?;
+        let ctx = self.ctx(Some(caller), &dids, true).await?;
         for (c, held) in picked {
             if out.len() >= MAX_WANTED {
                 break;
