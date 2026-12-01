@@ -583,8 +583,9 @@ async fn kryphocron_page_holds_its_settings() {
 }
 
 /// Hidden posts holds the `[umbrae]` settings below its status, also while
-/// Umbrae is off; the tuning knobs are folded, every card applies after a
-/// restart, and the labeler service saves from the page.
+/// Umbrae is off; the tuning knobs are folded, every card but open Umbrae's
+/// and the bans' applies after a restart, and the labeler service saves
+/// from the page.
 #[tokio::test]
 async fn umbrae_page_holds_its_settings() {
     let Some(h) = harness("admin_homes_umbrae").await else {
@@ -604,14 +605,17 @@ async fn umbrae_page_holds_its_settings() {
     let sections = view::sections_at(Place::Page(PageId::Umbrae), &networks);
     let mut keys = 0;
     for s in &sections {
-        assert!(card(body, &s.slug()).contains("<span class=\"pill\">Applies after a restart</span>"), "{}", s.title);
+        // Open Umbrae and the bans apply at once; the rest after a restart.
+        let pill = if s.live { "<span class=\"pill on\">Applies at once</span>" } else { "<span class=\"pill\">Applies after a restart</span>" };
+        assert!(card(body, &s.slug()).contains(pill), "{}", s.title);
+        assert_eq!(s.live, s.fields.iter().any(|f| f.key.starts_with("umbrae.open_access.") || f.key.starts_with("umbrae.bans.")), "{}", s.title);
         for f in &s.fields {
             assert_eq!(folded(body, &f.key), s.advanced, "{}", f.key);
             assert!(f.key.starts_with("umbrae."), "{}", f.key);
             keys += 1;
         }
     }
-    assert_eq!(keys, 11);
+    assert_eq!(keys, 15);
     assert!(!body.contains("APP_UMBRAE_STATE_KEY_HEX=") && !body.contains("name=\"APP_UMBRAE"), "keys are never settings");
     assert!(get(&alice, &url("/admin/private/umbrae?open=advanced")).await.body.contains("<details class=\"advanced\" id=\"advanced\" open>"));
     let csrf = csrf_of(&page);

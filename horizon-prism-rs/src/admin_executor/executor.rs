@@ -774,6 +774,7 @@ pub(crate) mod tests {
             live: Some(crate::admin::settings::LiveSettings::default()),
             restart: crate::admin::settings::RestartHandle::default(),
             raised: Some(crate::xrpc::rate_limit::Raised::new(&crate::config::RateLimitsConfig::default())),
+            umbrae_bans: Some(crate::private_tier::umbrae_bans::Bans::default()),
         };
         (deps, dir)
     }
@@ -840,6 +841,37 @@ pub(crate) mod tests {
         let left: i64 = sqlx::query_scalar("SELECT count(*) FROM rate_limits_raised").fetch_one(p).await.expect("count");
         assert_eq!(left, 0);
         let _ = std::fs::remove_dir_all(&dir);
+        db.drop_db().await;
+    }
+
+    /// Umbrae bans apply without a restart: a ban and a lift through the
+    /// queue each leave an `admin_commands` row and change the shared set
+    /// at once; a second ban and a lift of nobody change nothing.
+    #[tokio::test]
+    async fn umbrae_bans_apply_at_once() {
+        let bans = crate::private_tier::umbrae_bans::Bans::default();
+        let deps = crate::admin_executor::SettingsDeps { umbrae_bans: Some(bans.clone()), ..crate::admin_executor::SettingsDeps::default() };
+        let Some((db, exec, _)) =
+            setup_full("admin_umbrae_bans", ScopeSets::default(), Arc::new(DisabledPrivateTier), Arc::new(NoNetwork), &test_stream(), crate::admin_executor::OperatorDeps::default(), deps).await
+        else {
+            return;
+        };
+        let p = &db.pool;
+        let r = done(run(&exec, p, AdminCommand::UmbraeBan { did: OTHER.into() }).await);
+        assert_eq!(r, json!({ "did": OTHER, "banned": true }));
+        assert!(bans.contains(OTHER), "banned at once");
+        let (by, purged): (String, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT banned_by, purged_at FROM umbrae_bans WHERE did = $1").bind(OTHER).fetch_one(p).await.expect("row");
+        assert_eq!((by.as_str(), purged), ("cli", None));
+        let r = done(run(&exec, p, AdminCommand::UmbraeBan { did: OTHER.into() }).await);
+        assert_eq!(r["banned"], false, "a second ban is a no-op");
+        assert_eq!(count(p, "SELECT count(*) FROM umbrae_bans").await, 1);
+        let r = done(run(&exec, p, AdminCommand::UmbraeUnban { did: OTHER.into() }).await);
+        assert_eq!(r["lifted"], true);
+        assert!(!bans.contains(OTHER), "lifted at once");
+        let r = done(run(&exec, p, AdminCommand::UmbraeUnban { did: OTHER.into() }).await);
+        assert_eq!(r["lifted"], false);
+        let rows: Vec<String> = sqlx::query_scalar("SELECT command FROM admin_commands ORDER BY id").fetch_all(p).await.expect("rows");
+        assert_eq!(rows, ["umbrae ban", "umbrae ban", "umbrae unban", "umbrae unban"], "each is in the Audit log");
         db.drop_db().await;
     }
 

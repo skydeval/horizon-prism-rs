@@ -232,6 +232,8 @@ pub(crate) struct Umbrae {
     pub(crate) private_owners: ArcSwap<HashSet<String>>,
     /// The labelers Prism configures for everyone spaces (Umbrae v0.9.0).
     pub(crate) everyone_labelers: ArcSwap<BTreeSet<String>>,
+    /// The Umbrae bans, shared with the admin executor once started.
+    pub(crate) bans: std::sync::OnceLock<crate::private_tier::umbrae_bans::Bans>,
 }
 
 impl Umbrae {
@@ -268,7 +270,15 @@ impl Umbrae {
             community_kick: tokio::sync::Notify::new(),
             private_owners: ArcSwap::from_pointee(HashSet::new()),
             everyone_labelers: ArcSwap::from_pointee(BTreeSet::new()),
+            bans: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The Umbrae bans: the set `serve` shares with the executor, else one
+    /// of its own (tests).
+    #[allow(dead_code)]
+    pub(crate) fn bans(&self) -> &crate::private_tier::umbrae_bans::Bans {
+        self.bans.get_or_init(crate::private_tier::umbrae_bans::Bans::default)
     }
 
     /// `https://<public hostname>`: where hosts send notifications.
@@ -342,6 +352,7 @@ pub(crate) async fn start(
     label_service: Option<Arc<crate::moderation::label_service::LabelService>>,
     labeler_service: Option<Arc<crate::moderation::label_service::LabelService>>,
     connected: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
+    bans: crate::private_tier::umbrae_bans::Bans,
     tasks: &mut Vec<tokio::task::JoinHandle<()>>,
 ) -> Result<Started, String> {
     let u = &cfg.file.umbrae;
@@ -359,6 +370,7 @@ pub(crate) async fn start(
     let writers = writers::Writers::new(Some(resolver), Some(client.clone()));
     let umbrae = Umbrae::new(pool.clone(), u.clone(), &cfg.env.public_hostname, state_key.map(|k| StateKey::new(k.expose())), wire, dir, keys, writers);
     let hidden = umbrae.hidden;
+    let _ = umbrae.bans.set(bans);
     let _ = umbrae.hydrator.set(app.hydrator.clone());
     let _ = umbrae.live.set(app.membership.live.clone());
     // The communities first: a held community space's state reads them.

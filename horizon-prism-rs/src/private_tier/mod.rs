@@ -51,6 +51,7 @@ mod schema;
 mod stages;
 pub(crate) mod stats;
 pub(crate) mod umbrae;
+pub mod umbrae_bans;
 #[cfg(test)]
 pub(crate) mod test_rows;
 pub(crate) mod value;

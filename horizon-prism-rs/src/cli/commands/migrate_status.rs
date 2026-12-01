@@ -259,6 +259,8 @@ mod tests {
             "0111_umbrae_prefs_history",
             // Raised request limits: the accounts on the list.
             "0112_rate_limits_raised",
+            // Umbrae open access: the bans and the Umbrae users.
+            "0113_umbrae_open_access",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

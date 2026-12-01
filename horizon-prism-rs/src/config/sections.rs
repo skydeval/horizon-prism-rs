@@ -3133,6 +3133,45 @@ pub struct UmbraeConfig {
     pub communities: UmbraeCommunitiesConfig,
     /// `[umbrae.private_accounts]` (umbrae-private-accounts v1 §3).
     pub private_accounts: UmbraePrivateAccountsConfig,
+    /// `[umbrae.open_access]`: Umbrae for accounts that aren't members.
+    pub open_access: UmbraeOpenAccessConfig,
+    /// `[umbrae.bans]`: accounts that may not use Umbrae here.
+    pub bans: UmbraeBansConfig,
+}
+
+/// `[umbrae.open_access]`: any signed-in account whose PDS supports spaces
+/// may use this Prism as its Umbrae app, without being a member. Every key
+/// is a live admin setting; off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UmbraeOpenAccessConfig {
+    pub enabled: bool,
+    /// Days after the switch goes off before the spaces only Umbrae users
+    /// kept are dropped (0: kept until the usual stale drop).
+    pub retention_days: u32,
+    /// Warn on Health past this many held Umbrae records (0: never).
+    pub warn_records: u64,
+}
+
+impl Default for UmbraeOpenAccessConfig {
+    fn default() -> Self {
+        Self { enabled: false, retention_days: 30, warn_records: 5_000_000 }
+    }
+}
+
+/// `[umbrae.bans]`: how long a banned account's Umbrae posts are kept for
+/// moderators only. A live admin setting.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UmbraeBansConfig {
+    /// Days, then purged (0: purged at the ban).
+    pub mod_retention_days: u32,
+}
+
+impl Default for UmbraeBansConfig {
+    fn default() -> Self {
+        Self { mod_retention_days: 30 }
+    }
 }
 
 /// `[umbrae.private_accounts]`: Prism as the serving app of Umbrae private
@@ -3195,6 +3234,8 @@ impl Default for UmbraeConfig {
             status_default_mins: 240,
             communities: UmbraeCommunitiesConfig::default(),
             private_accounts: UmbraePrivateAccountsConfig::default(),
+            open_access: UmbraeOpenAccessConfig::default(),
+            bans: UmbraeBansConfig::default(),
         }
     }
 }

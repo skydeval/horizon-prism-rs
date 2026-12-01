@@ -83,6 +83,10 @@ pub enum AdminCommand {
     RaisedLimitsAdd { did: String },
     /// `raised-limits remove`: one account taken off it.
     RaisedLimitsRemove { did: String },
+    /// `umbrae ban`: one account may no longer use Umbrae here.
+    UmbraeBan { did: String },
+    /// `umbrae unban`: its ban lifted.
+    UmbraeUnban { did: String },
     /// `lists sync <list-uri>`: sync a subscribed list's owner now.
     ListsSync { uri: String },
     /// `lists purge <did>`: delete the DID's list mutes and the list
@@ -190,6 +194,8 @@ impl AdminCommand {
             Self::MusicRevoke { did } => ("music revoke", json!({ "did": did })),
             Self::RaisedLimitsAdd { did } => ("raised-limits add", json!({ "did": did })),
             Self::RaisedLimitsRemove { did } => ("raised-limits remove", json!({ "did": did })),
+            Self::UmbraeBan { did } => ("umbrae ban", json!({ "did": did })),
+            Self::UmbraeUnban { did } => ("umbrae unban", json!({ "did": did })),
             Self::ListsSync { uri } => ("lists sync", json!({ "uri": uri })),
             Self::ListsPurge { did } => ("lists purge", json!({ "did": did })),
             Self::IndexingPublicScope { value } => ("indexing public-scope", json!({ "value": value.as_str() })),
@@ -332,6 +338,8 @@ impl AdminCommand {
             "music revoke" => Self::MusicRevoke { did: did()? },
             "raised-limits add" => Self::RaisedLimitsAdd { did: did()? },
             "raised-limits remove" => Self::RaisedLimitsRemove { did: did()? },
+            "umbrae ban" => Self::UmbraeBan { did: did()? },
+            "umbrae unban" => Self::UmbraeUnban { did: did()? },
             "lists sync" => {
                 let uri = s("uri")?;
                 let is_list = uri_author(&uri).is_some_and(is_did) && uri.split('/').nth(3) == Some("app.bsky.graph.list");
@@ -463,6 +471,8 @@ impl AdminCommand {
             | Self::MusicSharing { did, .. }
             | Self::MusicGrant { did }
             | Self::MusicRevoke { did }
+            | Self::UmbraeBan { did }
+            | Self::UmbraeUnban { did }
             | Self::ListsPurge { did } => Some(did),
             Self::LabelAdd { subject, .. } | Self::LabelRemove { subject, .. } => {
                 if is_did(subject) { Some(subject) } else { uri_author(subject) }
@@ -610,6 +620,9 @@ pub struct SettingsDeps {
     /// The limiter's raised accounts and factor, swapped at a change of
     /// either; `None` where no limiter runs (tests).
     pub raised: Option<crate::xrpc::rate_limit::Raised>,
+    /// The Umbrae ban set, reloaded at a ban or a lift; `None` where
+    /// nothing reads it (tests).
+    pub umbrae_bans: Option<crate::private_tier::umbrae_bans::Bans>,
 }
 
 /// What the operator commands need: fresh resolution, and the setup code's
@@ -679,6 +692,8 @@ impl Handlers {
                 .map_err(|e| e.to_string()),
             AdminCommand::RaisedLimitsAdd { did } => self.raised_limits(did, Some(actor.label())).await,
             AdminCommand::RaisedLimitsRemove { did } => self.raised_limits(did, None).await,
+            AdminCommand::UmbraeBan { did } => self.umbrae_ban(did, Some(actor.label())).await,
+            AdminCommand::UmbraeUnban { did } => self.umbrae_ban(did, None).await,
             AdminCommand::ListsSync { uri } => self.lists_sync(uri).await,
             AdminCommand::ListsPurge { did } => self.lists_purge(did).await,
             AdminCommand::IndexingPublicScope { value } => self.indexing_public_scope(*value, actor).await,
@@ -764,6 +779,21 @@ impl Handlers {
         .map_err(|e| e.to_string())?;
         if let Some(raised) = &self.settings.raised {
             raised.reload(&self.pool).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Outcome::Done(result))
+    }
+
+    /// `umbrae ban` (with `by`) or `umbrae unban`: the row, then the ban
+    /// set read again, so every gate answers by it at once.
+    async fn umbrae_ban(&self, did: &str, by: Option<&str>) -> Result<Outcome, String> {
+        use crate::private_tier::umbrae_bans::{ban, unban};
+        let result = match by {
+            Some(by) => ban(&self.pool, did, by).await.map(|n| json!({ "did": did, "banned": n })),
+            None => unban(&self.pool, did).await.map(|n| json!({ "did": did, "lifted": n })),
+        }
+        .map_err(|e| e.to_string())?;
+        if let Some(bans) = &self.settings.umbrae_bans {
+            bans.reload(&self.pool).await.map_err(|e| e.to_string())?;
         }
         Ok(Outcome::Done(result))
     }
@@ -1449,6 +1479,8 @@ mod tests {
             AdminCommand::MusicRevoke { did: DID.into() },
             AdminCommand::RaisedLimitsAdd { did: DID.into() },
             AdminCommand::RaisedLimitsRemove { did: DID.into() },
+            AdminCommand::UmbraeBan { did: DID.into() },
+            AdminCommand::UmbraeUnban { did: DID.into() },
         ] {
             let (command, args) = cmd.to_row();
             assert_eq!(AdminCommand::parse(command, &args), Ok(cmd));

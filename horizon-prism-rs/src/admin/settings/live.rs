@@ -20,7 +20,7 @@ use crate::config::{FileConfig, MusicAccess, RefractCommunity, SuggestedTopic, T
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 28] = [
+pub const LIVE_KEYS: [&str; 32] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -55,6 +55,11 @@ pub const LIVE_KEYS: [&str; 28] = [
     // Umbrae private accounts: Prism as a serving app.
     "umbrae.private_accounts.enabled",
     "umbrae.private_accounts.takedowns",
+    // Umbrae open access and bans.
+    "umbrae.open_access.enabled",
+    "umbrae.open_access.retention_days",
+    "umbrae.open_access.warn_records",
+    "umbrae.bans.mod_retention_days",
     // Raised request limits' factor: the executor hands it to the limiter
     // at the save (`xrpc::rate_limit::Raised`), as it does the list.
     "rate_limits.raised_factor",
@@ -119,6 +124,14 @@ pub struct LiveValues {
     /// `umbrae.private_accounts.takedowns`: an owner's `!takedown` in its
     /// private space hides the record.
     pub umbrae_private_takedowns: bool,
+    /// `umbrae.open_access.enabled`: Umbrae for any signed-in account.
+    pub umbrae_open_access: bool,
+    /// `umbrae.open_access.retention_days`: the close sweep's wait.
+    pub umbrae_open_retention_days: u32,
+    /// `umbrae.open_access.warn_records`: Health's records warning.
+    pub umbrae_open_warn_records: u64,
+    /// `umbrae.bans.mod_retention_days`: a ban's moderation-only copy.
+    pub umbrae_ban_retention_days: u32,
 }
 
 impl LiveValues {
@@ -152,6 +165,10 @@ impl LiveValues {
             umbrae_communities_everyone: f.umbrae.communities.everyone,
             umbrae_private_accounts_enabled: f.umbrae.private_accounts.enabled,
             umbrae_private_takedowns: f.umbrae.private_accounts.takedowns,
+            umbrae_open_access: f.umbrae.open_access.enabled,
+            umbrae_open_retention_days: f.umbrae.open_access.retention_days,
+            umbrae_open_warn_records: f.umbrae.open_access.warn_records,
+            umbrae_ban_retention_days: f.umbrae.bans.mod_retention_days,
         }
     }
 }
@@ -276,6 +293,8 @@ mod tests {
         assert!(is_live("threadlens.access") && !is_live("retention.tombstone_days"));
         assert!(is_live("refract.enabled") && is_live("refract.communities") && !is_live("refract.grace_days"));
         assert!(is_live("rate_limits.raised_factor") && !is_live("rate_limits.private.burst"));
+        assert!(is_live("umbrae.open_access.enabled") && is_live("umbrae.bans.mod_retention_days") && !is_live("umbrae.stale_days"));
+        assert!(!live.load().umbrae_open_access && live.load().umbrae_ban_retention_days == 30);
         // The watch channel sees every swap, coalesced.
         let mut rx = live.subscribe();
         live.update(|v| v.refract_enabled = true);

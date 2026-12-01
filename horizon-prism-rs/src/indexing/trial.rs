@@ -704,6 +704,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         "music_lists" | "music_share_off" | "music_songs_removed" | "music_access_grants" => Class::ModeIndependent,
         // The accounts with raised request limits.
         "rate_limits_raised" => Class::ModeIndependent,
+        // Umbrae bans and open access's users.
+        "umbrae_bans" | "umbrae_open_users" => Class::ModeIndependent,
         // The moderation services' tables, likewise.
         _ if crate::moderation::TABLES.contains(&table) => Class::ModeIndependent,
         _ if prefixed.iter().any(|p| table.starts_with(p)) => Class::ModeIndependent,

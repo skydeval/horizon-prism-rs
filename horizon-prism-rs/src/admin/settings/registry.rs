@@ -369,6 +369,34 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             vec![field("umbrae.status_default_mins", "Show it for", whole(1, 10_080, "minutes"))],
         )
         .advanced(),
+        one(
+            PageId::Umbrae,
+            "umbrae.open_access.enabled",
+            "Open Umbrae",
+            "When on, any signed-in account whose PDS supports spaces may use this Prism as its Umbrae app, to post in its own spaces, without being a member. It reads only what each space's audience allows; in everyone spaces it counts as everyone with Umbrae. It gets no other member feature. Umbrae bans below still apply. Prism learns a non-member's blocks from Farsight (the Blocks page): without Farsight their Umbrae posts stay hidden, and the switch still turns on. Changes apply at once.",
+            Kind::Switch,
+        ),
+        one(
+            PageId::Umbrae,
+            "umbrae.bans.mod_retention_days",
+            "Keep a banned account's Umbrae posts for moderators",
+            "How long Prism keeps a banned account's Umbrae posts for moderators only, then purges them. 0 purges them at the ban. Changes apply at once.",
+            whole(0, 3650, "days (0 purges at once)"),
+        ),
+        many(
+            PageId::Umbrae,
+            "When open Umbrae is turned off",
+            "After open Umbrae is turned off, how long Prism keeps the spaces only Umbrae users kept, then drops them; members' spaces stay. 0 keeps them until the usual stale drop. Changes apply at once.",
+            vec![field("umbrae.open_access.retention_days", "Drop them after", whole(0, 3650, "days (0 never)"))],
+        )
+        .advanced(),
+        many(
+            PageId::Umbrae,
+            "Umbrae records warning",
+            "Health warns when Prism holds more Umbrae records than this. 0 never warns. Changes apply at once.",
+            vec![field("umbrae.open_access.warn_records", "Warn past", whole(0, i64::MAX, "records (0 never)"))],
+        )
+        .advanced(),
         // Labels.
         section(
             PageId::Labels,
@@ -415,7 +443,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             PageId::UmbraeCommunities,
             "umbrae.communities.everyone",
             "Everyone with Umbrae",
-            "When on, Prism answers the access checks for its members' everyone spaces: every account Prism admits may read one and reply in it, and the everyone-space labelers below may write labels into it. Changes apply at once.",
+            "When on, Prism answers the access checks for everyone spaces: every account Prism admits, and every Umbrae user while open Umbrae is on, may read one and reply in it, and the everyone-space labelers below may write labels into it. Changes apply at once.",
             Kind::Switch,
         ),
         one(
@@ -1243,7 +1271,8 @@ mod tests {
         add(PageId::Music, false, &["music.access", "music.sync", "music.share"]);
         add(PageId::UmbraeCommunities, false, &["umbrae.communities.enabled", "umbrae.communities.everyone", "umbrae.private_accounts.enabled", "umbrae.private_accounts.takedowns"]);
         add(PageId::UmbraeCommunities, true, &["umbrae.private_accounts.followers_stale_hours", "umbrae.communities.removal_retry_mins", "umbrae.communities.full_sync_days"]);
-        add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.labeler_service", "umbrae.hidden_post_readers"]);
+        add(PageId::Umbrae, false, &["umbrae.enabled", "umbrae.labeler_service", "umbrae.hidden_post_readers", "umbrae.open_access.enabled", "umbrae.bans.mod_retention_days"]);
+        add(PageId::Umbrae, true, &["umbrae.open_access.retention_days", "umbrae.open_access.warn_records"]);
         add(
             PageId::Umbrae,
             true,
@@ -1341,7 +1370,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 149);
+        assert_eq!(want.len(), 153);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
@@ -1466,7 +1495,7 @@ mod tests {
         let all = keys(&ctx.networks);
         let fields = ["enabled", "labeler_service", "hidden_post_readers", "stale_days", "serve_stale_mins", "blob_max_bytes", "blob_concurrency", "repo_max_bytes", "sync_concurrency", "min_sync_gap_secs", "status_default_mins"];
         let file = overlay::json(&FileConfig::default());
-        assert_eq!(file["umbrae"].as_object().map(|o| o.keys().filter(|k| *k != "communities" && *k != "private_accounts").count()), Some(fields.len()), "every [umbrae] key is registered");
+        assert_eq!(file["umbrae"].as_object().map(|o| o.keys().filter(|k| !["communities", "private_accounts", "open_access", "bans"].contains(&k.as_str())).count()), Some(fields.len()), "every [umbrae] key is registered");
         // `[umbrae.communities]` lives on its own page: two live switches,
         // two folded knobs.
         assert_eq!(file["umbrae"]["communities"].as_object().map(|o| o.len()), Some(4));
@@ -1481,6 +1510,14 @@ mod tests {
             let key = format!("umbrae.private_accounts.{f}");
             let (s, _) = lookup(&key, &ctx.networks).expect("key");
             assert_eq!((s.home, s.live, s.advanced), (PageId::UmbraeCommunities, live, !live), "{key}");
+        }
+        // `[umbrae.open_access]` and `[umbrae.bans]`: live, on this page.
+        assert_eq!(file["umbrae"]["open_access"].as_object().map(|o| o.len()), Some(3));
+        assert_eq!(file["umbrae"]["bans"].as_object().map(|o| o.len()), Some(1));
+        for (key, advanced) in [("umbrae.open_access.enabled", false), ("umbrae.bans.mod_retention_days", false), ("umbrae.open_access.retention_days", true), ("umbrae.open_access.warn_records", true)] {
+            let (s, _) = lookup(key, &ctx.networks).expect("key");
+            assert_eq!((s.home, s.live, s.advanced), (PageId::Umbrae, true, advanced), "{key}");
+            assert!(s.help.contains("Changes apply at once.") && !s.help.contains("hidden post"), "{key}");
         }
         for f in fields {
             let key = format!("umbrae.{f}");

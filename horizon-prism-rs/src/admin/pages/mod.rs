@@ -731,6 +731,8 @@ pub fn describe(command: &str, args: &Value) -> String {
         "music revoke" => format!("Take {} off the Amp list", arg(args, "did")),
         "raised-limits add" => format!("Put {} on the Raised limits list", arg(args, "did")),
         "raised-limits remove" => format!("Take {} off the Raised limits list", arg(args, "did")),
+        "umbrae ban" => format!("Ban {} from Umbrae", arg(args, "did")),
+        "umbrae unban" => format!("Lift {}'s Umbrae ban", arg(args, "did")),
         "lists sync" => format!("Sync list {}", arg(args, "uri")),
         "lists purge" => format!("Clean up the lists of {}", arg(args, "did")),
         "indexing public-scope" => format!(
@@ -889,6 +891,10 @@ pub fn outcome(command: &str, state: &str, result: Option<&Value>) -> String {
         ("raised-limits add", _) => "Added to the Raised limits list: their raised limits apply now.".to_string(),
         ("raised-limits remove", _) if r.get("removed") == Some(&Value::Bool(false)) => "Not on the Raised limits list; nothing changed.".to_string(),
         ("raised-limits remove", _) => "Taken off the Raised limits list: the usual limits apply now.".to_string(),
+        ("umbrae ban", _) if r.get("banned") == Some(&Value::Bool(false)) => "Already banned from Umbrae; nothing changed.".to_string(),
+        ("umbrae ban", _) => "Banned from Umbrae: their Umbrae posts are hidden from everyone but moderators now.".to_string(),
+        ("umbrae unban", _) if r.get("lifted") == Some(&Value::Bool(false)) => "Not banned from Umbrae; nothing changed.".to_string(),
+        ("umbrae unban", _) => "Umbrae ban lifted: they may use Umbrae here again now.".to_string(),
         ("lists purge", _) => {
             let n = |k: &str| r.get("deleted").and_then(|d| d.get(k)).and_then(Value::as_u64).unwrap_or(0);
             format!(

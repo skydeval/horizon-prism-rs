@@ -248,6 +248,11 @@ pub async fn run() -> Result<Stopped, StartupError> {
     if let Err(error) = raised.reload(&pool).await {
         tracing::warn!(event = "raised_limits_load_failed", %error, "the raised limits list was not loaded at startup; nobody is raised until it changes");
     }
+    // Umbrae bans: every gate reads the set; the executor reloads it at a
+    // ban or a lift. Not loaded, nobody could be told apart, so the start
+    // stops.
+    let umbrae_bans = crate::private_tier::umbrae_bans::Bans::default();
+    umbrae_bans.reload(&pool).await.map_err(|e| StartupError::new(1, format!("loading the Umbrae bans: {e}")))?;
     // System accounts (system-accounts design §4.3, amendment 1 §4): on with
     // its key; a missing or wrong key while lists are stored locks only the
     // feature. Only a database failure stops the start.
@@ -1164,6 +1169,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 live: Some(live.clone()),
                 restart: restart.clone(),
                 raised: Some(raised.clone()),
+                umbrae_bans: Some(umbrae_bans.clone()),
             },
             refract: Some(refract.clone()),
             labels: crate::admin_executor::LabelDeps { service: label_service.clone() },
@@ -1335,7 +1341,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
     .with_plaintext_refused(cfg.file.private_any_pds.enabled)
     .with_activity_subscriptions_max(cfg.file.private_notify.activity_subscriptions_max);
     // Umbrae (umbrae-sync design): only when on; its hidden-post side with its state key.
-    let (umbrae, umbrae_routes, umbrae_marker, umbrae_health) = match crate::private_tier::umbrae::start(&cfg, &pool, &resolver, app.clone(), label_service.clone(), umbrae_labeler_source, Some(umbrae_connect_rx), &mut tasks).await {
+    let (umbrae, umbrae_routes, umbrae_marker, umbrae_health) = match crate::private_tier::umbrae::start(&cfg, &pool, &resolver, app.clone(), label_service.clone(), umbrae_labeler_source, Some(umbrae_connect_rx), umbrae_bans.clone(), &mut tasks).await {
         Ok(crate::private_tier::umbrae::Started::Running(u, routes, marker)) => {
             let _ = umbrae_cell.set(Arc::clone(&u));
             let health = crate::private_tier::umbrae::health::UmbraeHealth::Running(Arc::clone(&u));

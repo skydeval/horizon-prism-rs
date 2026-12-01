@@ -121,7 +121,7 @@ pub struct Filters {
 }
 
 /// The command names the "what" filter offers.
-pub const COMMAND_NAMES: [&str; 39] = [
+pub const COMMAND_NAMES: [&str; 41] = [
     "member add",
     "member remove",
     "member deny",
@@ -148,6 +148,8 @@ pub const COMMAND_NAMES: [&str; 39] = [
     "music revoke",
     "raised-limits add",
     "raised-limits remove",
+    "umbrae ban",
+    "umbrae unban",
     "lists sync",
     "lists purge",
     "indexing public-scope",

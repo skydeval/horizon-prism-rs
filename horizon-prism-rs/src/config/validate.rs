@@ -349,6 +349,14 @@ fn umbrae(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
             out.push(format!("umbrae.{key} must be at least 1"));
         }
     }
+    for (key, value) in [("open_access.retention_days", u.open_access.retention_days), ("bans.mod_retention_days", u.bans.mod_retention_days)] {
+        if value > 3650 {
+            out.push(format!("umbrae.{key} must be at most 3650"));
+        }
+    }
+    if i64::try_from(u.open_access.warn_records).is_err() {
+        out.push("umbrae.open_access.warn_records is too large".to_string());
+    }
 }
 
 /// `[thread_outline]` (thread outline design §4). Checked whether or not it
