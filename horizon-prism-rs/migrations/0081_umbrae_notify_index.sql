@@ -1,5 +1,4 @@
--- Umbrae hidden author feeds and notifications (umbrae-sync amendment
--- A-145).
+-- Umbrae author feeds and notifications.
 
 -- When prism first held each row: notifications sort, page and count by it.
 -- Never moved by an update.
@@ -33,7 +32,7 @@ CREATE TABLE IF NOT EXISTS private_space_mentions (
 );
 CREATE INDEX IF NOT EXISTS private_space_mentions_did ON private_space_mentions (mentioned_did, first_at DESC, uri COLLATE "C" DESC);
 
--- When each viewer last read their hidden notifications.
+-- When each viewer last read their Umbrae notifications.
 CREATE TABLE IF NOT EXISTS private_umbrae_seen (
   did     text PRIMARY KEY,
   seen_at timestamptz NOT NULL

@@ -1,4 +1,4 @@
--- Umbrae v0.8.0 communities (umbrae-communities v2): a community is a
+-- Umbrae v0.8.0 communities: a community is a
 -- membership kept here, named {app, key}; each writer keeps its records in
 -- their own space (a `c-` key). No community account, session or
 -- declaration. The member table carries over.
@@ -36,5 +36,5 @@ UPDATE private_umbrae_community_members SET role = 'writer' WHERE role IN ('memb
 ALTER TABLE private_umbrae_community_members ALTER COLUMN role SET DEFAULT 'reader';
 ALTER TABLE private_umbrae_community_members ADD CONSTRAINT private_umbrae_community_members_role_check CHECK (role IN ('reader', 'writer'));
 
--- A threadgate in a community space: hidden follows admit nobody.
+-- A threadgate in a community space: Umbrae follows admit nobody.
 ALTER TABLE private_umbrae_threadgates ADD COLUMN IF NOT EXISTS community boolean NOT NULL DEFAULT false;

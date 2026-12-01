@@ -1,5 +1,5 @@
 -- Umbrae v0.7.3: an account's profile space (key `profile`) holds its one
--- hidden profile, and is held as its own kind, no longer a group.
+-- Umbrae profile, and is held as its own kind, no longer a group.
 ALTER TABLE private_spaces DROP CONSTRAINT IF EXISTS private_spaces_kind_check;
 ALTER TABLE private_spaces ADD CONSTRAINT private_spaces_kind_check
   CHECK (kind IN ('group', 'only_me', 'labeler', 'community', 'everyone', 'profile'));

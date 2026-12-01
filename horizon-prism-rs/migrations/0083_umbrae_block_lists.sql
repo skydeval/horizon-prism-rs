@@ -1,4 +1,4 @@
--- Umbrae v0.4.1 (umbrae-sync amendment A-148): an owner's hidden lists,
+-- Umbrae v0.4.1: an owner's Umbrae lists,
 -- list items and exemptions are held from their only-me space; the block
 -- lists among them are enforced through the derived pairs below.
 ALTER TABLE private_space_records DROP CONSTRAINT IF EXISTS private_space_records_checked_check;
@@ -7,7 +7,7 @@ ALTER TABLE private_space_records ADD CONSTRAINT private_space_records_checked_c
                      'label', 'labeler_profile', 'labeler_policies', 'labeler_reasons', 'labeler_audience',
                      'other', 'invalid', 'withheld'));
 
--- `owner` blocks `blocked` by a hidden block list in the owner's only-me
+-- `owner` blocks `blocked` by an Umbrae block list in the owner's only-me
 -- space (`space_id`), recomputed on every apply of that space; gone with it.
 CREATE TABLE IF NOT EXISTS private_umbrae_blocks (
   space_id bigint NOT NULL REFERENCES private_spaces (id) ON DELETE CASCADE,

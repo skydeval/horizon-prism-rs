@@ -1,4 +1,4 @@
--- Umbrae v0.4.2 (umbrae-sync amendment A-149): the hidden profile, hidden
+-- Umbrae v0.4.2: the Umbrae profile, Umbrae
 -- follows, thread gates and post gates are held; gate rules and personal
 -- list items are derived for view-time enforcement.
 ALTER TABLE private_space_records DROP CONSTRAINT IF EXISTS private_space_records_checked_check;
@@ -8,7 +8,7 @@ ALTER TABLE private_space_records ADD CONSTRAINT private_space_records_checked_c
                      'label', 'labeler_profile', 'labeler_policies', 'labeler_reasons', 'labeler_audience',
                      'other', 'invalid', 'withheld'));
 
--- Hidden follows by subject: the gate's followingRule, getFollows.
+-- Umbrae follows by subject: the gate's followingRule, getFollows.
 CREATE INDEX IF NOT EXISTS private_space_records_follow ON private_space_records (reply_parent, space_id) WHERE checked = 'follow';
 
 -- A threadgate's rules, derived at apply; gone with its record.

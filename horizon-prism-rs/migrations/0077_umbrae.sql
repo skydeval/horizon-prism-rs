@@ -1,4 +1,4 @@
--- Umbrae: hidden-post groups, only-me spaces and private labeler groups,
+-- Umbrae: post groups, only-me spaces and private labeler groups,
 -- synced with members' delegations and Prism's own reader account. Every
 -- table here is a private-tier table: only src/private_tier/umbrae/ names
 -- them. Ids are local; nothing outside these tables names a space by URI.
@@ -98,12 +98,12 @@ CREATE TABLE private_space_asks (
 );
 
 -- Kryphocron posts' listings by author and by reply parent, in byte order,
--- so they merge with hidden posts' listings tie for tie.
+-- so they merge with Umbrae posts' listings tie for tie.
 CREATE INDEX IF NOT EXISTS private_posts_author_c ON private_posts (author_did, created_at DESC, uri COLLATE "C" DESC);
 CREATE INDEX IF NOT EXISTS private_posts_reply_parent_c ON private_posts (reply_parent_uri, created_at DESC, uri COLLATE "C" DESC);
 
--- The Aster log: `hidden` rows are reads of hidden posts, their subject the
--- opaque `hidden:<space id>:<digest>`; `granted_by` is the list that made
--- the caller a Reveal holder (null: the label service's or the settings').
+-- The moderator read log: `hidden` rows are reads of Umbrae posts, their
+-- subject the opaque `hidden:<space id>:<digest>`; `granted_by` is the list
+-- that let the caller read (null: the label service's or the settings').
 ALTER TABLE aster_views ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'post' CHECK (kind IN ('post', 'hidden'));
 ALTER TABLE aster_views ADD COLUMN IF NOT EXISTS granted_by bigint;

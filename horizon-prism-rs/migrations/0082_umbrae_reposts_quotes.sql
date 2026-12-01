@@ -1,4 +1,4 @@
--- Umbrae v0.4.0 (umbrae-sync amendment A-146): a tools.umbrae.repost in
+-- Umbrae v0.4.0: a tools.umbrae.repost in
 -- its subject's space is held as 'repost'; a post's quote target is kept.
 ALTER TABLE private_space_records DROP CONSTRAINT IF EXISTS private_space_records_checked_check;
 ALTER TABLE private_space_records ADD CONSTRAINT private_space_records_checked_check

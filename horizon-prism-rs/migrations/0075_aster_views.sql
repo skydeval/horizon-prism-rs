@@ -1,4 +1,4 @@
--- One row per `app.nearhorizon.aster.getPost` call by a listed account.
+-- A log of moderator reads: one row per post read by a listed account.
 --
 -- - `subject_uri`: the URI as given, cut to 512 bytes.
 -- - `author_did`: the URI's DID; null when the URI names none.
@@ -8,7 +8,7 @@
 -- - `subject_cid`: the returned post's CID, on `shown` rows.
 -- - `embedded_uris`: the post URIs the returned post embeds.
 --
--- Rows are deleted `aster.log_retention_days` after `at`, whatever became
+-- Rows are deleted the set number of days after `at`, whatever became
 -- of the author's account meanwhile. `IF NOT EXISTS` lets a database whose
 -- migration record was removed to go back to an earlier release upgrade
 -- again.

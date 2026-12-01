@@ -1,5 +1,5 @@
 -- `owner` mutes `muted` by a subscribed mute list, from the owner's only-me
--- space (`space_id`): one way, on Prism's hidden, community and private
+-- space (`space_id`): one way, on Prism's group, community and private
 -- surfaces only. Recomputed on every apply of that space; gone with it.
 CREATE TABLE IF NOT EXISTS private_umbrae_mutes (
   space_id bigint NOT NULL REFERENCES private_spaces (id) ON DELETE CASCADE,

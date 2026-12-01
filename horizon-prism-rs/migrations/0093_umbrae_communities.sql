@@ -1,4 +1,4 @@
--- Umbrae v0.7.2 communities (umbrae-communities design): community and
+-- Umbrae v0.7.2 communities: community and
 -- everyone spaces are held; feeds and list subscriptions are their own
 -- words; communities managed here and their members are Prism data.
 ALTER TABLE private_spaces DROP CONSTRAINT IF EXISTS private_spaces_kind_check;

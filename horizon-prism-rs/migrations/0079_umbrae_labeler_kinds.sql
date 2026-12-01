@@ -1,4 +1,4 @@
--- Umbrae labelers from cairn (umbrae-sync amendment A-143): no labeler
+-- Umbrae labelers from cairn: no labeler
 -- groups, no reader account. Each labeler is a private-tier space row
 -- keyed by its Umbrae id, with its kind and state as cairn's
 -- listLabelers last gave them.

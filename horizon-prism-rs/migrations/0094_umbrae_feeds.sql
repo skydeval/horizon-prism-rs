@@ -1,4 +1,4 @@
--- Umbrae v0.7.0 community feeds (umbrae-communities design §7): a held
+-- Umbrae v0.7.0 community feeds: a held
 -- feed's current authors, and the first posts of threads sent to it; both
 -- derived at apply and gone with their record.
 CREATE TABLE IF NOT EXISTS private_umbrae_feed_authors (

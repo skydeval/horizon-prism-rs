@@ -1,4 +1,4 @@
--- Badge images (badge design v1 §3): each uploaded or imported image as
+-- Badge images: each uploaded or imported image as
 -- the PNG Prism made of it, named by that PNG's SHA-256 and served at
 -- /badges/<hash>.png.
 CREATE TABLE badge_images (

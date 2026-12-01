@@ -1,5 +1,5 @@
--- A kryphocron moderation service's role also takes hidden reposts: a
--- `tools.umbrae.repost` in a `tools.umbrae.space`, beside hidden posts.
+-- A kryphocron moderation service's role also takes Umbrae reposts: a
+-- `tools.umbrae.repost` in a `tools.umbrae.space`, beside Umbrae posts.
 -- Its labels on them apply as on kryphocron records; a public service's do not.
 CREATE OR REPLACE VIEW enforced_labels AS
   SELECT subject, val FROM labels WHERE val IN ('!takedown', '!hide')

@@ -1,6 +1,6 @@
--- Umbrae private accounts (umbrae-private-accounts v1): an owner's private
+-- Umbrae private accounts: an owner's private
 -- space (tools.umbrae.private at self) held as its own kind, its records
--- under words of their own so no hidden-post read serves them, the owners
+-- under words of their own so no Umbrae post read serves them, the owners
 -- registered here, follow requests, and the blobs the records name.
 ALTER TABLE private_spaces DROP CONSTRAINT IF EXISTS private_spaces_kind_check;
 ALTER TABLE private_spaces ADD CONSTRAINT private_spaces_kind_check

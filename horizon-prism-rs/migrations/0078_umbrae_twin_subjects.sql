@@ -1,4 +1,4 @@
--- A kryphocron moderation service's role also takes hidden posts: a
+-- A kryphocron moderation service's role also takes Umbrae posts: a
 -- `tools.umbrae.post` in a `tools.umbrae.space`, at
 -- at://<authority>/space/tools.umbrae.space/<skey>/<author>/tools.umbrae.post/<rkey>.
 -- Its labels on them apply as on kryphocron records; a public service's do not.

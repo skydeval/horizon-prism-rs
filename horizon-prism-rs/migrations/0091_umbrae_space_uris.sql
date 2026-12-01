@@ -36,7 +36,7 @@ UPDATE private_umbrae_threadgates SET post_uri = umbrae_v050_uri(post_uri), hidd
 UPDATE private_umbrae_postgates SET post_uri = umbrae_v050_uri(post_uri), detached = umbrae_v050_uris(detached)
   WHERE post_uri LIKE 'at://%/space/%' OR array_to_string(detached, ' ') LIKE '%at://%/space/%';
 
--- Labels and takedowns of hidden posts and reposts.
+-- Labels and takedowns of Umbrae posts and reposts.
 UPDATE labels SET subject = umbrae_v050_uri(subject) WHERE subject LIKE 'at://%/space/%';
 UPDATE external_labels SET uri = umbrae_v050_uri(uri) WHERE uri LIKE 'at://%/space/%';
 UPDATE takedowns SET subject = umbrae_v050_uri(subject) WHERE subject LIKE 'at://%/space/%';
@@ -52,7 +52,7 @@ DROP INDEX IF EXISTS private_space_records_quote_author;
 CREATE INDEX private_space_records_quote_author ON private_space_records
   (split_part(quote, '/', 5), first_at DESC, uri COLLATE "C" DESC) WHERE checked = 'post' AND quote IS NOT NULL;
 
--- A hidden post or repost in the new form, for the role binding and the
+-- An Umbrae post or repost in the new form, for the role binding and the
 -- `!hide` rule.
 CREATE OR REPLACE VIEW enforced_labels AS
   SELECT subject, val FROM labels WHERE val IN ('!takedown', '!hide')

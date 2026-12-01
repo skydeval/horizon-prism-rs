@@ -1,4 +1,4 @@
--- Umbrae v0.3.0 (umbrae-sync amendment A-144): a tools.umbrae.bookmark in
+-- Umbrae v0.3.0: a tools.umbrae.bookmark in
 -- its owner's only-me space is held as 'bookmark'.
 ALTER TABLE private_space_records DROP CONSTRAINT IF EXISTS private_space_records_checked_check;
 ALTER TABLE private_space_records ADD CONSTRAINT private_space_records_checked_check

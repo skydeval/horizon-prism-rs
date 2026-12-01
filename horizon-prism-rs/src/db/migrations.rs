@@ -14,6 +14,14 @@
 //! of the file [`RENUMBERED`] moves it to, the rows are renumbered in one
 //! transaction (under `APP_ALLOW_STARTUP_MIGRATE=1`, like any migration),
 //! matched by checksum alone; anything else stops the start.
+//!
+//! **Rechecked migrations.** The migrations in [`RECHECKED`] had their
+//! comments reworded after builds applied them; their statements did not
+//! change. After any renumbering, an applied row whose checksum is exactly
+//! the listed checksum of the file as it was first applied is given the
+//! current file's checksum, once, in one transaction (again only under
+//! `APP_ALLOW_STARTUP_MIGRATE=1`). A checksum that is neither still stops
+//! the start.
 
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
@@ -94,6 +102,8 @@ pub enum GateError {
     Layout(String),
     #[error("applied migrations 0062-0075 are numbered as a pre-release build numbered them, and APP_ALLOW_STARTUP_MIGRATE is not 1")]
     Renumber,
+    #[error("applied migrations {0:?} carry the checksum of their earlier comments, and APP_ALLOW_STARTUP_MIGRATE is not 1")]
+    Recheck(Vec<i64>),
     #[error("applying migrations failed: {0}")]
     Apply(#[from] sqlx::migrate::MigrateError),
     #[error("reading migration state failed: {0}")]
@@ -107,7 +117,7 @@ impl GateError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::Database(_) => 1,
-            Self::Pending(_) | Self::Inconsistent { .. } | Self::Layout(_) | Self::Renumber | Self::Apply(_) => {
+            Self::Pending(_) | Self::Inconsistent { .. } | Self::Layout(_) | Self::Renumber | Self::Recheck(_) | Self::Apply(_) => {
                 MIGRATION_GATE_EXIT_CODE
             }
         }
@@ -208,6 +218,89 @@ fn renumbered(old: i64) -> Option<i64> {
     RENUMBERED.iter().find(|(o, _)| *o == old).map(|(_, n)| *n)
 }
 
+/// Migrations whose comments were reworded after builds applied them:
+/// (version, SHA-384 of the file as first applied, in hex). Each row's
+/// statements are unchanged; see the module docs.
+pub const RECHECKED: [(i64, &str); 20] = [
+    (75, "cd813658bd65439a1be3ddff183c089e712d6734902afd97551f1a26da40a4d24148419c2c7402259fbc179368798a67"),
+    (77, "252c6eb18c0b9adad6b5a29758b38b82e92c7d27d8e4b56c7fa85f1bc1b4057f01a001da2adff67f4b2cc404157f4c89"),
+    (78, "ada8c81afa598977b98147e421e4f186336b4df0d78995fc770f0834e4ec4c9b3aa244903c9d38a66d59f1cf60962604"),
+    (79, "98db967ab247033273612efcaed98e96bd7f8d9b29f454cbe7f91ced27b422329e9a907ba534a333f8c7772aebf58b0e"),
+    (80, "46d77f9365ec6146e30edf8ef49bd644dd3935ad13f4ae5d064f6b1ebf98c2604366bca1de824dd69c68a674e2621c53"),
+    (81, "9c13c9d611481708a0ef69c390beb7679fda3cf86daa92cc849f9cec49ba8d6d77f79ecfb64abe4e566160efa82ea3b0"),
+    (82, "ea0f20e422aaf70fd09c1a86e42f587980274a79546e6127245419aae005e786502953d4281c7b9fc21b8a098416ee46"),
+    (83, "d074b5d57508a23847a29f1c79b29f0f0e60a9761500acc454eeb49edb5de8864d735271257bf4fec0d6745615cd98c0"),
+    (84, "aa190619b555aa7cab71c02886bdf238f29c7b6c5245f4465220f96ec2a4f5dcddc56b61c853fdf0027e4a4fa585b2a6"),
+    (85, "eb6d788d563674cb82bb9a9f94f15710d5ed57496bf4981e70d50a07e5fe4d341c29842d796e86cab9016addad7d0dfd"),
+    (90, "e13493c6e7c3048b537979dafb25a8f7ad8a282984861b42a19ccd6e4d085430db6d53b8ae25415ddd3b6631f20432a1"),
+    (91, "c5f961febbadb71e850f5e18c7685bc22a72bcd37f7344e931b3ec0e245a0b963cf82f4bc5eedf2712d9b9970ebf0003"),
+    (92, "6874d15cd5ef66a9172f59e7460bd3a69e4e3bb0ec0bc6a94238edfbd9029337714dc370937b5cda25136d09c4ebf4d0"),
+    (93, "f9cca8ee92bb2895208b5438df31a9e4844b35b9c32181bdefd9fc9aaffcec0d252c0de5fa70a4cb641567a630837677"),
+    (94, "ab3ec9aa7b42cd2d30ec4306f19bb0e8b26b897f6b371f0023511d57a7e529e9eea4fe6821aa98e2e08f4f10389c0984"),
+    (95, "58ad6d9a3ae00c231db0de3dbbcc0e1eaf6c2e4b820db04a311bfc8b294a80c0a74c4330a5c3bc1556cadbd6479b2299"),
+    (96, "4fbfd4aeafdf80e654cebd5ed5e9e010247c54797c24c279fd0a9ff981b735a564c12fe3ae3e792c09ef3b2de1706114"),
+    (97, "b1fcc4ea3a8318ec361bc9ff977fe3b84697efe10ff8e4e4cd4a0855fb00412af2fc1996c37eae79fd34c080cc25567d"),
+    (99, "0ec7494e1ba48ace776b0db6ef415f1e14e0ce82673708ea87e769d4754d5c96c945e28a4103cc424697d32a99825099"),
+    (105, "460965452faff2b7fc6dd324ac32911e83e2b1eed22ce6c03d649ef76a1bf2a3b4777fe1847b59c6e66509fbfd866894"),
+];
+
+/// The checksum migration `version` carried before its comments were
+/// reworded, if it is one of [`RECHECKED`].
+fn earlier_checksum(version: i64) -> Option<Vec<u8>> {
+    RECHECKED.iter().find(|(v, _)| *v == version).and_then(|(_, h)| hex::decode(h).ok())
+}
+
+/// True when `checksum` is migration `version`'s: the embedded file's, or
+/// the one it carried before its comments were reworded.
+fn fits(known: &[KnownMigration], version: i64, checksum: &[u8]) -> bool {
+    known.iter().any(|k| k.version == version && k.checksum == checksum)
+        || earlier_checksum(version).is_some_and(|old| old == checksum)
+}
+
+/// Applied rows (in the current numbering) that carry the earlier checksum
+/// of a [`RECHECKED`] migration, in version order. Pure.
+#[must_use]
+pub fn rechecks(known: &[KnownMigration], applied: &[AppliedMigration]) -> Vec<i64> {
+    let mut out: Vec<i64> = applied
+        .iter()
+        .filter(|a| a.success && known.iter().any(|k| k.version == a.version && k.checksum != a.checksum))
+        .filter(|a| earlier_checksum(a.version).is_some_and(|old| old == a.checksum))
+        .map(|a| a.version)
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Give each row [`rechecks`] names the embedded file's checksum, in one
+/// transaction that reads the rows again under a lock and updates a row
+/// only while it still carries the earlier checksum. Returns the versions
+/// updated (none when another start already did it).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn recheck(pool: &PgPool) -> Result<Vec<i64>, GateError> {
+    let known = known_migrations(&MIGRATOR);
+    let mut tx = pool.begin().await?;
+    sqlx::query("LOCK TABLE _sqlx_migrations IN EXCLUSIVE MODE").execute(&mut *tx).await?;
+    let applied: Vec<AppliedMigration> =
+        sqlx::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version").fetch_all(&mut *tx).await?;
+    let versions = rechecks(&known, &applied);
+    for v in &versions {
+        let (Some(current), Some(old)) = (known.iter().find(|k| k.version == *v), earlier_checksum(*v)) else {
+            continue;
+        };
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = $2 WHERE version = $1 AND checksum = $3")
+            .bind(v)
+            .bind(&current.checksum)
+            .bind(old)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(versions)
+}
+
 /// Which numbering `applied`'s rows 0062–0075 follow, by checksum alone.
 ///
 /// # Errors
@@ -215,13 +308,12 @@ fn renumbered(old: i64) -> Option<i64> {
 /// In words, when the rows follow neither: a row whose checksum is neither
 /// its current file's nor its renumbered file's, or rows of both kinds.
 pub fn layout(known: &[KnownMigration], applied: &[AppliedMigration]) -> Result<Layout, String> {
-    let checksum = |v: i64| known.iter().find(|k| k.version == v).map(|k| k.checksum.as_slice());
     let rows: Vec<&AppliedMigration> = applied.iter().filter(|a| renumbered(a.version).is_some()).collect();
-    let current = rows.iter().all(|a| checksum(a.version) == Some(a.checksum.as_slice()));
+    let current = rows.iter().all(|a| fits(known, a.version, &a.checksum));
     if current {
         return Ok(Layout::Current);
     }
-    let old = rows.iter().all(|a| renumbered(a.version).and_then(checksum) == Some(a.checksum.as_slice()));
+    let old = rows.iter().all(|a| renumbered(a.version).is_some_and(|n| fits(known, n, &a.checksum)));
     if old {
         let mut moves: Vec<(i64, i64)> = rows.iter().filter_map(|a| renumbered(a.version).map(|n| (a.version, n))).collect();
         moves.sort_unstable();
@@ -229,7 +321,7 @@ pub fn layout(known: &[KnownMigration], applied: &[AppliedMigration]) -> Result<
     }
     let odd: Vec<i64> = rows
         .iter()
-        .filter(|a| checksum(a.version) != Some(a.checksum.as_slice()))
+        .filter(|a| !fits(known, a.version, &a.checksum))
         .map(|a| a.version)
         .collect();
     Err(format!("rows {odd:?} do not carry the checksum of the file now numbered so, and the rows are not all numbered as before"))
@@ -287,11 +379,23 @@ pub async fn status(pool: &PgPool) -> Result<GatePlan, sqlx::Error> {
         }
         applied.sort_by_key(|a| a.version);
     }
+    // And rows with an earlier checksum as they will be after the recheck.
+    let rechecked = rechecks(&known, &applied);
+    for a in &mut applied {
+        if rechecked.contains(&a.version)
+            && let Some(k) = known.iter().find(|k| k.version == a.version)
+        {
+            a.checksum.clone_from(&k.checksum);
+        }
+    }
     Ok(plan(&known, &applied))
 }
 
 /// The §4.3 startup gate.
 ///
+/// Renumbers a pre-release numbering, then rechecks earlier checksums (see
+/// the module docs), each only when `allow_apply` is true and refused
+/// (`migrations_renumber_pending`, `migrations_recheck_pending`) otherwise.
 /// Logs `migrations_pending` (and refuses) when migrations are pending and
 /// `allow_apply` is false; logs `migrations_applied` after applying them when
 /// it is true. Any checksum mismatch, dirty or unknown applied migration is
@@ -320,6 +424,22 @@ pub async fn enforce_gate(pool: &PgPool, allow_apply: bool) -> Result<GateOutcom
         Err(why) => {
             tracing::error!(event = "migrations_layout_unknown", reason = %why, "applied migrations 0062-0075 match neither numbering; refusing to start");
             return Err(GateError::Layout(why));
+        }
+    }
+    // After the renumbering, so rows are read in the current numbering.
+    let earlier = rechecks(&known_migrations(&MIGRATOR), &applied_migrations(pool).await?);
+    if !earlier.is_empty() {
+        if !allow_apply {
+            tracing::error!(
+                event = "migrations_recheck_pending",
+                versions = ?earlier,
+                "applied migrations carry the checksum of their earlier comments; start once with APP_ALLOW_STARTUP_MIGRATE=1 to update them",
+            );
+            return Err(GateError::Recheck(earlier));
+        }
+        let made = recheck(pool).await?;
+        if !made.is_empty() {
+            tracing::info!(event = "migrations_rechecked", versions = ?made, "applied migrations given the checksum of their reworded comments");
         }
     }
     let plan = status(pool).await?;
@@ -555,7 +675,8 @@ mod tests {
     }
 
     /// A fresh database migrates through the gate; a 0.2.2 database
-    /// (0001–0069 as released) upgrades through it.
+    /// (0001–0069 as released) upgrades through it. Neither has anything
+    /// to renumber or recheck.
     #[tokio::test]
     async fn fresh_and_released_databases_migrate() {
         let Some(db) = crate::test_support::empty_db("migrations_fresh").await else {
@@ -583,6 +704,7 @@ mod tests {
             GateOutcome::UpToDate => panic!("nothing applied"),
         }
         assert!(!status(&db.pool).await.expect("status").is_inconsistent());
+        assert_eq!(enforce_gate(&db.pool, false).await.expect("plain start"), GateOutcome::UpToDate, "nothing to recheck");
         db.drop_db().await;
     }
 
@@ -650,6 +772,121 @@ mod tests {
         assert!(matches!(refused, Err(GateError::Layout(_))), "{refused:?}");
         assert_eq!(GateError::Layout(String::new()).exit_code(), 78);
         assert_eq!(GateError::Renumber.exit_code(), 78);
+        db.drop_db().await;
+    }
+
+    async fn sums(pool: &PgPool) -> Vec<(i64, Vec<u8>)> {
+        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations ORDER BY version").fetch_all(pool).await.expect("sums")
+    }
+
+    /// Put the earlier checksum back on every [`RECHECKED`] row.
+    async fn as_earlier_comments(pool: &PgPool) {
+        for (v, _) in RECHECKED {
+            sqlx::query("UPDATE _sqlx_migrations SET checksum = $2 WHERE version = $1")
+                .bind(v)
+                .bind(earlier_checksum(v).expect("hex"))
+                .execute(pool)
+                .await
+                .expect("earlier");
+        }
+    }
+
+    /// Each embedded checksum is the SHA-384 of its file's bytes, as the
+    /// earlier checksums were taken; each listed one is 48 bytes, names an
+    /// embedded migration and differs from its file now.
+    #[test]
+    fn rechecked_checksums_are_well_formed() {
+        use sha2::Digest;
+        let known = known_migrations(&MIGRATOR);
+        for k in &known {
+            let path = format!("{}/migrations/{}.sql", env!("CARGO_MANIFEST_DIR"), k.name());
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert_eq!(sha2::Sha384::digest(&bytes).as_slice(), k.checksum.as_slice(), "{path}");
+        }
+        for (v, _) in RECHECKED {
+            let old = earlier_checksum(v).expect("hex");
+            assert_eq!(old.len(), 48, "{v}");
+            let current = known.iter().find(|k| k.version == v).unwrap_or_else(|| panic!("{v} embedded"));
+            assert_ne!(current.checksum, old, "{v}");
+        }
+        assert!(RECHECKED.iter().all(|(v, _)| *v >= 70), "0001-0069 are as released");
+    }
+
+    /// Pure: only rows with exactly the earlier checksum are rechecked.
+    #[test]
+    fn rechecks_are_told_by_checksum() {
+        let known = known_migrations(&MIGRATOR);
+        let row = |v: i64, checksum: Vec<u8>| AppliedMigration { version: v, checksum, success: true };
+        let current = |v: i64| known.iter().find(|k| k.version == v).map(|k| k.checksum.clone()).expect("known");
+        let applied = vec![
+            row(75, earlier_checksum(75).expect("75")),
+            row(77, current(77)),
+            row(78, vec![7; 48]),
+            row(80, earlier_checksum(80).expect("80")),
+            row(86, earlier_checksum(85).expect("85")),
+        ];
+        assert_eq!(rechecks(&known, &applied), [75, 80]);
+        assert_eq!(layout(&known, &applied), Ok(Layout::Current), "an earlier 0075 is still the current numbering");
+    }
+
+    /// A database applied with the earlier comments: refused without the
+    /// flag and left alone; with it, rechecked once, then up to date.
+    #[tokio::test]
+    async fn a_database_with_earlier_comments_is_rechecked() {
+        let Some(db) = crate::test_support::fresh_db("migrations_recheck").await else {
+            return;
+        };
+        let p = &db.pool;
+        let want = sums(p).await;
+        as_earlier_comments(p).await;
+        let before = sums(p).await;
+        assert_ne!(before, want);
+        assert!(!status(p).await.expect("status").is_inconsistent(), "status shows the rechecked view");
+        let versions: Vec<i64> = RECHECKED.iter().map(|(v, _)| *v).collect();
+        match enforce_gate(p, false).await {
+            Err(GateError::Recheck(v)) => assert_eq!(v, versions),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(GateError::Recheck(versions.clone()).exit_code(), 78);
+        assert_eq!(sums(p).await, before, "nothing written without the flag");
+        assert_eq!(enforce_gate(p, true).await.expect("rechecked"), GateOutcome::UpToDate);
+        assert_eq!(sums(p).await, want);
+        assert!(recheck(p).await.expect("again").is_empty(), "once only");
+        assert_eq!(enforce_gate(p, false).await.expect("plain start"), GateOutcome::UpToDate);
+        db.drop_db().await;
+    }
+
+    /// A pre-release numbering with the earlier comments is renumbered
+    /// first, then rechecked.
+    #[tokio::test]
+    async fn a_pre_release_database_is_renumbered_then_rechecked() {
+        let Some(db) = crate::test_support::fresh_db("migrations_renumber_recheck").await else {
+            return;
+        };
+        let p = &db.pool;
+        let want = sums(p).await;
+        as_earlier_comments(p).await;
+        as_pre_release(p).await;
+        assert!(matches!(enforce_gate(p, false).await, Err(GateError::Renumber)));
+        assert_eq!(enforce_gate(p, true).await.expect("renumbered and rechecked"), GateOutcome::UpToDate);
+        assert_eq!(sums(p).await, want);
+        db.drop_db().await;
+    }
+
+    /// A checksum that is neither the earlier nor the current one still
+    /// stops the start and is left alone.
+    #[tokio::test]
+    async fn an_unknown_checksum_is_still_refused() {
+        let Some(db) = crate::test_support::fresh_db("migrations_recheck_unknown").await else {
+            return;
+        };
+        let p = &db.pool;
+        as_earlier_comments(p).await;
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = $1 WHERE version = 77").bind(vec![7u8; 48]).execute(p).await.expect("unknown");
+        let refused = enforce_gate(p, true).await;
+        assert!(matches!(&refused, Err(GateError::Inconsistent { mismatched, .. }) if *mismatched == [77]), "{refused:?}");
+        let after = sums(p).await;
+        assert_eq!(after.iter().find(|r| r.0 == 77).map(|r| r.1.clone()), Some(vec![7u8; 48]), "left alone");
         db.drop_db().await;
     }
 
