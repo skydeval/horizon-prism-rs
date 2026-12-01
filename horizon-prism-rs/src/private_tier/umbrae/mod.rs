@@ -13,6 +13,7 @@
 //! - Logs carry a local space id, counts and content-free errors, never a
 //!   DID, URI, space key, label value or token.
 
+pub(crate) mod access;
 pub(crate) mod blob;
 pub(crate) mod blocklists;
 pub(crate) mod client;
@@ -276,7 +277,6 @@ impl Umbrae {
 
     /// The Umbrae bans: the set `serve` shares with the executor, else one
     /// of its own (tests).
-    #[allow(dead_code)]
     pub(crate) fn bans(&self) -> &crate::private_tier::umbrae_bans::Bans {
         self.bans.get_or_init(crate::private_tier::umbrae_bans::Bans::default)
     }

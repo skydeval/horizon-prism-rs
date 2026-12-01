@@ -11,6 +11,7 @@ use axum::response::Response;
 use serde_json::json;
 
 use super::Kind;
+use super::access::UmbraeAccess;
 use super::routes::{UmbraeState, private_json};
 use crate::xrpc::auth::Params;
 use crate::xrpc::errors::XrpcError;
@@ -138,15 +139,24 @@ async fn app_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, meth
 /// A serving-app call's caller, whatever the switches: a service-auth
 /// token for `method` (`iss` the caller, `aud` this Prism bare or
 /// `#umbrae_app`, `lxm` the method); the `private` bucket by the caller;
-/// an account Prism admits, else 403 `NotAdmitted`.
+/// an account Prism admits (a member, or an Umbrae user while open access
+/// is on), else 403 `NotAdmitted`; a banned account 403 `Banned`.
 pub(super) async fn service_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
     let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
     let caller = crate::xrpc::auth::authenticate_for(&s.app, authorization, method, Some(&app_fragments())).await?;
     let ip = crate::xrpc::auth::request_ip(&s.app, headers, peer);
     s.app.limits.charge(method, crate::xrpc::rate_limit::Family::Private, Some(&caller.did), ip)?;
-    match crate::xrpc::auth::member_state(&s.app, &caller.did).await? {
-        crate::aggregations::enroll::Enrollment::Member { .. } => Ok(caller.did),
-        _ => Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This managing app does not admit the account")),
+    admits(s, &caller.did).await?;
+    Ok(caller.did)
+}
+
+/// Whether this managing app admits `did`: [`UmbraeAccess`] `Member` or
+/// `Open`; `Banned` is 403 `Banned`, `Refused` 403 `NotAdmitted`.
+async fn admits(s: &UmbraeState, did: &str) -> Result<(), XrpcError> {
+    match s.umbrae.access(did).await? {
+        UmbraeAccess::Member | UmbraeAccess::Open => Ok(()),
+        UmbraeAccess::Banned => Err(super::access::banned()),
+        UmbraeAccess::Refused => Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This managing app does not admit the account")),
     }
 }
 
@@ -191,14 +201,10 @@ async fn get_community(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectI
     let ip = crate::xrpc::auth::request_ip(&s.app, &headers, peer);
     s.app.limits.charge(GET_COMMUNITY, crate::xrpc::rate_limit::Family::Private, Some(&token.did), ip)?;
     let labeler = s.umbrae.kept_community(&key).and_then(|c| s.umbrae.labeler_account(&c)).is_some_and(|w| w == token.did);
-    let caller = if labeler {
-        token.did
-    } else {
-        match crate::xrpc::auth::member_state(&s.app, &token.did).await? {
-            crate::aggregations::enroll::Enrollment::Member { .. } => token.did,
-            _ => return Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This managing app does not admit the account")),
-        }
-    };
+    if !labeler {
+        admits(&s, &token.did).await?;
+    }
+    let caller = token.did;
     Ok(answer(&settle(GET_COMMUNITY, s.umbrae.get_community(&caller, &key).await)?))
 }
 

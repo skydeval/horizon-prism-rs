@@ -392,7 +392,7 @@ impl Umbrae {
             Vec::new()
         };
         let private = self.private_audience(viewer, &listing).await?;
-        let source = Audiences { by_uri, everyone: self.switches().everyone && ctx.is_member(viewer), communities: self.switches().communities.then(|| self.kept()), private };
+        let source = Audiences { by_uri, everyone: self.switches().everyone && self.everyone_admitted(viewer, ctx.is_member(viewer)), communities: self.switches().communities.then(|| self.kept()), private };
         // Umbrae v0.10.6: each profile space's status, shown exactly where
         // the profile is while current; the reader's own limit without a
         // duration.

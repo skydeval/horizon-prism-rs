@@ -346,15 +346,9 @@ impl Umbrae {
         Ok(out)
     }
 
-    /// Whether `did` is a ready member: who may see Umbrae labelers.
-    pub(crate) async fn ready_member(&self, did: &str) -> Result<bool, sqlx::Error> {
-        let ready: Option<bool> = sqlx::query_scalar("SELECT ready_at IS NOT NULL FROM members WHERE did = $1").bind(did).fetch_optional(&self.pool).await?;
-        Ok(ready == Some(true))
-    }
-
     /// The labels on hidden posts a viewer may see: the twins' (shown to
-    /// anyone who may see the post), and, for a ready member, the Umbrae
-    /// labelers'.
+    /// anyone who may see the post), and, for a ready member or an Umbrae
+    /// user ([`Self::umbrae_viewer`]), the Umbrae labelers'.
     ///
     /// # Errors
     ///
@@ -362,7 +356,7 @@ impl Umbrae {
     pub(crate) async fn hidden_post_labels(&self, viewer: Option<&str>, uris: &[String], _ctx: &Ctx) -> Result<HashMap<String, Vec<Value>>, sqlx::Error> {
         let mut out = self.twin_labels(uris).await?;
         if let Some(v) = viewer
-            && self.ready_member(v).await?
+            && self.umbrae_viewer(v).await?
         {
             for (k, labels) in self.labels_for(v, uris).await? {
                 out.entry(k).or_default().extend(labels);

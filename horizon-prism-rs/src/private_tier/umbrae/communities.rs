@@ -342,6 +342,11 @@ impl Umbrae {
     /// (already the space's authority): from memory only (v2 §4).
     pub(crate) async fn check_access(&self, space: &SpaceRef, repo: Option<&str>, client_id: Option<&str>) -> (Answer, &'static str, Option<i64>) {
         let own_client = |c: Option<&str>| c.is_some() && c.map(str::to_string) == self.own_client_id();
+        // Umbrae bans: nothing for a banned account, nor on a space whose
+        // authority is banned, of any kind.
+        if self.banned(space.authority()) || repo.is_some_and(|r| self.banned(r)) {
+            return (Answer::NONE, "banned", None);
+        }
         match Kind::of(space) {
             Some(Kind::Community) => {
                 let kept = self.kept();
@@ -369,7 +374,8 @@ impl Umbrae {
                 let Some(repo) = repo else { return (Answer::NONE, "no_repo", None) };
                 let Some(h) = self.hydrator.get() else { return (Answer::NONE, "not_ready", None) };
                 let sets = h.scope().read_guard().await;
-                if !sets.is_member(space.authority()) {
+                // Admitted: a member, or an Umbrae user while open access is on.
+                if !self.everyone_admitted(space.authority(), sets.is_member(space.authority())) {
                     return (Answer::NONE, "owner_not_admitted", None);
                 }
                 // Umbrae v0.9.0: replies, likes and reposts of an everyone
@@ -384,7 +390,7 @@ impl Umbrae {
                     (Answer::WRITE, "labeler", None)
                 } else if super::blocklists::hides(&self.pool, space.authority(), repo).await.unwrap_or(true) || super::blocklists::hides(&self.pool, repo, space.authority()).await.unwrap_or(true) {
                     (Answer::NONE, "hidden_block", None)
-                } else if sets.is_member(repo) {
+                } else if self.everyone_admitted(repo, sets.is_member(repo)) {
                     (Answer::FULL, "admitted", None)
                 } else {
                     (Answer::NONE, "not_admitted", None)
@@ -786,8 +792,9 @@ impl Umbrae {
     }
 
     /// After `did` left a community or was removed: when it's a member of
-    /// none here and not an account Prism admits, its held profile space
-    /// goes (v2 §8), and its block space (Umbrae v0.10.6).
+    /// none here and not an account Prism admits (a member, or an Umbrae
+    /// user while open access is on), its held profile space goes,
+    /// and its block space (Umbrae v0.10.6).
     ///
     /// # Errors
     ///
@@ -797,7 +804,7 @@ impl Umbrae {
             return Ok(());
         }
         let admitted = match self.hydrator.get() {
-            Some(h) => h.scope().read_guard().await.is_member(did),
+            Some(h) => self.everyone_admitted(did, h.scope().read_guard().await.is_member(did)),
             None => true,
         };
         if admitted {

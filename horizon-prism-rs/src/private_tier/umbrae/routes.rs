@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use super::Umbrae;
 use super::delegations::{Entry, MAX_ENTRIES};
 use super::notify::{BODY_CAP, Confirmed, PER_SEC, Window};
+use super::access::UmbraeAccess;
 use crate::xrpc::AppState;
-use crate::xrpc::auth::prepare_private_own;
 use crate::xrpc::errors::XrpcError;
 
 pub const PUT_DELEGATIONS: &str = "app.nearhorizon.umbrae.putDelegations";
@@ -209,16 +209,13 @@ struct DelegationIn {
 }
 
 async fn put_delegations(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
-    let caller = prepare_private_own(&s.app, &headers, peer, PUT_DELEGATIONS).await?;
-    if !is_direct(&headers) {
-        return Err(XrpcError::not_enrolled());
-    }
+    let caller = member(&s, &headers, peer, PUT_DELEGATIONS).await?;
     let input: DelegationsIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: delegations is required"))?;
     if input.delegations.len() > MAX_ENTRIES {
         return Err(XrpcError::invalid(format!("Error: at most {MAX_ENTRIES} delegations")));
     }
     let entries = input.delegations.into_iter().map(|d| Entry { space: d.space, token: d.token }).collect();
-    let answer = s.umbrae.put_delegations(&caller.did, entries).await?;
+    let answer = s.umbrae.put_delegations(&caller, entries).await?;
     let results: Vec<Value> = answer.results.iter().map(|(space, st)| json!({"space": space, "status": st.word()})).collect();
     Ok(private_json(
         StatusCode::OK,
@@ -226,14 +223,32 @@ async fn put_delegations(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     ))
 }
 
-/// A member method's gate: a signed-in member (ready or not), a direct
-/// call; anyone else gets the non-member answer.
+/// An Umbrae method's caller: authenticated, charged to the `private`
+/// bucket by its DID (a banned caller too), then its [`UmbraeAccess`].
+pub(super) async fn umbrae_caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<(String, UmbraeAccess), XrpcError> {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let caller = crate::xrpc::auth::authenticate(&s.app, authorization, method).await?;
+    let ip = crate::xrpc::auth::request_ip(&s.app, headers, peer);
+    s.app.limits.charge(method, crate::xrpc::rate_limit::Family::Private, Some(&caller.did), ip)?;
+    let access = s.umbrae.access(&caller.did).await?;
+    Ok((caller.did, access))
+}
+
+/// A member method's gate (`putDelegations` and the direct reads): a
+/// signed-in member (ready or not) or, with open access on, an Umbrae
+/// user, on a direct call; a banned account gets 403 `Banned`; anyone else
+/// the non-member answer.
 pub(super) async fn member(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
-    let caller = prepare_private_own(&s.app, headers, peer, method).await?;
+    let (did, access) = umbrae_caller(s, headers, peer, method).await?;
+    match access {
+        UmbraeAccess::Banned => return Err(super::access::banned()),
+        UmbraeAccess::Refused => return Err(XrpcError::not_enrolled()),
+        UmbraeAccess::Member | UmbraeAccess::Open => {}
+    }
     if !is_direct(headers) {
         return Err(XrpcError::not_enrolled());
     }
-    Ok(caller.did)
+    Ok(did)
 }
 
 /// Wait out a read's timing floor.
@@ -1008,7 +1023,7 @@ async fn get_hidden_post(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
         return Err(not_found());
     }
     record(&pool, &Read { viewer, subject: &subject, author: Some(uri.author()), outcome: Outcome::Shown, cid: Some(&row.cid) }).await.map_err(|_| unlogged())?;
-    let member = matches!(crate::xrpc::auth::member_state(&s.app, viewer).await?, crate::aggregations::enroll::Enrollment::Member { ready: true, .. });
+    let member = s.umbrae.umbrae_viewer(viewer).await?;
     let view = s.umbrae.moderator_view(&row, uri.author(), member.then_some(viewer)).await?;
     super::reads(GET_HIDDEN_POST, "ok");
     Ok(private_json(StatusCode::OK, &json!({"post": view})))
@@ -1024,20 +1039,21 @@ async fn client_metadata(State(s): State<UmbraeState>) -> Response {
     r
 }
 
-/// A labeler method's viewer: a ready member on a direct call; anyone
-/// else, `None` (the same answer as for nobody).
+/// A labeler method's viewer: a ready member or an Umbrae user on a
+/// direct call; anyone else, a banned account included, `None` (the same
+/// answer as for nobody).
 async fn labeler_viewer(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<Option<String>, XrpcError> {
-    let caller = prepare_private_own(&s.app, headers, peer, method).await;
-    let Ok(caller) = caller else {
+    let caller = umbrae_caller(s, headers, peer, method).await;
+    let Ok((did, access)) = caller else {
         return match caller {
             Err(e) if e.status == StatusCode::TOO_MANY_REQUESTS => Err(e),
             _ => Ok(None),
         };
     };
-    if !is_direct(headers) || !s.umbrae.ready_member(&caller.did).await? {
+    if !access.passes() || !is_direct(headers) || !s.umbrae.umbrae_viewer(&did).await? {
         return Ok(None);
     }
-    Ok(Some(caller.did))
+    Ok(Some(did))
 }
 
 /// `getLabelers`: the Umbrae labelers, to ready members only; anyone else
@@ -1093,7 +1109,7 @@ pub(crate) async fn marker(State(s): State<UmbraeState>, request: axum::extract:
     if is_direct(request.headers())
         && let Some(method) = request.uri().path().strip_prefix("/xrpc/").map(str::to_string)
         && let Ok(caller) = crate::xrpc::auth::authenticate(&s.app, Some(&authorization), &method).await
-        && s.umbrae.ready_member(&caller.did).await.unwrap_or(false)
+        && s.umbrae.umbrae_viewer(&caller.did).await.unwrap_or(false)
     {
         viewer = Some(caller.did);
     }

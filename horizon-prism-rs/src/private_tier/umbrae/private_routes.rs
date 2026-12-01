@@ -72,15 +72,23 @@ async fn caller(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: 
     let c = crate::xrpc::auth::authenticate_for(&s.app, authorization, method, Some(&super::community_routes::app_fragments())).await?;
     let ip = crate::xrpc::auth::request_ip(&s.app, headers, peer);
     s.app.limits.charge(method, crate::xrpc::rate_limit::Family::Private, Some(&c.did), ip)?;
+    // A banned account may not use Umbrae here, as a viewer either.
+    if s.umbrae.banned(&c.did) {
+        return Err(super::access::banned());
+    }
     Ok(c.did)
 }
 
-/// An owner's call: as [`caller`], and an account Prism admits.
+/// An owner's call: as [`caller`], and a member. Private-account owners
+/// stay members-only under open access: an Umbrae user's `#following`,
+/// `#mutuals` and `#list` rules would read a public index Prism doesn't
+/// keep for it, and grant nothing.
 async fn owner(s: &UmbraeState, headers: &HeaderMap, peer: SocketAddr, method: &str) -> Result<String, XrpcError> {
     let did = caller(s, headers, peer, method).await?;
-    match crate::xrpc::auth::member_state(&s.app, &did).await? {
-        crate::aggregations::enroll::Enrollment::Member { .. } => Ok(did),
-        _ => Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This serving app does not admit the account")),
+    match s.umbrae.access(&did).await? {
+        super::access::UmbraeAccess::Member => Ok(did),
+        super::access::UmbraeAccess::Banned => Err(super::access::banned()),
+        super::access::UmbraeAccess::Open | super::access::UmbraeAccess::Refused => Err(XrpcError::new(StatusCode::FORBIDDEN, "NotAdmitted", "This serving app does not admit the account")),
     }
 }
 

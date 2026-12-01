@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use super::super::Umbrae;
 use super::super::fake::{Host, tid};
-use super::engine::{ALICE, CAROL, delegate, post, setup, umbrae_over};
+use super::engine::{ALICE, BOB, CAROL, delegate, post, setup, umbrae_over};
 use super::serving::people;
 use crate::farsight::lookup::tests::{Fake, engine};
 use crate::test_support::TestDb;
 
-/// A non-member, in Farsight's DID form (24 characters after `did:plc:`).
+/// Non-members, in Farsight's DID form (24 characters after `did:plc:`).
 const ERIN: &str = "did:plc:umbraeerineeeeeeeeeeeeee";
+const DAVE: &str = "did:plc:umbraedavedddddddddddddd";
 
 /// Another subsystem over the same database and host, its hydrator asking
 /// a fresh fake Farsight (each fake has a cache of its own), its spaces
@@ -101,3 +102,215 @@ async fn a_non_member_writer_is_seen_once_farsight_shows_the_pair_clear() {
 }
 
 
+/// The live switches: communities, everyone and private accounts on, open
+/// access as `open`.
+fn switches(u: &Umbrae, open: bool) {
+    let _ = u.live.set(crate::admin::settings::LiveSettings::default());
+    u.live.get().expect("live").update(|v| {
+        v.umbrae_communities_enabled = true;
+        v.umbrae_communities_everyone = true;
+        v.umbrae_private_accounts_enabled = true;
+        v.umbrae_open_access = open;
+    });
+}
+
+/// A non-member's actors row and writer status, active.
+async fn non_member(pool: &sqlx::PgPool, did: &str) {
+    crate::test_support::actors::put(pool, did, &[("account_status", "'active'"), ("status_checked_at", "now()")]).await;
+    writer_active(pool, did).await;
+}
+
+async fn ban(u: &Umbrae, did: &str) {
+    assert!(crate::private_tier::umbrae_bans::ban(&u.pool, did, "did:plc:operator").await.expect("ban"));
+    u.bans().reload(&u.pool).await.expect("reload");
+}
+
+/// The helper: a ban first, then membership, then the switch; `admitted`
+/// is `is_member` with the switch off; a banned account never sees the
+/// Umbrae labelers.
+#[tokio::test]
+async fn access_is_ban_then_member_then_open() {
+    use super::super::access::UmbraeAccess;
+    let Some((db, _host, u, _space)) = setup("umbrae_open_access_helper").await else { return };
+    people(&u.pool, &[ALICE]).await;
+    switches(&u, false);
+    assert_eq!(u.access(ALICE).await.expect("a"), UmbraeAccess::Member);
+    assert_eq!(u.access(DAVE).await.expect("a"), UmbraeAccess::Refused);
+    assert!(!u.everyone_admitted(DAVE, false) && u.everyone_admitted(ALICE, true));
+    assert!(!u.umbrae_viewer(DAVE).await.expect("v"));
+    switches(&u, true);
+    assert_eq!(u.access(DAVE).await.expect("a"), UmbraeAccess::Open);
+    assert!(u.everyone_admitted(DAVE, false));
+    assert!(u.umbrae_viewer(DAVE).await.expect("v") && u.umbrae_viewer(ALICE).await.expect("v"));
+    ban(&u, DAVE).await;
+    ban(&u, ALICE).await;
+    assert_eq!(u.access(DAVE).await.expect("a"), UmbraeAccess::Banned);
+    assert_eq!(u.access(ALICE).await.expect("a"), UmbraeAccess::Banned, "members alike");
+    assert!(!u.everyone_admitted(DAVE, false));
+    assert!(!u.umbrae_viewer(DAVE).await.expect("v") && !u.umbrae_viewer(ALICE).await.expect("v"));
+    db.drop_db().await;
+}
+
+/// `checkAccess` on everyone spaces: off, a non-member gets `not_admitted`
+/// and its own space `owner_not_admitted`; on, it reads and writes a
+/// member's (`FULL`) and its own answers; banned, `NONE` (`banned`) as the
+/// repo, and for every repo on a banned authority's space. A group is never
+/// answered, whoever asks.
+#[tokio::test]
+async fn everyone_spaces_take_umbrae_users_while_open() {
+    use super::super::communities::Answer;
+    let Some((db, _host, u, space)) = setup("umbrae_open_check_access").await else { return };
+    let sets = crate::aggregations::ScopeSets { members: [ALICE.to_string(), BOB.to_string()].into_iter().collect(), ..Default::default() };
+    let _ = u.hydrator.set(crate::hydration::testing::hydrator(&u.pool, sets));
+    let everyone = |owner: &str| umbrae_core::uri::SpaceRef::new(owner, umbrae::SPACE_TYPE, umbrae_lexicons::EVERYONE_SKEY).expect("space");
+    let (alice, dave) = (everyone(ALICE), everyone(DAVE));
+    switches(&u, false);
+    assert_eq!(u.check_access(&alice, Some(BOB), None).await.0, Answer::FULL, "a member, as today");
+    assert_eq!(u.check_access(&alice, Some(DAVE), None).await.1, "not_admitted");
+    assert_eq!(u.check_access(&dave, Some(DAVE), None).await.1, "owner_not_admitted");
+    switches(&u, true);
+    let (a, why, _) = u.check_access(&alice, Some(DAVE), None).await;
+    assert_eq!((a, why), (Answer::FULL, "admitted"));
+    let (a, why, _) = u.check_access(&dave, Some(DAVE), None).await;
+    assert_eq!((a, why), (Answer::FULL, "owner"));
+    assert_eq!(u.check_access(&dave, Some(BOB), None).await.0, Answer::FULL, "a member in an Umbrae user's everyone space");
+    assert_eq!(u.check_access(&space, Some(DAVE), None).await.0, Answer::NONE, "a group is never opened");
+    ban(&u, DAVE).await;
+    assert_eq!(u.check_access(&alice, Some(DAVE), None).await.1, "banned");
+    assert_eq!(u.check_access(&dave, Some(BOB), None).await.1, "banned", "a banned authority's space");
+    ban(&u, ALICE).await;
+    assert_eq!(u.check_access(&alice, Some(BOB), None).await.1, "banned");
+    db.drop_db().await;
+}
+
+/// Not a shortcut: with open access on, an Umbrae user not listed in a
+/// members' group gets nothing from it on any read, while an Umbrae user
+/// the group lists reads it (with Farsight showing the pairs clear).
+#[tokio::test]
+async fn open_access_opens_no_group() {
+    let Some((db, host, u, space)) = setup("umbrae_open_no_shortcut").await else { return };
+    host.put(&space, ALICE, "tools.umbrae.post", &tid(100), &post("for the group"));
+    let (_, id) = delegate(&host, &u, BOB, &space).await;
+    u.sync_one(id.expect("id"), false).await.expect("sync");
+    people(&u.pool, &[ALICE, BOB]).await;
+    non_member(&u.pool, CAROL).await;
+    non_member(&u.pool, DAVE).await;
+    let (u, _) = with_farsight(&db, &host, |_| {}).await;
+    switches(&u, true);
+    let p = space.record(ALICE, "tools.umbrae.post", &tid(100)).expect("u").to_string();
+    assert_eq!(uris(&u.posts(CAROL, std::slice::from_ref(&p)).await.expect("posts")), std::slice::from_ref(&p), "a listed Umbrae user reads");
+    assert!(uris(&u.posts(DAVE, std::slice::from_ref(&p)).await.expect("posts")).is_empty());
+    assert!(u.spaces_view(DAVE).await.expect("spaces")["spaces"].as_array().expect("a").is_empty());
+    assert!(u.feed(DAVE, None, 50, None).await.expect("feed").items.is_empty());
+    assert!(u.thread(DAVE, &p, 6, 6).await.expect("thread").is_none());
+    assert!(u.notifications(DAVE, 50, None).await.expect("n").0.items.is_empty());
+    db.drop_db().await;
+}
+
+/// One call over HTTP: `(status, body)`.
+async fn call(base: &str, method: &str, who: &str, key: u8, get: bool, body: serde_json::Value) -> (u16, serde_json::Value) {
+    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, mint, signing_key};
+    let nsid = method.split('?').next().unwrap_or(method);
+    let token = mint(&signing_key(key), who, &format!("did:web:{AUDIENCE_HOST}"), Some(nsid));
+    let client = reqwest::Client::new();
+    let url = format!("{base}/xrpc/{method}");
+    let r = if get { client.get(url) } else { client.post(url).json(&body) };
+    let r = r.header("authorization", format!("Bearer {token}")).header(super::super::routes::DIRECT_HEADER, "1").send().await.expect("request");
+    (r.status().as_u16(), r.json().await.unwrap_or(serde_json::Value::Null))
+}
+
+/// A server over `u`, its private bucket `limits`.
+async fn serve(u: &Arc<Umbrae>, keys: &[(&str, u8)], limits: crate::xrpc::RateLimits) -> String {
+    use crate::kryphocron_glue::jwt::tests::{StubFetcher, signing_key, verifier};
+    let fetcher = StubFetcher::default();
+    for (did, key) in keys {
+        fetcher.set_key(did, signing_key(*key));
+    }
+    let (auth, drainer) = verifier(fetcher, 10, 4);
+    std::mem::forget(drainer);
+    let app = crate::xrpc::AppState {
+        hydrator: crate::hydration::testing::hydrator(&u.pool, crate::aggregations::ScopeSets::default()),
+        auth: Arc::new(auth),
+        limits,
+        enroller: None,
+        trusted_proxy: "172.30.0.10".parse().expect("ip"),
+        did_document: Arc::new(serde_json::json!({})),
+        membership: Default::default(),
+    };
+    let state = super::super::routes::UmbraeState {
+        app: app.clone(),
+        umbrae: Arc::clone(u),
+        window: Arc::default(),
+        floors: crate::config::PrivateReadFloors::default(),
+        blobs: Arc::new(tokio::sync::Semaphore::new(1)),
+        blob_viewers: Arc::default(),
+        readers: super::super::readers::Readers::new(None, Vec::new(), None),
+    };
+    let cfg = crate::xrpc::router::FinalConfig { not_ready_retry_secs: 7, public: crate::honest_501::PublicMessages::default() };
+    let router = crate::xrpc::router::finalize(super::super::routes::router(state, true), app, cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.expect("serve") });
+    format!("http://{addr}")
+}
+
+/// Every gate over HTTP. Off: a non-member gets today's answers exactly.
+/// On: it passes `putDelegations`, the direct reads and the community
+/// methods; private-account `register` stays `NotAdmitted`. Banned, member
+/// or not: 403 `Banned` on each, the private-account viewer methods too,
+/// and empty labeler answers; a banned caller is still charged.
+#[tokio::test]
+async fn the_gates_over_http() {
+    use serde_json::json;
+    use umbrae_lexicons::{COMMUNITY_LIST_MINE, PRIVATE_GET_ACCESS, PRIVATE_REGISTER};
+    use super::super::routes::{GET_LABELERS, GET_SPACES, PUT_DELEGATIONS};
+    let Some((db, _host, u, _space)) = setup("umbrae_open_gates_http").await else { return };
+    people(&u.pool, &[BOB]).await;
+    switches(&u, false);
+    let base = serve(&u, &[(BOB, 3), (DAVE, 4)], crate::xrpc::RateLimits::new()).await;
+    let delegations = json!({"delegations": []});
+    let not_enrolled = json!({"error": "NotEnrolled", "message": "Not enrolled in this AppView"});
+    let not_admitted = |who: &str| json!({"error": "NotAdmitted", "message": format!("This {who} app does not admit the account")});
+    let banned = json!({"error": "Banned", "message": "This account may not use Umbrae here"});
+
+    // Off: today's answers.
+    assert_eq!(call(&base, PUT_DELEGATIONS, DAVE, 4, false, delegations.clone()).await, (400, not_enrolled.clone()));
+    assert_eq!(call(&base, GET_SPACES, DAVE, 4, true, json!(null)).await, (400, not_enrolled.clone()));
+    assert_eq!(call(&base, COMMUNITY_LIST_MINE, DAVE, 4, true, json!(null)).await, (403, not_admitted("managing")));
+    assert_eq!(call(&base, PRIVATE_REGISTER, DAVE, 4, false, json!({})).await, (403, not_admitted("serving")));
+    assert_eq!(call(&base, GET_LABELERS, DAVE, 4, true, json!(null)).await, (200, json!({"labelers": []})));
+    assert_eq!(call(&base, GET_SPACES, BOB, 3, true, json!(null)).await.0, 200, "a member");
+
+    // On: an Umbrae user passes; an owner stays a member.
+    switches(&u, true);
+    assert_eq!(call(&base, PUT_DELEGATIONS, DAVE, 4, false, delegations.clone()).await.0, 200);
+    let (status, body) = call(&base, GET_SPACES, DAVE, 4, true, json!(null)).await;
+    assert_eq!((status, body["spaces"].as_array().map(Vec::len)), (200, Some(0)), "nothing it isn't listed in");
+    assert_eq!(call(&base, COMMUNITY_LIST_MINE, DAVE, 4, true, json!(null)).await.0, 200);
+    assert_eq!(call(&base, PRIVATE_REGISTER, DAVE, 4, false, json!({})).await, (403, not_admitted("serving")), "owners stay members");
+
+    // Banned, member or not.
+    ban(&u, DAVE).await;
+    ban(&u, BOB).await;
+    for (who, key) in [(DAVE, 4), (BOB, 3)] {
+        assert_eq!(call(&base, PUT_DELEGATIONS, who, key, false, delegations.clone()).await, (403, banned.clone()), "{who}");
+        assert_eq!(call(&base, GET_SPACES, who, key, true, json!(null)).await, (403, banned.clone()), "{who}");
+        assert_eq!(call(&base, COMMUNITY_LIST_MINE, who, key, true, json!(null)).await, (403, banned.clone()), "{who}");
+        assert_eq!(call(&base, PRIVATE_REGISTER, who, key, false, json!({})).await, (403, banned.clone()), "{who}");
+        assert_eq!(call(&base, &format!("{PRIVATE_GET_ACCESS}?actor={ALICE}"), who, key, true, json!(null)).await.1, banned.clone(), "{who}: a viewer method");
+        assert_eq!(call(&base, GET_LABELERS, who, key, true, json!(null)).await, (200, json!({"labelers": []})), "{who}");
+    }
+
+    // Still charged: past the private burst, 429 instead of 403.
+    let tight = crate::config::RateLimitsConfig { private: crate::config::RateClassConfig::new(0.001, 2), ..crate::config::RateLimitsConfig::default() };
+    let base = serve(&u, &[(DAVE, 4)], crate::xrpc::RateLimits::from_config(&tight)).await;
+    let statuses: Vec<u16> = {
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            out.push(call(&base, GET_SPACES, DAVE, 4, true, json!(null)).await.0);
+        }
+        out
+    };
+    assert_eq!(statuses, [403, 403, 429]);
+    db.drop_db().await;
+}
