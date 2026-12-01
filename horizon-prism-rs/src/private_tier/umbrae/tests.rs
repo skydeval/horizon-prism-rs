@@ -1100,14 +1100,6 @@ mod labelers {
     }
 }
 
-/// The pin: the vendored export is Umbrae `v0.10.13` (new-post notifications, `umbrae::notify`).
-#[test]
-fn umbrae_is_pinned_at_v0_10_13() {
-    let pinned = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/umbrae/PINNED")).expect("PINNED");
-    let lines: Vec<&str> = pinned.lines().collect();
-    assert_eq!(lines, ["tag v0.10.13", "commit 94ab8f06bb46fe7c18a22b351e0ad7963fcdf866"]);
-}
-
 /// Umbrae v0.7.4: the one hidden profile in the owner's profile space.
 #[path = "profile_space_tests.rs"]
 mod profile_space;

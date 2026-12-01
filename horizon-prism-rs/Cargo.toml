@@ -108,12 +108,11 @@ rustix = { version = "1", features = ["fs"] }
 # The record codec: zstd with trained dictionaries.
 # Already in the graph.
 zstd = "0.13"
-# Umbrae (hidden-post groups, private labelers), vendored at its pinned tag
-# into vendor/ (outside git); build.rs checks the pin.
-umbrae-core = { path = "vendor/umbrae/umbrae/crates/umbrae-core" }
-umbrae-lexicons = { path = "vendor/umbrae/umbrae/crates/umbrae-lexicons" }
-umbrae = { path = "vendor/umbrae/umbrae/crates/umbrae" }
-umbrae-sync = { path = "vendor/umbrae/umbrae/crates/umbrae-sync" }
+# Umbrae: post groups, communities, private accounts and labelers.
+umbrae-core = "0.10.16"
+umbrae-lexicons = "0.10.16"
+umbrae = "0.10.16"
+umbrae-sync = "0.10.16"
 # The confidential client's key and its attestations. Already in the graph.
 p256 = { version = "0.13", features = ["ecdsa"] }
 # Badge images (badge design v1 §3): an SVG rasterised by resvg (no text,

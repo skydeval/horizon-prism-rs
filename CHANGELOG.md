@@ -13,7 +13,7 @@ released.
 
 ## [0.3.0] (2026-12-01)
 
-Umbrae support.
+Umbrae support (Umbrae 0.10.16).
 
 ### Added
 
