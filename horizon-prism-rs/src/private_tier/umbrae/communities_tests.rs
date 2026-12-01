@@ -196,16 +196,24 @@ async fn members_spaces_are_one_community() {
 }
 
 /// New Umbrae post notifications: a community's top-level posts notify a
-/// reader whose preference record says `all`, not `groups`; a reply in
-/// another member's space never does.
+/// reader whose preference record says `all`, not `groups`, from the
+/// version's start; a reply in another member's space never does, nor a
+/// post in a lookalike space of a community Prism doesn't manage.
 #[tokio::test]
 async fn new_posts_in_a_community_need_all() {
+    use std::time::Duration;
     use umbrae_lexicons::NOTIFICATION_PREFS;
+    // Placed at Prism's first sighting (`sort_at`).
+    const LATER: &str = "2099-01-01T00:00:00.000Z";
+    let fresh = |text: &str| json!({"$type": POST, "text": text, "createdAt": LATER});
     let Some(w) = world("umbrae_cv2_new_posts").await else { return };
-    let (a, b) = (w.make(ALICE, OWN), w.make(BOB, OWN));
-    let pc = w.host.put(&a, ALICE, POST, &tid(90), &post("alice was here"));
-    w.host.put(&b, BOB, POST, &tid(91), &post("bob was here"));
-    assert_eq!(w.u.renew_communities().await.expect("renew"), 2);
+    assert!(w.u.admin_set_member(w.id, EVE, Role::Writer, "did:plc:operator").await.expect("db"));
+    let (a, b, e) = (w.make(ALICE, OWN), w.make(BOB, OWN), w.make(EVE, OTHER));
+    let pc = w.host.put(&a, ALICE, POST, &tid(90), &fresh("alice was here"));
+    w.host.put(&b, BOB, POST, &tid(91), &fresh("bob was here"));
+    w.host.put(&e, EVE, POST, &tid(92), &fresh("eve was here"));
+    w.u.renew_communities().await.expect("renew");
+    assert!(w.u.held_space(&e.to_string()).expect("held").state.community.is_none(), "the lookalike is no community of Prism's");
     w.host.account(DAN);
     let om = umbrae::space::only_me_space(DAN).expect("only-me");
     w.host.group(&om, &umbrae::space::only_me_policy(), &[]);
@@ -214,13 +222,18 @@ async fn new_posts_in_a_community_need_all() {
     let set = |p: &str| {
         w.host.put(&om, DAN, NOTIFICATION_PREFS, umbrae_lexicons::SELF_RKEY, &json!({"$type": NOTIFICATION_PREFS, "newPosts": p, "createdAt": AT}));
         let u = Arc::clone(&w.u);
-        async move { u.sync_one(omid, false).await.expect("sync") }
+        async move {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let s = u.sync_one(omid, false).await.expect("sync");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            s
+        }
     };
     w.u.unread_count(DAN).await.expect("seed");
     set("groups").await;
-    w.host.put(&a, ALICE, POST, &tid(200), &post("new in art"));
+    w.host.put(&a, ALICE, POST, &tid(200), &fresh("new in art"));
     let pref = json!({"uri": a.record(ALICE, POST, &tid(90)).expect("u").to_string(), "cid": pc.to_string()});
-    w.host.put(&b, BOB, POST, &tid(201), &json!({"$type": POST, "text": "a reply", "createdAt": AT, "reply": {"root": pref, "parent": pref}}));
+    w.host.put(&b, BOB, POST, &tid(201), &json!({"$type": POST, "text": "a reply", "createdAt": LATER, "reply": {"root": pref, "parent": pref}}));
     w.sync_all().await;
     let p200 = a.record(ALICE, POST, &tid(200)).expect("u").to_string();
     assert!(w.sees(DAN, &p200).await);
@@ -231,12 +244,13 @@ async fn new_posts_in_a_community_need_all() {
     assert!(posts(Arc::clone(&w.u)).await.is_empty(), "groups: no community posts");
     // `all` from its change: the earlier post stays out.
     set("all").await;
-    assert!(posts(Arc::clone(&w.u)).await.is_empty(), "first seen before the change");
-    w.host.put(&a, ALICE, POST, &tid(202), &post("newer in art"));
-    w.host.put(&b, BOB, POST, &tid(203), &json!({"$type": POST, "text": "another reply", "createdAt": AT, "reply": {"root": pref, "parent": pref}}));
+    assert!(posts(Arc::clone(&w.u)).await.is_empty(), "posted before the change");
+    w.host.put(&a, ALICE, POST, &tid(202), &fresh("newer in art"));
+    w.host.put(&b, BOB, POST, &tid(203), &json!({"$type": POST, "text": "another reply", "createdAt": LATER, "reply": {"root": pref, "parent": pref}}));
+    w.host.put(&e, EVE, POST, &tid(204), &fresh("in the lookalike"));
     w.sync_all().await;
     let p202 = a.record(ALICE, POST, &tid(202)).expect("u").to_string();
-    assert_eq!(posts(Arc::clone(&w.u)).await, vec![p202], "all: the top-level post, not the reply");
+    assert_eq!(posts(Arc::clone(&w.u)).await, vec![p202], "all: the top-level post, not the reply or the lookalike");
     assert_eq!(w.u.unread_count(DAN).await.expect("unread"), 1);
     w.db.drop_db().await;
 }
