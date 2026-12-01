@@ -15,7 +15,8 @@ released.
 
 - **Open Umbrae** (`umbrae.open_access.enabled`, Modules > Umbrae): any
   signed-in account whose PDS supports spaces may use Prism as its Umbrae
-  app without being a member.
+  app without being a member. `getMembership` answers `permissions.umbrae`;
+  `umbrae.open` is listed in its features and in `getPublicFeatures`.
 - **Umbrae bans** (Modules > Umbrae; `umbrae ban`, `umbrae unban`): a
   banned account may no longer use Umbrae here; its Umbrae posts are hidden
   at once, kept for moderators for `umbrae.bans.mod_retention_days`, then

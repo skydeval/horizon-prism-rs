@@ -7,8 +7,9 @@
 //!   there is nothing: never `404` or `501`, in every public-indexing mode.
 //!   A client takes a missing entry in a `200` as no, and no answer at all
 //!   as an older Prism.
-//! - Today the one possible entry is `amp`, while `music.access` is
-//!   `everyone`. Never `music.*`: the music modules are members-only.
+//! - Entries: `amp`, while `music.access` is `everyone`; `umbrae.open`,
+//!   while open Umbrae is on (sign in to post with Umbrae here). Never
+//!   `music.*`: the music modules are members-only.
 //! - `Cache-Control: public, max-age=60`: a switch, so an operator turning
 //!   one off sees it take effect within a minute.
 
@@ -21,7 +22,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
 
-use super::membership::FEATURE_AMP;
+use super::membership::{FEATURE_AMP, FEATURE_UMBRAE_OPEN};
 use crate::admin::settings::LiveValues;
 use crate::config::MusicAccess;
 use crate::xrpc::AppState;
@@ -33,12 +34,16 @@ pub const GET_PUBLIC_FEATURES: &str = "app.nearhorizon.server.getPublicFeatures"
 /// Its `Cache-Control`.
 pub const CACHE_CONTROL: &str = "public, max-age=60";
 
-/// The features a signed-out visitor may use, from the live values.
+/// The features a signed-out visitor may use, from the live values;
+/// `umbrae` is `[umbrae] enabled`.
 #[must_use]
-pub fn public_features(live: &LiveValues) -> Vec<&'static str> {
+pub fn public_features(live: &LiveValues, umbrae: bool) -> Vec<&'static str> {
     let mut out = Vec::new();
     if live.music_access == MusicAccess::Everyone {
         out.push(FEATURE_AMP);
+    }
+    if umbrae && live.umbrae_open_access {
+        out.push(FEATURE_UMBRAE_OPEN);
     }
     out
 }
@@ -47,7 +52,7 @@ pub fn public_features(live: &LiveValues) -> Vec<&'static str> {
 pub async fn get_public_features(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Response, XrpcError> {
     let ip = request_ip(&app, &headers, peer);
     app.limits.charge(GET_PUBLIC_FEATURES, Family::Read, None, ip)?;
-    let features = public_features(&app.hydrator.live().load());
+    let features = public_features(&app.hydrator.live().load(), app.membership.umbrae);
     let mut r = Json(json!({ "features": features })).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(CACHE_CONTROL));
     Ok(r)
@@ -71,6 +76,33 @@ mod tests {
     use crate::kryphocron_glue::jwt::tests::{StubFetcher, verifier};
     use crate::test_support::fresh_db;
     use crate::xrpc::RateLimits;
+
+    /// `umbrae.open` while open Umbrae is on, with Umbrae itself on.
+    #[test]
+    fn umbrae_open_follows_its_switch() {
+        let mut live = LiveValues::from_file(&crate::config::FileConfig::default());
+        assert!(public_features(&live, true).is_empty());
+        live.umbrae_open_access = true;
+        assert_eq!(public_features(&live, true), ["umbrae.open"]);
+        assert!(public_features(&live, false).is_empty(), "Umbrae off");
+    }
+
+    /// The lexicon text lists what is served: `umbrae.open` in both
+    /// answers, and `permissions.umbrae` in getMembership's.
+    #[test]
+    fn the_lexicons_name_open_umbrae() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lexicons/app/nearhorizon");
+        let read = |f: &str| -> Option<Value> { std::fs::read_to_string(dir.join(f)).ok().map(|t| serde_json::from_str(&t).expect("valid JSON")) };
+        let (Some(public), Some(membership)) = (read("server/getPublicFeatures.json"), read("actor/getMembership.json")) else {
+            eprintln!("lexicons not found; skipping");
+            return;
+        };
+        let known = &public["defs"]["main"]["output"]["schema"]["properties"]["features"]["items"]["knownValues"];
+        assert!(known.as_array().is_some_and(|k| k.contains(&json!("umbrae.open"))), "{known}");
+        let features = membership["defs"]["main"]["output"]["schema"]["properties"]["features"]["description"].as_str().unwrap_or_default();
+        assert!(features.contains("'umbrae.open'"));
+        assert_eq!(membership["defs"]["permissions"]["properties"]["umbrae"]["type"], "boolean");
+    }
 
     /// `amp` while `music.access` is `everyone`, else `[]`; always `200`
     /// and public for a minute, signed in or not, a bad token ignored, in

@@ -75,6 +75,11 @@ pub const FEATURE_THREAD_LENS_HANDLE_ANCHOR: &str = "threadLens.handleAnchor";
 pub const FEATURE_REFRACT: &str = "refract";
 /// Umbrae's methods are served (`[umbrae] enabled`).
 pub const FEATURE_UMBRAE_READ: &str = "umbrae.read";
+/// Open Umbrae: any signed-in account whose PDS supports spaces may use
+/// Umbrae here, member or not (`umbrae.open_access.enabled`, with
+/// `[umbrae] enabled`). The same for every requester; listed by
+/// `getPublicFeatures` too.
+pub const FEATURE_UMBRAE_OPEN: &str = "umbrae.open";
 /// `app.nearhorizon.blocks.check` is served (blocks-check plan); listed
 /// whenever the private tier is, last.
 pub const FEATURE_BLOCKS_CHECK: &str = "blocks.check";
@@ -134,6 +139,8 @@ pub struct MembershipSettings {
     pub plural_read: bool,
     /// `[umbrae] enabled`: [`FEATURE_UMBRAE_READ`] is listed.
     pub umbrae: bool,
+    /// The Umbrae bans: a banned requester's `permissions.umbrae` is false.
+    pub umbrae_bans: crate::private_tier::umbrae_bans::Bans,
     /// System accounts serve (system-accounts design §1 D-9, amendment 1):
     /// `account.systemAccounts` is listed, for every caller. Read on every
     /// call: it turns on when the catch-up is done.
@@ -167,6 +174,7 @@ impl MembershipSettings {
             reindex_retry_secs: CommunityConfig::default().reindex_retry_secs,
             plural_read: crate::config::PluralConfig::default().enabled,
             umbrae: false,
+            umbrae_bans: crate::private_tier::umbrae_bans::Bans::default(),
             system_accounts: crate::system_accounts::Serving::fixed(false),
             moderation_services: std::sync::Arc::from(Vec::new()),
             kryphocron_services: std::sync::Arc::from(Vec::new()),
@@ -200,6 +208,27 @@ impl MembershipSettings {
     pub fn with_umbrae(mut self, enabled: bool) -> Self {
         self.umbrae = enabled;
         self
+    }
+
+    /// The Umbrae ban set `serve` shares with the gates.
+    #[must_use]
+    pub fn with_umbrae_bans(mut self, bans: crate::private_tier::umbrae_bans::Bans) -> Self {
+        self.umbrae_bans = bans;
+        self
+    }
+
+    /// Whether open Umbrae is listed now: Umbrae on and the live switch.
+    #[must_use]
+    pub fn umbrae_open(&self) -> bool {
+        self.umbrae && self.live.load().umbrae_open_access
+    }
+
+    /// `permissions.umbrae`: Umbrae serves the requester here now, a
+    /// member (`member`: a `members` row, ready or not) or, while open
+    /// Umbrae is on, anyone; never a banned requester.
+    #[must_use]
+    pub fn umbrae_for(&self, did: &str, member: bool) -> bool {
+        self.umbrae && !self.umbrae_bans.contains(did) && (member || self.umbrae_open())
     }
 
     /// Whether the plural read is listed.
@@ -342,6 +371,9 @@ impl MembershipSettings {
         if self.umbrae {
             out.push(FEATURE_UMBRAE_READ);
         }
+        if self.umbrae_open() {
+            out.push(FEATURE_UMBRAE_OPEN);
+        }
         // Block state from Farsight (blocks-check plan): served with the
         // private tier, so listed with its values.
         if !self.private_features.is_empty() {
@@ -425,6 +457,7 @@ pub async fn get_membership(State(s): State<AppState>, ConnectInfo(peer): Connec
         "privateRead": permissions.private_read,
         "privateIndexed": permissions.private_indexed,
         "threadLens": permissions.thread_lens,
+        "umbrae": s.membership.umbrae_for(&caller.did, member),
     });
     let view = membership(
         status,
@@ -617,7 +650,7 @@ mod tests {
         let mut v = json!({
             "status": status,
             "features": features,
-            "permissions": {"privateRead": read, "privateIndexed": indexed, "threadLens": lens},
+            "permissions": {"privateRead": read, "privateIndexed": indexed, "threadLens": lens, "umbrae": false},
             "validForSecs": valid_for,
         });
         // A ready member is told the kryphocron moderation services: none
@@ -673,7 +706,7 @@ mod tests {
                 (cache, v["permissions"].clone(), v["validForSecs"].clone())
             }
         };
-        let perms = |read: bool, indexed: bool, lens: bool| json!({"privateRead": read, "privateIndexed": indexed, "threadLens": lens});
+        let perms = |read: bool, indexed: bool, lens: bool| json!({"privateRead": read, "privateIndexed": indexed, "threadLens": lens, "umbrae": false});
         let cache = Some(CACHE_CONTROL.to_string());
         for (access, lens_for_others) in [(ThreadLensAccess::SignedIn, true), (ThreadLensAccess::Members, false)] {
             live.update(|v| v.threadlens_access = access);
@@ -989,6 +1022,48 @@ mod tests {
         let (_, _, v) = call(&client, &base, Some(&token)).await;
         let f: Vec<&str> = v["features"].as_array().expect("features").iter().filter_map(Value::as_str).collect();
         assert_eq!(&f[f.len() - 3..], [FEATURE_AMP, FEATURE_MUSIC_SYNC, FEATURE_MUSIC_SHARE]);
+        db.drop_db().await;
+    }
+
+    /// `permissions.umbrae`: a member, ready or not; anyone while open
+    /// Umbrae is on, which lists `umbrae.open`; never a banned requester.
+    #[tokio::test]
+    async fn umbrae_permission_follows_membership_open_access_and_bans() {
+        let Some(db) = fresh_db("xrpc_get_membership_umbrae").await else {
+            return;
+        };
+        let fetcher = StubFetcher::default();
+        fetcher.set_key(ALICE, signing_key(3));
+        fetcher.set_key(BOB, signing_key(4));
+        let (auth, _drainer) = verifier(fetcher, 10, 4);
+        let live = crate::admin::settings::LiveSettings::default();
+        let bans = crate::private_tier::umbrae_bans::Bans::default();
+        let state = AppState {
+            hydrator: hydrator(&db.pool, ScopeSets::default()),
+            auth: Arc::new(auth),
+            limits: RateLimits::new(),
+            enroller: None,
+            trusted_proxy: "172.30.0.10".parse().expect("ip"),
+            did_document: Arc::new(json!({})),
+            membership: MembershipSettings::new(&KryphocronPrivateTier, &PrivateReadConfig::default()).with_live(live.clone()).with_umbrae(true).with_umbrae_bans(bans.clone()),
+        };
+        sqlx::query("INSERT INTO members (did, source) VALUES ($1, 'admin')").bind(ALICE).execute(&db.pool).await.expect("member");
+        let base = serve(state).await;
+        let client = reqwest::Client::new();
+        let token = |key: u8, did: &str| mint(&signing_key(key), did, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
+        let ask = async |key: u8, did: &str| {
+            let (_, _, v) = call(&client, &base, Some(&token(key, did))).await;
+            let open = v["features"].as_array().is_some_and(|f| f.iter().any(|x| x == "umbrae.open"));
+            (v["permissions"]["umbrae"].clone(), open)
+        };
+        assert_eq!(ask(3, ALICE).await, (json!(true), false), "a member, not ready");
+        assert_eq!(ask(4, BOB).await, (json!(false), false), "off");
+        live.update(|v| v.umbrae_open_access = true);
+        assert_eq!(ask(4, BOB).await, (json!(true), true), "open");
+        sqlx::query("INSERT INTO umbrae_bans (did, banned_by) VALUES ($1, 'cli'), ($2, 'cli')").bind(ALICE).bind(BOB).execute(&db.pool).await.expect("bans");
+        bans.reload(&db.pool).await.expect("reload");
+        assert_eq!(ask(4, BOB).await, (json!(false), true), "banned");
+        assert_eq!(ask(3, ALICE).await, (json!(false), true), "a banned member");
         db.drop_db().await;
     }
 

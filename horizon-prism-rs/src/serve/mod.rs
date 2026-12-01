@@ -1321,6 +1321,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .with_reindex_retry(cfg.file.community.reindex_retry_secs)
             .with_plural_read(cfg.file.plural.enabled)
             .with_umbrae(cfg.file.umbrae.enabled)
+            .with_umbrae_bans(umbrae_bans.clone())
             .with_system_accounts_serving(system_accounts.serving_flag())
             .with_moderation_services(&cfg.file.moderation.services)
             .with_kryphocron_services(&cfg.file.moderation.kryphocron_services)
