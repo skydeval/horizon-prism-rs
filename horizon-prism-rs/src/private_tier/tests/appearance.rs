@@ -845,7 +845,7 @@ async fn t_ar9_the_sweep() {
     exec(&f.pool, &format!("UPDATE private_appearance SET retained_until = now() - interval '1 second' WHERE did = '{BOB}'")).await;
     exec(&f.pool, &format!("UPDATE private_appearance SET retained_until = now() + interval '1 day' WHERE did = '{CAROL}'")).await;
     let scope = f.writer.scope().clone();
-    let settings = crate::db::retention::RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72, aster_log_days: 90 };
+    let settings = crate::db::retention::RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72 };
     let report = super::super::retention::PrivateRetention::new(scope.clone()).run(&f.pool, &scope, &settings).await.expect("retention");
     assert!(report.deleted.contains(&("private_appearance", 1)), "{report:?}");
     assert_eq!(row(&f.pool, BOB).await, None);

@@ -297,3 +297,50 @@ async fn cairn_verifier_is_kept() {
     assert!(cairn::start(&db.pool, Some(S)).await.expect("start").is_none(), "another service's start deleted it");
     db.drop_db().await;
 }
+
+/// cairn's verifier has its own poll on the label service: it reads at once
+/// while verification is on, never while it is off, and on a stream
+/// connect only when the last read is a minute old.
+#[tokio::test]
+async fn cairn_verifier_has_its_own_poll() {
+    use std::sync::Arc;
+
+    use crate::moderation::cairn::testing::{Stub as Calls, json as answer};
+    use crate::moderation::label_service::LabelService;
+    use crate::moderation::profiles::tests::{Docs, Records, key};
+    use cairn::{CairnVerifier, GET_TRUSTED_VERIFIER, Poller};
+    use tokio::time::{Duration, Instant};
+
+    let Some(db) = fresh_db("verification_cairn_poll").await else {
+        return;
+    };
+    const S: &str = "did:web:cairn.example";
+    let calls = Arc::new(Calls::default());
+    let service = Arc::new(LabelService {
+        did: S.to_string(),
+        key: key(),
+        docs: Arc::new(Docs),
+        calls: Arc::clone(&calls) as Arc<dyn crate::moderation::cairn::Calls>,
+        records: Arc::new(Records::default()),
+        kryphocron: Vec::new(),
+        profiles: None,
+    });
+    let live = LiveSettings::default();
+    let v = Verification::new(db.pool.clone(), live.clone(), None);
+    let mut poll = Poller::new(CairnVerifier::new(v.clone(), None), Arc::clone(&service));
+    assert!(!poll.read(Instant::now()).await, "off: no read");
+    assert!(calls.calls_of(GET_TRUSTED_VERIFIER).is_empty());
+    live.update(|l| l.verification_enabled = true);
+    calls.answer(GET_TRUSTED_VERIFIER, answer(200, &json!({"verifier": V1, "updatedAt": "2026-11-23T10:00:00Z"})));
+    assert!(poll.read(Instant::now()).await);
+    let made = calls.calls_of(GET_TRUSTED_VERIFIER);
+    assert_eq!(made.len(), 1);
+    assert!(!made[0].post && made[0].body.is_none());
+    assert_eq!(made[0].url, format!("https://cairn.example/xrpc/{GET_TRUSTED_VERIFIER}"));
+    assert_eq!(calls.calls().len(), 1, "nothing else is called");
+    assert!(v.is_trusted(V1));
+    assert!(!poll.connected(Instant::now()).await, "a connect within a minute does not read");
+    assert!(poll.connected(Instant::now() + Duration::from_secs(61)).await);
+    assert_eq!(calls.calls_of(GET_TRUSTED_VERIFIER).len(), 2);
+    db.drop_db().await;
+}

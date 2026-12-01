@@ -18,7 +18,6 @@ use super::super::Umbrae;
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::labelers::{A, OnlyService, SERVICE, listed, page};
 use super::serving::people;
-use crate::aster::holders::RevealHolders;
 use crate::moderation::cairn::Calls;
 use crate::moderation::cairn::testing::Stub;
 use crate::moderation::label_service::LabelService;
@@ -180,7 +179,7 @@ async fn repost_labels_follow_the_repost_and_its_post() {
         kryphocron: Vec::new(),
         profiles: None,
     });
-    let l = Arc::new(Labelers::new(Some(service), RevealHolders::new(None, None)));
+    let l = Arc::new(Labelers::new(Some(service)));
     let _ = w.u.labelers.set(Arc::clone(&l));
     stub.answer(LIST_LABELERS, listed(&[(A, "labels_only", "active")]));
     // A label on a repost prism never held, beside the two.
@@ -235,7 +234,7 @@ async fn repost_labels_follow_the_repost_and_its_post() {
 #[tokio::test]
 async fn v043_full_pull_runs_once() {
     let Some(w) = world("umbrae_twin_reposts_full_pull").await else { return };
-    let l = Labelers::new(None, RevealHolders::new(None, None));
+    let l = Labelers::new(None);
     w.u.load_labelers(&l).await.expect("load");
     assert!(l.pull_state().full_pending, "the next pull is full");
     let done: Option<Value> = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1")
@@ -252,7 +251,7 @@ async fn v043_full_pull_runs_once() {
         .execute(&w.u.pool)
         .await
         .expect("clear");
-    let again = Labelers::new(None, RevealHolders::new(None, None));
+    let again = Labelers::new(None);
     w.u.load_labelers(&again).await.expect("load");
     assert!(!again.pull_state().full_pending, "once only");
     w.db.drop_db().await;
@@ -281,7 +280,7 @@ async fn public_twin_is_shown_to_every_ready_member() {
         kryphocron: Vec::new(),
         profiles: None,
     });
-    let l = Arc::new(Labelers::new(Some(service), RevealHolders::new(None, None)));
+    let l = Arc::new(Labelers::new(Some(service)));
     let _ = w.u.labelers.set(Arc::clone(&l));
     stub.answer(
         LIST_LABELERS,
@@ -339,12 +338,12 @@ async fn public_twin_is_shown_to_every_ready_member() {
     let got = w.u.hidden_post_labels(Some(DAVE), &asked, &Ctx::default()).await.expect("labels");
     assert!(from(&got, &w.e1).is_empty() && from(&got, &w.r1).is_empty());
     // The marker survives a restart.
-    let again = Labelers::new(None, RevealHolders::new(None, None));
+    let again = Labelers::new(None);
     assert_eq!(w.u.load_labelers(&again).await.expect("load"), 2);
     assert!(again.by_id(TWIN).expect("held").public && !again.by_id(A).expect("held").public);
     // A row marked public and community at once is not held.
     sqlx::query("UPDATE private_spaces SET labeler_community = true WHERE authority = $1 AND kind = 'labeler'").bind(TWIN).execute(&w.u.pool).await.expect("mark");
-    let closed = Labelers::new(None, RevealHolders::new(None, None));
+    let closed = Labelers::new(None);
     assert_eq!(w.u.load_labelers(&closed).await.expect("load"), 1);
     assert!(closed.by_id(TWIN).is_none());
     w.db.drop_db().await;

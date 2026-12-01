@@ -60,7 +60,7 @@ async fn verification_words(state: &AdminState) -> String {
         None => "cairn's trusted verifier: none read (no label service, or not read yet).".to_string(),
         Some(k) => {
             let who = match &k.verifier {
-                Some(did) => super::aster::moderators(&state.pool, std::slice::from_ref(did))
+                Some(did) => super::accounts(&state.pool, std::slice::from_ref(did))
                     .await
                     .ok()
                     .and_then(|m| m.into_iter().next())

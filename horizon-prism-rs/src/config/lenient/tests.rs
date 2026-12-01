@@ -150,15 +150,16 @@ fn both_moderation_lists_set_aside_entry_by_entry() {
     assert_eq!(sources[3], (c.to_string(), crate::moderation::subscriber::Role::Kryphocron));
 }
 
-/// `aster.moderators`: an entry that is not a DID, or repeats one, is set
-/// aside alone; the good entries are kept in order.
+/// An older config's `[aster]` section and its request class are no
+/// longer settings: each is set aside, shown like any other, and the start
+/// goes on.
 #[test]
-fn a_bad_aster_moderator_is_set_aside_alone() {
-    let loaded = loads("[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\", \"nope\", \"did:plc:exampleaaaaaaaaaaaaaaaaa\", \"did:web:mod.example.com\"]\n");
+fn the_removed_aster_section_is_set_aside() {
+    let loaded = loads("[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\"]\nlog_retention_days = 30\n[rate_limits.aster]\nper_sec = 2.0\nburst = 10\n");
     let mut aside = keys(&loaded);
     aside.sort_unstable();
-    assert_eq!(aside, ["aster.moderators[1]", "aster.moderators[2]"]);
-    assert_eq!(loaded.cfg.file.aster.moderators, ["did:plc:exampleaaaaaaaaaaaaaaaaa", "did:web:mod.example.com"]);
+    assert_eq!(aside, ["aster", "rate_limits.aster"]);
+    assert!(loaded.set_aside.iter().all(|s| s.problem.contains("unknown field `aster`")), "{:?}", loaded.set_aside);
 }
 
 #[test]

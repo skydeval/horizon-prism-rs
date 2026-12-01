@@ -535,7 +535,7 @@ async fn moderation_reads_private_posts() {
     assert_eq!(checked, "pa_post");
     let got = w.u.record_versions(&parsed, checked, None, |a, b| a == b).await.expect("db").expect("held");
     assert_eq!(got["versions"].as_array().map(Vec::len), Some(1));
-    assert!(w.u.held_post(&uri).await.expect("db").is_some(), "Reveal finds it");
+    assert!(w.u.held_post(&uri).await.expect("db").is_some(), "a moderator's read finds it");
     w.db.drop_db().await;
 }
 

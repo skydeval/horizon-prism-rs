@@ -85,7 +85,7 @@ fn registry() -> std::sync::MutexGuard<'static, BTreeMap<String, &'static str>> 
 }
 
 /// The route path of `nsid`, recorded as served by `router` (`app`,
-/// `index`, `private`, `not_offered`, `services`, `threadlens`, `aster`,
+/// `index`, `private`, `not_offered`, `services`, `threadlens`,
 /// `resolve_did`, `health`).
 #[must_use]
 pub fn path(router: &'static str, nsid: &str) -> String {

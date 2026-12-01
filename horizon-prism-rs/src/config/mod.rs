@@ -23,7 +23,7 @@ pub use env::{
     SecretToken, SecretUrl, config_path, validate_hostname,
 };
 pub use sections::{
-    ActivitySubscriptionsConfig, AdminConfig, AsterConfig, AuthConfig, BookmarkCount, BookmarksConfig, BackfillConfig, COMMUNITY_NETWORK, CacheConfig, CascadeConfig,
+    ActivitySubscriptionsConfig, AdminConfig, AuthConfig, BookmarkCount, BookmarksConfig, BackfillConfig, COMMUNITY_NETWORK, CacheConfig, CascadeConfig,
     CommunityConfig, ConstellationConfig, CountsConfig, CountsSource, DbConfig, DraftsConfig, FeaturesConfig,
     Dedupe, PoolSize, AtLag, FarsightConfig, FileConfig, Float, FirehoseConfig, FullConfig, FullCrawlConfig, FullGroup, FullLabels, BLUESKY_MODERATION_LABELER, FullTrialConfig, SuspendedAccounts, AtBudget, BlocksSource, FullCounts, OnDemand, IdentitySource, FloorsSetting, Honest501Config, HttpConfig, IdentityConfig, IndexingConfig,
     KnownFollowersConfig, KnownLikersConfig, KryphocronConfig, LOCAL_APPVIEW, LOOKUP_LABELERS_MAX, LookupConfig, LabelersConfig, LabelsConfig, ListsConfig, MetricsConfig, MicrocosmConfig, NetSectionConfig, NetworkAuth, NetworkConfig, NotificationsConfig, OpThreadConfig, ThreadLensAccess, ThreadLensConfig, FarsightFallbackConfig, FarsightMemoryConfig,

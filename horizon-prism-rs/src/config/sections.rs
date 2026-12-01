@@ -2588,8 +2588,6 @@ pub struct RateLimitsConfig {
     /// The moderation methods (`tools.cairn.appview.*`), per caller DID
     /// after its token verifies. File-only.
     pub moderation: RateClassConfig,
-    /// `app.nearhorizon.aster.getPost`, per caller DID.
-    pub aster: RateClassConfig,
     /// NSID to family name: moves one served endpoint to another family.
     pub endpoint_class: BTreeMap<String, String>,
     /// What an account on the raised list (`rate_limits_raised`) has its
@@ -2617,7 +2615,6 @@ impl Default for RateLimitsConfig {
             plural_auth: RateClassConfig::new(5.0, 30),
             system_accounts: RateClassConfig::new(1.0, 20),
             moderation: RateClassConfig::new(20.0, 100),
-            aster: RateClassConfig::new(2.0, 10),
             endpoint_class: BTreeMap::new(),
             raised_factor: 10,
         }
@@ -2627,7 +2624,7 @@ impl Default for RateLimitsConfig {
 impl RateLimitsConfig {
     /// Every class with its config key, in §10's order.
     #[must_use]
-    pub fn classes(&self) -> [(&'static str, RateClassConfig); 18] {
+    pub fn classes(&self) -> [(&'static str, RateClassConfig); 17] {
         [
             ("anon_read", self.anon_read),
             ("auth_read", self.auth_read),
@@ -2646,7 +2643,6 @@ impl RateLimitsConfig {
             ("plural_auth", self.plural_auth),
             ("system_accounts", self.system_accounts),
             ("moderation", self.moderation),
-            ("aster", self.aster),
         ]
     }
 }
@@ -3109,24 +3105,6 @@ impl Default for RefractConfig {
     }
 }
 
-/// `[aster]`: the accounts allowed `app.nearhorizon.aster.getPost`, and how
-/// long its log is kept. `moderators` is a live setting; empty (the
-/// default) turns the method off for everyone.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct AsterConfig {
-    /// DIDs, each checked at load.
-    pub moderators: Vec<String>,
-    /// Days a row of the method's log is kept (at least 1).
-    pub log_retention_days: u32,
-}
-
-impl Default for AsterConfig {
-    fn default() -> Self {
-        Self { moderators: Vec::new(), log_retention_days: 90 }
-    }
-}
-
 /// `[umbrae]`: hidden-post groups and private labelers. Off by default;
 /// off, nothing of it is mounted or run. A restart applies it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -3296,7 +3274,6 @@ pub struct FileConfig {
     pub refract: RefractConfig,
     pub plural: PluralConfig,
     pub thread_outline: ThreadOutlineConfig,
-    pub aster: AsterConfig,
     pub lookup: LookupConfig,
     pub umbrae: UmbraeConfig,
     pub verification: VerificationConfig,

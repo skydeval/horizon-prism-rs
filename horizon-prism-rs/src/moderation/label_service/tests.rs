@@ -13,7 +13,7 @@ fn perms(member: bool, list: &[&str]) -> Result<Answer, CallError> {
 #[test]
 fn the_checks_answers() {
     let read = |a| read_check(a, C, PRISM);
-    assert_eq!(read(perms(true, &["labels.apply", "labels.system", "takedowns", "takedowns.feedgen", "horizon.reveal"])), CheckOutcome::Ok(vec!["takedowns.feedgen".into()]));
+    assert_eq!(read(perms(true, &["labels.apply", "labels.system", "takedowns", "takedowns.feedgen", "horizon.other"])), CheckOutcome::Ok(vec!["takedowns.feedgen".into()]));
     assert_eq!(read(perms(true, &["labels.apply", "takedowns"])), CheckOutcome::Missing(vec!["labels.system".into()]));
     assert_eq!(read(perms(false, &[])), CheckOutcome::NotMember);
     assert_eq!(read(Ok(Answer { status: 401, body: Vec::new() })), CheckOutcome::Refused);

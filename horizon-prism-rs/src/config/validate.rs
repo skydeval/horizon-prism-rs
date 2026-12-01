@@ -121,7 +121,6 @@ pub fn problems(cfg: &FileConfig, public_hostname: &str) -> Vec<String> {
     plural(cfg, &mut out);
     thread_outline(cfg, &mut out);
     moderation(cfg, public_hostname, &mut out);
-    aster(cfg, &mut out);
     umbrae(cfg, public_hostname, &mut out);
     crate::public_page::config_problems(&cfg.public_page, &mut out);
     lookup(cfg, &mut out);
@@ -315,24 +314,6 @@ fn moderation(cfg: &FileConfig, public_hostname: &str, out: &mut Vec<String>) {
     }
     if m.restore_notfound_hours == 0 || m.restore_notfound_hours > m.restore_wait_hours.max(1) {
         out.push("moderation.restore_notfound_hours must be 1 to restore_wait_hours".to_string());
-    }
-}
-
-/// `[aster]`: each of `moderators` is a DID, and not a repeat of an
-/// earlier entry; each bad entry is its own problem, naming its index, from
-/// the last index back, so a lenient start sets aside that entry alone.
-/// `log_retention_days` is at least 1.
-fn aster(cfg: &FileConfig, out: &mut Vec<String>) {
-    let list = &cfg.aster.moderators;
-    for (i, did) in list.iter().enumerate().rev() {
-        if !proto_blue::syntax::Did::is_valid(did) {
-            out.push(format!("aster.moderators[{i}] = {did:?} is not a DID"));
-        } else if list[..i].contains(did) {
-            out.push(format!("aster.moderators[{i}] = {did:?} is listed twice"));
-        }
-    }
-    if !(1..=36_500).contains(&cfg.aster.log_retention_days) {
-        out.push("aster.log_retention_days must be 1 to 36500".to_string());
     }
 }
 

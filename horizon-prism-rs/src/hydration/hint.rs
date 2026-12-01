@@ -68,10 +68,9 @@ impl MembershipStatus {
 /// on the answer (`validForSecs`, fast-reads design §4.1). No private fact
 /// is in it. `kryphocron_labelers` is given for a ready member only: the
 /// configured kryphocron moderation services, which a client keeps out of
-/// what it sends; for everyone else the key is absent. For an Aster
-/// moderator (`aster`), the `aster` object with its labels.
+/// what it sends; for everyone else the key is absent.
 #[must_use]
-pub fn membership(status: MembershipStatus, features: &[&str], permissions: Value, valid_for_secs: u64, kryphocron_labelers: Option<&[String]>, aster: bool) -> PublicEmit<Value> {
+pub fn membership(status: MembershipStatus, features: &[&str], permissions: Value, valid_for_secs: u64, kryphocron_labelers: Option<&[String]>) -> PublicEmit<Value> {
     let mut out = json!({
         "status": status.as_str(),
         "features": features,
@@ -80,9 +79,6 @@ pub fn membership(status: MembershipStatus, features: &[&str], permissions: Valu
     });
     if let Some(dids) = kryphocron_labelers {
         out["kryphocronLabelers"] = json!(dids);
-    }
-    if aster {
-        out["aster"] = json!({"labels": {"action": "Reveal", "undo": "Obscure", "marker": "Revealed"}});
     }
     PublicEmit::new(out)
 }

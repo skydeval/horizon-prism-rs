@@ -166,7 +166,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", LIST_NOTIFICATIONS), post(list_notifications))
         .route(&crate::admin::usage::path("private", GET_UNREAD_COUNT), post(get_unread_count))
         .route(&crate::admin::usage::path("private", UPDATE_SEEN), post(update_seen))
-        .route(&crate::admin::usage::path("aster", GET_HIDDEN_POST), post(get_hidden_post))
+        .route(&crate::admin::usage::path("private", GET_HIDDEN_POST), post(get_hidden_post))
         .route(&crate::admin::usage::path("private", GET_UMBRAE_BLOB), post(get_umbrae_blob))
         .route(&crate::admin::usage::path("private", CHECK_COMMUNITY_MEMBERSHIP), post(check_community_membership))
         .route(super::client::METADATA_PATH, axum::routing::get(client_metadata))
@@ -967,7 +967,7 @@ struct UriIn {
     uri: String,
 }
 
-/// The opaque subject of a hidden post in the Aster log: its local space
+/// The opaque subject of a hidden post in the read log: its local space
 /// id and a digest of its path, never its URI.
 pub(crate) fn opaque_subject(space_id: i64, repo: &str, collection: &str, rkey: &str) -> String {
     format!("hidden:{space_id}:{}", blake3::hash(format!("{repo}/{collection}/{rkey}").as_bytes()).to_hex())
@@ -975,14 +975,15 @@ pub(crate) fn opaque_subject(space_id: i64, repo: &str, collection: &str, rkey: 
 
 /// `app.nearhorizon.umbrae.getHiddenPost`: any held hidden post, for a
 /// holder of the hidden-post read permission. Authentication only (no
-/// enrollment), the direct header, the `aster` rate class; every call by a
-/// holder is logged before the answer, by local ids only.
+/// enrollment), the direct header, the `private` rate class; every call by
+/// a holder is logged before the answer, by local ids only
+/// ([`super::read_log`]).
 async fn get_hidden_post(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
-    use crate::aster::audit::{Outcome, View, record_as};
+    use super::read_log::{Outcome, Read, record};
     let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
     let caller = crate::xrpc::auth::authenticate(&s.app, authorization, GET_HIDDEN_POST).await?;
     let ip = crate::xrpc::auth::request_ip(&s.app, &headers, peer);
-    s.app.limits.charge(GET_HIDDEN_POST, crate::xrpc::rate_limit::Family::Aster, Some(&caller.did), ip)?;
+    s.app.limits.charge(GET_HIDDEN_POST, crate::xrpc::rate_limit::Family::Private, Some(&caller.did), ip)?;
     if !is_direct(&headers) || !s.readers.allows(&caller.did) {
         return Err(XrpcError::new(StatusCode::FORBIDDEN, "NotPermitted", "This account may not use this method"));
     }
@@ -992,21 +993,21 @@ async fn get_hidden_post(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     let given = super::space_uri::body::<UriIn>(&body).map(|i| i.uri).ok();
     let hidden = given.as_deref().and_then(super::duty::hidden_post);
     let Some(uri) = hidden else {
-        record_as(&pool, &View { viewer, subject_uri: "hidden", author: None, outcome: Outcome::Invalid, subject_cid: None, embedded: &[] }, "hidden", None).await.map_err(|_| unlogged())?;
+        record(&pool, &Read { viewer, subject: "hidden", author: None, outcome: Outcome::Invalid, cid: None }).await.map_err(|_| unlogged())?;
         return Err(XrpcError::invalid("Error: uri must be an Umbrae post"));
     };
     let text = uri.to_string();
     let Some(row) = s.umbrae.held_post(&text).await? else {
-        record_as(&pool, &View { viewer, subject_uri: "hidden", author: None, outcome: Outcome::NotFound, subject_cid: None, embedded: &[] }, "hidden", None).await.map_err(|_| unlogged())?;
+        record(&pool, &Read { viewer, subject: "hidden", author: None, outcome: Outcome::NotFound, cid: None }).await.map_err(|_| unlogged())?;
         return Err(not_found());
     };
     let subject = opaque_subject(row.space_id, uri.author(), uri.collection(), uri.rkey());
     let gate = crate::moderation::gate_hidden(&pool, &[(text.clone(), uri.author().to_string())]).await?;
     if gate.get(&text).is_some_and(|g| g.is_hidden()) {
-        record_as(&pool, &View { viewer, subject_uri: &subject, author: Some(uri.author()), outcome: Outcome::Withheld, subject_cid: None, embedded: &[] }, "hidden", None).await.map_err(|_| unlogged())?;
+        record(&pool, &Read { viewer, subject: &subject, author: Some(uri.author()), outcome: Outcome::Withheld, cid: None }).await.map_err(|_| unlogged())?;
         return Err(not_found());
     }
-    record_as(&pool, &View { viewer, subject_uri: &subject, author: Some(uri.author()), outcome: Outcome::Shown, subject_cid: Some(&row.cid), embedded: &[] }, "hidden", None).await.map_err(|_| unlogged())?;
+    record(&pool, &Read { viewer, subject: &subject, author: Some(uri.author()), outcome: Outcome::Shown, cid: Some(&row.cid) }).await.map_err(|_| unlogged())?;
     let member = matches!(crate::xrpc::auth::member_state(&s.app, viewer).await?, crate::aggregations::enroll::Enrollment::Member { ready: true, .. });
     let view = s.umbrae.moderator_view(&row, uri.author(), member.then_some(viewer)).await?;
     super::reads(GET_HIDDEN_POST, "ok");

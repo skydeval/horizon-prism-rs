@@ -14,10 +14,10 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
 
-use crate::aster::holders::{Kept, Read, apply};
 use crate::moderation::cairn::{Answer, Call, CallError, direct_base};
 use crate::moderation::label_service::LabelService;
 
@@ -28,6 +28,93 @@ pub const MAX_HOLDERS: usize = 1000;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const CAP: usize = 256 * 1024;
 const EVERY: Duration = Duration::from_secs(300);
+
+/// How a read ended, as the copy keeps it.
+pub mod outcome {
+    pub const OK: &str = "ok";
+    pub const INVALID: &str = "invalid";
+    pub const REFUSED: &str = "refused";
+    pub const NOT_SERVED: &str = "not_served";
+    pub const FAILED: &str = "failed";
+}
+
+/// The copy of the service's readers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kept {
+    pub service: String,
+    #[serde(default)]
+    pub holders: Vec<String>,
+    /// The answer's `updatedAt`, as given.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// The last answer kept.
+    #[serde(default)]
+    pub fetched_at: Option<DateTime<Utc>>,
+    /// The last read, whatever it got.
+    #[serde(default)]
+    pub checked_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub outcome: String,
+    /// The first of the reads in a row that did not end `ok`.
+    #[serde(default)]
+    pub failing_since: Option<DateTime<Utc>>,
+}
+
+impl Kept {
+    /// Whether an answer has been kept.
+    #[must_use]
+    pub fn read(&self) -> bool {
+        self.fetched_at.is_some()
+    }
+}
+
+/// One read's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Read {
+    Answer { holders: Vec<String>, updated_at: String },
+    /// An answer that did not check, in words.
+    Invalid(String),
+    /// `401`: the service does not know this Prism as its Prism.
+    Refused,
+    /// `404` or `501`: the method is not served yet.
+    NotServed,
+    /// Anything else, in words.
+    Failed(String),
+}
+
+impl Read {
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Answer { .. } => outcome::OK,
+            Self::Invalid(_) => outcome::INVALID,
+            Self::Refused => outcome::REFUSED,
+            Self::NotServed => outcome::NOT_SERVED,
+            Self::Failed(_) => outcome::FAILED,
+        }
+    }
+}
+
+/// `before` after `read` at `now`.
+#[must_use]
+pub fn apply(before: Kept, read: &Read, now: DateTime<Utc>) -> Kept {
+    let mut c = before;
+    c.checked_at = Some(now);
+    c.outcome = read.word().to_string();
+    match read {
+        Read::Answer { holders, updated_at } => {
+            c.holders.clone_from(holders);
+            c.updated_at = Some(updated_at.clone());
+            c.fetched_at = Some(now);
+            c.failing_since = None;
+        }
+        _ => {
+            c.failing_since = c.failing_since.or(Some(now));
+        }
+    }
+    c
+}
 
 /// An answer read: no `labeler` in it to check.
 #[must_use]
@@ -54,7 +141,7 @@ pub fn read_answer(answer: Result<Answer, CallError>) -> Read {
     let Some(updated_at) = v.get("updatedAt").and_then(Value::as_str).filter(|t| DateTime::parse_from_rfc3339(t).is_ok()) else {
         return Read::Invalid("no updatedAt".into());
     };
-    Read::Answer { holders, twin: None, updated_at: updated_at.to_string() }
+    Read::Answer { holders, updated_at: updated_at.to_string() }
 }
 
 /// The cairn whose hidden-post readers Prism reads: the label service,
@@ -149,7 +236,7 @@ impl Readers {
 }
 
 fn empty(service: &str) -> Kept {
-    serde_json::from_value(serde_json::json!({"service": service})).unwrap_or_else(|_| unreachable!("a minimal copy deserializes"))
+    Kept { service: service.to_string(), holders: Vec::new(), updated_at: None, fetched_at: None, checked_at: None, outcome: String::new(), failing_since: None }
 }
 
 #[cfg(test)]

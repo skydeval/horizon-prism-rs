@@ -231,7 +231,7 @@ async fn moderation_pages_hold_their_settings() {
     let p = h.pool();
     let alice = complete_setup(&h, ALICE).await;
     let url = |path: &str| format!("{}{path}", h.base);
-    let pages: [(&str, &[&str], &[&str]); 4] = [
+    let pages: [(&str, &[&str], &[&str]); 3] = [
         (
             "/admin/blocks",
             &["farsight.fallback.enabled", "farsight.fallback.network", "farsight.memory.enabled", "farsight.memory.retention_hours", "farsight.memory.max_per_viewer", "farsight.memory.max_total"],
@@ -239,7 +239,6 @@ async fn moderation_pages_hold_their_settings() {
         ),
         ("/admin/communities", &["refract.visitor_viewer_state"], &["rate_limits.refract.per_sec", "rate_limits.refract.burst"]),
         ("/admin/thread-lens", &["threadlens.access"], &["rate_limits.thread_lens.per_sec", "rate_limits.thread_lens.burst"]),
-        ("/admin/modules/aster", &["aster.moderators", "aster.log_retention_days"], &["rate_limits.aster.per_sec", "rate_limits.aster.burst"]),
     ];
     for (path, everyday, advanced) in pages {
         let page = get(&alice, &url(path)).await;
@@ -737,7 +736,7 @@ async fn network_pages_hold_their_settings() {
     assert_eq!(tables[0].rows.len(), 11, "one row per class");
     assert_eq!(body.matches("<input type=\"text\" id=\"rate_limits.").count(), 23, "22 in the table, and the raised factor's card: {body}");
     assert!(body.contains("<div class=\"card\" id=\"s-rate_limits-raised_factor\">") && body.contains("<span class=\"pill on\">Applies at once</span>"), "{body}");
-    for class in ["thread_lens", "refract", "aster"] {
+    for class in ["thread_lens", "refract"] {
         assert!(!body.contains(&format!("name=\"rate_limits.{class}.")), "{class} is on its own page");
     }
     assert!(body.contains("<span class=\"pill\">Applies after a restart</span>") && body.contains("<summary>What each limits</summary>"), "{body}");
@@ -868,7 +867,6 @@ async fn the_command_page_leads_back() {
         ("community.max_members", "5", "/admin/members#s-community-max_members", "Back to Members"),
         ("community.reindex_retry_secs", "7", "/admin/members?open=advanced#s-community-reindex_retry_secs", "Back to Members"),
         ("threadlens.access", "members", "/admin/thread-lens#s-threadlens-access", "Back to Thread Lens"),
-        ("aster.log_retention_days", "30", "/admin/modules/aster#s-aster-log_retention_days", "Back to Reveal"),
         ("farsight.burst", "77", "/admin/blocks?open=advanced#s-farsight-rate_per_sec", "Back to Blocks"),
         ("rate_limits.refract.burst", "77", "/admin/communities?open=advanced#s-rate_limits-refract-per_sec", "Back to Communities"),
         ("indexing.fill_max_wait_hours", "5", "/admin/indexing#s-indexing-fill_max_wait_hours", "Back to Indexing"),

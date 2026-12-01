@@ -20,11 +20,6 @@
               "minimum": 0,
               "description": "How long the client may act on this answer, in seconds, counted from when it received it (never compared with the device clock). 'member': this AppView's setting, an hour by default; 'indexing': the Retry-After value, so the client polls as before; 'notEligible': no longer than a refusal is remembered. Ask again at once after NotEnrolled or NotReady from any private or Thread Lens read, a 401 a fresh token does not cure, a 501 on a method features said was served, an account switch or sign-in. Private reads are authorized on every request whatever this says. The response carries Cache-Control: private, no-store; the validity is this field, never an HTTP cache. Present in every answer of this version."
             },
-            "aster": {
-              "type": "ref",
-              "ref": "#aster",
-              "description": "Present only when permissions.aster is true."
-            },
             "permissions": {
               "type": "ref",
               "ref": "#permissions",
@@ -74,25 +69,6 @@
         "threadLens": {
           "type": "boolean",
           "description": "Thread Lens serves the requester: a ready member, or any signed-in account while features lists 'threadLens.signedIn'."
-        },
-        "aster": {
-          "type": "boolean",
-          "description": "app.nearhorizon.aster.getPost serves the requester, whatever its status. Absent otherwise."
-        }
-      }
-    },
-    "aster": {
-      "type": "object",
-      "required": ["labels"],
-      "properties": {
-        "labels": {
-          "type": "object",
-          "required": ["action", "undo", "marker"],
-          "properties": {
-            "action": { "type": "string" },
-            "undo": { "type": "string" },
-            "marker": { "type": "string" }
-          }
         }
       }
     }

@@ -389,15 +389,10 @@ pub async fn run() -> Result<Stopped, StartupError> {
     crate::moderation::label_service::forget_other_checks(&pool, label_service_did.as_deref().unwrap_or_default())
         .await
         .map_err(|e| StartupError::new(1, format!("clearing old label service checks: {e}")))?;
-    // Who may reveal: with a label service, its Reveal holders, kept from
-    // the last read (another service's copy is deleted); else the list.
-    let aster_holders = crate::aster::holders::start(&pool, label_service_did.as_deref())
-        .await
-        .map_err(|e| StartupError::new(1, format!("loading the Reveal holders: {e}")))?;
-    // The label service's connects ask for its Reveal holders.
-    let (holders_tx, holders_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // The label service's connects ask for cairn's trusted verifier.
+    let (verifier_tx, verifier_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     // Verification badges (verification design v1): cairn's verifier as
-    // kept, read with the Reveal holders. Always built; each use checks the
+    // kept, read by its own poll. Always built; each use checks the
     // live switch `verification.enabled`.
     if cfg.file.features.verification == Some(true) {
         tracing::warn!(event = "config_key_removed", key = "features.verification", "features.verification is ignored: turn verification on or off on the admin Verification page (verification.enabled)");
@@ -671,7 +666,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             };
             let subscriber = subscriber.with_collected(takedowns_at_start.skipped.remove(did).unwrap_or_default()).with_connected(profile_tx.clone());
             let subscriber = if label_service_did.as_deref() == Some(did.as_str()) {
-                subscriber.with_connected(check_tx.clone()).with_connected(holders_tx.clone())
+                subscriber.with_connected(check_tx.clone()).with_connected(verifier_tx.clone())
             } else {
                 subscriber
             };
@@ -682,7 +677,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
     }
     drop(profile_tx);
     drop(check_tx);
-    drop(holders_tx);
+    drop(verifier_tx);
     drop(umbrae_connect_tx);
 
     // Purges interrupted by a crash resume first (§6.11.7).
@@ -871,7 +866,6 @@ pub async fn run() -> Result<Stopped, StartupError> {
         retention,
         RetentionSettings {
             trend_aggregate_hours: cfg.file.trends.aggregate_retention_hours,
-            aster_log_days: cfg.file.aster.log_retention_days,
             ..RetentionSettings::from(&cfg.file.retention)
         },
         cfg.file.retention.run_at_utc,
@@ -1035,8 +1029,9 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 profiles: Some(moderation_profiles.clone()),
             });
             tasks.push(tokio::spawn(crate::moderation::label_service::run_checks(Arc::clone(&service), pool.clone(), check_rx)));
-            let reader = crate::aster::holders::Reader::new(pool.clone(), aster_holders.clone(), Arc::clone(&service)).with_verification(verification.clone());
-            tasks.push(tokio::spawn(reader.run(holders_rx)));
+            if let Some(v) = &verification {
+                tasks.push(tokio::spawn(crate::verification::cairn::Poller::new(v.clone(), Arc::clone(&service)).run(verifier_rx)));
+            }
             Some(service)
         }
         _ => None,
@@ -1323,8 +1318,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .with_system_accounts_serving(system_accounts.serving_flag())
             .with_moderation_services(&cfg.file.moderation.services)
             .with_kryphocron_services(&cfg.file.moderation.kryphocron_services)
-            .with_profiles(moderation_profiles.clone())
-            .with_aster_holders(aster_holders.clone()),
+            .with_profiles(moderation_profiles.clone()),
     };
     let private_state = PrivateState::new(
         app.clone(),
@@ -1471,7 +1465,6 @@ pub async fn run() -> Result<Stopped, StartupError> {
         public: Some(public.clone()),
         counts: Some(Arc::clone(&counts_status)),
         profiles: Some(moderation_profiles.clone()),
-        aster_holders: Some(aster_holders.clone()),
         umbrae: umbrae_health,
         verification: verification.clone(),
     };
@@ -1525,7 +1518,6 @@ pub async fn run() -> Result<Stopped, StartupError> {
     tasks.push(refract.spawn_delay());
     tracing::info!(event = "serve_started", bind = %cfg.file.http.bind, tasks = tasks.len(), "serving");
     let ladder = Ladder::new(app.hydrator.clone(), did_router.clone(), cascade, slingshot);
-    let aster = crate::aster::AsterState { app: app.clone(), ladder: ladder.clone(), live: live.clone() };
     let thread_lens = ThreadLensState {
         app: app.clone(),
         ladder,
@@ -1615,7 +1607,6 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(umbrae_routes)
         .merge(crate::constellation::resolve_did::router(resolve_did))
         .merge(crate::threadlens::router(thread_lens))
-        .merge(crate::aster::router(aster))
         .merge(crate::refract::handlers::router(crate::refract::handlers::RefractState {
             app: app.clone(),
             refract: refract.clone(),

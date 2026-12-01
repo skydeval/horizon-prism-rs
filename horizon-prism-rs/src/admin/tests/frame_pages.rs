@@ -60,11 +60,11 @@ async fn every_menu_item_renders() {
     }
     // The whole menu: nine headings, twenty-seven pages, seven product tags.
     assert_eq!(MENU.len(), 9);
-    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 30);
+    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 29);
     let labels: Vec<&str> = MENU.iter().filter_map(|(_, ids)| ids.first().and_then(|id| id.section_label())).collect();
     assert_eq!(labels, ["Overview", "People", "Moderation", "Modules", "Data", "Private posts", "Apps", "Network", "System"]);
     let tags: Vec<&str> = MENU.iter().flat_map(|(_, ids)| ids.iter().filter_map(|id| id.page().tag)).collect();
-    assert_eq!(tags, ["Cairn/Ozone", "Farsight", "Refract", "Cairn", "Horizon Amp", "umbrae", "kryphocron", "umbrae", "lodestar"]);
+    assert_eq!(tags, ["Cairn/Ozone", "Farsight", "Refract", "Horizon Amp", "umbrae", "kryphocron", "umbrae", "lodestar"]);
     // A tag makes the title differ from the h1.
     let blocks = get(&alice, &format!("{}/admin/blocks", h.base)).await;
     assert!(blocks.body.contains("<title>Blocks · Farsight · Horizon-Prism admin</title>") && blocks.body.contains("<h1>Blocks</h1>"), "{}", blocks.body);
@@ -113,7 +113,7 @@ async fn the_sidebar_markup_is_the_mocks() {
                 ("/admin/thread-lens", "Thread Lens", None),
             ],
         ),
-        ("modules", "Modules", &[("/admin/modules/aster", "Reveal", Some("Cairn")), ("/admin/modules/music", "Music", Some("Horizon Amp")), ("/admin/modules/verification", "Verification", None), ("/admin/modules/communities", "Communities", Some("umbrae"))]),
+        ("modules", "Modules", &[("/admin/modules/music", "Music", Some("Horizon Amp")), ("/admin/modules/verification", "Verification", None), ("/admin/modules/communities", "Communities", Some("umbrae"))]),
         (
             "data",
             "Data",
@@ -609,13 +609,12 @@ async fn seed(h: &Harness) {
     sqlx::query("INSERT INTO member_denials (did, reason, denied_by) VALUES ($1, 'a note', 'cli')").bind(CAROL).execute(p).await.expect("denial");
     sqlx::query("INSERT INTO labels (subject, val) VALUES ($1, 'porn')").bind(format!("at://{BOB}/app.bsky.feed.post/3kp")).execute(p).await.expect("label");
     sqlx::query("INSERT INTO scope_dids (did, reasons) VALUES ($1, 4)").bind(BOB).execute(p).await.expect("scope");
-    sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, 'shown')")
+    sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome, kind) VALUES ($1, 'hidden:1:abc', $2, 'shown', 'hidden')")
         .bind(CAROL)
-        .bind(format!("at://{BOB}/app.bsky.feed.post/3kp"))
         .bind(BOB)
         .execute(p)
         .await
-        .expect("reveal");
+        .expect("hidden-post read");
     sqlx::query("INSERT INTO music_share_off (did, turned_off_by) VALUES ($1, 'cli')").bind(BOB).execute(p).await.expect("music mark");
     sqlx::query("INSERT INTO backfill_jobs (did, depth, state, attempts, last_error) VALUES ($1, 'scope', 'failed', 3, $2)")
         .bind(BOB)
@@ -715,7 +714,6 @@ const TABLES: &[Expected] = &[
     ("/admin/stats", &[("Request", &["name", "num", "num", "num", "num", "num", "num", "when"]), ("Request", &["name"])]),
     ("/admin/about", &[("Method", &["name", "text"])]),
     ("/admin/audit", &[("When", &["when", "name", "text", "text"]), ("When", &["when", "name", "text", "name"]), ("When", &["when", "name", "text", "text"])]),
-    ("/admin/modules/aster", &[("Handle", &["name", "text"]), ("When", &["when", "name", "text", "text"])]),
     ("/admin/modules/music", &[("Member", &["name", "text", "name", "when"])]),
     ("/admin/modules/verification", &[]),
     ("/admin/modules/communities", &[]),
@@ -761,8 +759,6 @@ async fn every_table_is_classed() {
     };
     seed(&h).await;
     h.identity.set(BOB, PDS);
-    // A moderator, for Reveal's list.
-    h.live.update(|v| v.aster_moderators = vec![BOB.to_string()]);
     let alice = complete_setup(&h, ALICE).await;
     // A command, for the audit log.
     let members = get(&alice, &format!("{}/admin/members", h.base)).await;

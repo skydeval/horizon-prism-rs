@@ -322,17 +322,6 @@ pub fn lens_items(nodes: &[LensNode], bridging: Bridging, member: bool) -> Publi
     PublicEmit::new(json!({ "items": items, "bridging": bridging.label(), "servedAs": served_as(member) }))
 }
 
-/// `aster.getPost` output: one node, as `resolve` gives an item.
-#[must_use]
-pub fn aster_node(node: &LensNode) -> PublicEmit<Value> {
-    let mut v = node.to_json();
-    if let Some(m) = v.as_object_mut() {
-        m.remove("moreParents");
-        m.remove("moreReplies");
-    }
-    PublicEmit::new(json!({ "node": v }))
-}
-
 /// Every account a view names: authors, creators and the authorities of
 /// the at-uris in it (reply parents and roots, embedded records). These
 /// are the authors a baseline round judges (§5.15.6).

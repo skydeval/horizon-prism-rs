@@ -3,8 +3,8 @@
 //! who, what, state, the outcome in words with the raw result behind
 //! `<details>`), and sign-ins and setup events. Filters by who, what and
 //! state. Settings changes join with S2. `/admin/activity` answers `308`
-//! here with its query (`menu::REDIRECTS`). Then the reveals, newest first,
-//! filtered by moderator and by the post's author.
+//! here with its query (`menu::REDIRECTS`). Then the hidden-post reads,
+//! newest first, filtered by moderator and by the post's author.
 
 use std::net::SocketAddr;
 
@@ -14,10 +14,67 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use sqlx::PgPool;
 
 use super::{COMMAND_COLUMNS, CommandRow, CommandTuple, Nav, css, render, when};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
+
+/// A hidden-post read, as the page shows it.
+pub struct ReadRow {
+    pub at: String,
+    /// The moderator's stored handle, else its DID.
+    pub who: String,
+    /// The post, by its space's local id alone.
+    pub post: String,
+    pub outcome: &'static str,
+}
+
+/// `(at, viewer DID, stored handle, subject, outcome)`.
+type ReadTuple = (DateTime<Utc>, String, Option<String>, String, String);
+
+/// The outcome in words.
+fn read_words(outcome: &str) -> &'static str {
+    match outcome {
+        "shown" => "shown",
+        "withheld" => "withheld by moderation",
+        "invalid" => "not a hidden post's address",
+        "not-found" => "not found",
+        _ => "other",
+    }
+}
+
+/// A logged subject as the page shows it: a hidden post by its local
+/// space id only.
+fn read_subject(subject: &str) -> String {
+    match subject.strip_prefix("hidden:") {
+        Some(rest) => format!("a hidden post (space {})", rest.split(':').next().unwrap_or_default()),
+        None => "a hidden post".to_string(),
+    }
+}
+
+/// The newest `limit` hidden-post reads, filtered by moderator (DID or
+/// stored handle) and by author DID when given.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn hidden_reads(pool: &PgPool, moderator: Option<&str>, author: Option<&str>, limit: i64) -> Result<Vec<ReadRow>, sqlx::Error> {
+    let rows: Vec<ReadTuple> = sqlx::query_as(
+        "SELECT v.at, v.viewer_did, a.handle, v.subject_uri, v.outcome FROM aster_views v LEFT JOIN dids ad ON ad.did = v.viewer_did LEFT JOIN actors a ON a.id = ad.id \
+         WHERE v.kind = 'hidden' AND ($1::text IS NULL OR v.viewer_did = $1 OR a.handle = $1) AND ($2::text IS NULL OR v.author_did = $2) \
+         ORDER BY v.id DESC LIMIT $3",
+    )
+    .bind(moderator)
+    .bind(author)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(at, did, handle, subject, outcome)| ReadRow { at: when(at), who: handle.unwrap_or(did), post: read_subject(&subject), outcome: read_words(&outcome) })
+        .collect())
+}
 
 /// Rows per page.
 pub const PAGE: i64 = 100;
@@ -44,7 +101,7 @@ struct AuditPage {
     what: String,
     state: String,
     command_names: Vec<&'static str>,
-    reveals: Vec<super::aster::RevealRow>,
+    reads: Vec<ReadRow>,
     moderator: String,
     author: String,
     prev: Option<String>,
@@ -57,9 +114,9 @@ pub struct Filters {
     pub what: Option<String>,
     pub state: Option<String>,
     pub page: Option<i64>,
-    /// Reveals by this moderator: a DID or a stored handle.
+    /// Hidden-post reads by this moderator: a DID or a stored handle.
     pub moderator: Option<String>,
-    /// Reveals of this author's posts: a DID.
+    /// Hidden-post reads of this author's posts: a DID.
     pub author: Option<String>,
 }
 
@@ -172,10 +229,10 @@ pub async fn page(
         )
         .fetch_all(&state.pool)
         .await?;
-        let reveals = super::aster::recent_reveals(&state.pool, moderator, author, PAGE).await?;
-        Ok::<_, sqlx::Error>((commands, logins, reveals))
+        let reads = hidden_reads(&state.pool, moderator, author, PAGE).await?;
+        Ok::<_, sqlx::Error>((commands, logins, reads))
     };
-    let (mut commands, logins, reveals) = match read.await {
+    let (mut commands, logins, reads) = match read.await {
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -202,7 +259,7 @@ pub async fn page(
             what: what.unwrap_or_default().to_string(),
             state: st.unwrap_or_default().to_string(),
             command_names: COMMAND_NAMES.to_vec(),
-            reveals,
+            reads,
             moderator: moderator.unwrap_or_default().to_string(),
             author: author.unwrap_or_default().to_string(),
             prev: (page > 0).then(|| link(&f, page - 1)),

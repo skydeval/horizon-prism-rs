@@ -354,8 +354,6 @@ pub struct HealthInputs {
     pub counts: Option<Arc<crate::counts::FoldStatus>>,
     /// The moderation services' kept profiles and label definitions.
     pub profiles: Option<crate::moderation::profiles::Profiles>,
-    /// Who may reveal: the label service's kept Reveal holders.
-    pub aster_holders: Option<crate::aster::holders::RevealHolders>,
     /// Umbrae, when `[umbrae]` is on.
     pub(crate) umbrae: Option<crate::private_tier::umbrae::health::UmbraeHealth>,
     /// Verification badges (used while `verification.enabled` is on).
@@ -488,42 +486,6 @@ pub struct Inputs {
     pub profiles: Option<crate::moderation::profiles::Profiles>,
     /// The label service and its last check.
     pub label_requests: Option<LabelRequestFacts>,
-    /// Who may reveal: the label service's kept Reveal holders.
-    pub aster_holders: Option<crate::aster::holders::RevealHolders>,
-}
-
-/// The "Reveal moderators" check: fine without a label service (this
-/// Prism's settings decide) and while the label service's list reads
-/// well; a note before the first read, while the service does not serve
-/// the list, and for a failure under an hour old; a warning when reading
-/// it has failed for over an hour. Never a problem.
-#[must_use]
-pub fn reveal_holders_check(h: Option<&crate::aster::holders::RevealHolders>, now: DateTime<Utc>) -> Check {
-    use crate::aster::holders::outcome;
-
-    const NAME: &str = "Reveal moderators";
-    let Some(h) = h else {
-        return Check::no_data(NAME, "who may reveal is not connected to these pages.");
-    };
-    let Some(service) = h.service() else {
-        return Check::new(NAME, Level::Ok, "This Prism's settings name the moderators.");
-    };
-    let Some(c) = h.copy() else {
-        return Check::new(NAME, Level::Info, format!("{service}'s Reveal list has not been read yet: nobody may reveal.")).link("/admin/modules/aster", "Reveal");
-    };
-    let kept = if c.read() { "the last list read is used" } else { "nobody may reveal" };
-    let check = match c.outcome.as_str() {
-        outcome::OK => {
-            let n = c.holders.len();
-            Check::new(NAME, Level::Ok, format!("{service}'s team names {n} moderator{}.", if n == 1 { "" } else { "s" }))
-        }
-        outcome::NOT_SERVED => Check::new(NAME, Level::Info, format!("{service} does not serve its Reveal list yet: {kept}.")),
-        word if c.failing_since.is_some_and(|t| now - t > TimeDelta::hours(1)) => {
-            Check::new(NAME, Level::Amber, format!("Reading {service}'s Reveal list has failed ({word}) for over an hour: {kept}."))
-        }
-        word => Check::new(NAME, Level::Info, format!("Reading {service}'s Reveal list failed ({word}): {kept}.")),
-    };
-    check.link("/admin/modules/aster", "Reveal")
 }
 
 /// What the Label requests check reads.
@@ -1092,7 +1054,6 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
     out.push(moderation_check(i.moderation.as_ref(), Role::Kryphocron, Utc::now()));
     out.push(definitions_check(i.profiles.as_ref(), Utc::now()));
     out.push(label_requests_check(i.label_requests.as_ref(), Utc::now()));
-    out.push(reveal_holders_check(i.aster_holders.as_ref(), Utc::now()));
 
     out.push(match latest.as_ref().and_then(|s| s.sum(crate::indexing::public_sweep::METRIC_STALLED)) {
         None => Check::no_data("Public data clean-up", "nothing is being deleted, or it has not been measured yet."),
@@ -1348,7 +1309,6 @@ pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
         values_overdue,
         profiles: state.health.profiles.clone(),
         label_requests,
-        aster_holders: state.health.aster_holders.clone(),
         failed_jobs,
         unavailable_accounts,
         members_not_ready,
@@ -1433,7 +1393,7 @@ pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health
     }
     if f.readers_from_service {
         out.push(link(match &f.readers {
-            Some((o, Some(_))) if o == crate::aster::holders::outcome::OK => Check::new("Hidden-post readers", Level::Ok, "Read from the label service."),
+            Some((o, Some(_))) if o == crate::private_tier::umbrae::readers::outcome::OK => Check::new("Hidden-post readers", Level::Ok, "Read from the label service."),
             Some((o, _)) => Check::new("Hidden-post readers", Level::Info, format!("Reading the label service's hidden-post readers ended {o}.")),
             None => Check::new("Hidden-post readers", Level::Info, "Not read yet: nobody may read hidden posts."),
         }));
@@ -1683,7 +1643,6 @@ mod tests {
             values_overdue: Some(2),
             profiles: None,
             label_requests: None,
-            aster_holders: None,
         };
         let all = checks(&inputs, &ring);
         let get = |name: &str, text: &str| all.iter().find(|c| c.name == name && c.text.contains(text)).unwrap_or_else(|| panic!("{name}: {all:#?}")).level;

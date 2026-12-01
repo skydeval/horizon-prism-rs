@@ -283,7 +283,7 @@ mod tests {
 
         let sweep = OrphanSweep::new(applier.clone(), 0);
         let guard = ScopeState::new(ScopeSets::default(), ScopePolicy::MembersAndOneHop, 10_000);
-        let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72, aster_log_days: 90 };
+        let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72 };
         let report = sweep.run(p, &guard, &settings).await.expect("sweep");
         // LEFT was released (its items with it) and then its owner row
         // went too; the row-less list's items were swept.

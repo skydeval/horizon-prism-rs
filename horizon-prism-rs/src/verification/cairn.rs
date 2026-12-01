@@ -1,8 +1,8 @@
 //! cairn's trusted verifier (verification design §2.1):
 //! `tools.cairn.verification.getTrustedVerifier` on the label service
-//! (`moderation.label_service`) only, read with the Reveal holders' poll
-//! (`aster::holders::Reader`): at the start, every 5 minutes and when the
-//! service's stream connects.
+//! (`moderation.label_service`) only, read by its own poll ([`Poller`]):
+//! at the start, every 5 minutes and when the service's stream connects
+//! (at most once a minute), while `verification.enabled` is on.
 //!
 //! - A `GET` with no parameters and Prism's service token (`aud` the
 //!   service, `lxm` the method).
@@ -13,12 +13,15 @@
 //! - The copy is kept in `worker_state` (`cairn_trusted_verifier`) and
 //!   loaded at the start; a copy of another service is deleted then.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::Instant;
 
 use super::{METRIC_READS, Verification};
 use crate::moderation::cairn::{Answer, Call, CallError};
@@ -198,5 +201,82 @@ impl CairnVerifier {
         drop(slot);
         self.state.set_cairn_verifier(after.verifier.clone());
         after
+    }
+}
+
+/// How often the poll reads.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    pub every: Duration,
+    /// A connect reads only when the last read is at least this old.
+    pub connect_gap: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self { every: Duration::from_secs(300), connect_gap: Duration::from_secs(60) }
+    }
+}
+
+/// The poll of cairn's trusted verifier on the label service.
+pub struct Poller {
+    verifier: CairnVerifier,
+    service: Arc<LabelService>,
+    timing: Timing,
+    last: Option<Instant>,
+}
+
+impl Poller {
+    #[must_use]
+    pub fn new(verifier: CairnVerifier, service: Arc<LabelService>) -> Self {
+        Self { verifier, service, timing: Timing::default(), last: None }
+    }
+
+    #[must_use]
+    pub fn with_timing(mut self, timing: Timing) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    /// Read once now, while verification is on. Returns whether it read.
+    pub async fn read(&mut self, now: Instant) -> bool {
+        self.last = Some(now);
+        if !self.verifier.state.enabled() {
+            return false;
+        }
+        self.verifier.read(&self.service).await;
+        true
+    }
+
+    /// The service's stream connected at `now`: read, unless the last
+    /// read is under `connect_gap` old. Returns whether it read.
+    pub async fn connected(&mut self, now: Instant) -> bool {
+        if self.last.is_some_and(|t| now.saturating_duration_since(t) < self.timing.connect_gap) {
+            return false;
+        }
+        self.read(now).await
+    }
+
+    /// Read until aborted: at once, every 5 minutes, and when the service's
+    /// stream connects.
+    pub async fn run(mut self, mut connected: UnboundedReceiver<String>) {
+        let did = self.service.did.clone();
+        self.read(Instant::now()).await;
+        let mut open = true;
+        loop {
+            let wake = self.last.unwrap_or_else(Instant::now) + self.timing.every;
+            tokio::select! {
+                got = connected.recv(), if open => match got {
+                    Some(d) if d == did => {
+                        self.connected(Instant::now()).await;
+                    }
+                    Some(_) => {}
+                    None => open = false,
+                },
+                () = tokio::time::sleep_until(wake) => {
+                    self.read(Instant::now()).await;
+                }
+            }
+        }
     }
 }

@@ -17,7 +17,6 @@ pub mod admin;
 pub mod admin_executor;
 pub mod aggregations;
 pub mod appview_clients;
-pub mod aster;
 pub mod cli;
 pub mod config;
 pub mod constellation;

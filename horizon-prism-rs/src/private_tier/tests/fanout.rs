@@ -673,7 +673,7 @@ async fn t_as13_worker_mechanics() {
     ))
     .await;
     let scope = scope_of(&f);
-    let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72, aster_log_days: 90 };
+    let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72 };
     let report = crate::private_tier::retention::PrivateRetention::new(scope.clone()).run(&pool, &scope, &settings).await.expect("retention");
     assert!(report.deleted.contains(&("private_post_fanout", 1)), "{report:?}");
     assert_eq!(queue_row(&pool, &format!("at://{ALICE}/{NSID_POST_PRIVATE}/3kold")).await, None);

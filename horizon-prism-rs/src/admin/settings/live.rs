@@ -20,7 +20,7 @@ use crate::config::{FileConfig, MusicAccess, RefractCommunity, SuggestedTopic, T
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 29] = [
+pub const LIVE_KEYS: [&str; 28] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -38,8 +38,6 @@ pub const LIVE_KEYS: [&str; 29] = [
     // The public page at `/`.
     "public_page.enabled",
     "public_page.name",
-    // Who may call `app.nearhorizon.aster.getPost`.
-    "aster.moderators",
     // Look up.
     "lookup.labelers",
     "lookup.bluesky_check",
@@ -93,9 +91,6 @@ pub struct LiveValues {
     pub public_page_enabled: bool,
     /// `public_page.name`: the page's title; empty is the hostname.
     pub public_page_name: String,
-    /// `aster.moderators`: the accounts `app.nearhorizon.aster.getPost`
-    /// serves; empty serves none.
-    pub aster_moderators: Vec<String>,
     /// `lookup.labelers`: the labelers Look up asks live.
     pub lookup_labelers: Vec<String>,
     /// `lookup.bluesky_check`: whether Look up offers the check of
@@ -145,7 +140,6 @@ impl LiveValues {
             refract_visitor_viewer_state: f.refract.visitor_viewer_state,
             public_page_enabled: f.public_page.enabled,
             public_page_name: f.public_page.name.clone(),
-            aster_moderators: f.aster.moderators.clone(),
             lookup_labelers: f.lookup.labelers.clone(),
             lookup_bluesky_check: f.lookup.bluesky_check,
             verification_enabled: f.verification.enabled,
@@ -281,9 +275,7 @@ mod tests {
         assert!(live.version() > v0);
         assert!(is_live("threadlens.access") && !is_live("retention.tombstone_days"));
         assert!(is_live("refract.enabled") && is_live("refract.communities") && !is_live("refract.grace_days"));
-        assert!(is_live("aster.moderators") && !is_live("aster.log_retention_days"));
         assert!(is_live("rate_limits.raised_factor") && !is_live("rate_limits.private.burst"));
-        assert!(live.load().aster_moderators.is_empty());
         // The watch channel sees every swap, coalesced.
         let mut rx = live.subscribe();
         live.update(|v| v.refract_enabled = true);

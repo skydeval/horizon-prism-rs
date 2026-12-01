@@ -456,7 +456,7 @@ async fn migration_0066_queues_every_post_and_deletes_take_the_repairs() {
     {
         use crate::db::retention::{RetentionSettings, RetentionTask};
         let scope = f.writer.scope().clone();
-        let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72, aster_log_days: 90 };
+        let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 0, trend_aggregate_hours: 72 };
         crate::private_tier::retention::PrivateRetention::new(scope.clone()).run(p, &scope, &settings).await.expect("retention");
     }
     assert_eq!(count(p, &queued(&kept)).await, 0, "retention");

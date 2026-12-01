@@ -299,7 +299,6 @@ fn typed_what(key: &str) -> &'static str {
         "moderation.kryphocron_services" => {
             "A new kryphocron moderation service is added after the next restart. Prism then reads its labels with its own service token, and what it takes down or hides among kryphocron records is hidden here. What it takes down is also removed from Prism. Of Prism's moderation methods it may call only getRestoreStates, to see what became of its own takedowns."
         }
-        "aster.moderators" => "A new moderator may reveal posts behind block placeholders at once, after their app next checks their membership. Every reveal is logged.",
         _ => "This change needs confirming.",
     }
 }
@@ -460,7 +459,7 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
 /// list by those handles); any other handle is resolved both ways.
 async fn resolve_accounts(state: &AdminState, text: &str, current: &serde_json::Value) -> Result<String, String> {
     let listed: Vec<String> = current.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-    let known: std::collections::HashMap<String, String> = super::aster::moderators(&state.pool, &listed)
+    let known: std::collections::HashMap<String, String> = super::accounts(&state.pool, &listed)
         .await
         .map_err(|_| "the list could not be read; try again".to_string())?
         .into_iter()

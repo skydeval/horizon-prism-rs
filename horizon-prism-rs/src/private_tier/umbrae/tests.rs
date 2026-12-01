@@ -685,12 +685,11 @@ mod labelers {
     use super::super::blob::BlobError;
     use super::super::directory::{Dir, Resolve};
     use super::super::fake::Host;
-    use super::super::labelers::{CURSOR_KEY, GET_IMAGE, GET_REVEAL_HOLDERS, LIST_LABELERS, Labelers, PULL_RECORDS, holders_key};
+    use super::super::labelers::{CURSOR_KEY, GET_IMAGE, LIST_LABELERS, Labelers, PULL_RECORDS};
     use super::super::writers::Writers;
     use super::super::{Umbrae, routes};
     use super::engine::config;
-    use crate::aster::holders::RevealHolders;
-    use crate::hydration::ExtraLabels;
+        use crate::hydration::ExtraLabels;
     use crate::moderation::cairn::testing::{Stub, error, json as answer};
     use crate::moderation::cairn::{Answer, CallError, Calls};
     use crate::moderation::label_service::LabelService;
@@ -738,7 +737,7 @@ mod labelers {
         });
         let (wire, _) = Host::new().parts();
         let u = Umbrae::new(db.pool.clone(), config(), "prism.example", None, wire, Dir(Arc::new(NoResolve)), None, Writers::new(None, None));
-        let l = Arc::new(Labelers::new(Some(service), RevealHolders::new(None, None)));
+        let l = Arc::new(Labelers::new(Some(service)));
         let _ = u.labelers.set(Arc::clone(&l));
         Some((db, u, l, stub))
     }
@@ -803,8 +802,7 @@ mod labelers {
     /// attach and getLabels, with nothing resolved; every call is a POST or
     /// GET on the direct surface with `aud` the bare service DID; retired
     /// labelers still serve; labels-only `!` values drop; rows of an
-    /// unlisted id are ignored; Reveal is read for active moderation
-    /// labelers only, by body.
+    /// unlisted id are ignored.
     #[tokio::test]
     async fn t33_pull_pages_and_serves_without_resolving() {
         let Some((db, u, l, stub)) = setup("umbrae_labelers_t33").await else { return };
@@ -812,7 +810,6 @@ mod labelers {
         stub.answer(PULL_RECORDS, page(vec![profile(A), label(A, "3mbaaaaaaacc2", "rude", None)], "5"));
         stub.answer(PULL_RECORDS, page(vec![label(B, "3mbaaaaaaacc3", "!hide", None), label(B, "3mbaaaaaaacc4", "spoiler", Some("3mbaaaaaaace2")), audience(B, "3mbaaaaaaace2", CAROL), label("did:web:cairn.example:labeler:zzz", "3mbaaaaaaacc5", "rude", None)], "9"));
         stub.answer(PULL_RECORDS, page(vec![], "12"));
-        stub.answer(GET_REVEAL_HOLDERS, answer(200, &json!({"labeler": A, "holders": [HOLDER], "updatedAt": "2026-11-15T00:00:00.000Z"})));
         u.labeler_round(&l).await;
         assert_eq!(pulls(&stub), [None, Some("5".to_string()), Some("9".to_string())], "a full pull first, paged to an empty page");
         let kept: Value = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(CURSOR_KEY).fetch_one(&u.pool).await.expect("kept");
@@ -839,11 +836,6 @@ mod labelers {
         assert_eq!((ls[0]["did"].as_str(), ls[0]["kind"].as_str(), ls[0]["state"].as_str()), (Some(A), Some("moderation"), Some("active")));
         assert_eq!(ls[1]["state"], "retired");
         assert_eq!(ls[0]["profile"]["avatar"], Cid::for_raw(&image()).to_string(), "a bare CID");
-        // Reveal: A only, by body.
-        let reveals = stub.calls_of(GET_REVEAL_HOLDERS);
-        assert_eq!(reveals.len(), 1);
-        assert!(reveals[0].post && reveals[0].body == Some(json!({"labeler": A})));
-        assert_eq!(l.reveal.granted_by(HOLDER, &[]), Some(Some(local(&l, A))));
         // The next round goes on from the stored cursor.
         u.labeler_round(&l).await;
         assert_eq!(pulls(&stub).last().cloned().flatten().as_deref(), Some("12"));
@@ -904,42 +896,34 @@ mod labelers {
     }
 
     /// A listLabelers failure keeps the set; an id gone from the answer
-    /// drops its row, records, labels, audiences and Reveal list; a retired
-    /// labeler's Reveal list is cleared; getRevealHolders `400` is none.
+    /// drops its row, records, labels and audiences.
     #[tokio::test]
     async fn list_failure_keeps_and_gone_drops() {
         let Some((db, u, l, stub)) = setup("umbrae_labelers_gone").await else { return };
         stub.answer(LIST_LABELERS, listed(&[(A, "moderation", "active"), (B, "moderation", "active")]));
         stub.answer(PULL_RECORDS, page(vec![label(A, "3mbaaaaaaacc2", "rude", None), label(B, "3mbaaaaaaacc3", "spoiler", None), audience(A, "3mbaaaaaaace2", CAROL)], "2"));
         stub.answer(PULL_RECORDS, page(vec![], "2"));
-        stub.answer(GET_REVEAL_HOLDERS, answer(200, &json!({"labeler": A, "holders": [HOLDER], "updatedAt": "2026-11-15T00:00:00.000Z"})));
-        stub.answer(GET_REVEAL_HOLDERS, error(400, "InvalidRequest", "labeler not available"));
         u.labeler_round(&l).await;
-        let (a, b) = (local(&l, A), local(&l, B));
-        assert!(l.reveal.extra(a).is_some() && l.reveal.extra(b).is_none(), "a 400 is no holders");
+        let a = local(&l, A);
         // A failed list keeps everything.
         stub.answer(LIST_LABELERS, error(500, "InternalServerError", "x"));
-        stub.answer(GET_REVEAL_HOLDERS, answer(200, &json!({"labeler": A, "holders": [HOLDER], "updatedAt": "2026-11-15T00:00:00.000Z"})));
-        stub.answer(GET_REVEAL_HOLDERS, error(400, "InvalidRequest", "labeler not available"));
         u.labeler_round(&l).await;
         assert_eq!(l.all().len(), 2);
         assert_eq!(record_count(&u).await, 3);
         assert!(l.status().list_error.is_some());
         assert_eq!(vals(&u.labels_for(CAROL, &[POST.to_string()]).await.expect("l")), ["rude", "spoiler"]);
-        // A gone: everything of it goes. B retired: its list is cleared.
+        // A gone: everything of it goes.
         stub.answer(LIST_LABELERS, listed(&[(B, "moderation", "retired")]));
         u.labeler_round(&l).await;
         assert!(l.get(a).is_none() && l.by_id(A).is_none());
         let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM private_spaces WHERE id = $1").bind(a).fetch_one(&u.pool).await.expect("n");
         let labels: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_labels WHERE space_id = $1").bind(a).fetch_one(&u.pool).await.expect("n");
-        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM worker_state WHERE key = $1").bind(holders_key(a)).fetch_one(&u.pool).await.expect("n");
-        assert_eq!((rows, labels, kept), (0, 0, 0));
+        assert_eq!((rows, labels), (0, 0));
         assert_eq!(record_count(&u).await, 1);
-        assert!(l.reveal.extra(a).is_none() && !l.reveal.allows(HOLDER, &[]));
         assert!(!u.audiences.load().contains_key(A));
         assert_eq!(vals(&u.labels_for(CAROL, &[POST.to_string()]).await.expect("l")), ["spoiler"], "the retired labeler still serves");
         // The held set survives a restart.
-        let again = Labelers::new(None, RevealHolders::new(None, None));
+        let again = Labelers::new(None);
         assert_eq!(u.load_labelers(&again).await.expect("load"), 1);
         assert_eq!(again.pull_state().cursor.as_deref(), Some("2"));
         db.drop_db().await;
@@ -1060,7 +1044,7 @@ mod labelers {
         u.admin_remove_member(id, CAROL, OP).await.expect("db");
         assert_eq!(seen(CAROL).await, ["rude"]);
         // The flag survives a restart.
-        let again = Labelers::new(None, RevealHolders::new(None, None));
+        let again = Labelers::new(None);
         assert_eq!(u.load_labelers(&again).await.expect("load"), 2);
         assert!(again.by_id(B).expect("held").community && !again.by_id(A).expect("held").community);
         // A policy naming another app: left out, so dropped with its records.

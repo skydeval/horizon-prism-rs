@@ -219,79 +219,12 @@ async fn a_kryphocron_service_stands_apart() {
     h.db.drop_db().await;
 }
 
-/// Reveal's moderators take handles or DIDs: a handle is saved as the DID
-/// it resolves to; one that does not resolve saves nothing; the page lists
-/// the live moderators with their stored handles.
+/// The Audit page's hidden-post reads: rows of the hidden-post read log
+/// only, newest first, the moderator by stored handle, else DID, each post
+/// by its space alone; filtered by moderator (DID or handle) and by author.
 #[tokio::test]
-async fn aster_moderators_take_handles_or_dids() {
-    let Some(h) = harness("admin_aster_handles").await else {
-        return;
-    };
-    let p = h.pool();
-    let alice = complete_setup(&h, ALICE).await;
-    let url = |path: &str| format!("{}{path}", h.base);
-    let moderator = "did:plc:examplemoderatoraaaaaaaa";
-    let other = "did:plc:exampleotheraaaaaaaaaaaa";
-    h.identity.handles.lock().expect("lock").insert("mod.example.com".to_string(), moderator.to_string());
-    crate::hydration::testing::actor(p, moderator, "mod.example.com", "Mod").await;
-    let page = alice.get(&url("/admin/modules/aster")).await;
-    assert!(page.body.contains("No moderators yet"), "{}", page.body);
-    let csrf = csrf_of(&page);
-    let last = || async {
-        sqlx::query_scalar::<_, Value>("SELECT args FROM admin_commands ORDER BY id DESC LIMIT 1").fetch_optional(p).await.expect("commands")
-    };
-
-    // An unknown handle: nothing queued, the handle named in the problem.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let bad = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("aster.moderators", "@nobody.example.com"), ("confirm", "yes"), ("typed", "REVEAL")]).await;
-    assert_eq!(returned_to(&bad), "/admin/modules/aster");
-    let bad = refused_page(&alice, &h.base, &bad).await;
-    assert!(bad.body.contains("nobody.example.com:"), "{}", bad.body);
-    assert!(last().await.is_none(), "nothing queued");
-
-    // A handle (with @) and a DID: both saved as DIDs, in order.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let both = format!("@Mod.example.com\n{other}");
-    let saved = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("aster.moderators", &both), ("confirm", "yes"), ("typed", "REVEAL")]).await;
-    assert_eq!(saved.status, 303, "{}", saved.body);
-    assert_eq!(
-        last().await,
-        Some(json!({"changes": [{"key": "aster.moderators", "value": [moderator, other], "base_version": 0}]}))
-    );
-
-    // The page lists the live moderators, by stored handle where known.
-    h.live.update(|v| v.aster_moderators = vec![moderator.to_string(), other.to_string()]);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let listed = alice.get(&url("/admin/modules/aster")).await;
-    assert!(listed.body.contains(&format!("<td class=\"name\">mod.example.com</td><td class=\"text\"><div class=\"cell-text\"><code>{moderator}</code>")), "{}", listed.body);
-    assert!(listed.body.contains(&format!("not known here</span></td><td class=\"text\"><div class=\"cell-text\"><code>{other}</code>")), "{}", listed.body);
-
-    // Saved, the box shows the list by stored handle, the DID where none
-    // is stored; saving that box back is no change, and needs no lookup.
-    sqlx::query("INSERT INTO operator_settings (key, value, updated_by) VALUES ('aster.moderators', $1, 'cli')")
-        .bind(json!([moderator, other]))
-        .execute(p)
-        .await
-        .expect("row");
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let boxed = alice.get(&url("/admin/modules/aster")).await;
-    assert!(boxed.body.contains(&format!("name=\"aster.moderators\" rows=\"4\" spellcheck=\"false\">mod.example.com\n{other}</textarea>")), "{}", boxed.body);
-    h.identity.handles.lock().expect("lock").clear();
-    let queued = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_commands").fetch_one(p).await.expect("count");
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let same = format!("mod.example.com\n{other}");
-    let resaved = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("aster.moderators", &same)]).await;
-    assert!(refused_page(&alice, &h.base, &resaved).await.body.contains("Nothing to save."), "{}", resaved.body);
-    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_commands").fetch_one(p).await.expect("count"), queued);
-    h.db.drop_db().await;
-}
-
-/// Reveal: the page lists the newest reveals, the moderator by stored
-/// handle, else DID; the Audit page's Reveal section filters by moderator
-/// (DID or handle) and by author.
-#[tokio::test]
-async fn reveals_show_on_their_page_and_the_audit_log() {
-    let Some(h) = harness("admin_reveals").await else {
+async fn hidden_post_reads_show_on_the_audit_log() {
+    let Some(h) = harness("admin_hidden_reads").await else {
         return;
     };
     let p = h.pool();
@@ -300,55 +233,49 @@ async fn reveals_show_on_their_page_and_the_audit_log() {
     let moderator = "did:plc:examplemoderatoraaaaaaaa";
     let other = "did:plc:exampleotheraaaaaaaaaaaa";
     crate::hydration::testing::actor(p, moderator, "mod.example.com", "Mod").await;
-    let empty = get(&alice, &url("/admin/modules/aster")).await;
-    assert!(empty.body.contains("<summary>Recent reveals</summary>") && empty.body.contains("No reveals yet."), "{}", empty.body);
-    // Folded at the foot, after the settings.
-    assert!(empty.body.find("<h2>Settings</h2>") < empty.body.find("<summary>Recent reveals</summary>"), "{}", empty.body);
-    for (viewer, author, rkey, outcome) in [(moderator, CAROL, "3kone", "shown"), (other, BOB, "3ktwo", "withheld"), (moderator, BOB, "3kthree", "not-found")] {
-        sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, $4)")
+    let empty = get(&alice, &url("/admin/audit")).await;
+    assert!(empty.body.contains("<h2 id=\"hidden-reads\">Hidden-post reads</h2>") && empty.body.contains("No hidden-post reads yet."), "{}", empty.body);
+    for (viewer, author, space, outcome) in [(moderator, CAROL, "11", "shown"), (other, BOB, "12", "withheld"), (moderator, BOB, "13", "not-found")] {
+        sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome, kind) VALUES ($1, $2, $3, $4, 'hidden')")
             .bind(viewer)
-            .bind(format!("at://{author}/app.bsky.feed.post/{rkey}"))
+            .bind(format!("hidden:{space}:abc"))
             .bind(author)
             .bind(outcome)
             .execute(p)
             .await
             .expect("row");
     }
-    let page = get(&alice, &url("/admin/modules/aster")).await;
-    assert_eq!(page.status, 200, "{}", page.body);
-    let body = &page.body;
-    for (who, rkey, words) in [("mod.example.com", "3kone", "shown"), (other, "3ktwo", "withheld by moderation"), ("mod.example.com", "3kthree", "not found")] {
-        assert!(body.contains(&format!("<td class=\"name\">{who}</td>")) && body.contains(&format!("/{rkey}</code>")) && body.contains(&format!("<div class=\"cell-text\">{words}</div>")), "{who} {rkey}: {body}");
-    }
-    assert!(body.find("3kthree") < body.find("3kone"), "newest first: {body}");
-    // Only the last four on the page; the Audit page keeps them all.
-    for rkey in ["3kfour", "3kfive"] {
-        sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, 'shown')")
-            .bind(moderator)
-            .bind(format!("at://{BOB}/app.bsky.feed.post/{rkey}"))
-            .bind(BOB)
-            .execute(p)
-            .await
-            .expect("row");
-    }
-    let page = get(&alice, &url("/admin/modules/aster")).await;
-    assert!(page.body.contains("/3kfive</code>") && page.body.contains("/3ktwo</code>") && !page.body.contains("/3kone</code>"), "{}", page.body);
+    // A row of the old post kind is not shown.
+    sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, 'shown')")
+        .bind(moderator)
+        .bind(format!("at://{BOB}/app.bsky.feed.post/3kold"))
+        .bind(BOB)
+        .execute(p)
+        .await
+        .expect("row");
     let audit = get(&alice, &url("/admin/audit")).await;
-    assert!(audit.body.contains("/3kone</code>"), "{}", audit.body);
-    assert!(audit.body.contains("<h2 id=\"reveal\">Reveal</h2>") && audit.body.contains("3ktwo"), "{}", audit.body);
+    let section = &audit.body[audit.body.find("<h2 id=\"hidden-reads\">").expect("section")..];
+    for (who, space, words) in [("mod.example.com", "11", "shown"), (other, "12", "withheld by moderation"), ("mod.example.com", "13", "not found")] {
+        assert!(
+            section.contains(&format!("<td class=\"name\">{who}</td>")) && section.contains(&format!("a hidden post (space {space})")) && section.contains(&format!("<div class=\"cell-text\">{words}</div>")),
+            "{who} {space}: {section}"
+        );
+    }
+    assert!(!section.contains("3kold"), "{section}");
+    assert!(section.find("space 13") < section.find("space 11"), "newest first: {section}");
     for (query, shown, hidden) in [
-        ("moderator=mod.example.com", &["3kone", "3kthree"][..], &["3ktwo"][..]),
-        (&format!("moderator={other}"), &["3ktwo"], &["3kone", "3kthree"]),
-        (&format!("author={BOB}"), &["3ktwo", "3kthree"], &["3kone"]),
-        (&format!("moderator={moderator}&author={BOB}"), &["3kthree"], &["3kone", "3ktwo"]),
+        ("moderator=mod.example.com", &["11", "13"][..], &["12"][..]),
+        (&format!("moderator={other}"), &["12"], &["11", "13"]),
+        (&format!("author={BOB}"), &["12", "13"], &["11"]),
+        (&format!("moderator={moderator}&author={BOB}"), &["13"], &["11", "12"]),
     ] {
         let page = get(&alice, &url(&format!("/admin/audit?{query}"))).await;
-        let section = &page.body[page.body.find("<h2 id=\"reveal\">").expect("section")..];
+        let section = &page.body[page.body.find("<h2 id=\"hidden-reads\">").expect("section")..];
         for s in shown {
-            assert!(section.contains(&format!("/{s}</code>")), "{query}: {s} in {section}");
+            assert!(section.contains(&format!("(space {s})")), "{query}: {s} in {section}");
         }
         for s in hidden {
-            assert!(!section.contains(&format!("/{s}</code>")), "{query}: {s} not in {section}");
+            assert!(!section.contains(&format!("(space {s})")), "{query}: {s} not in {section}");
         }
     }
     h.db.drop_db().await;
@@ -362,15 +289,9 @@ fn marks_its_blocks(path: &str, body: &str) {
     assert_eq!(found, want, "{path}");
 }
 
-/// Labels with moderation services and Reveal with moderators and reveals
-/// mark their blocks: the services' cards and takedowns refreshed with
-/// every answer; Reveal's moderators and its folded recent reveals
-/// refreshed, the fold keeping its id. Reveal is a menu page: no trail. A
-/// refused moderators box comes back as typed, marked, with the handle's
-/// problem in its section; a new moderator's typed confirmation takes the
-/// settings section's place.
+/// Labels with moderation services marks its blocks: the services' cards
+/// and takedowns refreshed with every answer.
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn moderation_pages_mark_their_blocks() {
     let statuses = Statuses::new(&[(SERVICE.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)]);
     let inputs = HealthInputs { moderation: Some(statuses.clone()), ..HealthInputs::default() };
@@ -393,139 +314,6 @@ async fn moderation_pages_mark_their_blocks() {
     let settings = super::nav_pages::block(&labels.body, "settings").expect("settings");
     assert!(settings.contains("name=\"moderation.services\"") && settings.contains("name=\"at\" value=\"settings\""), "{settings}");
 
-    let moderator = "did:plc:examplemoderatoraaaaaaaa";
-    crate::hydration::testing::actor(p, moderator, "mod.example.com", "Mod").await;
-    h.identity.handles.lock().expect("lock").insert("mod.example.com".to_string(), moderator.to_string());
-    h.live.update(|v| v.aster_moderators = vec![moderator.to_string()]);
-    sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome) VALUES ($1, $2, $3, 'shown')")
-        .bind(moderator)
-        .bind(format!("at://{BOB}/app.bsky.feed.post/3kone"))
-        .bind(BOB)
-        .execute(p)
-        .await
-        .expect("reveal");
-    let aster = "/admin/modules/aster";
-    let page = get(&alice, &url(aster)).await;
-    assert_eq!(page.status, 200, "{}", page.body);
-    marks_its_blocks(aster, &page.body);
-    assert!(!page.body.contains("<nav class=\"crumbs\"") && !page.body.contains("<p class=\"back\">"), "{}", page.body);
-    let listed = super::nav_pages::block(&page.body, "aster-moderators").expect("moderators");
-    assert!(listed.contains("mod.example.com") && listed.contains(moderator), "{listed}");
-    let recent = super::nav_pages::block(&page.body, "aster-recent").expect("recent");
-    assert!(recent.contains("<details class=\"advanced\" id=\"recent\">") && recent.contains("/3kone</code>"), "{recent}");
-    let csrf = csrf_of(&page);
-
-    // An unknown handle: back to Reveal as typed, the box marked, the
-    // problem at the top of the settings section, nothing queued.
-    let queued = || async { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_commands").fetch_one(p).await.expect("count") };
-    let before = queued().await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let typed = "mod.example.com\n@nobody.example.com";
-    let bad = alice.post(&url("/admin/settings/save"), &[("csrf", &csrf), ("back", aster), ("at", "settings"), ("aster.moderators", typed)]).await;
-    assert_eq!(returned_to(&bad), aster);
-    let bad = refused_page(&alice, &h.base, &bad).await;
-    let settings = super::nav_pages::block(&bad.body, "settings").expect("settings");
-    assert!(settings.contains("role=\"alert\"") && settings.contains("nobody.example.com:"), "{settings}");
-    assert!(settings.contains("name=\"aster.moderators\" rows=\"4\" aria-invalid=\"true\" spellcheck=\"false\">mod.example.com\n@nobody.example.com</textarea>"), "{settings}");
-    assert_eq!(queued().await, before);
-
-    // A new moderator asks for its word, in the settings section's place.
-    let other = "did:plc:exampleotheraaaaaaaaaaaa";
-    let both = format!("{moderator}\n{other}");
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let req = alice.http.post(url("/admin/settings/save")).header("x-prism-target", "settings").form(&[("csrf", csrf.as_str()), ("back", aster), ("at", "settings"), ("aster.moderators", both.as_str())]);
-    let ask = alice.send(req).await;
-    assert_eq!(ask.status, 200, "{}", ask.body);
-    assert_eq!(ask.headers.get("x-prism-section").and_then(|v| v.to_str().ok()), Some("settings"));
-    assert!(ask.body.starts_with("<!--s:settings--><div id=\"settings\" data-section data-step>"), "{}", ask.body);
-    assert!(ask.body.contains("<code>REVEAL</code>") && ask.body.contains(&format!("href=\"{aster}#settings\" data-get>Cancel</a>")), "{}", ask.body);
-    assert_eq!(queued().await, before);
-    // Confirmed: back to Reveal's settings with its notice.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let done = alice
-        .post(&url("/admin/settings/save"), &[("csrf", &csrf), ("back", aster), ("at", "settings"), ("aster.moderators", &both), ("confirm", "yes"), ("typed", "REVEAL")])
-        .await;
-    assert_eq!(done.status, 303, "{}", done.body);
-    assert_eq!(returned_to(&done), aster);
-    let to = done.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    assert!(to.contains("done=") && to.ends_with("#settings"), "{to}");
-    assert_eq!(queued().await, before + 1);
     h.db.drop_db().await;
 }
 
-/// With a label service, the Reveal page lists its Reveal holders, says
-/// where they come from and when they were read, marks the moderators
-/// setting as not used, and words a refusal; the label service's card
-/// names a kryphocron labeler that is not set up here, and only the one
-/// it names has removable labels.
-#[tokio::test]
-async fn reveal_and_labels_follow_the_label_services_list() {
-    use crate::aster::holders::{Kept, RevealHolders};
-
-    const CAIRN: &str = "did:web:cairn.example";
-    const TWIN: &str = "did:web:twin.cairn.example";
-    let kept = |outcome: &str, twin: &str| -> Kept {
-        serde_json::from_value(json!({
-            "service": CAIRN, "holders": [BOB], "twin": twin, "updatedAt": "2026-11-12T10:00:00.000Z",
-            "fetchedAt": chrono::Utc::now(), "checkedAt": chrono::Utc::now(), "outcome": outcome,
-            "failingSince": (outcome != "ok").then(chrono::Utc::now),
-        }))
-        .expect("kept")
-    };
-    let holders = RevealHolders::new(Some(CAIRN), Some(kept("ok", TWIN)));
-    let statuses = Statuses::new(&[(CAIRN.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)]);
-    let inputs = HealthInputs { moderation: Some(statuses), aster_holders: Some(holders), ..HealthInputs::default() };
-    let mut file = test_support::no_auto_join();
-    file.moderation.services = vec![CAIRN.to_string()];
-    file.moderation.kryphocron_services = vec![KRYPHOCRON.to_string()];
-    file.moderation.label_service = CAIRN.to_string();
-    let Some(h) = harness_config("admin_reveal_holders", quick(), true, inputs, file).await else {
-        return;
-    };
-    let p = h.pool();
-    let alice = complete_setup(&h, ALICE).await;
-    let url = |path: &str| format!("{}{path}", h.base);
-    crate::hydration::testing::actor(p, BOB, "bob.example.com", "Bob").await;
-    h.live.update(|v| v.aster_moderators = vec![CAROL.to_string()]);
-
-    let page = get(&alice, &url("/admin/modules/aster")).await;
-    let body = page.body.replace("&#39;", "&#x27;");
-    assert!(body.contains(&format!("From {CAIRN}&#x27;s team (the Reveal permission), read")), "{body}");
-    let moderators = super::nav_pages::block(&body, "aster-moderators").expect("moderators");
-    assert!(moderators.contains(&format!("<code>{BOB}</code>")) && !moderators.contains(CAROL), "the holders, not the list: {moderators}");
-    assert!(body.contains(&format!("Not used while {CAIRN} decides the moderators.")), "{body}");
-
-    // A kryphocron service's label the label service cannot remove: listed,
-    // not removable, and the card says why.
-    let uri = format!("at://{CAROL}/tools.kryphocron.feed.post/3kp");
-    sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, 'porn', false, now(), true, 1)")
-        .bind(KRYPHOCRON)
-        .bind(&uri)
-        .execute(p)
-        .await
-        .expect("label");
-    let labels = get(&alice, &url("/admin/labels")).await;
-    let body = labels.body.replace("&#39;", "&#x27;").replace("&#x2f;", "/");
-    assert!(body.contains(&format!("{CAIRN}&#x27;s kryphocron labeler is {TWIN}, which is not under Kryphocron moderation services")), "{body}");
-    let list = super::nav_pages::block(&body, "labels-list").expect("list");
-    assert!(list.contains(&uri) && list.contains(&format!("not {CAIRN}&#x27;s kryphocron labeler: remove it there")), "{list}");
-    assert!(!list.contains(&format!("name=\"subject\" value=\"{uri}\"")), "not removable: {list}");
-    // Look up says the same of its card, and offers no Remove.
-    crate::moderation::sources::sync(p, &[(CAIRN.to_string(), Role::Public), (KRYPHOCRON.to_string(), Role::Kryphocron)]).await.expect("bind");
-    h.identity.set(CAROL, PDS);
-    let look = get(&alice, &url(&format!("/admin/lookup?q={CAROL}"))).await;
-    let body = look.body.replace("&#39;", "&#x27;");
-    let card = &body[body.find(&format!("<h3>{KRYPHOCRON}</h3>")).expect("its card")..];
-    let card = &card[..card[4..].find("<h3>").map_or(card.len(), |e| e + 4)];
-    assert!(card.contains(&format!("Not {CAIRN}&#x27;s kryphocron labeler: remove its labels there.")), "{card}");
-    assert!(!card.contains("action=\"/admin/labels/remove\""), "{card}");
-
-    // Its twin is the one set up here: removable, no line.
-    let named = RevealHolders::new(Some(CAIRN), Some(kept("refused", KRYPHOCRON)));
-    let words = crate::admin::pages::aster::source_words(&named, CAIRN, "did:web:prism.example", chrono::Utc::now());
-    assert!(words.1.as_deref().is_some_and(|w| w.contains(&format!("{CAIRN} does not know this Prism (did:web:prism.example) as its Prism: its operator sets `[prism] did`"))), "{words:?}");
-    assert!(crate::admin::pages::labels::twin_line(CAIRN, Some(&Some(KRYPHOCRON.to_string())), &[KRYPHOCRON.to_string()]).is_none());
-    assert!(crate::admin::pages::labels::twin_line(CAIRN, Some(&None), &[KRYPHOCRON.to_string()]).is_some());
-    assert!(crate::admin::pages::labels::twin_line(CAIRN, None, &[]).is_none(), "not read yet: nothing said");
-    h.db.drop_db().await;
-}

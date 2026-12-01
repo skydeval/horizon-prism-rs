@@ -686,7 +686,7 @@ async fn how_far_behind_is_taken_for_the_trial_samples() {
     db.drop_db().await;
 }
 
-/// A database at migration 0074 (what 0.2.1 with aster and cairn leaves,
+/// A database at migration 0074 (what an earlier release leaves,
 /// its counts made at once) migrates to the count log: the counts stay as they were, the
 /// deferral and its fail-safe are gone, and from then on a like is logged
 /// and counted by a fold.
@@ -704,7 +704,7 @@ async fn a_database_at_0074_migrates_to_the_count_log() {
             std::fs::copy(e.path(), dir.join(&name)).expect("copy");
         }
     }
-    let old = sqlx::migrate::Migrator::new(dir.as_path()).await.expect("the 0.2.1 aster-full migrations");
+    let old = sqlx::migrate::Migrator::new(dir.as_path()).await.expect("the migrations to 0074");
     old.run(p).await.expect("migrate to 0074");
     let id = |did: String| async move { sqlx::query_scalar::<_, i32>("INSERT INTO dids (did) VALUES ($1) RETURNING id").bind(did).fetch_one(p).await.expect("did") };
     let (a, b, c) = (id(crate::indexing::full_check::seeded_did(1)).await, id(crate::indexing::full_check::seeded_did(2)).await, id(crate::indexing::full_check::seeded_did(3)).await);

@@ -19,7 +19,6 @@ pub enum PageId {
     Blocks,
     Communities,
     ThreadLens,
-    Aster,
     Music,
     Verification,
     UmbraeCommunities,
@@ -96,7 +95,6 @@ pub const PAGES: &[Page] = &[
     page(PageId::Blocks, "/admin/blocks", "Blocks", Some("Farsight"), Some(SectionKey::Moderation)),
     page(PageId::Communities, "/admin/communities", "Communities", Some("Refract"), Some(SectionKey::Moderation)),
     page(PageId::ThreadLens, "/admin/thread-lens", "Thread Lens", None, Some(SectionKey::Moderation)),
-    page(PageId::Aster, "/admin/modules/aster", "Reveal", Some("Cairn"), Some(SectionKey::Modules)),
     page(PageId::Music, "/admin/modules/music", "Music", Some("Horizon Amp"), Some(SectionKey::Modules)),
     page(PageId::Verification, "/admin/modules/verification", "Verification", None, Some(SectionKey::Modules)),
     page(PageId::UmbraeCommunities, "/admin/modules/communities", "Communities", Some("umbrae"), Some(SectionKey::Modules)),
@@ -127,7 +125,7 @@ pub const MENU: &[(SectionKey, &[PageId])] = &[
     (SectionKey::Overview, &[PageId::Home]),
     (SectionKey::People, &[PageId::Members, PageId::Operators, PageId::LookUp]),
     (SectionKey::Moderation, &[PageId::Labels, PageId::Blocks, PageId::Communities, PageId::ThreadLens]),
-    (SectionKey::Modules, &[PageId::Aster, PageId::Music, PageId::Verification, PageId::UmbraeCommunities]),
+    (SectionKey::Modules, &[PageId::Music, PageId::Verification, PageId::UmbraeCommunities]),
     (SectionKey::Data, &[PageId::Indexing, PageId::Storage, PageId::Jobs, PageId::Problems]),
     (SectionKey::Private, &[PageId::Private, PageId::Umbrae]),
     (SectionKey::Apps, &[PageId::Apps, PageId::Services, PageId::PublicPage]),
@@ -534,7 +532,7 @@ pub fn location(to: &str, query: Option<&str>, fragment: &str) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [PageId; 31] = [
+    const ALL: [PageId; 30] = [
         PageId::Home,
         PageId::Members,
         PageId::Operators,
@@ -543,7 +541,6 @@ mod tests {
         PageId::Blocks,
         PageId::Communities,
         PageId::ThreadLens,
-        PageId::Aster,
         PageId::Music,
         PageId::Verification,
         PageId::UmbraeCommunities,
@@ -597,7 +594,7 @@ mod tests {
                 assert_eq!(id.page().section, Some(*key), "{id:?}");
             }
         }
-        assert_eq!(menu.len(), 30);
+        assert_eq!(menu.len(), 29);
         // Every page is built.
         assert!(PAGES.iter().all(|p| p.id.built()));
     }
@@ -618,8 +615,6 @@ mod tests {
         assert_eq!(PageId::Private.title(), "Private posts · kryphocron");
         assert!(Tab::Accounts.built() && Tab::Pending.built() && PageId::ThreadLens.built());
         assert_eq!(Tab::Pending.title(), "Pending ends · Communities · Refract");
-        assert_eq!((PageId::Aster.title(), PageId::Aster.eyebrow()), ("Reveal · Cairn".to_string(), "Modules · Cairn".to_string()));
-        assert!(PageId::Aster.built());
     }
 
     #[test]
@@ -641,7 +636,7 @@ mod tests {
         assert_eq!(locate("/admin/communities/accounts/did:plc:abc"), Some((PageId::Communities, Current::Parent, Some(Tab::Accounts))));
         assert_eq!(locate("/admin/communities/pending"), Some((PageId::Communities, Current::Parent, Some(Tab::Pending))));
         assert_eq!(locate("/admin/thread-lens"), Some((PageId::ThreadLens, Current::Page, None)));
-        assert_eq!(locate("/admin/modules/aster"), Some((PageId::Aster, Current::Page, None)));
+        assert_eq!(locate("/admin/modules/music"), Some((PageId::Music, Current::Page, None)));
         assert_eq!(locate("/admin/commands/12"), Some((PageId::Audit, Current::Parent, None)));
         assert_eq!(locate("/admin/settings/running"), Some((PageId::Settings, Current::Parent, None)));
         assert_eq!(locate("/admin/appearance"), Some((PageId::Appearance, Current::Page, None)));
@@ -675,7 +670,7 @@ mod tests {
             "/admin/appearance",
             "/admin/communities/pending",
             "/admin/thread-lens",
-            "/admin/modules/aster",
+            "/admin/modules/music",
             "/admin/indexing",
             "/admin/storage?open=advanced",
             "/admin/private?open=advanced",
@@ -737,8 +732,8 @@ mod tests {
         }
         assert!(trail("/admin/communities").is_empty());
         assert!(trail("/admin/members?page=2").is_empty());
-        // Reveal's path looks nested, but it is a menu page.
-        assert!(trail("/admin/modules/aster").is_empty());
+        // Music's path looks nested, but it is a menu page.
+        assert!(trail("/admin/modules/music").is_empty());
         assert_eq!(names("/admin/communities/accounts?state=restored"), [pair("/admin/communities", "Communities")]);
         assert_eq!(names("/admin/communities/pending"), [pair("/admin/communities", "Communities")]);
         assert_eq!(

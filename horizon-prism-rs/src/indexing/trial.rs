@@ -691,7 +691,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         "_sqlx_migrations" | "full_trials" | "full_trial_rows" | "full_trial_jobs" | "full_trial_samples" | "members" | "scope_dids" | "operator_settings" | "operator_settings_history"
         | "worker_state" | "backfill_jobs" | "sync_state" | "sync_chain_links" | "purging_dids" | "labels" | "mutes" | "list_mutes"
         | "thread_mutes" | "bookmarks" | "drafts" | "activity_subscriptions" | "notifications" | "purging" => Class::ModeIndependent,
-        // The aster log: written whatever the breadth, never by full.
+        // The hidden-post read log: written whatever the breadth, never by
+        // full.
         "aster_views" => Class::ModeIndependent,
         // A member's client settings: its own, whatever the breadth.
         "client_settings" => Class::ModeIndependent,

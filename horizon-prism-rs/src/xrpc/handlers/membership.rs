@@ -149,9 +149,6 @@ pub struct MembershipSettings {
     /// The moderation services' kept profiles: a kryphocron service's
     /// labeler view and images.
     pub profiles: crate::moderation::profiles::Profiles,
-    /// Who may reveal: the label service's Reveal holders when one is set,
-    /// else `aster.moderators`.
-    pub aster_holders: crate::aster::holders::RevealHolders,
 }
 
 impl MembershipSettings {
@@ -174,7 +171,6 @@ impl MembershipSettings {
             moderation_services: std::sync::Arc::from(Vec::new()),
             kryphocron_services: std::sync::Arc::from(Vec::new()),
             profiles: crate::moderation::profiles::Profiles::default(),
-            aster_holders: crate::aster::holders::RevealHolders::default(),
         }
     }
 
@@ -196,13 +192,6 @@ impl MembershipSettings {
     #[must_use]
     pub fn with_profiles(mut self, profiles: crate::moderation::profiles::Profiles) -> Self {
         self.profiles = profiles;
-        self
-    }
-
-    /// Who may reveal, shared with the Reveal holders' reader.
-    #[must_use]
-    pub fn with_aster_holders(mut self, holders: crate::aster::holders::RevealHolders) -> Self {
-        self.aster_holders = holders;
         self
     }
 
@@ -432,23 +421,17 @@ pub async fn get_membership(State(s): State<AppState>, ConnectInfo(peer): Connec
     let amp = crate::xrpc::handlers::music::amp_allows(s.hydrator.pool(), s.membership.live.load().music_access, &caller.did, member).await?;
     let features = s.membership.features_for(amp);
     let permissions = s.membership.permissions(status, &features);
-    let mut answer = json!({
+    let answer = json!({
         "privateRead": permissions.private_read,
         "privateIndexed": permissions.private_indexed,
         "threadLens": permissions.thread_lens,
     });
-    // Who may reveal now alone decides, whatever the status.
-    let aster = s.membership.aster_holders.allows(&caller.did, &s.membership.live.load().aster_moderators);
-    if aster {
-        answer["aster"] = json!(true);
-    }
     let view = membership(
         status,
         &features,
         answer,
         s.membership.valid_for(status),
         (status == MembershipStatus::Member).then_some(&s.membership.kryphocron_services[..]),
-        aster,
     );
     Ok((AppendHeaders(headers), Json(view)))
 }
@@ -1006,106 +989,6 @@ mod tests {
         let (_, _, v) = call(&client, &base, Some(&token)).await;
         let f: Vec<&str> = v["features"].as_array().expect("features").iter().filter_map(Value::as_str).collect();
         assert_eq!(&f[f.len() - 3..], [FEATURE_AMP, FEATURE_MUSIC_SYNC, FEATURE_MUSIC_SHARE]);
-        db.drop_db().await;
-    }
-
-    /// `permissions.aster` and the top-level `aster` object go to a caller
-    /// on the live `aster.moderators` only, whatever its status (here
-    /// `notEligible`); `features` is the same for everyone. A change of the
-    /// list shows on the next call.
-    #[tokio::test]
-    async fn aster_goes_to_listed_callers_only() {
-        let Some(db) = fresh_db("xrpc_get_membership_aster").await else {
-            return;
-        };
-        let fetcher = StubFetcher::default();
-        fetcher.set_key(ALICE, signing_key(3));
-        fetcher.set_key(BOB, signing_key(4));
-        let (auth, _drainer) = verifier(fetcher, 10, 4);
-        let live = crate::admin::settings::LiveSettings::default();
-        let state = AppState {
-            hydrator: hydrator(&db.pool, ScopeSets::default()),
-            auth: Arc::new(auth),
-            limits: RateLimits::new(),
-            enroller: None,
-            trusted_proxy: "172.30.0.10".parse().expect("ip"),
-            did_document: Arc::new(json!({})),
-            membership: MembershipSettings::new(&KryphocronPrivateTier, &PrivateReadConfig::default()).with_live(live.clone()),
-        };
-        let base = serve(state).await;
-        let client = reqwest::Client::new();
-        let token = |key: u8, did: &str| mint(&signing_key(key), did, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
-        let labels = json!({"labels": {"action": "Reveal", "undo": "Obscure", "marker": "Revealed"}});
-
-        let (_, _, before) = call(&client, &base, Some(&token(3, ALICE))).await;
-        assert!(before.get("aster").is_none() && before["permissions"].get("aster").is_none(), "{before}");
-        live.update(|v| v.aster_moderators = vec![ALICE.to_string()]);
-        let (status, _, a) = call(&client, &base, Some(&token(3, ALICE))).await;
-        assert_eq!((status, &a["status"]), (200, &json!("notEligible")), "{a}");
-        assert_eq!((&a["permissions"]["aster"], &a["aster"]), (&json!(true), &labels), "{a}");
-        let (_, _, b) = call(&client, &base, Some(&token(4, BOB))).await;
-        assert!(b.get("aster").is_none() && b["permissions"].get("aster").is_none(), "{b}");
-        assert_eq!(a["features"], b["features"]);
-        assert_eq!(a["features"], before["features"]);
-        live.update(|v| v.aster_moderators.clear());
-        let (_, _, after) = call(&client, &base, Some(&token(3, ALICE))).await;
-        assert_eq!(after, before);
-        db.drop_db().await;
-    }
-
-    /// With a label service, its Reveal holders get `aster` and the list
-    /// is ignored; before the first read, nobody.
-    #[tokio::test]
-    async fn aster_follows_the_label_services_holders() {
-        use crate::aster::holders::{Kept, RevealHolders};
-
-        let Some(db) = fresh_db("xrpc_get_membership_aster_holders").await else {
-            return;
-        };
-        let fetcher = StubFetcher::default();
-        fetcher.set_key(ALICE, signing_key(3));
-        fetcher.set_key(BOB, signing_key(4));
-        let (auth, _drainer) = verifier(fetcher, 10, 4);
-        let live = crate::admin::settings::LiveSettings::default();
-        live.update(|v| v.aster_moderators = vec![ALICE.to_string(), BOB.to_string()]);
-        let service = "did:web:cairn.example";
-        let holders = RevealHolders::new(Some(service), None);
-        let state = AppState {
-            hydrator: hydrator(&db.pool, ScopeSets::default()),
-            auth: Arc::new(auth),
-            limits: RateLimits::new(),
-            enroller: None,
-            trusted_proxy: "172.30.0.10".parse().expect("ip"),
-            did_document: Arc::new(json!({})),
-            membership: MembershipSettings::new(&KryphocronPrivateTier, &PrivateReadConfig::default()).with_live(live.clone()).with_aster_holders(holders),
-        };
-        let base = serve(state).await;
-        let client = reqwest::Client::new();
-        let token = |key: u8, did: &str| mint(&signing_key(key), did, &format!("did:web:{AUDIENCE_HOST}"), Some(GET_MEMBERSHIP));
-        for (key, did) in [(3, ALICE), (4, BOB)] {
-            let (_, _, v) = call(&client, &base, Some(&token(key, did))).await;
-            assert!(v.get("aster").is_none(), "never read: nobody, listed or not: {v}");
-        }
-        let kept: Kept = serde_json::from_value(json!({"service": service, "holders": [BOB], "fetchedAt": "2026-11-12T10:00:00Z", "outcome": "ok"})).expect("kept");
-        let holders = RevealHolders::new(Some(service), Some(kept));
-        let fetcher = StubFetcher::default();
-        fetcher.set_key(ALICE, signing_key(3));
-        fetcher.set_key(BOB, signing_key(4));
-        let (auth, _drainer2) = verifier(fetcher, 10, 4);
-        let state = AppState {
-            hydrator: hydrator(&db.pool, ScopeSets::default()),
-            auth: Arc::new(auth),
-            limits: RateLimits::new(),
-            enroller: None,
-            trusted_proxy: "172.30.0.10".parse().expect("ip"),
-            did_document: Arc::new(json!({})),
-            membership: MembershipSettings::new(&KryphocronPrivateTier, &PrivateReadConfig::default()).with_live(live.clone()).with_aster_holders(holders),
-        };
-        let base = serve(state).await;
-        let (_, _, a) = call(&client, &base, Some(&token(3, ALICE))).await;
-        assert!(a.get("aster").is_none(), "listed, not a holder: {a}");
-        let (_, _, b) = call(&client, &base, Some(&token(4, BOB))).await;
-        assert_eq!(b["permissions"]["aster"], json!(true), "{b}");
         db.drop_db().await;
     }
 

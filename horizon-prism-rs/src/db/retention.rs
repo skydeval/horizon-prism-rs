@@ -62,9 +62,8 @@ pub const ADMIN_LOGINS_DAYS: i32 = 90;
 /// `trends.aggregate_retention_hours` says otherwise (design-v3 §7.5). It
 /// matches the triggers' own default cutoff.
 pub const TREND_AGGREGATE_HOURS: u32 = 72;
-/// How long `aster_views` rows are kept unless `aster.log_retention_days`
-/// says otherwise.
-pub const ASTER_LOG_DAYS: u32 = 90;
+/// How long the hidden-post read log's rows (`aster_views`) are kept.
+pub const HIDDEN_READ_LOG_DAYS: i32 = 90;
 
 /// Metric: rows deleted by retention, labelled by table.
 pub const METRIC_DELETED_ROWS: &str = "retention_deleted_rows_total";
@@ -88,8 +87,6 @@ pub struct RetentionSettings {
     /// `trends.aggregate_retention_hours`: how long `tag_activity_hourly`
     /// rows are kept.
     pub trend_aggregate_hours: u32,
-    /// `aster.log_retention_days`: how long `aster_views` rows are kept.
-    pub aster_log_days: u32,
 }
 
 impl From<&RetentionConfig> for RetentionSettings {
@@ -99,7 +96,6 @@ impl From<&RetentionConfig> for RetentionSettings {
             notification_days: c.notification_days,
             max_age_days: c.max_age_days,
             trend_aggregate_hours: TREND_AGGREGATE_HOURS,
-            aster_log_days: ASTER_LOG_DAYS,
         }
     }
 }
@@ -572,9 +568,9 @@ fn time_steps(settings: &RetentionSettings) -> Vec<Step> {
         batched("admin_sessions", "id_hash", "ses", "ses.expires_at < now()", Bind::None),
         batched("admin_oauth_states", "state", "st", "st.created_at < now() - interval '10 minutes'", Bind::None),
         batched("admin_logins", "id", "al", "al.at < now() - make_interval(days => $1)", Bind::Days(ADMIN_LOGINS_DAYS)),
-        // The aster method's log, by age alone: a row outlives a purge of
-        // the author it names.
-        batched("aster_views", "id", "av", "av.at < now() - make_interval(days => $1)", days(settings.aster_log_days)),
+        // The hidden-post read log, by age alone: a row outlives a purge
+        // of the author it names.
+        batched("aster_views", "id", "av", "av.at < now() - make_interval(days => $1)", Bind::Days(HIDDEN_READ_LOG_DAYS)),
     ]
 }
 
@@ -946,7 +942,6 @@ mod tests {
             notification_days: 90,
             max_age_days: 30,
             trend_aggregate_hours: 72,
-            aster_log_days: 90,
         };
         let mut steps = scope_steps(vec!["did:plc:author".into()]);
         steps.extend(age_cap_steps(settings.max_age_days));
@@ -1072,7 +1067,6 @@ mod tests {
             notification_days: 90,
             max_age_days: 0,
             trend_aggregate_hours: 72,
-            aster_log_days: 90,
         };
         let t = time_steps(&settings);
         let bind = |table: &str| t.iter().find(|s| s.table == table).map(|s| s.bind.clone());
@@ -1103,7 +1097,6 @@ mod tests {
             notification_days: 90,
             max_age_days: 0,
             trend_aggregate_hours: 72,
-            aster_log_days: 90,
         };
         let t = time_steps(&settings);
         let jobs = t.iter().find(|s| s.table == "backfill_jobs").expect("jobs step");
@@ -1175,7 +1168,6 @@ mod tests {
             notification_days: 90,
             max_age_days: 0,
             trend_aggregate_hours: 72,
-            aster_log_days: 90,
         })
         .remove(0);
         assert!(run_batch(&pool, &scope, &step).await.is_err());
@@ -1195,7 +1187,6 @@ mod tests {
             notification_days: 90,
             max_age_days: 30,
             trend_aggregate_hours: 72,
-            aster_log_days: 90,
         };
         for step in time_steps(&settings).into_iter().chain(age_cap_steps(30)) {
             assert!(step.candidates.is_none(), "{} uses row batches", step.table);
@@ -1258,7 +1249,6 @@ mod tests {
                 notification_days: 90,
                 max_age_days: 0,
                 trend_aggregate_hours: 72,
-                aster_log_days: 90,
             };
             PublicRetention::new(Arc::new(NoPrivate))
                 .run(pool, &lock_scope(), &settings)
@@ -1286,7 +1276,7 @@ mod tests {
             let uri = insert_post(p).await;
             sqlx::query("INSERT INTO scope_dids (did, reasons) VALUES ($1, 2)").bind(DID).execute(p).await.expect("scope");
             sqlx::query("UPDATE posts SET created_at = now() - interval '400 days'").execute(p).await.expect("old");
-            let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 30, trend_aggregate_hours: 72, aster_log_days: 90 };
+            let settings = RetentionSettings { tombstone_days: 7, notification_days: 90, max_age_days: 30, trend_aggregate_hours: 72 };
             PublicRetention::new(Arc::new(Building(false))).run(p, &lock_scope(), &settings).await.expect("run");
             assert!(post_exists(p, &uri).await, "kept while the indexes are built");
             PublicRetention::new(Arc::new(Building(true))).run(p, &lock_scope(), &settings).await.expect("run");
@@ -1476,7 +1466,6 @@ mod tests {
                 notification_days: 90,
                 max_age_days: 0,
                 trend_aggregate_hours: 72,
-                aster_log_days: 90,
             }
         );
     }

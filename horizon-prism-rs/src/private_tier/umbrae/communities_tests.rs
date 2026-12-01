@@ -665,7 +665,7 @@ async fn with_labeler(w: &World, listed: bool) -> Arc<super::super::labelers::La
     .execute(&w.u.pool)
     .await
     .expect("labeler row");
-    let l = Arc::new(super::super::labelers::Labelers::new(None, crate::aster::holders::RevealHolders::new(None, None)));
+    let l = Arc::new(super::super::labelers::Labelers::new(None));
     let _ = w.u.labelers.set(Arc::clone(&l));
     w.u.load_labelers(&l).await.expect("load");
     let mut s = settings("request");

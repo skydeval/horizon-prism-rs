@@ -23,7 +23,6 @@
 //! | `plural_auth` | DID | 5/s, 30 |
 //! | `system_accounts` | DID | 1/s, 20 |
 //! | `moderation` | DID | 20/s, 100 |
-//! | `aster` | DID | 2/s, 10 |
 //!
 //! Classes form **families**: a request is charged to its family's IP-keyed
 //! member when anonymous and to its DID-keyed member when authenticated.
@@ -79,12 +78,10 @@ pub enum Class {
     SystemAccounts,
     /// The moderation methods, per moderation-service DID.
     Moderation,
-    /// `app.nearhorizon.aster.getPost`, per caller DID.
-    Aster,
 }
 
 impl Class {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 17] = [
         Self::AnonRead,
         Self::AuthRead,
         Self::SearchAnon,
@@ -102,7 +99,6 @@ impl Class {
         Self::PluralAuth,
         Self::SystemAccounts,
         Self::Moderation,
-        Self::Aster,
     ];
 
     fn config(self, cfg: &RateLimitsConfig) -> RateClassConfig {
@@ -124,14 +120,13 @@ impl Class {
             Self::PluralAuth => cfg.plural_auth,
             Self::SystemAccounts => cfg.system_accounts,
             Self::Moderation => cfg.moderation,
-            Self::Aster => cfg.aster,
         }
     }
 
     /// The classes a raised account's factor applies to: every one keyed
     /// by the caller's DID except `moderation`. Never an IP-keyed class,
     /// nor the global backstop.
-    pub const RAISABLE: [Self; 11] = [
+    pub const RAISABLE: [Self; 10] = [
         Self::AuthRead,
         Self::SearchAuth,
         Self::Write,
@@ -142,7 +137,6 @@ impl Class {
         Self::Refract,
         Self::PluralAuth,
         Self::SystemAccounts,
-        Self::Aster,
     ];
 }
 
@@ -168,9 +162,6 @@ pub enum Family {
     /// `moderation`: the moderation methods, per verified moderation-service
     /// DID. Never anonymous.
     Moderation,
-    /// `aster`: `app.nearhorizon.aster.getPost`, per caller DID. Never
-    /// anonymous.
-    Aster,
 }
 
 impl Family {
@@ -189,7 +180,6 @@ impl Family {
             "plural" => Self::Plural,
             "system_accounts" => Self::SystemAccounts,
             "moderation" => Self::Moderation,
-            "aster" => Self::Aster,
             _ => return None,
         })
     }
@@ -358,8 +348,6 @@ pub const SERVED: &[Served] = &[
     served("tools.cairn.appview.getRecordVersions", Family::Moderation, false),
     served("tools.cairn.appview.listKryphocronPosts", Family::Moderation, false),
     served("tools.cairn.appview.checkCommunityMembership", Family::Moderation, false),
-    // A listed account only, per DID.
-    served("app.nearhorizon.aster.getPost", Family::Aster, false),
 ];
 
 /// Methods charged more than one token of their bucket. A private search
@@ -392,7 +380,6 @@ fn authenticated_class(family: Family) -> Class {
         Family::Plural => Class::PluralAuth,
         Family::SystemAccounts => Class::SystemAccounts,
         Family::Moderation => Class::Moderation,
-        Family::Aster => Class::Aster,
     }
 }
 

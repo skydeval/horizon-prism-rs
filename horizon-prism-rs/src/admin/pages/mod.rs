@@ -4,7 +4,6 @@
 
 pub mod appearance;
 pub mod apps;
-pub mod aster;
 pub mod umbrae;
 pub mod umbrae_communities;
 pub mod audit;
@@ -646,6 +645,24 @@ pub async fn notice_of(state: &AdminState, did: &str, done: &str, at: Option<Str
         },
     };
     Ok(Some(notice))
+}
+
+/// An account: its stored handle (empty when Prism has none) and DID.
+pub struct AccountRow {
+    pub handle: String,
+    pub did: String,
+}
+
+/// `dids`, in order, with their stored handles.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn accounts(pool: &sqlx::PgPool, dids: &[String]) -> Result<Vec<AccountRow>, sqlx::Error> {
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT d.did, a.handle FROM dids d JOIN actors a ON a.id = d.id WHERE d.did = ANY($1)").bind(dids).fetch_all(pool).await?;
+    let handles: std::collections::HashMap<String, Option<String>> = rows.into_iter().collect();
+    Ok(dids.iter().map(|did| AccountRow { handle: handles.get(did).cloned().flatten().unwrap_or_default(), did: did.clone() }).collect())
 }
 
 /// A time as pages show it.

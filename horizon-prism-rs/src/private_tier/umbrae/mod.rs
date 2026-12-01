@@ -43,6 +43,7 @@ pub(crate) mod private_serve;
 pub(crate) mod private_threads;
 pub(crate) mod private_timeline;
 pub(crate) mod profiles;
+pub(crate) mod read_log;
 pub(crate) mod readers;
 pub(crate) mod record_routes;
 pub(crate) mod records;
@@ -369,7 +370,7 @@ pub(crate) async fn start(
     // Who may read hidden posts comes from the same cairn: the label
     // service, else the Umbrae labeler service.
     let readers_service = readers::source(label_service.as_ref(), labeler_service.as_ref());
-    let labelers = Arc::new(labelers::Labelers::new(labeler_service, app.membership.aster_holders.clone()));
+    let labelers = Arc::new(labelers::Labelers::new(labeler_service));
     let _ = umbrae.labelers.set(Arc::clone(&labelers));
     let held_labelers = umbrae.load_labelers(&labelers).await.map_err(|e| format!("loading the Umbrae labelers: {e}"))?;
     let loaded = umbrae.load().await.map_err(|e| format!("loading the Umbrae spaces: {e}"))?;
