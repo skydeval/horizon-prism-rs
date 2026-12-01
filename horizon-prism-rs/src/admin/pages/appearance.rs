@@ -15,7 +15,7 @@ use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 
-use super::{Nav, css, message, render};
+use super::{Nav, Return, css, draft_back, problem, render};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::menu::PageId;
@@ -105,14 +105,8 @@ pub async fn save(
         Some(name) => Font::parse(name),
     };
     let (Some(mode), Some(scheme), Some(font)) = (Mode::parse(&form.mode), Scheme::parse(&form.scheme), font) else {
-        return message(
-            &state,
-            Some(Nav::at(&op, "/admin/appearance")),
-            StatusCode::BAD_REQUEST,
-            "Not saved",
-            "Choose one of the offered looks.",
-            Some(("/admin/appearance", "Appearance")),
-        );
+        let ret = Return { to: "/admin/appearance".to_string(), at: None };
+        return draft_back(&state, &op, &ret, Vec::new(), problem("Not saved: choose one of the offered looks."));
     };
     let chosen = Theme { mode, scheme, font };
     match theme::save(&state.pool, &op.did, chosen).await {

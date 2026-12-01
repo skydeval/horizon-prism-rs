@@ -992,7 +992,7 @@ async fn only_built_pages_and_no_stale_links() {
     assert_eq!(ended.status, 200, "{}", ended.body);
     pages.push(("the end confirmation".to_string(), ended));
     let not_saved = post(&alice, &url("/admin/appearance"), &[("csrf", &csrf), ("mode", "dark"), ("scheme", "teal"), ("font", "comic")]).await;
-    assert_eq!(not_saved.status, 400, "{}", not_saved.body);
+    let not_saved = refused_page(&alice, &h.base, &not_saved).await;
     pages.push(("not saved".to_string(), not_saved));
     let resync = post(&alice, &url("/admin/members/resync"), &[("csrf", &csrf), ("did", BOB)]).await;
     assert_eq!(resync.status, 303);

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <h1>{{ title }}</h1>
 <p class="muted">Umbrae communities this Prism keeps. A community is a membership kept here, not an account: each writer keeps its posts in their own space, and only this Prism reads those spaces.</p>
@@ -19,26 +20,28 @@
 </div>
 
 <h2>Communities</h2>
+{% call m::section(nav, "umbrae-communities") %}{% endcall %}
 {% if running %}
 <div class="card">
 <h3>Add community</h3>
 <form class="stack" method="post" action="/admin/modules/communities/add">
-<input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
+{% call m::meta(nav, "umbrae-communities") %}{% endcall %}
+<input type="hidden" name="which" value="add">
 <label for="community-key">Key: lowercase letters, digits and hyphens (fixed once made)</label>
-<input type="text" id="community-key" name="key" spellcheck="false" required>
+<input type="text" id="community-key" name="key" value="{{ adding.key }}"{% call m::invalid_for(nav, "umbrae-communities", "which", "add", "key") %}{% endcall %} spellcheck="false" required>
 <label for="community-name">Name</label>
-<input type="text" id="community-name" name="name" required>
+<input type="text" id="community-name" name="name" value="{{ adding.name }}"{% call m::invalid_for(nav, "umbrae-communities", "which", "add", "name") %}{% endcall %} required>
 <label for="community-description">Description</label>
-<textarea id="community-description" name="description" rows="2"></textarea>
+<textarea id="community-description" name="description" rows="2">{{ adding.description }}</textarea>
 <label for="community-join">How one joins: open, request or invite</label>
-<input type="text" id="community-join" name="join_mode" value="request" spellcheck="false" required>
+<input type="text" id="community-join" name="join_mode" value="{{ adding.join_mode }}"{% call m::invalid_for(nav, "umbrae-communities", "which", "add", "join_mode") %}{% endcall %} spellcheck="false" required>
 <label for="community-role">Default role: reader or writer</label>
-<input type="text" id="community-role" name="default_role" value="reader" spellcheck="false" required>
-<label for="community-mods">Moderators: handles or DIDs, one per line (kept as DIDs)</label>
-<textarea id="community-mods" name="moderators" rows="3" spellcheck="false"></textarea>
-<label for="community-labeler">Labeler: handle or DID (empty for none)</label>
-<input type="text" id="community-labeler" name="labeler" spellcheck="false">
-<label><input type="checkbox" name="listed" value="on" checked> Listed: shown to anyone this Prism admits</label>
+<input type="text" id="community-role" name="default_role" value="{{ adding.default_role }}"{% call m::invalid_for(nav, "umbrae-communities", "which", "add", "default_role") %}{% endcall %} spellcheck="false" required>
+<label for="community-mods">Moderators: handles, one per line</label>
+<textarea id="community-mods" name="moderators" rows="3"{% call m::invalid_for(nav, "umbrae-communities", "which", "add", "moderators") %}{% endcall %} spellcheck="false">{{ adding.moderators }}</textarea>
+<label for="community-labeler">Labeler: handle (empty for none)</label>
+<input type="text" id="community-labeler" name="labeler" value="{{ adding.labeler }}"{% call m::invalid_for(nav, "umbrae-communities", "which", "add", "labeler") %}{% endcall %} spellcheck="false">
+<label><input type="checkbox" name="listed" value="on"{% if adding.listed %} checked{% endif %}> Listed: shown to anyone this Prism admits</label>
 <div class="row"><button type="submit">Add community</button></div>
 </form>
 </div>
@@ -46,46 +49,49 @@
 <table>
 <thead><tr><th class="name">Community</th><th class="text">Key</th><th class="text">Joining</th><th class="text">Members</th><th class="text">Writers</th><th class="text">Requests</th><th class="text">Listed</th><th class="when">Added</th></tr></thead>
 <tbody>
-{% for (r, since) in rows %}
-<tr><td class="name">{{ r.name }}</td><td class="text">{{ r.key }}</td><td class="text">{{ r.join_mode }}</td><td class="text">{{ r.members }}</td><td class="text">{{ r.writers }}</td><td class="text">{{ r.requests }}</td><td class="text">{% if r.listed %}listed{% else %}unlisted{% endif %}</td><td class="when">{{ since }}</td></tr>
+{% for c in cards %}
+<tr><td class="name">{{ c.r.name }}</td><td class="text">{{ c.r.key }}</td><td class="text">{{ c.r.join_mode }}</td><td class="text">{{ c.r.members }}</td><td class="text">{{ c.r.writers }}</td><td class="text">{{ c.r.requests }}</td><td class="text">{% if c.r.listed %}listed{% else %}unlisted{% endif %}</td><td class="when">{{ c.since }}</td></tr>
 {% else %}
 <tr><td colspan="8" class="muted">No community is kept here.</td></tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
-{% for (r, _) in rows %}
+{% for c in cards %}
 <div class="card">
-<h3>{{ r.name }} ({{ r.key }})</h3>
-<form class="stack" method="post" action="/admin/modules/communities/{{ r.id }}/edit">
-<input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
-<label for="name-{{ r.id }}">Name</label>
-<input type="text" id="name-{{ r.id }}" name="name" value="{{ r.name }}" required>
-<label for="desc-{{ r.id }}">Description</label>
-<textarea id="desc-{{ r.id }}" name="description" rows="2">{% if let Some(d) = r.description %}{{ d }}{% endif %}</textarea>
-<label for="join-{{ r.id }}">How one joins: open, request or invite</label>
-<input type="text" id="join-{{ r.id }}" name="join_mode" value="{{ r.join_mode }}" spellcheck="false" required>
-<label for="role-{{ r.id }}">Default role: reader or writer</label>
-<input type="text" id="role-{{ r.id }}" name="default_role" value="{{ r.default_role }}" spellcheck="false" required>
-<label for="mods-{{ r.id }}">Moderators: handles or DIDs, one per line (kept as DIDs)</label>
-<textarea id="mods-{{ r.id }}" name="moderators" rows="3" spellcheck="false">{% if let Some(m) = r.moderators %}{{ m }}{% endif %}</textarea>
-<label for="labeler-{{ r.id }}">Labeler: handle or DID (empty for none)</label>
-<input type="text" id="labeler-{{ r.id }}" name="labeler" value="{% if let Some(l) = r.labeler %}{{ l }}{% endif %}" spellcheck="false">
-<label><input type="checkbox" name="listed" value="on"{% if r.listed %} checked{% endif %}> Listed: shown to anyone this Prism admits</label>
+<h3>{{ c.r.name }} ({{ c.r.key }})</h3>
+<form class="stack" method="post" action="/admin/modules/communities/{{ c.r.id }}/edit">
+{% call m::meta(nav, "umbrae-communities") %}{% endcall %}
+<input type="hidden" name="which" value="{{ c.edit_key }}">
+<label for="name-{{ c.r.id }}">Name</label>
+<input type="text" id="name-{{ c.r.id }}" name="name" value="{{ c.edit.name }}"{% call m::invalid_for(nav, "umbrae-communities", "which", c.edit_key, "name") %}{% endcall %} required>
+<label for="desc-{{ c.r.id }}">Description</label>
+<textarea id="desc-{{ c.r.id }}" name="description" rows="2">{{ c.edit.description }}</textarea>
+<label for="join-{{ c.r.id }}">How one joins: open, request or invite</label>
+<input type="text" id="join-{{ c.r.id }}" name="join_mode" value="{{ c.edit.join_mode }}"{% call m::invalid_for(nav, "umbrae-communities", "which", c.edit_key, "join_mode") %}{% endcall %} spellcheck="false" required>
+<label for="role-{{ c.r.id }}">Default role: reader or writer</label>
+<input type="text" id="role-{{ c.r.id }}" name="default_role" value="{{ c.edit.default_role }}"{% call m::invalid_for(nav, "umbrae-communities", "which", c.edit_key, "default_role") %}{% endcall %} spellcheck="false" required>
+<label for="mods-{{ c.r.id }}">Moderators: handles, one per line</label>
+<textarea id="mods-{{ c.r.id }}" name="moderators" rows="3"{% call m::invalid_for(nav, "umbrae-communities", "which", c.edit_key, "moderators") %}{% endcall %} spellcheck="false">{{ c.edit.moderators }}</textarea>
+<label for="labeler-{{ c.r.id }}">Labeler: handle (empty for none)</label>
+<input type="text" id="labeler-{{ c.r.id }}" name="labeler" value="{{ c.edit.labeler }}"{% call m::invalid_for(nav, "umbrae-communities", "which", c.edit_key, "labeler") %}{% endcall %} spellcheck="false">
+<label><input type="checkbox" name="listed" value="on"{% if c.edit.listed %} checked{% endif %}> Listed: shown to anyone this Prism admits</label>
 <div class="row"><button type="submit">Save</button></div>
 </form>
-<form class="stack" method="post" action="/admin/modules/communities/{{ r.id }}/member">
-<input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
-<label for="member-{{ r.id }}">Add a member, or change one's role: handle or DID</label>
-<input type="text" id="member-{{ r.id }}" name="member" spellcheck="false" required>
-<label for="member-role-{{ r.id }}">Role: reader or writer</label>
-<input type="text" id="member-role-{{ r.id }}" name="role" value="{{ r.default_role }}" spellcheck="false" required>
+<form class="stack" method="post" action="/admin/modules/communities/{{ c.r.id }}/member">
+{% call m::meta(nav, "umbrae-communities") %}{% endcall %}
+<input type="hidden" name="which" value="{{ c.member_key }}">
+<label for="member-{{ c.r.id }}">Add a member, or change one's role: handle</label>
+<input type="text" id="member-{{ c.r.id }}" name="member" value="{{ c.member.member }}"{% call m::invalid_for(nav, "umbrae-communities", "which", c.member_key, "member") %}{% endcall %} spellcheck="false" required>
+<label for="member-role-{{ c.r.id }}">Role: reader or writer</label>
+<input type="text" id="member-role-{{ c.r.id }}" name="role" value="{{ c.member.role }}"{% call m::invalid_for(nav, "umbrae-communities", "which", c.member_key, "role") %}{% endcall %} spellcheck="false" required>
 <div class="row"><button type="submit">Save member</button></div>
 </form>
-<form class="stack" method="post" action="/admin/modules/communities/{{ r.id }}/remove">
-<input type="hidden" name="csrf" value="{% if let Some(n) = nav %}{{ n.csrf }}{% endif %}">
-<label for="remove-{{ r.id }}">Remove a member: handle or DID</label>
-<input type="text" id="remove-{{ r.id }}" name="member" spellcheck="false" required>
+<form class="stack" method="post" action="/admin/modules/communities/{{ c.r.id }}/remove">
+{% call m::meta(nav, "umbrae-communities") %}{% endcall %}
+<input type="hidden" name="which" value="{{ c.remove_key }}">
+<label for="remove-{{ c.r.id }}">Remove a member: handle</label>
+<input type="text" id="remove-{{ c.r.id }}" name="member" value="{{ c.remove.member }}"{% call m::invalid_for(nav, "umbrae-communities", "which", c.remove_key, "member") %}{% endcall %} spellcheck="false" required>
 <div class="row"><button class="secondary" type="submit">Remove</button></div>
 <span class="muted">At once: the community no longer shows to them, nor their posts to it. They can't rejoin until invited.</span>
 </form>
@@ -94,4 +100,5 @@
 {% else %}
 <p class="muted">Communities run with Umbrae posts on, with APP_UMBRAE_STATE_KEY_HEX in .env.</p>
 {% endif %}
+{% call m::end_section("umbrae-communities") %}{% endcall %}
 {% endblock %}

@@ -102,9 +102,10 @@ async fn appearance_is_per_operator_and_on_html() {
     for (i, (scheme, font)) in unknowns.into_iter().enumerate() {
         tokio::time::sleep(Duration::from_millis(1100)).await;
         let unknown = alice.post(&save, &[("csrf", &csrf), ("mode", "dark"), ("scheme", scheme), ("font", font)]).await;
-        assert_eq!(unknown.status, 400, "{i}: {}", unknown.body);
-        // "Not saved" goes back to Appearance, and marks it.
-        assert!(unknown.body.contains("href=\"/admin/appearance\"") && !unknown.body.contains("/admin/settings/appearance"), "{i}: {}", unknown.body);
+        // "Not saved" stays on Appearance, its red bar at the top.
+        assert_eq!(returned_to(&unknown), "/admin/appearance", "{i}");
+        let unknown = refused_page(&alice, &h.base, &unknown).await;
+        assert!(unknown.body.contains("<div class=\"banner bad\" role=\"alert\">Not saved: choose one of the offered looks.</div>"), "{i}: {}", unknown.body);
         assert_eq!(current_item(&unknown.body), Some(("Appearance".to_string(), "page".to_string())), "{i}");
         assert_eq!(stored(p, ALICE).await, look("system", "sky", "hyperlegible"), "{i}");
     }

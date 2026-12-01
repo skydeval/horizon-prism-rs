@@ -23,6 +23,11 @@ released.
   at once, kept for moderators for `umbrae.bans.mod_retention_days`, then
   purged.
 
+### Changed
+
+- A refused Communities or Appearance form stays on its page, with the
+  fields as typed.
+
 ## [0.3.0] (2026-12-01)
 
 Umbrae support (Umbrae 0.10.16).

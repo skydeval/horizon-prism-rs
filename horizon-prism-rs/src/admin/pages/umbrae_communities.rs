@@ -17,9 +17,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
 
-use super::{Nav, css, message, render, see_other, when};
+use super::{Nav, Return, css, draft_back, fields, problem, problem_with, render, see_other, when};
 use crate::admin::AdminState;
-use crate::admin::auth::{Need, require};
+use crate::admin::auth::{Draft, Need, Operator, require};
 use crate::admin::menu::PageId;
 use crate::admin::pages::settings::OpenQuery;
 use crate::admin::people::{PeopleList, Person};
@@ -36,11 +36,94 @@ struct CommunitiesPage {
     app_ref: String,
     /// The client ID members' spaces are read with.
     client_id: String,
-    /// Whether Umbrae's hidden-post side runs here.
+    /// Whether Umbrae posts run here.
     running: bool,
-    rows: Vec<(crate::private_tier::umbrae::communities::AdminRow, String)>,
+    /// The add form: its defaults, or as typed in a refused add.
+    adding: Typed,
+    cards: Vec<Card>,
     /// The everyone-space labelers.
     people: PeopleList,
+}
+
+/// The communities' section id: the add form, the table and each
+/// community's card.
+pub const LIST: &str = "umbrae-communities";
+
+/// The fields of one form of the communities section, as text: as stored
+/// or blank, or as typed in a refused send.
+#[derive(Debug, Clone, Default)]
+struct Typed {
+    key: String,
+    name: String,
+    description: String,
+    join_mode: String,
+    default_role: String,
+    moderators: String,
+    labeler: String,
+    listed: bool,
+    member: String,
+    role: String,
+}
+
+impl Typed {
+    /// The form as a refused send had it.
+    fn of(d: &Draft) -> Self {
+        let v = |k: &str| d.value(k).unwrap_or_default().to_string();
+        Self {
+            key: v("key"),
+            name: v("name"),
+            description: v("description"),
+            join_mode: v("join_mode"),
+            default_role: v("default_role"),
+            moderators: v("moderators"),
+            labeler: v("labeler"),
+            listed: d.value("listed").is_some(),
+            member: v("member"),
+            role: v("role"),
+        }
+    }
+}
+
+/// One community: its row, when it was added, and its three forms, each
+/// told apart in a draft by its `which` field.
+struct Card {
+    r: crate::private_tier::umbrae::communities::AdminRow,
+    since: String,
+    edit_key: String,
+    member_key: String,
+    remove_key: String,
+    edit: Typed,
+    member: Typed,
+    remove: Typed,
+}
+
+/// The `which` of a community's form: `edit`, `member` or `remove`, and its
+/// id.
+fn which(form: &str, id: i64) -> String {
+    format!("{form}-{id}")
+}
+
+/// The cards, each form as stored or as typed in the draft `d` aimed at it.
+fn cards(rows: Vec<(crate::private_tier::umbrae::communities::AdminRow, String)>, d: Option<&Draft>) -> Vec<Card> {
+    rows.into_iter()
+        .map(|(r, since)| {
+            let (edit_key, member_key, remove_key) = (which("edit", r.id), which("member", r.id), which("remove", r.id));
+            let typed = |key: &str| d.filter(|d| d.value("which") == Some(key)).map(Typed::of);
+            let edit = typed(&edit_key).unwrap_or_else(|| Typed {
+                name: r.name.clone(),
+                description: r.description.clone().unwrap_or_default(),
+                join_mode: r.join_mode.clone(),
+                default_role: r.default_role.clone(),
+                moderators: r.moderators.clone().unwrap_or_default(),
+                labeler: r.labeler.clone().unwrap_or_default(),
+                listed: r.listed,
+                ..Typed::default()
+            });
+            let member = typed(&member_key).unwrap_or_else(|| Typed { role: r.default_role.clone(), ..Typed::default() });
+            let remove = typed(&remove_key).unwrap_or_default();
+            Card { r, since, edit_key, member_key, remove_key, edit, member, remove }
+        })
+        .collect()
 }
 
 /// The everyone-space labelers' section id.
@@ -62,7 +145,7 @@ async fn everyone_labelers(state: &AdminState) -> Result<PeopleList, sqlx::Error
     })
 }
 
-/// The running Umbrae, when its hidden-post side runs.
+/// The running Umbrae, when Umbrae posts run.
 fn umbrae(state: &AdminState) -> Option<Arc<crate::private_tier::umbrae::Umbrae>> {
     match state.health.umbrae.as_ref()? {
         crate::private_tier::umbrae::health::UmbraeHealth::Running(u) if u.hidden => Some(Arc::clone(u)),
@@ -104,6 +187,13 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(p) => p,
         Err(e) => return super::internal_error(&state, &e),
     };
+    // A refused add, edit or member change comes back as typed, in its own
+    // form.
+    let draft = op.draft.as_ref().filter(|d| d.at.as_deref() == Some(LIST));
+    let adding = draft.filter(|d| d.value("which") == Some("add")).map_or_else(
+        || Typed { join_mode: "request".to_string(), default_role: "reader".to_string(), listed: true, ..Typed::default() },
+        Typed::of,
+    );
     render(
         StatusCode::OK,
         &CommunitiesPage {
@@ -114,7 +204,8 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             app_ref: app_ref(&state.public_hostname),
             client_id: crate::private_tier::umbrae::client::client_id(&state.public_hostname),
             running: umbrae(&state).is_some(),
-            rows,
+            adding,
+            cards: cards(rows, draft),
             people,
         },
     )
@@ -147,9 +238,42 @@ pub struct CommunityForm {
     pub member: String,
     #[serde(default)]
     pub role: String,
+    /// Which form of the section sent it: `add`, or `edit-`, `member-` or
+    /// `remove-` and the community's id.
+    #[serde(default)]
+    pub which: String,
+    pub back: Option<String>,
+    pub at: Option<String>,
 }
 
-const BACK: (&str, &str) = ("/admin/modules/communities", "Communities");
+impl CommunityForm {
+    /// Every field as typed, for a refused send.
+    fn typed(&self) -> Vec<(String, String)> {
+        let mut out = fields(&[
+            ("which", &self.which),
+            ("key", &self.key),
+            ("name", &self.name),
+            ("description", &self.description),
+            ("join_mode", &self.join_mode),
+            ("default_role", &self.default_role),
+            ("moderators", &self.moderators),
+            ("labeler", &self.labeler),
+            ("member", &self.member),
+            ("role", &self.role),
+        ]);
+        if let Some(l) = &self.listed {
+            out.push(("listed".to_string(), l.clone()));
+        }
+        out
+    }
+}
+
+/// The page the forms come back to.
+const PAGE: &str = "/admin/modules/communities";
+
+fn ret(state: &AdminState, headers: &HeaderMap, back: Option<&str>, at: Option<&str>) -> Return {
+    Return::new(state, headers, back, at, PAGE)
+}
 
 /// Log an operator's change in the Audit log, as a finished command.
 async fn audit(state: &AdminState, did: &str, command: &str, args: serde_json::Value) {
@@ -161,40 +285,56 @@ async fn audit(state: &AdminState, did: &str, command: &str, args: serde_json::V
         .await;
 }
 
-fn problem(state: &AdminState, op: &crate::admin::auth::Operator, title: &str, text: &str) -> Response {
-    message(state, Some(Nav::page(op, PageId::UmbraeCommunities)), StatusCode::BAD_REQUEST, title, text, Some(BACK))
+/// A refused community form: again on the page, as typed, the problem in
+/// its section and the field at fault marked.
+fn refuse(state: &AdminState, op: &Operator, headers: &HeaderMap, form: &CommunityForm, problems: Vec<(Option<String>, String)>) -> Response {
+    draft_back(state, op, &ret(state, headers, form.back.as_deref(), form.at.as_deref()), form.typed(), problems)
 }
 
+/// A change made: back to the page, at the form's section.
+fn done(state: &AdminState, headers: &HeaderMap, form: &CommunityForm) -> Response {
+    let r = ret(state, headers, form.back.as_deref(), form.at.as_deref());
+    see_other(&r.to, &[], r.at.as_deref())
+}
+
+/// Communities run only with Umbrae posts on.
+const NOT_RUNNING: &str = "Communities need Umbrae posts on, with APP_UMBRAE_STATE_KEY_HEX in .env.";
+/// Everyone spaces too.
+const EVERYONE_NOT_RUNNING: &str = "Everyone spaces need Umbrae posts on, with APP_UMBRAE_STATE_KEY_HEX in .env.";
+/// A stale id.
+const NO_SUCH: &str = "That community is no longer kept here; reload the page.";
+
 /// The settings a form names, with moderators and labeler resolved to
-/// DIDs (a handle is resolved on save).
-async fn settings_of(state: &AdminState, form: &CommunityForm) -> Result<crate::private_tier::umbrae::communities::Settings, String> {
+/// DIDs (a handle is resolved on save); else the field at fault and the
+/// problem.
+async fn settings_of(state: &AdminState, form: &CommunityForm) -> Result<crate::private_tier::umbrae::communities::Settings, (&'static str, String)> {
     use crate::private_tier::umbrae::communities::role_of;
-    if !matches!(form.join_mode.as_str(), "open" | "request" | "invite") {
-        return Err("Choose how one joins: open, request or invite.".to_string());
-    }
-    let default_role = role_of(form.default_role.trim()).ok_or("Choose the default role: reader or writer.")?;
     let name = form.name.trim();
     if name.is_empty() || name.len() > 640 {
-        return Err("Give the community a name of at most 640 bytes.".to_string());
+        return Err(("name", "Give the community a name of at most 640 bytes.".to_string()));
     }
+    if !matches!(form.join_mode.trim(), "open" | "request" | "invite") {
+        return Err(("join_mode", "Choose how one joins: open, request or invite.".to_string()));
+    }
+    let default_role = role_of(form.default_role.trim()).ok_or(("default_role", "Choose the default role: reader or writer.".to_string()))?;
     let description = Some(form.description.trim()).filter(|d| !d.is_empty()).map(str::to_string);
     let mut moderators: Vec<String> = Vec::new();
     for line in form.moderators.lines().map(str::trim).filter(|l| !l.is_empty()) {
         match super::members::account(state, line).await {
             Ok(d) if !moderators.contains(&d) => moderators.push(d),
             Ok(_) => {}
-            Err(text) => return Err(format!("{line}: {text}")),
+            Err(text) => return Err(("moderators", format!("Moderator {line}: {text}"))),
         }
     }
     let labeler = if form.labeler.trim().is_empty() {
         None
     } else {
-        Some(super::members::account(state, &form.labeler).await.map_err(|text| format!("Labeler: {text}"))?)
+        Some(super::members::account(state, &form.labeler).await.map_err(|text| ("labeler", format!("Labeler {}: {text}", form.labeler.trim())))?)
     };
     Ok(crate::private_tier::umbrae::communities::Settings {
         name: name.to_string(),
         description,
-        join_mode: form.join_mode.clone(),
+        join_mode: form.join_mode.trim().to_string(),
         default_role,
         labeler,
         listed: form.listed.as_deref() == Some("on"),
@@ -208,18 +348,18 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need Umbrae posts on, with APP_UMBRAE_STATE_KEY_HEX in .env.") };
+    let Some(u) = umbrae(&state) else { return refuse(&state, &op, &headers, &form, problem(NOT_RUNNING)) };
     let settings = match settings_of(&state, &form).await {
         Ok(s) => s,
-        Err(text) => return problem(&state, &op, "Community not added", &text),
+        Err((field, text)) => return refuse(&state, &op, &headers, &form, problem_with(field, &text)),
     };
     let key = form.key.trim();
     match u.create_community(key, &settings, &op.did).await {
         Ok(Some(id)) => {
             audit(&state, &op.did, "umbrae community add", serde_json::json!({"community": id, "key": key})).await;
-            see_other("/admin/modules/communities", &[], None)
+            done(&state, &headers, &form)
         }
-        Ok(None) => problem(&state, &op, "Community not added", "The key is taken, or isn't 1 to 63 lowercase letters, digits and hyphens starting with a letter or digit."),
+        Ok(None) => refuse(&state, &op, &headers, &form, problem_with("key", "The key is taken, or isn't 1 to 63 lowercase letters, digits and hyphens starting with a letter or digit.")),
         Err(e) => super::internal_error(&state, &e),
     }
 }
@@ -230,18 +370,18 @@ pub async fn edit(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need Umbrae posts on.") };
+    let Some(u) = umbrae(&state) else { return refuse(&state, &op, &headers, &form, problem(NOT_RUNNING)) };
     let settings = match settings_of(&state, &form).await {
         Ok(s) => s,
-        Err(text) => return problem(&state, &op, "Community not saved", &text),
+        Err((field, text)) => return refuse(&state, &op, &headers, &form, problem_with(field, &text)),
     };
     match u.save_community(id, &settings, &op.did).await {
         Ok(true) => {}
-        Ok(false) => return problem(&state, &op, "No such community", "That community is not kept here."),
+        Ok(false) => return refuse(&state, &op, &headers, &form, problem(NO_SUCH)),
         Err(e) => return super::internal_error(&state, &e),
     }
     audit(&state, &op.did, "umbrae community edit", serde_json::json!({"community": id, "joinMode": settings.join_mode, "moderators": settings.moderators, "labeler": settings.labeler, "listed": settings.listed})).await;
-    see_other("/admin/modules/communities", &[], None)
+    done(&state, &headers, &form)
 }
 
 /// `POST /admin/modules/communities/{id}/member`: add a member or change
@@ -251,19 +391,21 @@ pub async fn member(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need Umbrae posts on.") };
-    let Some(role) = crate::private_tier::umbrae::communities::role_of(form.role.trim()) else { return problem(&state, &op, "Member not saved", "Choose a role: reader or writer.") };
+    let Some(u) = umbrae(&state) else { return refuse(&state, &op, &headers, &form, problem(NOT_RUNNING)) };
     let did = match super::members::account(&state, &form.member).await {
         Ok(d) => d,
-        Err(text) => return problem(&state, &op, "Member not saved", &text),
+        Err(text) => return refuse(&state, &op, &headers, &form, problem_with("member", &text)),
+    };
+    let Some(role) = crate::private_tier::umbrae::communities::role_of(form.role.trim()) else {
+        return refuse(&state, &op, &headers, &form, problem_with("role", "Choose a role: reader or writer."));
     };
     match u.admin_set_member(id, &did, role, &op.did).await {
         Ok(true) => {}
-        Ok(false) => return problem(&state, &op, "No such community", "That community is not kept here."),
+        Ok(false) => return refuse(&state, &op, &headers, &form, problem(NO_SUCH)),
         Err(e) => return super::internal_error(&state, &e),
     }
     audit(&state, &op.did, "umbrae community member", serde_json::json!({"community": id, "did": did, "role": form.role.trim()})).await;
-    see_other("/admin/modules/communities", &[], None)
+    done(&state, &headers, &form)
 }
 
 /// `POST /admin/modules/communities/{id}/remove`: remove a member, at once.
@@ -272,16 +414,16 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need Umbrae posts on.") };
+    let Some(u) = umbrae(&state) else { return refuse(&state, &op, &headers, &form, problem(NOT_RUNNING)) };
     let did = match super::members::account(&state, &form.member).await {
         Ok(d) => d,
-        Err(text) => return problem(&state, &op, "Member not removed", &text),
+        Err(text) => return refuse(&state, &op, &headers, &form, problem_with("member", &text)),
     };
     if let Err(e) = u.admin_remove_member(id, &did, &op.did).await {
         return super::internal_error(&state, &e);
     }
     audit(&state, &op.did, "umbrae community remove", serde_json::json!({"community": id, "did": did})).await;
-    see_other("/admin/modules/communities", &[], None)
+    done(&state, &headers, &form)
 }
 
 /// An everyone-space labeler form: a handle to add, or a row's DID to
@@ -294,6 +436,12 @@ pub struct LabelerForm {
     pub input: String,
     #[serde(default)]
     pub did: String,
+    pub back: Option<String>,
+    pub at: Option<String>,
+}
+
+fn labeler_ret(state: &AdminState, headers: &HeaderMap, form: &LabelerForm) -> Return {
+    ret(state, headers, form.back.as_deref(), form.at.as_deref())
 }
 
 /// `POST /admin/modules/communities/everyone-labelers/add`: by handle (a
@@ -303,10 +451,11 @@ pub async fn labeler_add(State(state): State<AdminState>, ConnectInfo(peer): Con
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Everyone spaces need Umbrae posts on.") };
+    let typed = || fields(&[("input", &form.input)]);
+    let Some(u) = umbrae(&state) else { return draft_back(&state, &op, &labeler_ret(&state, &headers, &form), typed(), problem(EVERYONE_NOT_RUNNING)) };
     let did = match super::members::account(&state, &form.input).await {
         Ok(d) => d,
-        Err(text) => return problem(&state, &op, "Labeler not added", &text),
+        Err(text) => return draft_back(&state, &op, &labeler_ret(&state, &headers, &form), typed(), problem_with("input", &text)),
     };
     match u.set_everyone_labeler(&did, true, &op.did).await {
         Ok(_) => {}
@@ -316,7 +465,8 @@ pub async fn labeler_add(State(state): State<AdminState>, ConnectInfo(peer): Con
         return super::internal_error(&state, &e);
     }
     audit(&state, &op.did, "umbrae everyone labeler add", serde_json::json!({"did": did})).await;
-    see_other("/admin/modules/communities", &[], None)
+    let r = labeler_ret(&state, &headers, &form);
+    see_other(&r.to, &[], r.at.as_deref())
 }
 
 /// `POST /admin/modules/communities/everyone-labelers/remove`: one row off.
@@ -325,10 +475,10 @@ pub async fn labeler_remove(State(state): State<AdminState>, ConnectInfo(peer): 
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Everyone spaces need Umbrae posts on.") };
+    let Some(u) = umbrae(&state) else { return draft_back(&state, &op, &labeler_ret(&state, &headers, &form), fields(&[("did", &form.did)]), problem(EVERYONE_NOT_RUNNING)) };
     let did = form.did.trim().to_string();
     if !proto_blue::syntax::Did::is_valid(&did) {
-        return problem(&state, &op, "Labeler not removed", "That row is not an account; reload the page.");
+        return draft_back(&state, &op, &labeler_ret(&state, &headers, &form), fields(&[("did", &form.did)]), problem_with("input", "That row is not an account; reload the page."));
     }
     if let Err(e) = u.set_everyone_labeler(&did, false, &op.did).await {
         return super::internal_error(&state, &e);
@@ -337,5 +487,6 @@ pub async fn labeler_remove(State(state): State<AdminState>, ConnectInfo(peer): 
         return super::internal_error(&state, &e);
     }
     audit(&state, &op.did, "umbrae everyone labeler remove", serde_json::json!({"did": did})).await;
-    see_other("/admin/modules/communities", &[], None)
+    let r = labeler_ret(&state, &headers, &form);
+    see_other(&r.to, &[], r.at.as_deref())
 }

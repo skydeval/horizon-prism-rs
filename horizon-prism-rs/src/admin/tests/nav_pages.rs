@@ -1022,3 +1022,146 @@ async fn the_label_services_forms_return_to_their_sections() {
     assert_eq!(sent[1].0, "label service check");
     h.db.drop_db().await;
 }
+
+/// The Communities · umbrae page, Umbrae posts running: every refused form
+/// comes back on the page as typed, its problem in the communities section
+/// and the field at fault marked; nothing is made or changed.
+#[tokio::test]
+async fn refused_umbrae_community_forms_come_back_as_typed() {
+    use crate::private_tier::umbrae;
+    let ctx = settings::SettingsContext::from_file(test_support::no_auto_join());
+    let Some(h) = harness_built("admin_nav_umbrae_drafts", quick(), true, health::HealthInputs::default(), ctx, Duration::ZERO, |admin, pool| {
+        let (wire, dir) = umbrae::fake::Host::new().parts();
+        let cfg = crate::config::UmbraeConfig { enabled: true, ..crate::config::UmbraeConfig::default() };
+        let u = umbrae::Umbrae::new(pool.clone(), cfg, HOST, Some(umbrae::seal::StateKey::new(&[9; 32])), wire, dir, None, umbrae::writers::Writers::new(None, None));
+        admin.with_health(health::HealthInputs { umbrae: Some(umbrae::health::UmbraeHealth::Running(u)), ..health::HealthInputs::default() })
+    })
+    .await
+    else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let page = "/admin/modules/communities";
+    let csrf = csrf_of(&get(&alice, &format!("{}{page}", h.base)).await);
+    h.identity.handles.lock().expect("lock").insert("moderator.example.com".to_string(), BOB.to_string());
+    let alert = "<div class=\"banner bad\" role=\"alert\">";
+    let mark = " aria-invalid=\"true\"";
+    let at = "umbrae-communities";
+    let made = || count(p, "SELECT count(*) FROM private_umbrae_communities");
+
+    // An add with one moderator that is not found keeps every field.
+    let add = [
+        ("csrf", csrf.as_str()),
+        ("back", page),
+        ("at", at),
+        ("which", "add"),
+        ("key", "art"),
+        ("name", "Art"),
+        ("description", "Pictures of things"),
+        ("join_mode", "open"),
+        ("default_role", "writer"),
+        ("moderators", "moderator.example.com\nnobody.example.com"),
+        ("labeler", ""),
+        ("listed", "on"),
+    ];
+    let (to, back) = refused_back(&h, &alice, "/admin/modules/communities/add", &add).await;
+    assert!(to.starts_with(&format!("{page}?")), "{to}");
+    let section = block(&back.body, at).expect("section");
+    assert!(section.contains(alert) && section.contains("Moderator nobody.example.com: That handle could not be found"), "{section}");
+    for typed in [
+        "id=\"community-key\" name=\"key\" value=\"art\"",
+        "id=\"community-name\" name=\"name\" value=\"Art\"",
+        ">Pictures of things</textarea>",
+        "id=\"community-join\" name=\"join_mode\" value=\"open\"",
+        "id=\"community-role\" name=\"default_role\" value=\"writer\"",
+        "name=\"listed\" value=\"on\" checked",
+    ] {
+        assert!(section.contains(typed), "{typed}: {section}");
+    }
+    assert!(section.contains(&format!("name=\"moderators\" rows=\"3\"{mark} spellcheck=\"false\">moderator.example.com\nnobody.example.com</textarea>")), "{section}");
+    assert_eq!(back.body.matches(alert).count(), 1);
+    assert_eq!(made().await, 0, "nothing made");
+    // A key that is not one: the key marked.
+    let mut bad_key = add;
+    bad_key[4] = ("key", "Not A Key");
+    bad_key[9] = ("moderators", "moderator.example.com");
+    let (_, back) = refused_back(&h, &alice, "/admin/modules/communities/add", &bad_key).await;
+    assert!(block(&back.body, at).expect("section").contains(&format!("name=\"key\" value=\"Not A Key\"{mark}")), "{}", back.body);
+    assert_eq!(made().await, 0, "nothing made");
+
+    // Made: back to the section.
+    let mut good = add;
+    good[9] = ("moderators", "moderator.example.com");
+    let made_page = post(&alice, &format!("{}/admin/modules/communities/add", h.base), &good).await;
+    assert_eq!(made_page.status, 303, "{}", made_page.body);
+    assert_eq!(made().await, 1);
+    let id: i64 = sqlx::query_scalar("SELECT id FROM private_umbrae_communities WHERE key = 'art'").fetch_one(p).await.expect("id");
+
+    // An edit: only that card's form comes back as typed.
+    let edit = format!("edit-{id}");
+    let (_, back) = refused_back(
+        &h,
+        &alice,
+        &format!("/admin/modules/communities/{id}/edit"),
+        &[("csrf", &csrf), ("back", page), ("at", at), ("which", &edit), ("name", "Art, renamed"), ("description", "New words"), ("join_mode", "sometimes"), ("default_role", "reader"), ("moderators", ""), ("labeler", "")],
+    )
+    .await;
+    let section = block(&back.body, at).expect("section");
+    assert!(section.contains(alert) && section.contains("Choose how one joins"), "{section}");
+    assert!(section.contains(&format!("id=\"join-{id}\" name=\"join_mode\" value=\"sometimes\"{mark}")), "{section}");
+    assert!(section.contains(&format!("id=\"name-{id}\" name=\"name\" value=\"Art, renamed\"")) && section.contains(">New words</textarea>"), "{section}");
+    assert!(section.contains("id=\"community-join\" name=\"join_mode\" value=\"request\" spellcheck"), "the add form as new: {section}");
+    let name: String = sqlx::query_scalar("SELECT name FROM private_umbrae_communities WHERE id = $1").bind(id).fetch_one(p).await.expect("name");
+    assert_eq!(name, "Art", "nothing saved");
+
+    // A member that is not an account: the member form alone, marked.
+    let (_, back) = refused_back(
+        &h,
+        &alice,
+        &format!("/admin/modules/communities/{id}/member"),
+        &[("csrf", &csrf), ("back", page), ("at", at), ("which", &format!("member-{id}")), ("member", "not a handle!"), ("role", "writer")],
+    )
+    .await;
+    let section = block(&back.body, at).expect("section");
+    assert!(section.contains("Enter a handle or a DID."), "{section}");
+    assert!(section.contains(&format!("id=\"member-{id}\" name=\"member\" value=\"not a handle!\"{mark}")), "{section}");
+    assert!(section.contains(&format!("id=\"member-role-{id}\" name=\"role\" value=\"writer\"")), "{section}");
+    assert!(section.contains(&format!("id=\"remove-{id}\" name=\"member\" value=\"\" spellcheck")), "{section}");
+    // A role that is not one.
+    let (_, back) = refused_back(
+        &h,
+        &alice,
+        &format!("/admin/modules/communities/{id}/member"),
+        &[("csrf", &csrf), ("back", page), ("at", at), ("which", &format!("member-{id}")), ("member", "moderator.example.com"), ("role", "boss")],
+    )
+    .await;
+    assert!(block(&back.body, at).expect("section").contains(&format!("id=\"member-role-{id}\" name=\"role\" value=\"boss\"{mark}")), "{}", back.body);
+    // A removal of an account that is not one.
+    let (_, back) = refused_back(
+        &h,
+        &alice,
+        &format!("/admin/modules/communities/{id}/remove"),
+        &[("csrf", &csrf), ("back", page), ("at", at), ("which", &format!("remove-{id}")), ("member", "nobody.example.com")],
+    )
+    .await;
+    assert!(block(&back.body, at).expect("section").contains(&format!("id=\"remove-{id}\" name=\"member\" value=\"nobody.example.com\"{mark}")), "{}", back.body);
+    // A community no longer kept: said in the section, the form kept.
+    let (_, back) = refused_back(
+        &h,
+        &alice,
+        "/admin/modules/communities/999999/edit",
+        &[("csrf", &csrf), ("back", page), ("at", at), ("which", "edit-999999"), ("name", "Gone"), ("join_mode", "open"), ("default_role", "reader")],
+    )
+    .await;
+    assert!(block(&back.body, at).expect("section").contains("That community is no longer kept here; reload the page."), "{}", back.body);
+
+    // The everyone-space labelers: the handle kept, marked.
+    let (_, back) = refused_back(&h, &alice, "/admin/modules/communities/everyone-labelers/add", &[("csrf", &csrf), ("back", page), ("at", "everyone-labelers"), ("input", "nobody.example.com")]).await;
+    let section = block(&back.body, "everyone-labelers").expect("section");
+    assert!(section.contains(alert) && section.contains(&format!("name=\"input\" value=\"nobody.example.com\"{mark}")), "{section}");
+    let (_, back) = refused_back(&h, &alice, "/admin/modules/communities/everyone-labelers/remove", &[("csrf", &csrf), ("back", page), ("at", "everyone-labelers"), ("did", "not a did")]).await;
+    assert!(block(&back.body, "everyone-labelers").expect("section").contains("That row is not an account; reload the page."), "{}", back.body);
+    assert_eq!(count(p, "SELECT count(*) FROM private_umbrae_everyone_labelers").await, 0);
+    h.db.drop_db().await;
+}
