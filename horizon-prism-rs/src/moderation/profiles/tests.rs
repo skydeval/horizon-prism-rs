@@ -79,23 +79,23 @@ async fn reads_on_connect_and_on_the_timer() {
     let Some(db) = fresh_db("profiles_timer").await else { return };
     let profiles = start(&db.pool, &sources()).await.expect("start");
     let stub = Arc::new(Stub::default());
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(None, &["a"])));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &twin_answer(None, &["a"])));
     let mut p = poller(&db.pool, &profiles, &stub, Arc::default());
     let t0 = Instant::now();
     assert!(p.tick(t0).await.is_empty(), "the first tick only sets the timers");
     assert!(p.connected(K, t0).await);
     assert!(!p.connected(K, t0 + Duration::from_secs(30)).await);
     assert!(!p.connected("did:web:unknown.example", t0).await);
-    assert_eq!(stub.calls_of(GET_PRIVATE_PROFILE).len(), 1);
+    assert_eq!(stub.calls_of(GET_KRYPHOCRON_PROFILE).len(), 1);
     assert!(p.tick(t0 + Duration::from_secs(60)).await.is_empty());
     let read = p.tick(t0 + Duration::from_secs(17 * 60)).await;
     assert!(read.contains(&K.to_string()), "{read:?}");
-    let calls = stub.calls_of(GET_PRIVATE_PROFILE);
+    let calls = stub.calls_of(GET_KRYPHOCRON_PROFILE);
     assert_eq!(calls.len(), 2);
     for c in &calls {
-        assert_eq!(c.url, format!("https://twin.cairn.example/xrpc/{GET_PRIVATE_PROFILE}"));
+        assert_eq!(c.url, format!("https://twin.cairn.example/xrpc/{GET_KRYPHOCRON_PROFILE}"));
         assert_eq!(c.claims["aud"], K);
-        assert_eq!(c.claims["lxm"], GET_PRIVATE_PROFILE);
+        assert_eq!(c.claims["lxm"], GET_KRYPHOCRON_PROFILE);
         assert_eq!(c.claims["iss"], "did:web:prism.example");
     }
     assert_ne!(calls[0].claims["jti"], calls[1].claims["jti"]);
@@ -109,8 +109,8 @@ async fn kept_across_a_restart() {
     let profiles = start(&db.pool, &sources()).await.expect("start");
     let stub = Arc::new(Stub::default());
     let img = png(100);
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(Some(&img), &["a"])));
-    stub.answer(GET_PRIVATE_PROFILE_BLOB, Ok(Answer { status: 200, body: img.clone() }));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &twin_answer(Some(&img), &["a"])));
+    stub.answer(GET_KRYPHOCRON_PROFILE_BLOB, Ok(Answer { status: 200, body: img.clone() }));
     let p = poller(&db.pool, &profiles, &stub, Arc::default());
     assert_eq!(p.poll(K, Role::Kryphocron).await, outcome::OK);
     assert!(profiles.image(K, &bytes_cid(&img)).is_some());
@@ -165,7 +165,7 @@ async fn answers_and_images_are_kept_only_when_they_check() {
     let p = poller(&db.pool, &profiles, &stub, Arc::default());
     let mut wrong = twin_answer(None, &["a"]);
     wrong["did"] = json!(P);
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &wrong));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &wrong));
     assert_eq!(p.poll(K, Role::Kryphocron).await, outcome::INVALID);
     assert!(profiles.get(K).expect("read").answer.is_none());
 
@@ -176,34 +176,34 @@ async fn answers_and_images_are_kept_only_when_they_check() {
     for (body, why) in [(png(65), "wrong CID"), (jpeg, "a JPEG claimed as PNG")] {
         let mut a = twin_answer(None, &["a"]);
         a["avatar"] = json!({"cid": bytes_cid(&body), "mimeType": "image/png", "size": if why == "wrong CID" { 64 } else { body.len() }});
-        stub.answer(GET_PRIVATE_PROFILE, answer(200, &a));
-        stub.answer(GET_PRIVATE_PROFILE_BLOB, Ok(Answer { status: 200, body: if why == "wrong CID" { img.clone() } else { body.clone() } }));
+        stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &a));
+        stub.answer(GET_KRYPHOCRON_PROFILE_BLOB, Ok(Answer { status: 200, body: if why == "wrong CID" { img.clone() } else { body.clone() } }));
         p.poll(K, Role::Kryphocron).await;
         assert!(profiles.twins()[0].avatar.is_none(), "{why}");
     }
     let big = png(MAX_IMAGE_BYTES + 1);
     let mut a = twin_answer(None, &["a"]);
     a["avatar"] = json!({"cid": bytes_cid(&big), "mimeType": "image/png", "size": MAX_IMAGE_BYTES});
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &a));
-    stub.answer(GET_PRIVATE_PROFILE_BLOB, Ok(Answer { status: 200, body: big }));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &a));
+    stub.answer(GET_KRYPHOCRON_PROFILE_BLOB, Ok(Answer { status: 200, body: big }));
     p.poll(K, Role::Kryphocron).await;
     assert!(profiles.twins()[0].avatar.is_none(), "over the size");
-    let asked = stub.calls_of(GET_PRIVATE_PROFILE_BLOB).len();
+    let asked = stub.calls_of(GET_KRYPHOCRON_PROFILE_BLOB).len();
     p.poll(K, Role::Kryphocron).await;
-    assert_eq!(stub.calls_of(GET_PRIVATE_PROFILE_BLOB).len(), asked + 1, "asked again at the next read");
+    assert_eq!(stub.calls_of(GET_KRYPHOCRON_PROFILE_BLOB).len(), asked + 1, "asked again at the next read");
 
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(Some(&img), &["a"])));
-    stub.answer(GET_PRIVATE_PROFILE_BLOB, Ok(Answer { status: 200, body: img.clone() }));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &twin_answer(Some(&img), &["a"])));
+    stub.answer(GET_KRYPHOCRON_PROFILE_BLOB, Ok(Answer { status: 200, body: img.clone() }));
     p.poll(K, Role::Kryphocron).await;
     assert_eq!(profiles.twins()[0].avatar.as_deref(), Some(cid.as_str()));
-    let blob = &stub.calls_of(GET_PRIVATE_PROFILE_BLOB).last().cloned().expect("asked");
-    assert_eq!(blob.url, format!("https://twin.cairn.example/xrpc/{GET_PRIVATE_PROFILE_BLOB}?cid={cid}"));
-    assert_eq!(blob.claims["lxm"], GET_PRIVATE_PROFILE_BLOB);
-    let held = stub.calls_of(GET_PRIVATE_PROFILE_BLOB).len();
+    let blob = &stub.calls_of(GET_KRYPHOCRON_PROFILE_BLOB).last().cloned().expect("asked");
+    assert_eq!(blob.url, format!("https://twin.cairn.example/xrpc/{GET_KRYPHOCRON_PROFILE_BLOB}?cid={cid}"));
+    assert_eq!(blob.claims["lxm"], GET_KRYPHOCRON_PROFILE_BLOB);
+    let held = stub.calls_of(GET_KRYPHOCRON_PROFILE_BLOB).len();
     p.poll(K, Role::Kryphocron).await;
-    assert_eq!(stub.calls_of(GET_PRIVATE_PROFILE_BLOB).len(), held, "a held image is not fetched again");
+    assert_eq!(stub.calls_of(GET_KRYPHOCRON_PROFILE_BLOB).len(), held, "a held image is not fetched again");
 
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(None, &["a"])));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &twin_answer(None, &["a"])));
     p.poll(K, Role::Kryphocron).await;
     assert!(profiles.image(K, &cid).is_none(), "no longer named");
     db.drop_db().await;
@@ -216,7 +216,7 @@ async fn an_unchanged_answer_writes_nothing() {
     let Some(db) = fresh_db("profiles_unchanged").await else { return };
     let profiles = start(&db.pool, &sources()).await.expect("start");
     let stub = Arc::new(Stub::default());
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(None, &["a"])));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &twin_answer(None, &["a"])));
     let p = poller(&db.pool, &profiles, &stub, Arc::default());
     assert_eq!(p.poll(K, Role::Kryphocron).await, outcome::OK);
     let first = stored(&db.pool, K).await.expect("kept");
@@ -237,9 +237,12 @@ async fn failures_keep_the_answer() {
     let profiles = start(&db.pool, &sources()).await.expect("start");
     let stub = Arc::new(Stub::default());
     let p = poller(&db.pool, &profiles, &stub, Arc::default());
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(None, &["a"])));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &twin_answer(None, &["a"])));
     p.poll(K, Role::Kryphocron).await;
     let good = profiles.get(K).expect("kept");
+    // cutover: a 404 from the new name asks the old, which this source
+    // does not serve either.
+    stub.answer(GET_PRIVATE_PROFILE, Ok(Answer { status: 404, body: Vec::new() }));
     let mut since = None;
     for (a, word) in [
         (error(401, "AuthenticationRequired", "no"), outcome::REFUSED),
@@ -249,7 +252,7 @@ async fn failures_keep_the_answer() {
         (Ok(Answer { status: 200, body: b"not json".to_vec() }), outcome::INVALID),
         (Err(CallError::TooLarge), outcome::INVALID),
     ] {
-        stub.answer(GET_PRIVATE_PROFILE, a);
+        stub.answer(GET_KRYPHOCRON_PROFILE, a);
         assert_eq!(p.poll(K, Role::Kryphocron).await, word);
         let k = profiles.get(K).expect("kept");
         assert_eq!((k.answer.as_ref(), k.cid.as_ref()), (good.answer.as_ref(), good.cid.as_ref()), "{word}");
@@ -304,7 +307,7 @@ async fn moves_and_removals_delete_the_kept_answer() {
     let Some(db) = fresh_db("profiles_moves").await else { return };
     let profiles = start(&db.pool, &sources()).await.expect("start");
     let stub = Arc::new(Stub::default());
-    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(None, &["a"])));
+    stub.answer(GET_KRYPHOCRON_PROFILE, answer(200, &twin_answer(None, &["a"])));
     poller(&db.pool, &profiles, &stub, Arc::default()).poll(K, Role::Kryphocron).await;
     assert!(stored(&db.pool, K).await.is_some());
     // K moved to the public list.
@@ -329,4 +332,34 @@ fn webp_images_are_taken() {
     assert_eq!(sniff(b"RIFF\x10\x00\x00\x00WAVE"), None, "another RIFF");
     let r = serde_json::json!({"cid": "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku", "mimeType": "image/webp", "size": 12});
     assert_eq!(image_ref(&r).and_then(|v| v["mimeType"].as_str().map(str::to_string)).as_deref(), Some("image/webp"));
+}
+
+/// cutover: a cairn before the rename (46f61f9) serves only the old names:
+/// the new name's 404 asks the old one, each token's `lxm` the name it
+/// calls, and the next read asks the old name alone.
+#[tokio::test]
+async fn an_old_cairn_is_read_by_the_old_names() {
+    let Some(db) = fresh_db("profiles_old_names").await else { return };
+    let profiles = start(&db.pool, &sources()).await.expect("start");
+    let stub = Arc::new(Stub::default());
+    let img = png(100);
+    stub.answer(GET_KRYPHOCRON_PROFILE, Ok(Answer { status: 404, body: Vec::new() }));
+    stub.answer(GET_KRYPHOCRON_PROFILE_BLOB, error(501, "MethodNotImplemented", "no"));
+    stub.answer(GET_PRIVATE_PROFILE, answer(200, &twin_answer(Some(&img), &["a"])));
+    stub.answer(GET_PRIVATE_PROFILE_BLOB, Ok(Answer { status: 200, body: img.clone() }));
+    let p = poller(&db.pool, &profiles, &stub, Arc::default());
+    assert_eq!(p.poll(K, Role::Kryphocron).await, outcome::OK);
+    assert!(profiles.image(K, &bytes_cid(&img)).is_some());
+    let method = |c: &crate::moderation::cairn::testing::Seen| c.url.split("/xrpc/").nth(1).unwrap_or_default().split('?').next().unwrap_or_default().to_string();
+    let calls: Vec<(String, Value)> = stub.calls().iter().map(|c| (method(c), c.claims["lxm"].clone())).collect();
+    for (m, lxm) in &calls {
+        assert_eq!(lxm, m, "each token names the method it calls");
+    }
+    let names: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(names, [GET_KRYPHOCRON_PROFILE, GET_PRIVATE_PROFILE, GET_KRYPHOCRON_PROFILE_BLOB, GET_PRIVATE_PROFILE_BLOB]);
+    // The next read: the old name only.
+    assert_eq!(p.poll(K, Role::Kryphocron).await, outcome::UNCHANGED);
+    let after: Vec<String> = stub.calls().iter().skip(calls.len()).map(method).collect();
+    assert_eq!(after, [GET_PRIVATE_PROFILE]);
+    db.drop_db().await;
 }

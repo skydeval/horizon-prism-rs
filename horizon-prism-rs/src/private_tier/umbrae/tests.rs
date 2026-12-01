@@ -1074,13 +1074,13 @@ mod labelers {
         db.drop_db().await;
     }
     /// Hidden-post readers come from the same cairn as the labelers: with
-    /// only the Umbrae labeler service set, `getHiddenPostReaders` goes to
+    /// only the Umbrae labeler service set, `getUmbraePostReaders` goes to
     /// its direct surface with `aud` the bare service DID, and the listed
     /// accounts no longer decide; the label service wins when both are set;
     /// with neither, the listed accounts decide.
     #[tokio::test]
     async fn readers_follow_the_labeler_service() {
-        use super::super::readers::{GET_HIDDEN_POST_READERS, Readers, source};
+        use super::super::readers::{GET_HIDDEN_POST_READERS, GET_UMBRAE_POST_READERS, Readers, source};
         let Some((db, u, l, stub)) = setup("umbrae_readers_labeler_service").await else { return };
         let labeler = l.service.clone().expect("the labeler service");
         assert!(source(None, None).is_none());
@@ -1099,14 +1099,27 @@ mod labelers {
         assert!(!none.has_service() && none.allows(CAROL), "with no cairn the listed accounts decide");
         let readers = Readers::load(&u.pool, source(None, Some(&labeler)), listed).await.expect("load");
         assert!(readers.has_service() && !readers.allows(CAROL) && !readers.allows(HOLDER), "nobody before the first answer");
-        stub.answer(GET_HIDDEN_POST_READERS, answer(200, &json!({"holders": [HOLDER], "updatedAt": "2026-11-17T00:00:00.000Z"})));
+        stub.answer(GET_UMBRAE_POST_READERS, answer(200, &json!({"holders": [HOLDER], "updatedAt": "2026-11-17T00:00:00.000Z"})));
         readers.read(&u.pool).await.expect("read");
         assert!(readers.allows(HOLDER) && !readers.allows(CAROL));
-        let calls = stub.calls_of(GET_HIDDEN_POST_READERS);
+        let calls = stub.calls_of(GET_UMBRAE_POST_READERS);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].url, "https://cairn.example/direct/xrpc/tools.cairn.team.getHiddenPostReaders");
+        assert_eq!(calls[0].url, "https://cairn.example/direct/xrpc/tools.cairn.team.getUmbraePostReaders");
         assert_eq!(calls[0].claims["aud"], SERVICE, "aud is the bare service DID");
-        assert_eq!(calls[0].claims["lxm"], GET_HIDDEN_POST_READERS);
+        assert_eq!(calls[0].claims["lxm"], GET_UMBRAE_POST_READERS);
+        assert!(stub.calls_of(GET_HIDDEN_POST_READERS).is_empty(), "a renamed cairn is not asked the old name");
+        // cutover: a cairn before the rename answers the new name 404; the
+        // old name is asked with its own lxm, and alone at the next read.
+        stub.answer(GET_UMBRAE_POST_READERS, answer(404, &json!({})));
+        stub.answer(GET_HIDDEN_POST_READERS, answer(200, &json!({"holders": [CAROL], "updatedAt": "2026-11-18T00:00:00.000Z"})));
+        readers.read(&u.pool).await.expect("read");
+        assert!(readers.allows(CAROL) && !readers.allows(HOLDER));
+        let old = stub.calls_of(GET_HIDDEN_POST_READERS);
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].url, "https://cairn.example/direct/xrpc/tools.cairn.team.getHiddenPostReaders");
+        assert_eq!(old[0].claims["lxm"], GET_HIDDEN_POST_READERS);
+        readers.read(&u.pool).await.expect("read");
+        assert_eq!((stub.calls_of(GET_UMBRAE_POST_READERS).len(), stub.calls_of(GET_HIDDEN_POST_READERS).len()), (2, 2));
         db.drop_db().await;
     }
 }

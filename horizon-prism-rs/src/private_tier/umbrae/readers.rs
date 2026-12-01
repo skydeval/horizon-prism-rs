@@ -1,7 +1,7 @@
 //! Who may read hidden posts (design §14): from the cairn Prism
 //! reads (the label service, else the Umbrae labeler service), its holders
 //! of the hidden-post read permission, read from
-//! `tools.cairn.team.getHiddenPostReaders` on its direct surface with
+//! `tools.cairn.team.getUmbraePostReaders` on its direct surface with
 //! `aud` the bare service DID; with neither, `[umbrae] hidden_post_readers`.
 //!
 //! - Read at the start and every 5 minutes, with Prism's service token.
@@ -18,9 +18,11 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::aster::holders::{Kept, Read, apply};
-use crate::moderation::cairn::{Answer, Call, CallError, direct_base};
+use crate::moderation::cairn::{Answer, Call, CallError, Renamed, direct_base};
 use crate::moderation::label_service::LabelService;
 
+pub const GET_UMBRAE_POST_READERS: &str = "tools.cairn.team.getUmbraePostReaders";
+// cutover: the old name, called when a cairn does not serve the new one.
 pub const GET_HIDDEN_POST_READERS: &str = "tools.cairn.team.getHiddenPostReaders";
 /// The copy's `worker_state` key.
 pub const KEY: &str = "umbrae_hidden_post_readers";
@@ -71,12 +73,14 @@ pub(crate) struct Readers {
     service: Option<Arc<LabelService>>,
     listed: Vec<String>,
     copy: Arc<RwLock<Option<Kept>>>,
+    // cutover: whether the cairn answers only the old name.
+    renamed: Renamed,
 }
 
 impl Readers {
     /// With a label service its kept copy decides; else `listed`.
     pub(crate) fn new(service: Option<Arc<LabelService>>, listed: Vec<String>, copy: Option<Kept>) -> Self {
-        Self { service, listed, copy: Arc::new(RwLock::new(copy)) }
+        Self { service, listed, copy: Arc::new(RwLock::new(copy)), renamed: Renamed::default() }
     }
 
     /// Whether `did` may read hidden posts.
@@ -116,7 +120,12 @@ impl Readers {
         let service = self.service.as_ref()?;
         let did = service.did.clone();
         let answer = match service.base().await {
-            Ok((base, _)) => service.calls.call(Call::get(&service.key, &did, &direct_base(&base), GET_HIDDEN_POST_READERS, &[], TIMEOUT, CAP)).await,
+            Ok((base, _)) => {
+                let direct = direct_base(&base);
+                let make = |m: &'static str| Call::get(&service.key, &did, &direct, m, &[], TIMEOUT, CAP);
+                // cutover: the new name, else the old.
+                self.renamed.call(service.calls.as_ref(), &direct, GET_UMBRAE_POST_READERS, GET_HIDDEN_POST_READERS, make).await
+            }
             Err(()) => Err(CallError::Failed("no usable endpoint".to_string())),
         };
         let read = read_answer(answer);
@@ -170,7 +179,7 @@ mod tests {
         let r = Readers::new(None, vec!["did:plc:aaaaaaaaaaaaaaaaaaaaaaaa".into()], None);
         assert!(r.allows("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa") && !r.allows("did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"));
         assert_eq!(direct_base("https://cairn.example"), "https://cairn.example/direct");
-        let call = Call::get(&crate::kryphocron_glue::ServiceKey::new("prism.example", &[7; 32]).expect("key"), "did:web:cairn.example", &direct_base("https://cairn.example"), GET_HIDDEN_POST_READERS, &[], TIMEOUT, CAP);
-        assert_eq!(call.url, "https://cairn.example/direct/xrpc/tools.cairn.team.getHiddenPostReaders");
+        let call = Call::get(&crate::kryphocron_glue::ServiceKey::new("prism.example", &[7; 32]).expect("key"), "did:web:cairn.example", &direct_base("https://cairn.example"), GET_UMBRAE_POST_READERS, &[], TIMEOUT, CAP);
+        assert_eq!(call.url, "https://cairn.example/direct/xrpc/tools.cairn.team.getUmbraePostReaders");
     }
 }
