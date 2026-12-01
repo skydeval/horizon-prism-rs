@@ -17,13 +17,17 @@
 //!   of nothing (`super::lists`).
 //! - Mentions come from a backfill until it has run once; until then the
 //!   mention source is skipped.
-//! - New Umbrae posts (`post`), opt-in by the viewer's preference record
-//!   in their own only-me space (Prism stores none): top-level posts in
-//!   the group spaces (`groups`), or the group, community and everyone
-//!   spaces (`all`), the viewer can read, first seen after Prism first saw
-//!   the record's current version. Decided on every read: changing the
-//!   record to off hides them, and the post's own gates apply as a
-//!   mention's do.
+//! - New Umbrae posts (`post`, Umbrae v0.10.13 `umbrae::notify`), opt-in by
+//!   the viewer's `tools.umbrae.notificationPrefs` in their own only-me
+//!   space: top-level posts by others in the groups and followers spaces
+//!   (`groups`), and with `all` the community spaces of the communities
+//!   this Prism manages; never only-me, profile, blocks, everyone, list or
+//!   private spaces. No backfill: a post counts under the level in effect
+//!   at `sort_at(createdAt, firstSeen)` by the viewer's `PrefsHistory`
+//!   (`super::prefs_history`), so a later change never hides an earlier
+//!   notification. Each is checked on every read with `new_post_shown`
+//!   (access, every block Prism holds, the mutes Prism holds), and the
+//!   post's own gates apply as a mention's do.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -31,9 +35,12 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
+use umbrae::notify::{NewPosts, PrefsHistory};
+use umbrae_core::uri::SpaceRecordUri;
+use umbrae_lexicons::Record;
 
 use super::blocklists;
-use super::{Kind, Umbrae};
+use super::{Held, Kind, Umbrae};
 use super::gates;
 use super::context::Ctx;
 use super::cursor::Keyset;
@@ -92,47 +99,48 @@ impl Reason {
     }
 }
 
-/// The new-post preference record's collection (Umbrae v0.10.13), at
-/// `self` in its owner's only-me space.
-pub(crate) const NOTIFICATION_PREFS: &str = "tools.umbrae.notificationPrefs";
-
-/// The viewer's new-post preference: which spaces' new top-level Umbrae
-/// posts notify them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NewPosts {
-    Off,
-    Groups,
-    All,
+/// Whether `level` covers new posts in held space `h`: `NewPosts::covers`
+/// by its type and key (a group or followers; with `all` a community
+/// space), and a community space only when it belongs to a community this
+/// Prism manages (kept here, its policy checked for the ref).
+pub(crate) fn covers(level: NewPosts, h: &Held) -> bool {
+    level.covers(&h.space) && (h.kind != Kind::Community || h.state.community.is_some())
 }
 
-impl NewPosts {
-    /// A record value's `newPosts`: no value, none or an unknown one is off.
-    pub(crate) fn of(value: Option<&Value>) -> Self {
-        match value.and_then(|v| v.get("newPosts")).and_then(Value::as_str) {
-            Some("groups") => Self::Groups,
-            Some("all") => Self::All,
-            _ => Self::Off,
+/// The times, in Unix milliseconds, a set of levels was in effect:
+/// `[lo, hi)` pairs, the last open.
+#[derive(Debug, Clone, Default)]
+struct Intervals {
+    lo: Vec<i64>,
+    hi: Vec<i64>,
+}
+
+impl Intervals {
+    /// The spans of `history` whose level `keep` accepts.
+    fn of(history: &PrefsHistory, keep: impl Fn(NewPosts) -> bool) -> Self {
+        let v = history.versions();
+        let mut out = Self::default();
+        for (i, (at, level)) in v.iter().enumerate() {
+            if keep(*level) {
+                out.lo.push(*at);
+                out.hi.push(v.get(i + 1).map_or(i64::MAX, |(next, _)| *next));
+            }
         }
+        out
     }
 
-    /// Whether a space of `kind` is covered: groups (followers spaces are
-    /// groups), and with `all` communities and everyone spaces. Never a
-    /// private account's space or an only-me space.
-    fn covers(self, kind: Kind) -> bool {
-        match self {
-            Self::Off => false,
-            Self::Groups => kind == Kind::Group,
-            Self::All => matches!(kind, Kind::Group | Kind::Community | Kind::Everyone),
-        }
+    fn is_empty(&self) -> bool {
+        self.lo.is_empty()
     }
 }
 
-/// The new-post source for one read: the covered spaces of the viewer's
-/// readable ones, and Prism's first sighting of the preference's current
-/// version.
+/// The new-post sources for one read: the viewer's history, and per part
+/// the covered spaces of the viewer's readable ones with the spans their
+/// level was in effect: groups and followers spaces under `groups` or
+/// `all`, Prism's community spaces under `all` alone.
 struct PostSource {
-    vis: Visible,
-    since: DateTime<Utc>,
+    history: PrefsHistory,
+    parts: Vec<(Visible, Intervals)>,
 }
 
 /// One source row.
@@ -200,46 +208,66 @@ impl Umbrae {
         Ok(())
     }
 
-    /// The viewer's new-post preference, from the record at `self` in
-    /// their own only-me space while it is held and live, with Prism's
-    /// first sighting of its current version (`cid_at`); off with no such
-    /// record, no space held, or a value that is not `groups` or `all`.
+    /// The viewer's new-post preference history, while their only-me space
+    /// is held and live; `None` otherwise or before Prism saw any version
+    /// of their record.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn notify_prefs(&self, viewer: &str) -> Result<(NewPosts, Option<DateTime<Utc>>), sqlx::Error> {
-        let Ok(only_me) = umbrae::space::only_me_space(viewer) else { return Ok((NewPosts::Off, None)) };
-        let Some(own) = self.held_space(&only_me.to_string()).filter(|h| h.kind == Kind::OnlyMe && h.live(self.cfg.serve_stale_mins, Utc::now())) else {
-            return Ok((NewPosts::Off, None));
-        };
-        let row: Option<(Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT value, cid_at FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4 AND checked = 'notify_prefs'",
-        )
-        .bind(own.id)
-        .bind(viewer)
-        .bind(NOTIFICATION_PREFS)
-        .bind(umbrae_lexicons::SELF_RKEY)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((value, at)) = row else { return Ok((NewPosts::Off, None)) };
-        Ok((NewPosts::of(super::json::block_to_json(&value).as_ref()), Some(at)))
+    pub(crate) async fn notify_prefs(&self, viewer: &str) -> Result<Option<PrefsHistory>, sqlx::Error> {
+        let Ok(only_me) = umbrae::space::only_me_space(viewer) else { return Ok(None) };
+        if self.held_space(&only_me.to_string()).filter(|h| h.kind == Kind::OnlyMe && h.live(self.cfg.serve_stale_mins, Utc::now())).is_none() {
+            return Ok(None);
+        }
+        super::prefs_history::load(&self.pool, viewer).await
     }
 
-    /// The new-post source for this read: `None` while the preference is
-    /// off or covers none of the viewer's readable spaces.
+    /// The new-post sources for this read: `None` while the history never
+    /// covered any of the viewer's readable spaces.
     async fn post_source(&self, viewer: &str, vis: &Visible) -> Result<Option<PostSource>, sqlx::Error> {
-        let (pref, since) = self.notify_prefs(viewer).await?;
-        let Some(since) = since.filter(|_| pref != NewPosts::Off) else { return Ok(None) };
+        let Some(history) = self.notify_prefs(viewer).await? else { return Ok(None) };
         let held = self.all_held();
-        let mut vis = vis.clone();
-        vis.retain(|id| held.get(&id).is_some_and(|h| pref.covers(h.kind)));
-        Ok((!vis.none_allowed()).then_some(PostSource { vis, since }))
+        let mut parts = Vec::new();
+        // Groups and followers spaces, under `groups` or `all`; Prism's own
+        // communities' spaces, under `all` alone.
+        let groups = |h: &Held| covers(NewPosts::Groups, h);
+        let communities = |h: &Held| covers(NewPosts::All, h) && !covers(NewPosts::Groups, h);
+        for (part, levels) in [(&groups as &dyn Fn(&Held) -> bool, Intervals::of(&history, |l| l != NewPosts::Off)), (&communities, Intervals::of(&history, |l| l == NewPosts::All))] {
+            if levels.is_empty() {
+                continue;
+            }
+            let mut v = vis.clone();
+            v.retain(|id| held.get(&id).is_some_and(|h| part(h)));
+            if !v.none_allowed() {
+                parts.push((v, levels));
+            }
+        }
+        Ok((!parts.is_empty()).then_some(PostSource { history, parts }))
+    }
+
+    /// Whether a new-post row notifies `viewer` now (`new_post_shown`):
+    /// its value a top-level post, the level in effect at its
+    /// `sort_at(createdAt, firstSeen)` covering its space, not muted by a
+    /// mute Prism holds, and `can_view_record` with every block Prism holds.
+    async fn new_post_ok(&self, viewer: &str, row: &NoteRow, history: &PrefsHistory, ctx: &Ctx, muted: &HashSet<String>) -> Result<bool, sqlx::Error> {
+        let Some(held) = self.held(row.space_id) else { return Ok(false) };
+        let Ok(uri) = SpaceRecordUri::parse(&row.uri) else { return Ok(false) };
+        let bytes: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM private_space_records WHERE space_id = $1 AND uri = $2 AND checked = 'post'")
+            .bind(row.space_id)
+            .bind(&row.uri)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(map) = bytes.as_deref().and_then(super::space_uri::decode_readable) else { return Ok(false) };
+        let Ok(Some(Record::Post(post))) = umbrae_lexicons::validate_record(&uri, &map) else { return Ok(false) };
+        let level = history.level_at(umbrae::private::sort_at(&post.created_at, row.first_at.timestamp_millis()));
+        let level = if covers(level, &held) { level } else { NewPosts::Off };
+        Ok(umbrae::notify::new_post_shown(viewer, &uri, &post, &self.seen_state(viewer, &held), ctx, level, muted.contains(&row.repo)))
     }
 
     /// One source's rows newest first, older than `before`, newer than
-    /// `after`, at most `n`.
-    async fn source(&self, reason: Reason, viewer: &str, vis: &Visible, before: Option<&Keyset>, after: Option<DateTime<Utc>>, n: i64) -> Result<Vec<Note>, sqlx::Error> {
+    /// `after`, at most `n`; a new post only with its place in `spans`.
+    async fn source(&self, reason: Reason, viewer: &str, (vis, spans): (&Visible, Option<&Intervals>), before: Option<&Keyset>, after: Option<DateTime<Utc>>, n: i64) -> Result<Vec<Note>, sqlx::Error> {
         let (t, u) = before.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
         let lo = after.map_or_else(|| "-infinity".to_string(), |a| a.to_rfc3339_opts(SecondsFormat::Micros, true));
         // A reply the root's author lists its author for is dropped from
@@ -282,47 +310,45 @@ impl Umbrae {
                 restricted("m.", "$2", "$3", "$4")
             ),
             // A new top-level Umbrae post in a covered space (`vis` is the
-            // covered part); a reply never.
+            // covered part) placed, by `sort_at(createdAt, firstSeen)`, in a
+            // span its level was in effect; a reply never.
             Reason::Post => format!(
                 "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, NULL::text AS subject FROM private_space_records r \
                  WHERE r.checked = 'post' AND r.reply_parent IS NULL AND r.repo <> $1 AND {}{unmuted} \
+                   AND EXISTS (SELECT 1 FROM unnest($9::bigint[], $10::bigint[]) AS iv (lo, hi) WHERE {sort} >= iv.lo AND {sort} < iv.hi) \
                    AND (r.first_at, r.uri COLLATE \"C\") < ($5::text::timestamptz, $6 COLLATE \"C\") AND r.first_at > $7::text::timestamptz \
                  ORDER BY r.first_at DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
-                restricted("r.", "$2", "$3", "$4")
+                restricted("r.", "$2", "$3", "$4"),
+                sort = super::private_timeline::sort_sql()
             ),
         };
-        let rows: Vec<NoteRow> = sqlx::query_as(&sql)
-            .bind(viewer)
-            .bind(&vis.spaces)
-            .bind(&vis.pair_s)
-            .bind(&vis.pair_r)
-            .bind(t)
-            .bind(u)
-            .bind(lo)
-            .bind(n)
-            .fetch_all(&self.pool)
-            .await?;
+        let mut q = sqlx::query_as(&sql).bind(viewer).bind(&vis.spaces).bind(&vis.pair_s).bind(&vis.pair_r).bind(t).bind(u).bind(lo).bind(n);
+        if reason == Reason::Post {
+            let spans = spans.cloned().unwrap_or_default();
+            q = q.bind(spans.lo).bind(spans.hi);
+        }
+        let rows: Vec<NoteRow> = q.fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(|row| Note { reason, row }).collect())
     }
 
-    /// The sources of this read, each with its spaces and lower bound: the
-    /// new-post source only with `posts`, over its covered spaces, after
-    /// both `after` and the preference's cut-off.
-    fn reasons<'a>(&self, vis: &'a Visible, posts: Option<&'a PostSource>, after: Option<DateTime<Utc>>) -> Vec<(Reason, &'a Visible, Option<DateTime<Utc>>)> {
-        let mut r: Vec<(Reason, &Visible, Option<DateTime<Utc>>)> = [Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost].into_iter().map(|x| (x, vis, after)).collect();
+    /// The sources of this read, each with its spaces: the new-post source
+    /// only with `posts`, once per part, over its covered spaces and spans.
+    fn reasons<'a>(&self, vis: &'a Visible, posts: Option<&'a PostSource>) -> Vec<(Reason, &'a Visible, Option<&'a Intervals>)> {
+        let mut r: Vec<(Reason, &Visible, Option<&Intervals>)> = [Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost].into_iter().map(|x| (x, vis, None)).collect();
         if self.mentions_ready() {
-            r.push((Reason::Mention, vis, after));
+            r.push((Reason::Mention, vis, None));
         }
-        if let Some(p) = posts {
-            r.push((Reason::Post, &p.vis, Some(after.map_or(p.since, |a| a.max(p.since)))));
+        for (v, spans) in posts.iter().flat_map(|p| p.parts.iter()) {
+            r.push((Reason::Post, v, Some(spans)));
         }
         r
     }
 
     /// The notifications of `notes` (newest first) the viewer may see, as
     /// views, in order, with the reply+mention dedupe after gating. Uses a
-    /// fresh `Ctx`.
-    async fn gate(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
+    /// fresh `Ctx`; a new post also passes [`Umbrae::new_post_ok`] under
+    /// `history`.
+    async fn gate(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>, history: Option<&PrefsHistory>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
         if notes.is_empty() {
             return Ok(Vec::new());
         }
@@ -339,10 +365,18 @@ impl Umbrae {
         let now = Utc::now();
         // Subjects the viewer may see: theirs, held, not withheld, admitted.
         let subject_ok: HashSet<String> = subject_rows.iter().filter(|r| r.repo == viewer && self.admit(viewer, r, &ctx, now).is_some()).map(|r| r.uri.clone()).collect();
+        // The mutes Prism holds, read now, for the new posts.
+        let muted = if notes.iter().any(|n| n.reason == Reason::Post) { super::lists::muted_by(&self.pool, viewer).await? } else { HashSet::new() };
         let mut admitted = Vec::new();
         for n in notes {
             if n.row.subject.as_ref().is_some_and(|s| !subject_ok.contains(s)) || (!matches!(n.reason, Reason::Mention | Reason::Post) && n.row.subject.is_none()) {
                 continue;
+            }
+            if n.reason == Reason::Post {
+                let Some(h) = history else { continue };
+                if !self.new_post_ok(viewer, &n.row, h, &ctx, &muted).await? {
+                    continue;
+                }
             }
             if let Some(a) = self.admit(viewer, &n.post_row(), &ctx, now) {
                 admitted.push((n, a));
@@ -422,8 +456,8 @@ impl Umbrae {
         for _ in 0..ROUNDS {
             let mut notes = Vec::new();
             let mut frontier: Option<Keyset> = None;
-            for (reason, v, after) in self.reasons(&vis, posts.as_ref(), None) {
-                let got = self.source(reason, viewer, v, key.as_ref(), after, w).await?;
+            for (reason, v, spans) in self.reasons(&vis, posts.as_ref()) {
+                let got = self.source(reason, viewer, (v, spans), key.as_ref(), None, w).await?;
                 if got.len() == usize::try_from(w).unwrap_or(usize::MAX)
                     && let Some(last) = got.last().map(Note::key)
                     && frontier.as_ref().is_none_or(|f| newest_first(&last, f) == Ordering::Less)
@@ -436,7 +470,7 @@ impl Umbrae {
                 notes.retain(|n| at_or_newer(&n.key(), f));
             }
             notes.sort_by(|a, b| newest_first(&a.key(), &b.key()).then(a.reason.cmp(&b.reason)));
-            for (k, v) in self.gate(viewer, notes, seen).await? {
+            for (k, v) in self.gate(viewer, notes, seen, posts.as_ref().map(|p| &p.history)).await? {
                 if page.items.len() == limit {
                     break;
                 }
@@ -479,11 +513,11 @@ impl Umbrae {
         }
         let posts = self.post_source(viewer, &vis).await?;
         let mut notes = Vec::new();
-        for (reason, v, after) in self.reasons(&vis, posts.as_ref(), Some(seen)) {
-            notes.extend(self.source(reason, viewer, v, None, after, UNREAD_READ).await?);
+        for (reason, v, spans) in self.reasons(&vis, posts.as_ref()) {
+            notes.extend(self.source(reason, viewer, (v, spans), None, Some(seen), UNREAD_READ).await?);
         }
         notes.sort_by(|a, b| newest_first(&a.key(), &b.key()).then(a.reason.cmp(&b.reason)));
-        Ok(self.gate(viewer, notes, seen).await?.len().min(UNREAD_CAP))
+        Ok(self.gate(viewer, notes, seen, posts.as_ref().map(|p| &p.history)).await?.len().min(UNREAD_CAP))
     }
 
     /// Mentions of deleted accounts are removed; once, every held post's
