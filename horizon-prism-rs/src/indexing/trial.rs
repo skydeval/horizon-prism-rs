@@ -701,6 +701,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         "badge_images" | "badge_icon_imports" => Class::ModeIndependent,
         // A member's music lists and the operator's marks on them.
         "music_lists" | "music_share_off" | "music_songs_removed" | "music_access_grants" => Class::ModeIndependent,
+        // The accounts with raised request limits.
+        "rate_limits_raised" => Class::ModeIndependent,
         // The moderation services' tables, likewise.
         _ if crate::moderation::TABLES.contains(&table) => Class::ModeIndependent,
         _ if prefixed.iter().any(|p| table.starts_with(p)) => Class::ModeIndependent,

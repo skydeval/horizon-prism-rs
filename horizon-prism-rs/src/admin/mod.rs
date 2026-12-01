@@ -581,6 +581,8 @@ pub fn router(state: AdminState) -> Router {
         .route("/account-lookups", route(get(pages::network::account_lookups)))
         .route("/profiles", route(get(pages::network::profiles)))
         .route("/limits", route(get(pages::network::limits)))
+        .route("/limits/raised/add", route(post(pages::network::raised_add)))
+        .route("/limits/raised/remove", route(post(pages::network::raised_remove)))
         .route("/about", route(get(pages::instance::page)))
         .route("/lexicons/{*path}", route(get(lexicons::serve)))
         .route("/jobs", route(get(pages::jobs::page)))

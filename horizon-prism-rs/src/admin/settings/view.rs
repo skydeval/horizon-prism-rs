@@ -306,12 +306,25 @@ impl SettingsBlock {
         self.layout == Layout::Table
     }
 
-    /// When every section applies the same way, how: said once above a
-    /// table.
+    /// A table's rows: the sections of two numbers side by side.
+    #[must_use]
+    pub fn rows(&self) -> Vec<&SectionView> {
+        self.cards().into_iter().filter(|s| s.fields.len() == 2).collect()
+    }
+
+    /// A table's other sections, each a card below it.
+    #[must_use]
+    pub fn below(&self) -> Vec<&SectionView> {
+        self.cards().into_iter().filter(|s| s.fields.len() != 2).collect()
+    }
+
+    /// When every row of a table applies the same way, how: said once
+    /// above it.
     #[must_use]
     pub fn applies(&self) -> Option<&'static str> {
-        let first = self.cards().first()?.applies;
-        self.cards().iter().all(|s| s.applies == first).then_some(first)
+        let rows = self.rows();
+        let first = rows.first()?.applies;
+        rows.iter().all(|s| s.applies == first).then_some(first)
     }
 
     /// Whether every section applies at once.

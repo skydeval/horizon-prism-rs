@@ -588,6 +588,13 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         );
         out.push(if home.is_some() { s.advanced() } else { s });
     }
+    out.push(one(
+        PageId::Limits,
+        "rate_limits.raised_factor",
+        "Raised limits",
+        "How many times the usual limits the accounts on the Raised limits list get: per second and at once, in every limit kept per account except the moderation services'. Limits kept per address, and the overall limit, stay the same. Changes apply at once.",
+        whole(1, i64::from(crate::xrpc::rate_limit::MAX_RAISED_FACTOR), "times"),
+    ));
     // Profiles and caching.
     out.push(many(
         PageId::Profiles,
@@ -1336,6 +1343,7 @@ mod tests {
         for class in ["anon_read", "auth_read", "search_anon", "search_auth", "write", "private", "index_request", "resolve", "global", "service_proxy_member", "service_proxy_ip"] {
             add(PageId::Limits, false, &[format!("rate_limits.{class}.per_sec").as_str(), format!("rate_limits.{class}.burst").as_str()]);
         }
+        add(PageId::Limits, false, &["rate_limits.raised_factor"]);
         out
     }
 
@@ -1346,7 +1354,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 152);
+        assert_eq!(want.len(), 153);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);

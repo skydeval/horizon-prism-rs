@@ -242,6 +242,12 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .map_err(|e| StartupError::new(1, format!("admin settings: {e}")))?
         .cfg;
     let live = crate::admin::settings::LiveSettings::new(&cfg.file);
+    // Raised request limits: the list from the database, the factor from
+    // the configuration; the executor swaps both at a change.
+    let raised = crate::xrpc::rate_limit::Raised::new(&cfg.file.rate_limits);
+    if let Err(error) = raised.reload(&pool).await {
+        tracing::warn!(event = "raised_limits_load_failed", %error, "the raised limits list was not loaded at startup; nobody is raised until it changes");
+    }
     // System accounts (system-accounts design §4.3, amendment 1 §4): on with
     // its key; a missing or wrong key while lists are stored locks only the
     // feature. Only a database failure stops the start.
@@ -1162,6 +1168,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 env: Some(cfg.env.clone()),
                 live: Some(live.clone()),
                 restart: restart.clone(),
+                raised: Some(raised.clone()),
             },
             refract: Some(refract.clone()),
             labels: crate::admin_executor::LabelDeps { service: label_service.clone() },
@@ -1286,7 +1293,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
                 }
             }),
     );
-    let limits = RateLimits::from_config(&cfg.file.rate_limits).with_backstop(backstop);
+    let limits = RateLimits::from_config(&cfg.file.rate_limits).with_backstop(backstop).with_raised(raised);
     tasks.push(limits.spawn_housekeeping());
     let push_on = cfg.file.private_push.url.is_some() && !private.features().is_empty();
     let app = AppState {

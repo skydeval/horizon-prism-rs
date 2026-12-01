@@ -257,6 +257,8 @@ mod tests {
             "0110_umbrae_new_post_notifications",
             // Umbrae v0.10.13: each account's notification preference history.
             "0111_umbrae_prefs_history",
+            // Raised request limits: the accounts on the list.
+            "0112_rate_limits_raised",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

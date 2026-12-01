@@ -35,6 +35,8 @@ mod lookup_labels_pages;
 mod badge_pages;
 // Music's Amp list.
 mod music_pages;
+// Request limits' Raised limits list.
+mod raised_limits_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

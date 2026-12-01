@@ -29,13 +29,21 @@
 //! member when anonymous and to its DID-keyed member when authenticated.
 //! `rate_limits.endpoint_class.<nsid>` moves one served endpoint to another
 //! family.
+//!
+//! **Raised limits.** An account on the operator's raised list
+//! (`rate_limits.raised`, the `rate_limits_raised` table) is charged, in
+//! every DID-keyed class but `moderation`, to buckets whose rate and burst
+//! are `rate_limits.raised_factor` times the class's. IP-keyed classes and
+//! the global backstop are the same for everyone. Both apply at once: the
+//! admin executor swaps the list and the factor into [`Raised`] at a save.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use arc_swap::ArcSwap;
 use governor::clock::{Clock, DefaultClock};
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use tokio::task::JoinHandle;
@@ -119,6 +127,23 @@ impl Class {
             Self::Aster => cfg.aster,
         }
     }
+
+    /// The classes a raised account's factor applies to: every one keyed
+    /// by the caller's DID except `moderation`. Never an IP-keyed class,
+    /// nor the global backstop.
+    pub const RAISABLE: [Self; 11] = [
+        Self::AuthRead,
+        Self::SearchAuth,
+        Self::Write,
+        Self::Private,
+        Self::ThreadLens,
+        Self::IndexRequest,
+        Self::ServiceProxyMember,
+        Self::Refract,
+        Self::PluralAuth,
+        Self::SystemAccounts,
+        Self::Aster,
+    ];
 }
 
 /// A class family (§10): what `rate_limits.endpoint_class` names.
@@ -406,6 +431,9 @@ pub fn problems(cfg: &RateLimitsConfig, out: &mut Vec<String>) {
             out.push(format!("rate_limits.{name}: {p}"));
         }
     }
+    if !(1..=MAX_RAISED_FACTOR).contains(&cfg.raised_factor) {
+        out.push(format!("rate_limits.raised_factor = {} is outside 1..={MAX_RAISED_FACTOR}", cfg.raised_factor));
+    }
     for (nsid, family) in &cfg.endpoint_class {
         let Some(served) = SERVED.iter().find(|s| s.nsid == nsid) else {
             out.push(format!(
@@ -441,6 +469,154 @@ fn limiter(class: RateClassConfig) -> DefaultKeyedRateLimiter<String> {
         .unwrap_or_else(|| Quota::per_second(NonZeroU32::MIN))
         .allow_burst(NonZeroU32::new(class.burst).unwrap_or(NonZeroU32::MIN));
     RateLimiter::keyed(q)
+}
+
+/// The largest `rate_limits.raised_factor`.
+pub const MAX_RAISED_FACTOR: u32 = 1000;
+
+/// A class's numbers times `factor`: the rate capped at [`MAX_PER_SEC`],
+/// the burst at `u32::MAX`. Numbers that would not make a bucket keep the
+/// class's own.
+fn raised_class(class: RateClassConfig, factor: u32) -> RateClassConfig {
+    let raised = RateClassConfig::new((class.per_sec * f64::from(factor)).min(MAX_PER_SEC), class.burst.saturating_mul(factor));
+    if class_problem(raised).is_some() { class } else { raised }
+}
+
+/// Take `n` tokens for `key` from `bucket`.
+fn take(bucket: &DefaultKeyedRateLimiter<String>, key: &str, n: u32) -> Result<(), Limited> {
+    let limited = |wait: Duration| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        Limited {
+            reset_epoch_secs: (now + wait + Duration::from_millis(999)).as_secs(),
+        }
+    };
+    match bucket.check_key_n(&key.to_string(), NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(not_until)) => Err(limited(not_until.wait_time_from(DefaultClock::default().now()))),
+        Err(_) => Err(limited(Duration::from_secs(1))),
+    }
+}
+
+/// The raised buckets for one factor.
+struct RaisedBuckets {
+    factor: u32,
+    /// Empty at factor 1: a raised account then uses the usual buckets.
+    buckets: HashMap<Class, DefaultKeyedRateLimiter<String>>,
+}
+
+impl RaisedBuckets {
+    fn new(cfg: &RateLimitsConfig, factor: u32) -> Self {
+        let buckets = if factor > 1 { Class::RAISABLE.into_iter().map(|c| (c, limiter(raised_class(c.config(cfg), factor)))).collect() } else { HashMap::new() };
+        Self { factor, buckets }
+    }
+}
+
+/// The operator's raised limits: the accounts on the raised list and the
+/// factor their DID-keyed buckets are multiplied by. Shared by the limiter
+/// and the admin executor, which swaps in the list after an add or a
+/// remove and the factor after a save, so both apply without a restart.
+/// Cheap to clone.
+#[derive(Clone)]
+pub struct Raised {
+    /// The class numbers the raised buckets are built from.
+    cfg: Arc<RateLimitsConfig>,
+    dids: Arc<ArcSwap<HashSet<String>>>,
+    buckets: Arc<ArcSwap<RaisedBuckets>>,
+}
+
+impl Raised {
+    /// No account raised yet; the factor `rate_limits.raised_factor`.
+    #[must_use]
+    pub fn new(cfg: &RateLimitsConfig) -> Self {
+        Self {
+            cfg: Arc::new(cfg.clone()),
+            dids: Arc::new(ArcSwap::from_pointee(HashSet::new())),
+            buckets: Arc::new(ArcSwap::from_pointee(RaisedBuckets::new(cfg, cfg.raised_factor))),
+        }
+    }
+
+    /// The factor in force.
+    #[must_use]
+    pub fn factor(&self) -> u32 {
+        self.buckets.load().factor
+    }
+
+    /// Use `factor` from now on. A new factor starts the raised buckets
+    /// afresh; the same one keeps them.
+    pub fn set_factor(&self, factor: u32) {
+        let factor = factor.clamp(1, MAX_RAISED_FACTOR);
+        if factor != self.factor() {
+            self.buckets.store(Arc::new(RaisedBuckets::new(&self.cfg, factor)));
+        }
+    }
+
+    /// Whether `did` is on the raised list.
+    #[must_use]
+    pub fn contains(&self, did: &str) -> bool {
+        self.dids.load().contains(did)
+    }
+
+    /// The raised list from now on.
+    pub fn set_dids(&self, dids: impl IntoIterator<Item = String>) {
+        self.dids.store(Arc::new(dids.into_iter().collect()));
+    }
+
+    /// Read the raised list from the database into memory.
+    ///
+    /// # Errors
+    ///
+    /// Database errors; the list in memory is then unchanged.
+    pub async fn reload(&self, pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+        self.set_dids(list(pool).await?);
+        Ok(())
+    }
+
+    /// Take `n` tokens for `key` from `did`'s raised bucket in `class`:
+    /// `None` when `did` is not raised, the factor is 1, or `class` is not
+    /// raised.
+    fn take(&self, class: Class, did: &str, key: &str, n: u32) -> Option<Result<(), Limited>> {
+        if !self.contains(did) {
+            return None;
+        }
+        let buckets = self.buckets.load();
+        Some(take(buckets.buckets.get(&class)?, key, n))
+    }
+
+    fn housekeep(&self) {
+        for bucket in self.buckets.load().buckets.values() {
+            bucket.retain_recent();
+            bucket.shrink_to_fit();
+        }
+    }
+}
+
+/// The raised list's DIDs, oldest first.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn list(pool: &sqlx::PgPool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT did FROM rate_limits_raised ORDER BY added_at, did").fetch_all(pool).await
+}
+
+/// Put `did` on the raised list; whether it was not on it.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn raise(pool: &sqlx::PgPool, did: &str, by: &str) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query("INSERT INTO rate_limits_raised (did, added_by) VALUES ($1, $2) ON CONFLICT (did) DO NOTHING").bind(did).bind(by).execute(pool).await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// Take `did` off the raised list; whether it was on it.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn lower(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query("DELETE FROM rate_limits_raised WHERE did = $1").bind(did).execute(pool).await?;
+    Ok(r.rows_affected() > 0)
 }
 
 /// A rejection: the epoch second at which a retry may succeed.
@@ -481,6 +657,8 @@ pub struct RateLimits {
     /// The pre-auth backstop (design-v3 §II-8.3); `None` charges every
     /// request to its IP key (tests).
     backstop: Option<Backstop>,
+    /// The raised accounts and their buckets.
+    raised: Raised,
 }
 
 impl Default for RateLimits {
@@ -496,7 +674,8 @@ impl RateLimits {
         Self::from_config(&RateLimitsConfig::default())
     }
 
-    /// Buckets and families from a validated `[rate_limits]`.
+    /// Buckets and families from a validated `[rate_limits]`, with no
+    /// account raised.
     #[must_use]
     pub fn from_config(cfg: &RateLimitsConfig) -> Self {
         let buckets = Class::ALL.into_iter().map(|c| (c, limiter(c.config(cfg)))).collect();
@@ -510,6 +689,7 @@ impl RateLimits {
             buckets: Arc::new(buckets),
             families: Arc::new(families),
             backstop: None,
+            raised: Raised::new(cfg),
         }
     }
 
@@ -520,9 +700,24 @@ impl RateLimits {
         self
     }
 
+    /// Share `raised`, which the admin executor changes. Its raised
+    /// buckets are built from the configuration it was made with, which
+    /// should be this limiter's.
+    #[must_use]
+    pub fn with_raised(mut self, raised: Raised) -> Self {
+        self.raised = raised;
+        self
+    }
+
     #[must_use]
     pub fn backstop(&self) -> Option<&Backstop> {
         self.backstop.as_ref()
+    }
+
+    /// The raised accounts and factor.
+    #[must_use]
+    pub fn raised(&self) -> &Raised {
+        &self.raised
     }
 
     /// Take one token for `key` in `class`.
@@ -544,17 +739,14 @@ impl RateLimits {
         let Some(bucket) = self.buckets.get(&class) else {
             return Ok(());
         };
-        let limited = |wait: Duration| {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-            Limited {
-                reset_epoch_secs: (now + wait + Duration::from_millis(999)).as_secs(),
-            }
-        };
-        match bucket.check_key_n(&key.to_string(), NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(not_until)) => Err(limited(not_until.wait_time_from(DefaultClock::default().now()))),
-            Err(_) => Err(limited(Duration::from_secs(1))),
-        }
+        take(bucket, key, n)
+    }
+
+    /// Take `n` tokens for `key`, which belongs to `did`, in `class`: from
+    /// the raised bucket when `did` is raised and `class` is raisable,
+    /// else as [`RateLimits::check_n`].
+    fn check_did(&self, class: Class, did: &str, key: &str, n: u32) -> Result<(), Limited> {
+        self.raised.take(class, did, key, n).unwrap_or_else(|| self.check_n(class, key, n))
     }
 
     /// Per-IP check (anonymous reads, global backstop).
@@ -576,7 +768,8 @@ impl RateLimits {
     /// Charge one request of `method` to its family (§10 "Class families"):
     /// the DID-keyed member for an authenticated caller, the IP-keyed one
     /// for an anonymous caller. `resolve` is keyed by IP and has one bucket
-    /// per endpoint.
+    /// per endpoint. A raised caller's DID-keyed charge goes to its raised
+    /// bucket.
     ///
     /// # Errors
     ///
@@ -587,7 +780,7 @@ impl RateLimits {
             (Family::Search, None) => self.check_ip(Class::SearchAnon, ip),
             (Family::Plural, None) => self.check_ip(Class::PluralAnon, ip),
             // An authenticated call takes its method's cost ([`COSTS`]).
-            (family, Some(did)) => self.check_n(authenticated_class(family), did, cost(method)),
+            (family, Some(did)) => self.check_did(authenticated_class(family), did, did, cost(method)),
             // An anonymous read. A DID-keyed family never reaches here with
             // no caller: validation keeps it off endpoints that accept
             // anonymous calls, and its handlers authenticate first.
@@ -598,14 +791,15 @@ impl RateLimits {
     /// Charge one call to proxied service `service` (design-v3 §6.7.6.2):
     /// `service_proxy_member` for a ready member, `service_proxy_ip` for
     /// everyone else, one bucket per service and key. `key` is the key the
-    /// backstop selected, never a DID verified later.
+    /// backstop selected, never a DID verified later. A raised member's
+    /// charge goes to its raised bucket.
     ///
     /// # Errors
     ///
     /// [`Limited`] when the bucket is empty.
     pub fn charge_service(&self, service: &str, key: &ChargeKey) -> Result<(), Limited> {
         match key {
-            ChargeKey::Member(did) => self.check(Class::ServiceProxyMember, &format!("{service}|{did}")),
+            ChargeKey::Member(did) => self.check_did(Class::ServiceProxyMember, did, &format!("{service}|{did}"), 1),
             ChargeKey::Ip(ip) => self.check(Class::ServiceProxyIp, &format!("{service}|{ip}")),
         }
     }
@@ -622,6 +816,7 @@ impl RateLimits {
                     bucket.retain_recent();
                     bucket.shrink_to_fit();
                 }
+                this.raised.housekeep();
             }
         })
     }
@@ -804,6 +999,92 @@ mod tests {
         one("[rate_limits.endpoint_class]\n\"app.bsky.feed.getPosts\" = \"write\"\n", "keyed by DID");
         one("[rate_limits.endpoint_class]\n\"app.bsky.actor.getProfile\" = \"private\"\n", "keyed by DID");
         assert!(check("[rate_limits.endpoint_class]\n\"app.bsky.feed.getPosts\" = \"resolve\"\n").is_empty());
+    }
+
+    /// Take tokens from `charge` until refused; how many it gave.
+    fn taken(limits: &RateLimits, method: &str, family: Family, did: Option<&str>, ip: IpAddr) -> u32 {
+        let mut n = 0;
+        while limits.charge(method, family, did, ip).is_ok() {
+            n += 1;
+            assert!(n <= 100_000, "never refused");
+        }
+        n
+    }
+
+    /// A raised DID gets the factor times the burst in a DID-keyed class
+    /// (the `private` reads, cost 1, and search, cost 5); an unlisted one
+    /// the class's own. The list and the factor apply as they are set, and
+    /// a DID taken off is back on the usual bucket.
+    #[test]
+    fn a_raised_did_gets_the_factor_times_the_burst() {
+        let ip: IpAddr = "203.0.113.7".parse().expect("ip");
+        let raised = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+        let plain = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let cfg = RateLimitsConfig { private: RateClassConfig::new(0.001, 20), write: RateClassConfig::new(0.001, 4), ..RateLimitsConfig::default() };
+        assert_eq!(cfg.raised_factor, 10, "the default factor");
+        let limits = RateLimits::from_config(&cfg);
+        let shared = limits.raised().clone();
+        shared.set_dids([raised.to_string()]);
+        assert!(limits.raised().contains(raised) && !limits.raised().contains(plain), "one list, shared");
+        let get_posts = "app.nearhorizon.private.getPosts";
+        assert_eq!(taken(&limits, get_posts, Family::Private, Some(raised), ip), 200);
+        assert_eq!(taken(&limits, get_posts, Family::Private, Some(plain), ip), 20);
+        assert_eq!(taken(&limits, "app.example.change", Family::Write, Some(raised), ip), 40, "write: burst 4 times 10");
+        // A new factor applies at once, with fresh raised buckets.
+        shared.set_factor(3);
+        assert_eq!(limits.raised().factor(), 3);
+        assert_eq!(taken(&limits, "app.nearhorizon.private.searchPosts", Family::Private, Some(raised), ip), 12, "60 tokens, 5 a search");
+        // Factor 1: the usual bucket, the class's own burst.
+        shared.set_factor(1);
+        assert_eq!(taken(&limits, get_posts, Family::Private, Some(raised), ip), 20);
+        // Taken off the list: the usual bucket, whatever the factor.
+        shared.set_factor(10);
+        shared.set_dids(Vec::new());
+        assert_eq!(taken(&limits, get_posts, Family::Private, Some(raised), ip), 0);
+        let another = "did:plc:cccccccccccccccccccccccc";
+        shared.set_dids([another.to_string()]);
+        assert_eq!(taken(&limits, get_posts, Family::Private, Some(another), ip), 200, "added later, raised at once");
+    }
+
+    /// The IP-keyed classes, the global backstop and `moderation` are the
+    /// same for a raised account.
+    #[test]
+    fn ip_keyed_classes_global_and_moderation_are_not_raised() {
+        let ip: IpAddr = "203.0.113.7".parse().expect("ip");
+        let did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+        let cfg = RateLimitsConfig {
+            anon_read: RateClassConfig::new(0.001, 6),
+            resolve: RateClassConfig::new(0.001, 5),
+            global: RateClassConfig::new(0.001, 7),
+            moderation: RateClassConfig::new(0.001, 8),
+            service_proxy_ip: RateClassConfig::new(0.001, 3),
+            service_proxy_member: RateClassConfig::new(0.001, 2),
+            ..RateLimitsConfig::default()
+        };
+        let limits = RateLimits::from_config(&cfg);
+        limits.raised().set_dids([did.to_string()]);
+        assert_eq!(taken(&limits, "app.bsky.feed.getPosts", Family::Read, None, ip), 6, "anon_read by IP");
+        assert_eq!(taken(&limits, "com.atproto.identity.resolveHandle", Family::Resolve, Some(did), ip), 5, "resolve by IP, signed in or not");
+        assert_eq!(taken(&limits, "tools.cairn.appview.getMemberships", Family::Moderation, Some(did), ip), 8, "moderation");
+        let mut global = 0;
+        while limits.check(Class::Global, did).is_ok() {
+            global += 1;
+        }
+        assert_eq!(global, 7, "the backstop keyed by a member's DID");
+        let mut by_ip = 0;
+        while limits.charge_service("push", &ChargeKey::Ip(ip_key(ip))).is_ok() {
+            by_ip += 1;
+        }
+        assert_eq!(by_ip, 3, "service_proxy_ip");
+        // A raised member's proxied calls are DID-keyed, so raised.
+        let mut member = 0;
+        while limits.charge_service("push", &ChargeKey::Member(did.into())).is_ok() {
+            member += 1;
+        }
+        assert_eq!(member, 20, "service_proxy_member: burst 2 times 10");
+        assert!(check("[rate_limits]\nraised_factor = 0\n").iter().any(|p| p.contains("raised_factor")));
+        assert!(check("[rate_limits]\nraised_factor = 1001\n").iter().any(|p| p.contains("raised_factor")));
+        assert!(check("[rate_limits]\nraised_factor = 1000\n").is_empty());
     }
 
     #[test]

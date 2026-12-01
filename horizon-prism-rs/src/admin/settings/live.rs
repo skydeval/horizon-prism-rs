@@ -20,7 +20,7 @@ use crate::config::{FileConfig, MusicAccess, RefractCommunity, SuggestedTopic, T
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 28] = [
+pub const LIVE_KEYS: [&str; 29] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
@@ -57,6 +57,9 @@ pub const LIVE_KEYS: [&str; 28] = [
     // Umbrae private accounts: Prism as a serving app.
     "umbrae.private_accounts.enabled",
     "umbrae.private_accounts.takedowns",
+    // Raised request limits' factor: the executor hands it to the limiter
+    // at the save (`xrpc::rate_limit::Raised`), as it does the list.
+    "rate_limits.raised_factor",
 ];
 
 /// Whether `key` applies at once.
@@ -279,6 +282,7 @@ mod tests {
         assert!(is_live("threadlens.access") && !is_live("retention.tombstone_days"));
         assert!(is_live("refract.enabled") && is_live("refract.communities") && !is_live("refract.grace_days"));
         assert!(is_live("aster.moderators") && !is_live("aster.log_retention_days"));
+        assert!(is_live("rate_limits.raised_factor") && !is_live("rate_limits.private.burst"));
         assert!(live.load().aster_moderators.is_empty());
         // The watch channel sees every swap, coalesced.
         let mut rx = live.subscribe();

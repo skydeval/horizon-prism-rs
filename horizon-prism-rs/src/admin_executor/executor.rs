@@ -773,8 +773,74 @@ pub(crate) mod tests {
             env: Some(crate::admin::settings::tests::env(supervised, false)),
             live: Some(crate::admin::settings::LiveSettings::default()),
             restart: crate::admin::settings::RestartHandle::default(),
+            raised: Some(crate::xrpc::rate_limit::Raised::new(&crate::config::RateLimitsConfig::default())),
         };
         (deps, dir)
+    }
+
+    /// The raised request limits apply without a restart: an add or a
+    /// remove through the queue changes the limiter's list at once, and a
+    /// save of `rate_limits.raised_factor` its factor.
+    #[tokio::test]
+    async fn raised_limits_apply_at_once() {
+        use crate::admin::settings::store::Change;
+        use crate::xrpc::RateLimits;
+        use crate::xrpc::rate_limit::Family;
+
+        // Slow rates, so nothing refills while a test counts.
+        let cfg = crate::config::RateLimitsConfig { private: crate::config::RateClassConfig::new(0.001, 2), ..crate::config::RateLimitsConfig::default() };
+        let (mut deps, dir) = settings_deps(false);
+        let raised = crate::xrpc::rate_limit::Raised::new(&cfg);
+        deps.raised = Some(raised.clone());
+        let Some((db, exec, _)) =
+            setup_full("admin_raised_limits", ScopeSets::default(), Arc::new(DisabledPrivateTier), Arc::new(NoNetwork), &test_stream(), crate::admin_executor::OperatorDeps::default(), deps).await
+        else {
+            return;
+        };
+        let p = &db.pool;
+        // The limiter `serve` runs, from the same configuration as the
+        // executor's raised list, which it shares.
+        let limits = RateLimits::from_config(&cfg).with_raised(raised.clone());
+        let ip: std::net::IpAddr = "203.0.113.7".parse().expect("ip");
+        let burst = |did: &str| {
+            let mut n = 0;
+            while limits.charge("app.nearhorizon.private.getPosts", Family::Private, Some(did), ip).is_ok() {
+                n += 1;
+                assert!(n < 10_000, "never refused");
+            }
+            n
+        };
+        assert_eq!(burst(OTHER), 2, "not raised yet: the private burst");
+
+        let r = done(run(&exec, p, AdminCommand::RaisedLimitsAdd { did: PURGING.into() }).await);
+        assert_eq!(r["added"], true);
+        let by: String = sqlx::query_scalar("SELECT added_by FROM rate_limits_raised WHERE did = $1").bind(PURGING).fetch_one(p).await.expect("row");
+        assert_eq!(by, "cli");
+        assert!(raised.contains(PURGING), "on the list at once");
+        // The default factor, 10: the private burst of 2 is 20.
+        assert_eq!(burst(PURGING), 20);
+        let r = done(run(&exec, p, AdminCommand::RaisedLimitsAdd { did: PURGING.into() }).await);
+        assert_eq!(r["added"], false, "already on it");
+
+        // A save of the factor applies at once, with fresh raised buckets.
+        let r = done(run(&exec, p, AdminCommand::SettingsSet { changes: vec![Change { key: "rate_limits.raised_factor".into(), value: Some(json!(4)), base_version: 0 }] }).await);
+        assert_eq!(r["changed"][0]["applies"], "now");
+        assert_eq!(raised.factor(), 4);
+        assert_eq!(burst(PURGING), 8);
+        // Out of range: refused, the factor unchanged.
+        let refused = run(&exec, p, AdminCommand::SettingsSet { changes: vec![Change { key: "rate_limits.raised_factor".into(), value: Some(json!(1001)), base_version: 1 }] }).await;
+        assert!(matches!(refused, Finished::Failed(_)), "{refused:?}");
+        assert_eq!(raised.factor(), 4);
+
+        // Taken off: the usual limit, at once.
+        let r = done(run(&exec, p, AdminCommand::RaisedLimitsRemove { did: PURGING.into() }).await);
+        assert_eq!(r["removed"], true);
+        assert!(!raised.contains(PURGING));
+        assert_eq!(burst(PURGING), 2, "the usual bucket, unused while raised");
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM rate_limits_raised").fetch_one(p).await.expect("count");
+        assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        db.drop_db().await;
     }
 
     /// T-A9, T-A10b through the queue: a live key (`threadlens.access`)

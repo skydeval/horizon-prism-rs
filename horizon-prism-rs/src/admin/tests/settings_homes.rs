@@ -735,7 +735,8 @@ async fn network_pages_hold_their_settings() {
     let tables = crate::admin::test_support::html::tables(body);
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].rows.len(), 11, "one row per class");
-    assert_eq!(body.matches("<input type=\"text\" id=\"rate_limits.").count(), 22, "{body}");
+    assert_eq!(body.matches("<input type=\"text\" id=\"rate_limits.").count(), 23, "22 in the table, and the raised factor's card: {body}");
+    assert!(body.contains("<div class=\"card\" id=\"s-rate_limits-raised_factor\">") && body.contains("<span class=\"pill on\">Applies at once</span>"), "{body}");
     for class in ["thread_lens", "refract", "aster"] {
         assert!(!body.contains(&format!("name=\"rate_limits.{class}.")), "{class} is on its own page");
     }

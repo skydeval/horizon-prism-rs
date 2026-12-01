@@ -78,6 +78,11 @@ pub enum AdminCommand {
     MusicGrant { did: String },
     /// `music revoke`: one account taken off the Amp list.
     MusicRevoke { did: String },
+    /// `raised-limits add`: one account put on the raised request limits
+    /// list (`rate_limits.raised`).
+    RaisedLimitsAdd { did: String },
+    /// `raised-limits remove`: one account taken off it.
+    RaisedLimitsRemove { did: String },
     /// `lists sync <list-uri>`: sync a subscribed list's owner now.
     ListsSync { uri: String },
     /// `lists purge <did>`: delete the DID's list mutes and the list
@@ -183,6 +188,8 @@ impl AdminCommand {
             Self::MusicSharing { did, off } => ("music sharing", json!({ "did": did, "off": off })),
             Self::MusicGrant { did } => ("music grant", json!({ "did": did })),
             Self::MusicRevoke { did } => ("music revoke", json!({ "did": did })),
+            Self::RaisedLimitsAdd { did } => ("raised-limits add", json!({ "did": did })),
+            Self::RaisedLimitsRemove { did } => ("raised-limits remove", json!({ "did": did })),
             Self::ListsSync { uri } => ("lists sync", json!({ "uri": uri })),
             Self::ListsPurge { did } => ("lists purge", json!({ "did": did })),
             Self::IndexingPublicScope { value } => ("indexing public-scope", json!({ "value": value.as_str() })),
@@ -323,6 +330,8 @@ impl AdminCommand {
             },
             "music grant" => Self::MusicGrant { did: did()? },
             "music revoke" => Self::MusicRevoke { did: did()? },
+            "raised-limits add" => Self::RaisedLimitsAdd { did: did()? },
+            "raised-limits remove" => Self::RaisedLimitsRemove { did: did()? },
             "lists sync" => {
                 let uri = s("uri")?;
                 let is_list = uri_author(&uri).is_some_and(is_did) && uri.split('/').nth(3) == Some("app.bsky.graph.list");
@@ -486,6 +495,9 @@ impl AdminCommand {
             | Self::Restart
             | Self::RefractKeep { .. }
             | Self::LabelServiceCheck
+            // The raised list holds no record of the account's.
+            | Self::RaisedLimitsAdd { .. }
+            | Self::RaisedLimitsRemove { .. }
             // A prime writes nothing here, so it waits on no purge.
             | Self::FarsightPrime { .. }
             // Its handler waits on a purge of the viewer itself.
@@ -595,6 +607,9 @@ pub struct SettingsDeps {
     pub env: Option<EnvConfig>,
     pub live: Option<LiveSettings>,
     pub restart: RestartHandle,
+    /// The limiter's raised accounts and factor, swapped at a change of
+    /// either; `None` where no limiter runs (tests).
+    pub raised: Option<crate::xrpc::rate_limit::Raised>,
 }
 
 /// What the operator commands need: fresh resolution, and the setup code's
@@ -662,6 +677,8 @@ impl Handlers {
                 .await
                 .map(|n| Outcome::Done(json!({ "did": did, "removed": n })))
                 .map_err(|e| e.to_string()),
+            AdminCommand::RaisedLimitsAdd { did } => self.raised_limits(did, Some(actor.label())).await,
+            AdminCommand::RaisedLimitsRemove { did } => self.raised_limits(did, None).await,
             AdminCommand::ListsSync { uri } => self.lists_sync(uri).await,
             AdminCommand::ListsPurge { did } => self.lists_purge(did).await,
             AdminCommand::IndexingPublicScope { value } => self.indexing_public_scope(*value, actor).await,
@@ -727,10 +744,28 @@ impl Handlers {
                 {
                     live.store(LiveValues::from_file(&saved.candidate));
                 }
+                if let Some(raised) = &self.settings.raised {
+                    raised.set_factor(saved.candidate.rate_limits.raised_factor);
+                }
                 Ok(Outcome::Done(saved.result))
             }
             Err(refusal) => Ok(Outcome::Failed(refusal)),
         }
+    }
+
+    /// `raised-limits add` (with `by`) or `remove`: the row, then the
+    /// limiter's list read again, so the change applies at once.
+    async fn raised_limits(&self, did: &str, by: Option<&str>) -> Result<Outcome, String> {
+        use crate::xrpc::rate_limit::{lower, raise};
+        let result = match by {
+            Some(by) => raise(&self.pool, did, by).await.map(|n| json!({ "did": did, "added": n })),
+            None => lower(&self.pool, did).await.map(|n| json!({ "did": did, "removed": n })),
+        }
+        .map_err(|e| e.to_string())?;
+        if let Some(raised) = &self.settings.raised {
+            raised.reload(&self.pool).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Outcome::Done(result))
     }
 
     /// `restart` (admin-ui design §8.5): refused unless a supervisor starts
@@ -1412,6 +1447,8 @@ mod tests {
             AdminCommand::MusicSharing { did: DID.into(), off: true },
             AdminCommand::MusicGrant { did: DID.into() },
             AdminCommand::MusicRevoke { did: DID.into() },
+            AdminCommand::RaisedLimitsAdd { did: DID.into() },
+            AdminCommand::RaisedLimitsRemove { did: DID.into() },
         ] {
             let (command, args) = cmd.to_row();
             assert_eq!(AdminCommand::parse(command, &args), Ok(cmd));

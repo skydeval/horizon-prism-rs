@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="muted">How many requests of each kind one visitor, account or address may make per second, and how many at once. Thread Lens's and Refract's limits are on their own pages. Accounts on the <strong>Raised limits</strong> list get more.</p>
+{% include "settings_block.html" %}
+
+<h2>Raised limits list</h2>
+<div class="card">
+{% include "people_list.html" %}
+</div>
+{% endblock %}

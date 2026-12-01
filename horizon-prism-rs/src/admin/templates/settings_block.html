@@ -3,7 +3,7 @@
 {% call m::meta(nav, "settings") %}{% endcall %}
 {% if settings.is_table() %}
 {% if let Some(applies) = settings.applies() %}<p><span class="pill{% if settings.applies_now() %} on{% endif %}">{{ applies }}</span></p>{% endif %}
-{% for s in settings.cards() %}{% for f in s.fields %}{% if let Some(file) = f.file_notice %}<div class="banner">{{ s.title }}, {{ f.label }}: app.toml now says {{ file }}; your saved value {{ f.current }} still applies.
+{% for s in settings.rows() %}{% for f in s.fields %}{% if let Some(file) = f.file_notice %}<div class="banner">{{ s.title }}, {{ f.label }}: app.toml now says {{ file }}; your saved value {{ f.current }} still applies.
 <button class="secondary" type="submit" form="reset-{{ f.key }}">Use the file's value</button>
 <button class="secondary" type="submit" form="keep-{{ f.key }}">Keep my value</button></div>
 {% endif %}{% endfor %}{% endfor %}
@@ -11,7 +11,7 @@
 <table class="limits-table">
 <thead><tr><th class="name">What it limits</th><th class="num">Per second</th><th class="num">At once</th><th class="text">State</th></tr></thead>
 <tbody>
-{% for s in settings.cards() %}
+{% for s in settings.rows() %}
 <tr id="s-{{ s.slug }}">
 <td class="name" title="{{ s.help }}">{{ s.title }}</td>
 {% for f in s.fields %}<td class="num"><input type="hidden" name="version:{{ f.key }}" value="{{ f.version }}"><input type="text" id="{{ f.key }}" name="{{ f.key }}" value="{{ f.value }}"{% if f.invalid %} aria-invalid="true"{% endif %} aria-label="{{ s.title }}: {{ f.label }}" spellcheck="false">{% if f.reset.is_some() && f.file_notice.is_none() %}<button class="secondary reset" type="submit" form="reset-{{ f.key }}">Reset</button>{% endif %}</td>{% endfor %}
@@ -23,9 +23,14 @@
 </div>
 <details>
 <summary>What each limits</summary>
-{% for s in settings.cards() %}<div class="fact"><span class="l">{{ s.title }}</span><span class="v">{{ s.help }}</span></div>
+{% for s in settings.rows() %}<div class="fact"><span class="l">{{ s.title }}</span><span class="v">{{ s.help }}</span></div>
 {% endfor %}
 </details>
+{% if !settings.below().is_empty() %}
+<div class="settings-cards">
+{% for s in settings.below() %}{% include "settings_card.html" %}{% endfor %}
+</div>
+{% endif %}
 {% else %}
 {% if !settings.everyday.is_empty() %}
 <div class="settings-cards">

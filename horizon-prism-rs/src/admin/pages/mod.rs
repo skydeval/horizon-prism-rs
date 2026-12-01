@@ -712,6 +712,8 @@ pub fn describe(command: &str, args: &Value) -> String {
         ),
         "music grant" => format!("Put {} on the Amp list", arg(args, "did")),
         "music revoke" => format!("Take {} off the Amp list", arg(args, "did")),
+        "raised-limits add" => format!("Put {} on the Raised limits list", arg(args, "did")),
+        "raised-limits remove" => format!("Take {} off the Raised limits list", arg(args, "did")),
         "lists sync" => format!("Sync list {}", arg(args, "uri")),
         "lists purge" => format!("Clean up the lists of {}", arg(args, "did")),
         "indexing public-scope" => format!(
@@ -866,6 +868,10 @@ pub fn outcome(command: &str, state: &str, result: Option<&Value>) -> String {
         ("music grant", _) => "Added to the Amp list.".to_string(),
         ("music revoke", _) if r.get("removed") == Some(&Value::Bool(false)) => "Not on the Amp list; nothing changed.".to_string(),
         ("music revoke", _) => "Taken off the Amp list. Their music lists are kept.".to_string(),
+        ("raised-limits add", _) if r.get("added") == Some(&Value::Bool(false)) => "Already on the Raised limits list; nothing changed.".to_string(),
+        ("raised-limits add", _) => "Added to the Raised limits list: their raised limits apply now.".to_string(),
+        ("raised-limits remove", _) if r.get("removed") == Some(&Value::Bool(false)) => "Not on the Raised limits list; nothing changed.".to_string(),
+        ("raised-limits remove", _) => "Taken off the Raised limits list: the usual limits apply now.".to_string(),
         ("lists purge", _) => {
             let n = |k: &str| r.get("deleted").and_then(|d| d.get(k)).and_then(Value::as_u64).unwrap_or(0);
             format!(

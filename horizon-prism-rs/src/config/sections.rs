@@ -2592,6 +2592,9 @@ pub struct RateLimitsConfig {
     pub aster: RateClassConfig,
     /// NSID to family name: moves one served endpoint to another family.
     pub endpoint_class: BTreeMap<String, String>,
+    /// What an account on the raised list (`rate_limits_raised`) has its
+    /// DID-keyed classes' rate and burst multiplied by, 1 to 1000.
+    pub raised_factor: u32,
 }
 
 impl Default for RateLimitsConfig {
@@ -2616,6 +2619,7 @@ impl Default for RateLimitsConfig {
             moderation: RateClassConfig::new(20.0, 100),
             aster: RateClassConfig::new(2.0, 10),
             endpoint_class: BTreeMap::new(),
+            raised_factor: 10,
         }
     }
 }
