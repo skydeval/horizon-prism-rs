@@ -1152,6 +1152,10 @@ mod v0106;
 #[path = "list_mutes_tests.rs"]
 mod list_mutes;
 
+/// New Umbrae post notifications, opt-in.
+#[path = "new_posts_tests.rs"]
+mod new_posts;
+
 /// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.
 #[path = "twin_reposts_tests.rs"]
 mod twin_reposts;

@@ -195,6 +195,52 @@ async fn members_spaces_are_one_community() {
     w.db.drop_db().await;
 }
 
+/// New Umbrae post notifications: a community's top-level posts notify a
+/// reader whose preference record says `all`, not `groups`; a reply in
+/// another member's space never does.
+#[tokio::test]
+async fn new_posts_in_a_community_need_all() {
+    use super::super::notifications::NOTIFICATION_PREFS;
+    let Some(w) = world("umbrae_cv2_new_posts").await else { return };
+    let (a, b) = (w.make(ALICE, OWN), w.make(BOB, OWN));
+    let pc = w.host.put(&a, ALICE, POST, &tid(90), &post("alice was here"));
+    w.host.put(&b, BOB, POST, &tid(91), &post("bob was here"));
+    assert_eq!(w.u.renew_communities().await.expect("renew"), 2);
+    w.host.account(DAN);
+    let om = umbrae::space::only_me_space(DAN).expect("only-me");
+    w.host.group(&om, &umbrae::space::only_me_policy(), &[]);
+    let (_, omid) = super::engine::delegate(&w.host, &w.u, DAN, &om).await;
+    let omid = omid.expect("only-me");
+    let set = |p: &str| {
+        w.host.put(&om, DAN, NOTIFICATION_PREFS, umbrae_lexicons::SELF_RKEY, &json!({"$type": NOTIFICATION_PREFS, "newPosts": p, "createdAt": AT}));
+        let u = Arc::clone(&w.u);
+        async move { u.sync_one(omid, false).await.expect("sync") }
+    };
+    w.u.unread_count(DAN).await.expect("seed");
+    set("groups").await;
+    w.host.put(&a, ALICE, POST, &tid(200), &post("new in art"));
+    let pref = json!({"uri": a.record(ALICE, POST, &tid(90)).expect("u").to_string(), "cid": pc.to_string()});
+    w.host.put(&b, BOB, POST, &tid(201), &json!({"$type": POST, "text": "a reply", "createdAt": AT, "reply": {"root": pref, "parent": pref}}));
+    w.sync_all().await;
+    let p200 = a.record(ALICE, POST, &tid(200)).expect("u").to_string();
+    assert!(w.sees(DAN, &p200).await);
+    let posts = |u: Arc<Umbrae>| async move {
+        let (page, _) = u.notifications(DAN, 50, None).await.expect("n");
+        page.items.iter().filter(|n| n["reason"] == "post").map(|n| n["uri"].as_str().expect("uri").to_string()).collect::<Vec<_>>()
+    };
+    assert!(posts(Arc::clone(&w.u)).await.is_empty(), "groups: no community posts");
+    // `all` from its change: the earlier post stays out.
+    set("all").await;
+    assert!(posts(Arc::clone(&w.u)).await.is_empty(), "first seen before the change");
+    w.host.put(&a, ALICE, POST, &tid(202), &post("newer in art"));
+    w.host.put(&b, BOB, POST, &tid(203), &json!({"$type": POST, "text": "another reply", "createdAt": AT, "reply": {"root": pref, "parent": pref}}));
+    w.sync_all().await;
+    let p202 = a.record(ALICE, POST, &tid(202)).expect("u").to_string();
+    assert_eq!(posts(Arc::clone(&w.u)).await, vec![p202], "all: the top-level post, not the reply");
+    assert_eq!(w.u.unread_count(DAN).await.expect("unread"), 1);
+    w.db.drop_db().await;
+}
+
 /// A lookalike: a writer's space at the community's key whose policy names
 /// another app shows to nobody, a reply to it shows its parent as the
 /// placeholder, and it is never renewed.
