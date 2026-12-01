@@ -872,10 +872,19 @@ impl Umbrae {
         // A profile space leaves a tombstone: its owner's legacy copies
         // stay ignored (Umbrae v0.7.4).
         let gone: Option<(String, String)> = sqlx::query_as("DELETE FROM private_spaces WHERE id = $1 RETURNING authority, kind").bind(id).fetch_optional(&self.pool).await?;
-        if let Some((owner, kind)) = gone
+        if let Some((owner, kind)) = &gone
             && kind == Kind::Profile.word()
         {
-            super::profiles::mark_profile_owner(&self.pool, &owner, true).await?;
+            super::profiles::mark_profile_owner(&self.pool, owner, true).await?;
+        }
+        // An only-me space gone takes its notification choices with it:
+        // off from now (Umbrae v0.10.13).
+        if let Some((owner, kind)) = &gone
+            && kind == Kind::OnlyMe.word()
+        {
+            let mut tx = self.pool.begin().await?;
+            super::prefs_history::observe(&mut tx, owner, None).await?;
+            tx.commit().await?;
         }
         self.drop_held(id);
         Ok(())
@@ -1039,6 +1048,12 @@ impl Umbrae {
             .bind(&kept_labels)
             .execute(&mut *tx)
             .await?;
+        // The owner's notification choices as this apply leaves them
+        // (Umbrae v0.10.13): a changed or deleted version enters their
+        // history.
+        if kind == Kind::OnlyMe {
+            super::prefs_history::observe(&mut tx, space.authority(), Some(id)).await?;
+        }
         // Refetch from state: a repo whose withheld rows nothing refuses now
         // is left out of the cursor, so the next sync fetches it in full.
         let mut cursor = next;

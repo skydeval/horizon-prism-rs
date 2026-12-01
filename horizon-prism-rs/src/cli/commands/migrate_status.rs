@@ -255,6 +255,8 @@ mod tests {
             "0109_umbrae_pa_notifications",
             // Umbrae new-post notifications: the preference record's word, top-level posts.
             "0110_umbrae_new_post_notifications",
+            // Umbrae v0.10.13: each account's notification preference history.
+            "0111_umbrae_prefs_history",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
