@@ -147,7 +147,7 @@ fn notices(lag_warn: u64, now: Option<&Snapshot>) -> Vec<Notice> {
     }
     if now.and_then(|s| s.sum(crate::firehose::watermark::METRIC_DEGRADED)).is_some_and(|v| v >= 0.5) {
         out.push(Notice {
-            text: "Private posts are catching up: a relay private posts wait for is behind, so newer private posts may not load until it catches up. Apps retry by themselves."
+            text: "Kryphocron posts are catching up: a relay kryphocron posts wait for is behind, so newer kryphocron posts may not load until it catches up. Apps retry by themselves."
                 .to_string(),
         });
     }

@@ -540,7 +540,7 @@ async fn kryphocron_page_holds_its_settings() {
     let page = get(&alice, &url("/admin/private")).await;
     assert_eq!(page.status, 200, "{}", page.body);
     let body = &page.body;
-    assert!(body.contains("<h1>Private posts</h1>") && body.contains("<title>Private posts · kryphocron · Horizon-Prism admin</title>"), "{body}");
+    assert!(body.contains("<h1>Kryphocron posts</h1>") && body.contains("<title>Kryphocron posts · kryphocron · Horizon-Prism admin</title>"), "{body}");
     assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
     assert!(body.contains("<details class=\"advanced\" id=\"advanced\"><summary>Advanced</summary>"), "{body}");
     for key in ["private_read.max_chain", "sync.head_max_age_secs", "private_read.head_fallback", "private_notify.backfill_max_age_hours", "private_search.max_age_days"] {
@@ -596,8 +596,8 @@ async fn umbrae_page_holds_its_settings() {
     let page = get(&alice, &url("/admin/private/umbrae")).await;
     assert_eq!(page.status, 200, "{}", page.body);
     let body = &page.body;
-    assert!(body.contains("<h1>Hidden posts</h1>") && body.contains("<h2>Settings</h2>"), "{body}");
-    assert!(body.find("<h2>Settings</h2>") > body.find("<h1>Hidden posts</h1>"), "below the status");
+    assert!(body.contains("<h1>Umbrae posts</h1>") && body.contains("<h2>Settings</h2>"), "{body}");
+    assert!(body.find("<h2>Settings</h2>") > body.find("<h1>Umbrae posts</h1>"), "below the status");
     assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
     assert!(body.contains("<details class=\"advanced\" id=\"advanced\"><summary>Advanced</summary>"), "{body}");
     let networks: Vec<String> = Vec::new();
@@ -872,8 +872,8 @@ async fn the_command_page_leads_back() {
         ("indexing.fill_max_wait_hours", "5", "/admin/indexing#s-indexing-fill_max_wait_hours", "Back to Indexing"),
         ("retention.notification_days", "9", "/admin/storage#s-retention-notification_days", "Back to Storage"),
         ("scope.sweep_max_purges", "9", "/admin/storage?open=advanced#s-scope-sweep_max_purges", "Back to Storage"),
-        ("private_read.max_chain", "9", "/admin/private#s-private_read-max_chain", "Back to Private posts"),
-        ("private_read.degraded_retry_max_secs", "90", "/admin/private?open=advanced#s-private_read-degraded_retry_min_secs", "Back to Private posts"),
+        ("private_read.max_chain", "9", "/admin/private#s-private_read-max_chain", "Back to Kryphocron posts"),
+        ("private_read.degraded_retry_max_secs", "90", "/admin/private?open=advanced#s-private_read-degraded_retry_min_secs", "Back to Kryphocron posts"),
         ("bookmarks.count_floor", "4", "/admin/apps#s-bookmarks-emit_count", "Back to What apps see"),
         ("public_page.name", "Our server", "/admin/public-page#s-public_page-name", "Back to Public page"),
         ("identity.lodestar_url", "https://lodestar.example", "/admin/account-lookups#s-identity-lodestar_url", "Back to Account lookups"),

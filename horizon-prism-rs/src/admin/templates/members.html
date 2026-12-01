@@ -26,7 +26,7 @@
 </div>
 
 <h2>Members</h2>
-<p class="muted">"Ready" means Prism has finished its first sync of the account and can serve its private posts. If an
+<p class="muted">"Ready" means Prism has finished its first sync of the account and can serve its kryphocron posts. If an
 account says "not receiving updates", the account's server is not reaching Prism through any relay it reads.</p>
 <p class="muted">Under "More": <strong>Sync again</strong> reads the member's account from their server again.
 {% if farsight %}<strong>Ask Farsight to read again</strong> is for when blocks made through their lists seem out of date.
@@ -35,7 +35,7 @@ account says "not receiving updates", the account's server is not reaching Prism
 {% call m::refreshed(nav, "member-list", true) %}{% endcall %}
 <div class="scroll">
 <table>
-<thead><tr><th class="name">Account</th><th class="state">How</th><th class="when">Added</th><th class="when">Ready</th><th class="when">First ready</th><th class="state">Private posts</th><th class="actions"></th></tr></thead>
+<thead><tr><th class="name">Account</th><th class="state">How</th><th class="when">Added</th><th class="when">Ready</th><th class="when">First ready</th><th class="state">Kryphocron posts</th><th class="actions"></th></tr></thead>
 <tbody>
 {% for m in rows %}
 <tr>
@@ -44,7 +44,7 @@ account says "not receiving updates", the account's server is not reaching Prism
 <td class="when">{{ m.added }}</td>
 <td class="when">{{ m.ready }}</td>
 <td class="when">{{ m.first_ready }}</td>
-<td class="state">{% if m.owner %}has private posts{% else %}—{% endif %}</td>
+<td class="state">{% if m.owner %}has kryphocron posts{% else %}—{% endif %}</td>
 <td class="actions">
 <a class="button secondary" href="{{ m.lookup }}">Look up</a>
 <form class="inline" method="post" action="/admin/members/remove">{% call m::meta(nav, "member-list") %}{% endcall %}<input type="hidden" name="did" value="{{ m.did }}"><button class="secondary" type="submit">Remove</button></form>

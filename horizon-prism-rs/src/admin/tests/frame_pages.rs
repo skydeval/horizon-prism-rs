@@ -62,7 +62,7 @@ async fn every_menu_item_renders() {
     assert_eq!(MENU.len(), 9);
     assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 29);
     let labels: Vec<&str> = MENU.iter().filter_map(|(_, ids)| ids.first().and_then(|id| id.section_label())).collect();
-    assert_eq!(labels, ["Overview", "People", "Moderation", "Modules", "Data", "Private posts", "Apps", "Network", "System"]);
+    assert_eq!(labels, ["Overview", "People", "Moderation", "Modules", "Data", "Kryphocron and Umbrae", "Apps", "Network", "System"]);
     let tags: Vec<&str> = MENU.iter().flat_map(|(_, ids)| ids.iter().filter_map(|id| id.page().tag)).collect();
     assert_eq!(tags, ["Cairn/Ozone", "Farsight", "Refract", "Horizon Amp", "umbrae", "kryphocron", "umbrae", "lodestar"]);
     // A tag makes the title differ from the h1.
@@ -119,7 +119,7 @@ async fn the_sidebar_markup_is_the_mocks() {
             "Data",
             &[("/admin/indexing", "Indexing", None), ("/admin/storage", "Storage", None), ("/admin/jobs", "Jobs", None), ("/admin/problems", "Problems", None)],
         ),
-        ("private", "Private posts", &[("/admin/private", "Private posts", Some("kryphocron")), ("/admin/private/umbrae", "Hidden posts", Some("umbrae"))]),
+        ("private", "Kryphocron and Umbrae", &[("/admin/private", "Kryphocron posts", Some("kryphocron")), ("/admin/private/umbrae", "Umbrae posts", Some("umbrae"))]),
         ("apps", "Apps", &[("/admin/apps", "What apps see", None), ("/admin/services", "Extra services", None), ("/admin/public-page", "Public page", None)]),
         (
             "network",

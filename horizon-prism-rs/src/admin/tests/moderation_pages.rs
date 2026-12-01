@@ -234,7 +234,7 @@ async fn hidden_post_reads_show_on_the_audit_log() {
     let other = "did:plc:exampleotheraaaaaaaaaaaa";
     crate::hydration::testing::actor(p, moderator, "mod.example.com", "Mod").await;
     let empty = get(&alice, &url("/admin/audit")).await;
-    assert!(empty.body.contains("<h2 id=\"hidden-reads\">Hidden-post reads</h2>") && empty.body.contains("No hidden-post reads yet."), "{}", empty.body);
+    assert!(empty.body.contains("<h2 id=\"hidden-reads\">Umbrae post reads</h2>") && empty.body.contains("No Umbrae post reads yet."), "{}", empty.body);
     for (viewer, author, space, outcome) in [(moderator, CAROL, "11", "shown"), (other, BOB, "12", "withheld"), (moderator, BOB, "13", "not-found")] {
         sqlx::query("INSERT INTO aster_views (viewer_did, subject_uri, author_did, outcome, kind) VALUES ($1, $2, $3, $4, 'hidden')")
             .bind(viewer)
@@ -257,7 +257,7 @@ async fn hidden_post_reads_show_on_the_audit_log() {
     let section = &audit.body[audit.body.find("<h2 id=\"hidden-reads\">").expect("section")..];
     for (who, space, words) in [("mod.example.com", "11", "shown"), (other, "12", "withheld by moderation"), ("mod.example.com", "13", "not found")] {
         assert!(
-            section.contains(&format!("<td class=\"name\">{who}</td>")) && section.contains(&format!("a hidden post (space {space})")) && section.contains(&format!("<div class=\"cell-text\">{words}</div>")),
+            section.contains(&format!("<td class=\"name\">{who}</td>")) && section.contains(&format!("an Umbrae post (space {space})")) && section.contains(&format!("<div class=\"cell-text\">{words}</div>")),
             "{who} {space}: {section}"
         );
     }

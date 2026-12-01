@@ -202,10 +202,10 @@ What a service takes down, Horizon-Prism removes, and fetches again from the PDS
 
 ## Umbrae
 
-`[umbrae]` connects Prism to [Umbrae](https://github.com/skydeval/umbrae). Off by default; off, none of it is mounted or run. The admin pages are Private posts > Hidden posts and Modules > Communities.
+`[umbrae]` connects Prism to [Umbrae](https://github.com/skydeval/umbrae). Off by default; off, none of it is mounted or run. The admin pages are Kryphocron and Umbrae > Umbrae posts and Modules > Communities.
 
 - **Umbrae labelers** run whenever `enabled` is on and a labeler service is set: `labeler_service`, else `moderation.label_service`. Their labels are shown to ready members only.
-- **Umbrae posts** also need `APP_UMBRAE_STATE_KEY_HEX`. With it, Prism syncs what members delegate to it, serves it to the readers each author's settings admit, and lists `#umbrae_app` in its DID document. Without it, Health and the Hidden posts page say so.
+- **Umbrae posts** also need `APP_UMBRAE_STATE_KEY_HEX`. With it, Prism syncs what members delegate to it, serves it to the readers each author's settings admit, and lists `#umbrae_app` in its DID document. Without it, Health and the Umbrae posts page say so.
 - **Moderator reads.** `app.nearhorizon.umbrae.getHiddenPost` is open to the holders of the read permission at the cairn Prism reads (`moderation.label_service`, else `labeler_service`), read every 5 minutes. With neither set, `hidden_post_readers` lists them. Until the first answer, nobody may read. Each call is in the audit log.
 
 | Key | Default | Meaning |

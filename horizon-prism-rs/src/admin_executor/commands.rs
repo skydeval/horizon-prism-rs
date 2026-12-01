@@ -254,7 +254,7 @@ impl AdminCommand {
             // post (either URI form) is labelled by the moderation service,
             // never here.
             if umbrae_core::uri::is_space_uri(&subject) {
-                return Err(InvalidCommand(format!("{command}: hidden posts are labelled by the moderation service")));
+                return Err(InvalidCommand(format!("{command}: Umbrae posts are labelled by the moderation service")));
             }
             if !(is_did(&subject) || uri_author(&subject).is_some_and(is_did)) {
                 return Err(InvalidCommand(format!("{command}: subject must be a DID or an at-uri")));

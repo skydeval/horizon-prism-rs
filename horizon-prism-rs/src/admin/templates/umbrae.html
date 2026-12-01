@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ title }}</h1>
-<p class="muted">Hidden posts in groups and only-me spaces, synced with members' delegations and shown only to the people each space admits;
+<p class="muted">Umbrae posts in groups and only-me spaces, synced with members' delegations and shown only to the people each space admits;
 and Umbrae labelers' labels, pulled from cairn and shown to members only.</p>
 <p>{{ state }}</p>
 {% if let Some(p) = problem %}<div class="banner bad">{{ p }}</div>{% endif %}
@@ -13,7 +13,7 @@ and Umbrae labelers' labels, pulled from cairn and shown to members only.</p>
 {% for s in steps %}<li>{% if s.done %}Done: {% else %}To do: {% endif %}{{ s.text }}</li>
 {% endfor %}
 </ol>
-{% if client_key %}<p>Client ID, named in hidden-post attestations: <code>{{ client_id }}</code></p>{% else %}<p class="muted">No client key (APP_UMBRAE_CLIENT_KEY_HEX): hidden-post hosts get no client attestation.</p>{% endif %}
+{% if client_key %}<p>Client ID, named in Umbrae post attestations: <code>{{ client_id }}</code></p>{% else %}<p class="muted">No client key (APP_UMBRAE_CLIENT_KEY_HEX): Umbrae post hosts get no client attestation.</p>{% endif %}
 
 <h2>Labelers</h2>
 <p>{{ service }}</p>
@@ -31,7 +31,7 @@ and Umbrae labelers' labels, pulled from cairn and shown to members only.</p>
 </tbody>
 </table>
 </div>
-<p class="muted">Twin labels on hidden posts: accepted.</p>
+<p class="muted">Twin labels on Umbrae posts: accepted.</p>
 {% endif %}
 
 <h2>Settings</h2>

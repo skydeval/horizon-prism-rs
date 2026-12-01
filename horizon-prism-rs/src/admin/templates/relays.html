@@ -10,7 +10,7 @@
 <thead><tr><th class="name">Relay</th><th class="list">Host</th><th class="state">Behind the network</th><th class="when">Last heard (its newest record)</th></tr></thead>
 <tbody>
 {% for r in relays %}
-<tr><td class="name">{{ r.label }}{% if r.private %}<br><span class="muted wrap">private posts wait for it</span>{% endif %}</td><td class="list">{{ r.hosts }}</td><td class="state"><span class="pill {{ r.class }}">{{ r.behind }}</span></td><td class="when">{{ r.last_heard }}</td></tr>
+<tr><td class="name">{{ r.label }}{% if r.private %}<br><span class="muted wrap">kryphocron posts wait for it</span>{% endif %}</td><td class="list">{{ r.hosts }}</td><td class="state"><span class="pill {{ r.class }}">{{ r.behind }}</span></td><td class="when">{{ r.last_heard }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
@@ -25,7 +25,7 @@
 </div>
 
 <div class="card">
-<h2>Relays private posts wait for</h2>
+<h2>Relays kryphocron posts wait for</h2>
 <p>{{ private }}</p>
 <p class="muted">Set in app.toml (<code>firehose.private_relays</code>); restart Prism after changing it.</p>
 </div>

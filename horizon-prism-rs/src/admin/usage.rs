@@ -225,7 +225,7 @@ pub fn plain_name(nsid: &str) -> String {
         ("app.bsky.ageassurance.", "age assurance"),
         ("app.bsky.contact.", "contacts"),
         ("app.bsky.video.", "video"),
-        ("app.nearhorizon.private.", "private posts"),
+        ("app.nearhorizon.private.", "kryphocron posts"),
         ("app.nearhorizon.threadLens.", "Thread Lens"),
         ("app.nearhorizon.constellation.", "account lookups"),
         ("app.nearhorizon.", "Horizon"),
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(Class::of(StatusCode::NOT_IMPLEMENTED), Class::NotOffered);
         assert_eq!(Class::of(StatusCode::BAD_GATEWAY), Class::ServerError);
         assert_eq!(plain_name("app.bsky.feed.getTimeline"), "Get timeline (posts and feeds)");
-        assert_eq!(plain_name("app.nearhorizon.private.getPostThread"), "Get post thread (private posts)");
+        assert_eq!(plain_name("app.nearhorizon.private.getPostThread"), "Get post thread (kryphocron posts)");
         assert_eq!(plain_name("_health"), "Health check");
         assert_eq!(plain_name("x.y.doIt"), "Do it");
     }

@@ -152,8 +152,8 @@ impl Kind {
             Self::ListBlock => "list block",
             Self::ListOptout => "list opt-out",
             Self::StarterPack => "starter pack",
-            Self::PrivatePost => "private post",
-            Self::PrivateGate => "private-post gate",
+            Self::PrivatePost => "kryphocron post",
+            Self::PrivateGate => "kryphocron post gate",
             other => other.slug(),
         }
     }

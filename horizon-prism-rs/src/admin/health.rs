@@ -859,8 +859,8 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
         yes_no_check(
             "Audit guard",
             i.audit_ok,
-            "Prism stopped because its private-post audit log failed. Restart Prism; if it happens again, the logs say why.",
-            "The private-post audit log is working.",
+            "Prism stopped because its kryphocron post audit log failed. Restart Prism; if it happens again, the logs say why.",
+            "The kryphocron post audit log is working.",
             "the audit guard is not connected to these pages.",
         ),
     ];
@@ -874,7 +874,7 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
     let mut gap = match i.gap_blocked {
         None => Check::no_data("Held gap", "the stream reader is not connected to these pages."),
         Some(false) => Check::new("Held gap", Level::Ok, "No part of the network stream was missed."),
-        Some(true) => Check::new("Held gap", Level::Red, "Prism missed part of the network stream. Private posts are held until a re-sync."),
+        Some(true) => Check::new("Held gap", Level::Red, "Prism missed part of the network stream. Kryphocron posts are held until a re-sync."),
     };
     if i.gap_blocked == Some(true) {
         gap = gap.link("/admin/health", "Health");
@@ -913,7 +913,7 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
                 "Relay delay",
                 Level::Red,
                 format!(
-                    "{relay} has never reported. Private posts wait for it, so every private read misses as stale. \
+                    "{relay} has never reported. Kryphocron posts wait for it, so every private read misses as stale. \
                      Start its relay reader, or remove it from firehose.private_relays in app.toml and restart Prism; \
                      it cannot be changed here."
                 ),
@@ -922,7 +922,7 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
             (Held::Yes, d) if private => Check::new(
                 "Relay delay",
                 Level::Amber,
-                format!("{relay} is {} behind; private posts newer than that miss as stale.", minutes(d.unwrap_or(0.0))),
+                format!("{relay} is {} behind; kryphocron posts newer than that miss as stale.", minutes(d.unwrap_or(0.0))),
             ),
             (Held::Yes, d) => Check::new("Relay delay", Level::Amber, format!("{relay} is {} behind.", minutes(d.unwrap_or(0.0)))),
             (Held::No, Some(d)) if d.is_finite() => Check::new("Relay delay", Level::Ok, format!("{relay} is up to date ({} s behind).", d.round())),
@@ -1358,9 +1358,9 @@ pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health
             Some(w) => Check::new(NAME, Level::Amber, format!("{summary} {w}")),
             None => Check::new(NAME, Level::Ok, summary),
         }));
-        out.push(Check::new("Umbrae blocks", Level::Amber, "Blocks by accounts that are not members are not known to Prism: their hidden posts, and groups they author, are shown to nobody but their authors."));
+        out.push(Check::new("Umbrae blocks", Level::Amber, "Blocks by accounts that are not members are not known to Prism: their Umbrae posts, and groups they author, are shown to nobody but their authors."));
     } else {
-        out.push(link(Check::new(NAME, Level::Amber, "Hidden posts need APP_UMBRAE_STATE_KEY_HEX; Umbrae labelers run without it.")));
+        out.push(link(Check::new(NAME, Level::Amber, "Umbrae posts need APP_UMBRAE_STATE_KEY_HEX; Umbrae labelers run without it.")));
     }
     const LABELERS: &str = "Umbrae labelers";
     if f.labeler_service.is_none() {
@@ -1393,9 +1393,9 @@ pub(crate) async fn umbrae_checks(u: Option<&crate::private_tier::umbrae::health
     }
     if f.readers_from_service {
         out.push(link(match &f.readers {
-            Some((o, Some(_))) if o == crate::private_tier::umbrae::readers::outcome::OK => Check::new("Hidden-post readers", Level::Ok, "Read from the label service."),
-            Some((o, _)) => Check::new("Hidden-post readers", Level::Info, format!("Reading the label service's hidden-post readers ended {o}.")),
-            None => Check::new("Hidden-post readers", Level::Info, "Not read yet: nobody may read hidden posts."),
+            Some((o, Some(_))) if o == crate::private_tier::umbrae::readers::outcome::OK => Check::new("Umbrae post readers", Level::Ok, "Read from the label service."),
+            Some((o, _)) => Check::new("Umbrae post readers", Level::Info, format!("Reading the label service's Umbrae post readers ended {o}.")),
+            None => Check::new("Umbrae post readers", Level::Info, "Not read yet: nobody may read Umbrae posts."),
         }));
     }
     out
@@ -1731,7 +1731,7 @@ mod tests {
         };
         let (level, text) = relay("microcosm");
         assert_eq!(level, Level::Red);
-        assert!(text.starts_with("microcosm has never reported. Private posts wait for it, so every private read misses as stale."), "{text}");
+        assert!(text.starts_with("microcosm has never reported. Kryphocron posts wait for it, so every private read misses as stale."), "{text}");
         // The list is set in app.toml only, so the check says so and links
         // Relays, which shows it read-only.
         assert!(text.contains("firehose.private_relays in app.toml") && text.contains("cannot be changed here"), "{text}");
@@ -1740,7 +1740,7 @@ mod tests {
         // Every other relay's check links Relays too.
         assert!(checks(&inputs, &ring).iter().filter(|c| c.name == "Relay delay").all(|c| c.link == Some(("/admin/relays", "Relays"))));
         assert_eq!(relay("bsky").0, Level::Ok);
-        assert_eq!(relay("community-a"), (Level::Amber, "community-a is 15 minutes behind; private posts newer than that miss as stale.".to_string()));
+        assert_eq!(relay("community-a"), (Level::Amber, "community-a is 15 minutes behind; kryphocron posts newer than that miss as stale.".to_string()));
     }
 
     /// T-AW13 (actionable-warnings design §7.1): the Unprocessed records

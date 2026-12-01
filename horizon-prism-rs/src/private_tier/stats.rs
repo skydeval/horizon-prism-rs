@@ -11,15 +11,15 @@ use super::media::{IMAGE, VIDEO};
 
 /// Each private table and its name on the stats page.
 const TABLE_LABELS: &[(&str, &str)] = &[
-    ("private_posts", "Private posts"),
-    ("private_audiences", "Who may see each private post"),
+    ("private_posts", "Kryphocron posts"),
+    ("private_audiences", "Who may see each kryphocron post"),
     ("private_tombstones", "Deleted private records remembered"),
-    ("private_owner_ready", "Accounts whose private posts are ready"),
-    ("private_owner_eligible", "Accounts checked for private posting"),
+    ("private_owner_ready", "Accounts whose kryphocron posts are ready"),
+    ("private_owner_eligible", "Accounts checked for kryphocron posting"),
     ("private_bookmarks", "Private bookmarks"),
-    ("private_threadgates", "Threadgates of private posts, and of public roots with private replies"),
-    ("private_postgates", "Who may quote private posts"),
-    ("private_quote_refs", "Quotes of private posts"),
+    ("private_threadgates", "Threadgates of kryphocron posts, and of public roots with private replies"),
+    ("private_postgates", "Who may quote kryphocron posts"),
+    ("private_quote_refs", "Quotes of kryphocron posts"),
     ("private_notifications", "Private notifications"),
     ("private_notification_seen", "Private notifications read"),
     ("private_notification_prefs", "Private notification settings"),
@@ -27,7 +27,7 @@ const TABLE_LABELS: &[(&str, &str)] = &[
     ("private_post_fanout", "Private subscription fan-out queue"),
     ("private_root_gate_fetches", "Public root threadgate fetches"),
     ("private_appearance", "Private appearance settings"),
-    ("private_value_repairs", "Private post values to fetch again"),
+    ("private_value_repairs", "Kryphocron post values to fetch again"),
 ];
 
 /// `(table, label)` for every private table.

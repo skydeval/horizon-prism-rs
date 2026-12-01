@@ -65,7 +65,7 @@ async fn stats_page_and_the_disk_tile() {
         "Members ready (first sync done)",
         // Private posts in one line, through the private tier's labels,
         // leading to their page.
-        "Private posts stored: about 77 — <a href=\"/admin/private\">Private posts</a>",
+        "Kryphocron posts stored: about 77 — <a href=\"/admin/private\">Kryphocron posts</a>",
         "2.0 GB",
         // Blocks, and lodestar in one line, leading to its page.
         "Not kept since Prism started (no member involved)",
@@ -82,7 +82,7 @@ async fn stats_page_and_the_disk_tile() {
     assert!(!page.body.contains("<h2>Disks</h2>") && !page.body.contains("Disk holding") && !page.body.contains("Redis memory"), "{}", page.body);
     assert!(!page.body.contains("Account lookups (lodestar)") && !page.body.contains("Answered by lodestar"), "{}", page.body);
     // The private table is listed under its label, its own name in grey.
-    assert!(page.body.contains(&format!("Private posts<br><span class=\"muted tech\">{private}</span>")), "{}", page.body);
+    assert!(page.body.contains(&format!("Kryphocron posts<br><span class=\"muted tech\">{private}</span>")), "{}", page.body);
     assert!(!page.body.contains("With images") && !page.body.contains("Read in the new form"), "{}", page.body);
 
     // Private posts: what is stored and how it is read, and the settings.
@@ -127,7 +127,7 @@ async fn stats_page_and_the_disk_tile() {
     assert!(disk.contains("<a href=\"/admin/storage\">Storage</a>"), "{disk}");
     // Health keeps private posts to one line, which leads to their page.
     assert!(
-        health.body.contains("<span class=\"l\">Could not be read (last hour)</span><span class=\"v\">unknown — <a href=\"/admin/private\">Private posts</a></span>"),
+        health.body.contains("<span class=\"l\">Could not be read (last hour)</span><span class=\"v\">unknown — <a href=\"/admin/private\">Kryphocron posts</a></span>"),
         "{}",
         health.body
     );

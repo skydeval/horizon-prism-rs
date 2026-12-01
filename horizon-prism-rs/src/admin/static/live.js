@@ -34,8 +34,8 @@
 
   var KIND = {
     'list-item': 'list item', 'list-block': 'list block', 'list-optout': 'list opt-out',
-    'starter-pack': 'starter pack', 'private-post': 'private post',
-    'private-post-gate': 'private-post gate'
+    'starter-pack': 'starter pack', 'private-post': 'kryphocron post',
+    'private-post-gate': 'kryphocron post gate'
   };
   var REASON = {
     unindexed: 'not indexed', kryphocron_unproduced: 'private type not produced', not_in_scope: 'not in scope',

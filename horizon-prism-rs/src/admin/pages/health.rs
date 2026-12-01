@@ -215,9 +215,9 @@ fn figures(state: &AdminState, now: Option<&Snapshot>) -> Vec<FigureGroup> {
     });
 
     groups.push(FigureGroup {
-        title: "Private posts",
+        title: "Kryphocron posts",
         figures: vec![Figure {
-            link: Some(("/admin/private", "Private posts")),
+            link: Some(("/admin/private", "Kryphocron posts")),
             ..fig("Could not be read (last hour)", or_unknown(super::private::bad_reads(state), count))
         }],
         note: String::new(),
@@ -329,7 +329,7 @@ pub async fn resync(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
     };
     let page = Confirm {
         title: "Re-sync private data and members",
-        what: "Prism reads every member's account again from its server and checks again who may see each private post. Until that is done, members are shown as not ready and their private posts are held. With many members this takes a while and uses their servers' allowance.".to_string(),
+        what: "Prism reads every member's account again from its server and checks again who may see each kryphocron post. Until that is done, members are shown as not ready and their kryphocron posts are held. With many members this takes a while and uses their servers' allowance.".to_string(),
         undo: "This cannot be stopped once started; it finishes in the background.",
         action: "/admin/health/resync",
         hidden: Vec::new(),

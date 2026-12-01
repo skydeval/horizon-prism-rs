@@ -75,7 +75,7 @@ pub const SECTIONS: &[(SectionKey, &str, &str)] = &[
     (SectionKey::Moderation, "moderation", "Moderation"),
     (SectionKey::Modules, "modules", "Modules"),
     (SectionKey::Data, "data", "Data"),
-    (SectionKey::Private, "private", "Private posts"),
+    (SectionKey::Private, "private", "Kryphocron and Umbrae"),
     (SectionKey::Apps, "apps", "Apps"),
     (SectionKey::Network, "network", "Network"),
     (SectionKey::System, "system", "System"),
@@ -102,8 +102,8 @@ pub const PAGES: &[Page] = &[
     page(PageId::Storage, "/admin/storage", "Storage", None, Some(SectionKey::Data)),
     page(PageId::Jobs, "/admin/jobs", "Jobs", None, Some(SectionKey::Data)),
     page(PageId::Problems, "/admin/problems", "Problems", None, Some(SectionKey::Data)),
-    page(PageId::Private, "/admin/private", "Private posts", Some("kryphocron"), Some(SectionKey::Private)),
-    page(PageId::Umbrae, "/admin/private/umbrae", "Hidden posts", Some("umbrae"), Some(SectionKey::Private)),
+    page(PageId::Private, "/admin/private", "Kryphocron posts", Some("kryphocron"), Some(SectionKey::Private)),
+    page(PageId::Umbrae, "/admin/private/umbrae", "Umbrae posts", Some("umbrae"), Some(SectionKey::Private)),
     page(PageId::Apps, "/admin/apps", "What apps see", None, Some(SectionKey::Apps)),
     page(PageId::Services, "/admin/services", "Extra services", None, Some(SectionKey::Apps)),
     page(PageId::PublicPage, "/admin/public-page", "Public page", None, Some(SectionKey::Apps)),
@@ -604,7 +604,7 @@ mod tests {
         assert_eq!(PageId::Blocks.title(), "Blocks · Farsight");
         assert_eq!(PageId::Blocks.eyebrow(), "Moderation · Farsight");
         assert_eq!(PageId::Members.title(), "Members");
-        assert_eq!(PageId::Private.eyebrow(), "Private posts · kryphocron");
+        assert_eq!(PageId::Private.eyebrow(), "Kryphocron and Umbrae · kryphocron");
         assert_eq!(PageId::Settings.eyebrow(), "System");
         assert_eq!(PageId::Appearance.eyebrow(), "Your account");
         assert_eq!(Tab::Communities.title(), "Communities · Refract");
@@ -612,7 +612,7 @@ mod tests {
         assert!(PageId::Blocks.built() && PageId::Appearance.built() && PageId::Relays.built() && PageId::Limits.built());
         assert_eq!(PageId::AccountLookups.title(), "Account lookups · lodestar");
         assert_eq!(PageId::AccountLookups.eyebrow(), "Network · lodestar");
-        assert_eq!(PageId::Private.title(), "Private posts · kryphocron");
+        assert_eq!(PageId::Private.title(), "Kryphocron posts · kryphocron");
         assert!(Tab::Accounts.built() && Tab::Pending.built() && PageId::ThreadLens.built());
         assert_eq!(Tab::Pending.title(), "Pending ends · Communities · Refract");
     }

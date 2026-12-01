@@ -382,7 +382,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             membership.push(fact("Last full re-sync", when_opt(*resync)));
         }
     }
-    membership.push(fact("Has private posts here", if owner { "yes" } else { "no" }));
+    membership.push(fact("Has kryphocron posts here", if owner { "yes" } else { "no" }));
     membership.push(fact("Taken down here", takedown_words(&rows.takedown)));
     if member {
         membership.push(fact("Blocks remembered from Farsight", count(rows.remembered as f64)));
@@ -412,13 +412,13 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     };
     let private = match crate::private_tier::stats::account_counts(&state.pool, &did).await {
         Ok(c) => vec![
-            fact("Private posts stored", count(c.posts as f64)),
+            fact("Kryphocron posts stored", count(c.posts as f64)),
             fact("With images", count(c.with_images as f64)),
             fact("With a video", count(c.with_video as f64)),
         ],
         Err(error) => {
             tracing::warn!(event = "admin_lookup_counts_failed", %error, "a look-up's private counts did not finish");
-            vec![fact("Private posts", "unknown (the count took too long)")]
+            vec![fact("Kryphocron posts", "unknown (the count took too long)")]
         }
     };
 

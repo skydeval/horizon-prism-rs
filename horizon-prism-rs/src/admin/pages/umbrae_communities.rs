@@ -208,7 +208,7 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need hidden posts on, with APP_UMBRAE_STATE_KEY_HEX in .env.") };
+    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need Umbrae posts on, with APP_UMBRAE_STATE_KEY_HEX in .env.") };
     let settings = match settings_of(&state, &form).await {
         Ok(s) => s,
         Err(text) => return problem(&state, &op, "Community not added", &text),
@@ -230,7 +230,7 @@ pub async fn edit(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need hidden posts on.") };
+    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need Umbrae posts on.") };
     let settings = match settings_of(&state, &form).await {
         Ok(s) => s,
         Err(text) => return problem(&state, &op, "Community not saved", &text),
@@ -251,7 +251,7 @@ pub async fn member(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need hidden posts on.") };
+    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need Umbrae posts on.") };
     let Some(role) = crate::private_tier::umbrae::communities::role_of(form.role.trim()) else { return problem(&state, &op, "Member not saved", "Choose a role: reader or writer.") };
     let did = match super::members::account(&state, &form.member).await {
         Ok(d) => d,
@@ -272,7 +272,7 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need hidden posts on.") };
+    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Communities need Umbrae posts on.") };
     let did = match super::members::account(&state, &form.member).await {
         Ok(d) => d,
         Err(text) => return problem(&state, &op, "Member not removed", &text),
@@ -303,7 +303,7 @@ pub async fn labeler_add(State(state): State<AdminState>, ConnectInfo(peer): Con
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Everyone spaces need hidden posts on.") };
+    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Everyone spaces need Umbrae posts on.") };
     let did = match super::members::account(&state, &form.input).await {
         Ok(d) => d,
         Err(text) => return problem(&state, &op, "Labeler not added", &text),
@@ -325,7 +325,7 @@ pub async fn labeler_remove(State(state): State<AdminState>, ConnectInfo(peer): 
         Ok(op) => op,
         Err(response) => return response,
     };
-    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Everyone spaces need hidden posts on.") };
+    let Some(u) = umbrae(&state) else { return problem(&state, &op, "Communities are not running", "Everyone spaces need Umbrae posts on.") };
     let did = form.did.trim().to_string();
     if !proto_blue::syntax::Did::is_valid(&did) {
         return problem(&state, &op, "Labeler not removed", "That row is not an account; reload the page.");

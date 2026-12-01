@@ -63,7 +63,7 @@ pub fn depth_words(depth: &str) -> &str {
     match depth {
         "member" => "Members' first syncs",
         "scope" => "Accounts around members",
-        "private" => "Private post owners",
+        "private" => "Kryphocron post owners",
         "authz" => "Private access checks",
         "resync" => "Re-syncs",
         "list_sync" => "Subscribed lists",

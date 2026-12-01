@@ -151,7 +151,7 @@ async fn instance_page_and_lexicons() {
         assert!(body.contains(text), "{text}: {body}");
     }
     // Its status is on Health and the feature pages, not here.
-    for gone in ["<h2>Status</h2>", "<h3>Relays</h3>", "<h2>Figures</h2>", "relay-a", "Prism can reach its database.", "Private posts are catching up", "about 12,345", "community-b.example"] {
+    for gone in ["<h2>Status</h2>", "<h3>Relays</h3>", "<h2>Figures</h2>", "relay-a", "Prism can reach its database.", "Kryphocron posts are catching up", "about 12,345", "community-b.example"] {
         assert!(!body.contains(gone), "{gone}: {body}");
     }
     // The served method is under its namespace, not among the 501s.
@@ -206,14 +206,14 @@ async fn relays_page() {
         "5 s behind",
         "<td class=\"list\">relay-b.example</td>",
         "never reported on this database",
-        "private posts wait for it",
+        "kryphocron posts wait for it",
         "<span class=\"l\">Input from the relays</span><span class=\"v\">100.0 events a second, over the last 5 minutes</span>",
         "<span class=\"l\">Records waiting</span><span class=\"v\">200,000</span>",
         "<span class=\"l\">Processed per second (last 5 minutes)</span><span class=\"v\">unknown</span>",
-        "<h2>Relays private posts wait for</h2>\n<p>relay-b</p>",
+        "<h2>Relays kryphocron posts wait for</h2>\n<p>relay-b</p>",
         "restart Prism after changing it",
         "The network stream&#39;s state is unknown: Redis is not connected to these pages.",
-        "Private posts are catching up",
+        "Kryphocron posts are catching up",
         "Prism is catching up with the network",
     ] {
         assert!(body.contains(text), "{text}: {body}");

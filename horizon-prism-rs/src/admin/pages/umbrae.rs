@@ -57,7 +57,7 @@ fn steps(f: &Facts) -> Vec<Step> {
     vec![
         Step { text: "Set a label service on the Labels page, or umbrae.labeler_service below, to the cairn whose Umbrae labelers Prism reads.".into(), done: f.labeler_service.is_some() },
         Step { text: "Activate each labeler in cairn's wizard: drafts are not listed.".into(), done: !f.labelers.is_empty() },
-        Step { text: "For hidden posts, set APP_UMBRAE_STATE_KEY_HEX in .env, and restart.".into(), done: f.hidden },
+        Step { text: "For Umbrae posts, set APP_UMBRAE_STATE_KEY_HEX in .env, and restart.".into(), done: f.hidden },
     ]
 }
 
@@ -78,7 +78,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         None | Some(UmbraeHealth::NotRunning(NotRunning::Off)) => ("Off: [umbrae] enabled is false.".to_string(), false, Facts::default()),
         Some(UmbraeHealth::Running(u)) => match u.facts().await {
             Ok(f) if f.hidden => ("Running.".to_string(), true, f),
-            Ok(f) => ("Running: Umbrae labelers only. Hidden posts need APP_UMBRAE_STATE_KEY_HEX.".to_string(), true, f),
+            Ok(f) => ("Running: Umbrae labelers only. Umbrae posts need APP_UMBRAE_STATE_KEY_HEX.".to_string(), true, f),
             Err(e) => return super::internal_error(&state, &e),
         },
     };

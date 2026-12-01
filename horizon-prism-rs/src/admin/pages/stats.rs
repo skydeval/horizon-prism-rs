@@ -168,8 +168,8 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             fig("Members", exact(members)),
             fig("Members ready (first sync done)", exact(ready)),
             fig("Denied accounts", exact(denied)),
-            fig("Accounts with private posts", count_usize(sizes.owners)),
-            fig("Accounts kept fully in sync (members and private posters)", count_usize(sizes.tracked)),
+            fig("Accounts with kryphocron posts", count_usize(sizes.owners)),
+            fig("Accounts kept fully in sync (members and kryphocron posters)", count_usize(sizes.tracked)),
         ],
         note: "Exact counts.".to_string(),
     }];

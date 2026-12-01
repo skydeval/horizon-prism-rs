@@ -429,7 +429,7 @@ async fn look_up() {
         "Blocks it made</span><span class=\"v\">1",
         "Blocks of it</span><span class=\"v\">0",
         "all its blocks and every block of it are kept",
-        "Private posts stored</span><span class=\"v\">0",
+        "Kryphocron posts stored</span><span class=\"v\">0",
         "With a video",
         "Members&#39; first syncs",
         "repo unavailable",

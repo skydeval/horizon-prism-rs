@@ -198,7 +198,7 @@ const RATE_CLASSES: [(&str, &str, &str); 13] = [
     ("search_anon", "Searches by visitors not signed in", "Searches per second one visitor who is not signed in may make, and how many at once."),
     ("search_auth", "Searches by signed-in accounts", "Searches per second one signed-in account may make, and how many at once."),
     ("write", "Changes", "Changes per second one account may make (likes, bookmarks, mutes and the like), and how many at once."),
-    ("private", "Private posts", "Requests for private posts per second one account may make, and how many at once."),
+    ("private", "Kryphocron posts", "Requests for kryphocron posts per second one account may make, and how many at once."),
     ("thread_lens", "Thread Lens", "Thread Lens requests per second one account may make, and how many at once."),
     ("index_request", "Fetching a missing post", "Requests per second to fetch a post Prism does not have yet, and how many at once."),
     ("resolve", "Account lookups", "Account lookups per second one visitor may ask for, and how many at once."),
@@ -287,7 +287,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         many(
             PageId::Private,
             "Timing floors",
-            "Timing floors. When on, private reads wait at least this long before answering, so the time taken does not hint at what exists. Off by default: private posts are friction, not secrecy. Setting some but not all leaves the unset ones untimed; the page warns.",
+            "Timing floors. When on, private reads wait at least this long before answering, so the time taken does not hint at what exists. Off by default. Setting some but not all leaves the unset ones untimed; the page warns.",
             FLOORS
                 .iter()
                 .map(|(k, label)| field(&format!("private_read.floor_ms.{k}"), label, whole(0, 10_000, "milliseconds (0 is off)")))
@@ -296,7 +296,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         .advanced(),
         one(PageId::Private, "private_read.membership_valid_for_secs", "How long apps trust a membership answer", "How long a Horizon app may act on a member's membership answer before it asks again (1 minute to 1 hour). After you remove a member, their app may still offer private posting for up to this long; private reads stop at once either way.", whole(60, 3600, "seconds")).advanced(),
         one(PageId::Private, "sync.head_max_age_secs", "How fresh private reads must be", "How old Prism's knowledge of an account's latest change may be before a private read checks it again (at most 10 minutes).", whole(0, 600, "seconds")),
-        one(PageId::Private, "private_read.head_fallback", "Keep private posts readable while a relay is behind", "When a relay Prism reads private posts from falls behind, still serve a private post if Prism has every change of every account it depends on, checked per read. When off, private posts are unavailable until the relay catches up.", Kind::Switch),
+        one(PageId::Private, "private_read.head_fallback", "Keep kryphocron posts readable while a relay is behind", "When a relay Prism reads kryphocron posts from falls behind, still serve a kryphocron post if Prism has every change of every account it depends on, checked per read. When off, kryphocron posts are unavailable until the relay catches up.", Kind::Switch),
         many(
             PageId::Private,
             "When apps should try again",
@@ -307,14 +307,14 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             ],
         )
         .advanced(),
-        one(PageId::Private, "private_notify.backfill_max_age_hours", "Notify about late private posts for", "When Prism finds a private post while catching up rather than as it happens, it notifies people only if the post was made within this many hours, so an old post found late notifies nobody.", whole(0, 87_600, "hours")),
-        one(PageId::Private, "private_search.max_age_days", "How far back private search reaches", "How far back a search of private posts reaches.", whole(1, 36_500, "days")),
+        one(PageId::Private, "private_notify.backfill_max_age_hours", "Notify about late kryphocron posts for", "When Prism finds a kryphocron post while catching up rather than as it happens, it notifies people only if the post was made within this many hours, so an old post found late notifies nobody.", whole(0, 87_600, "hours")),
+        one(PageId::Private, "private_search.max_age_days", "How far back private search reaches", "How far back a search of kryphocron posts reaches.", whole(1, 36_500, "days")),
         // Hidden posts (Umbrae); its keys stay in .env.
         one(
             PageId::Umbrae,
             "umbrae.enabled",
-            "Hidden posts",
-            "When on, Prism reads the Umbrae labelers of the cairn below and shows their labels to members. With APP_UMBRAE_STATE_KEY_HEX in .env it also keeps the hidden posts of groups and only-me spaces that members share with it; keys are set there, never here. Changes apply after a restart.",
+            "Umbrae posts",
+            "When on, Prism reads the Umbrae labelers of the cairn below and shows their labels to members. With APP_UMBRAE_STATE_KEY_HEX in .env it also keeps the Umbrae posts of groups and only-me spaces that members share with it; keys are set there, never here. Changes apply after a restart.",
             Kind::Switch,
         ),
         one(
@@ -326,10 +326,10 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         ),
         section(
             PageId::Umbrae,
-            "Who may read any hidden post",
-            "Accounts, one per line, each a handle or a DID, that may open any hidden post Prism holds, for moderation; every opening is logged. Used only when Prism reads no cairn: neither Send labels to on the Labels page nor the Umbrae labeler service is set. With either set, that cairn decides. Changes apply after a restart.",
+            "Who may read any Umbrae post",
+            "Accounts, one per line, each a handle or a DID, that may open any Umbrae post Prism holds, for moderation; every opening is logged. Used only when Prism reads no cairn: neither Send labels to on the Labels page nor the Umbrae labeler service is set. With either set, that cairn decides. Changes apply after a restart.",
             false,
-            vec![Field { typed: Typed::Growing("HIDDEN"), ..field("umbrae.hidden_post_readers", "Who may read any hidden post", Kind::Accounts) }],
+            vec![Field { typed: Typed::Growing("HIDDEN"), ..field("umbrae.hidden_post_readers", "Who may read any Umbrae post", Kind::Accounts) }],
         ),
         many(
             PageId::Umbrae,
@@ -343,8 +343,8 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         .advanced(),
         many(
             PageId::Umbrae,
-            "Files in hidden posts",
-            "The largest image or video Prism fetches for a hidden post, and how many it fetches at once. Changes apply after a restart.",
+            "Files in Umbrae posts",
+            "The largest image or video Prism fetches for an Umbrae post, and how many it fetches at once. Changes apply after a restart.",
             vec![
                 field("umbrae.blob_max_bytes", "Largest file", whole(1, i64::MAX, "bytes")),
                 field("umbrae.blob_concurrency", "At once", whole(1, 1000, "files")),
@@ -408,7 +408,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             PageId::UmbraeCommunities,
             "umbrae.communities.enabled",
             "Communities",
-            "When on, Prism answers the PDS's access checks for the Umbrae communities it manages, takes joins and the other membership calls, and serves community posts and feeds to the members who may read them. Off, the PDS refuses every member of those communities. Needs hidden posts on, with APP_UMBRAE_STATE_KEY_HEX in .env. Changes apply at once.",
+            "When on, Prism answers the PDS's access checks for the Umbrae communities it manages, takes joins and the other membership calls, and serves community posts and feeds to the members who may read them. Off, the PDS refuses every member of those communities. Needs Umbrae posts on, with APP_UMBRAE_STATE_KEY_HEX in .env. Changes apply at once.",
             Kind::Switch,
         ),
         one(
@@ -422,7 +422,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
             PageId::UmbraeCommunities,
             "umbrae.private_accounts.enabled",
             "Private accounts",
-            "When on, Prism is a serving app for Umbrae private accounts: it answers the PDS's access checks for the private spaces registered here, and serves their posts only to the people who pass each owner's rules. This Prism's moderators still see them through the moderation tools. Off, the PDS refuses every reader of those spaces. Needs hidden posts on, with APP_UMBRAE_STATE_KEY_HEX and APP_UMBRAE_CLIENT_KEY_HEX in .env. Changes apply at once.",
+            "When on, Prism is a serving app for Umbrae private accounts: it answers the PDS's access checks for the private spaces registered here, and serves their posts only to the people who pass each owner's rules. This Prism's moderators still see them through the moderation tools. Off, the PDS refuses every reader of those spaces. Needs Umbrae posts on, with APP_UMBRAE_STATE_KEY_HEX and APP_UMBRAE_CLIENT_KEY_HEX in .env. Changes apply at once.",
             Kind::Switch,
         ),
         one(
@@ -512,7 +512,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         many(
             PageId::Blocks,
             "Farsight block checks",
-            "How many Farsight calls per second Horizon's block checks and private posts' block checks may make, apart from the lookups above. Keep it high, at or below the key's limit on Farsight: it is only there so Prism cannot overload Farsight.",
+            "How many Farsight calls per second Horizon's block checks and kryphocron posts' block checks may make, apart from the lookups above. Keep it high, at or below the key's limit on Farsight: it is only there so Prism cannot overload Farsight.",
             vec![
                 field("farsight.blocks_check_rate_per_sec", "Per second", Kind::Decimal { max: 100_000.0, unit: "calls a second" }),
                 field("farsight.blocks_check_burst", "At once", whole(1, U32, "calls")),
@@ -544,7 +544,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
                 field("bookmarks.count_floor", "From this number up", whole(1, U32, "bookmarks")),
             ],
         ),
-        one(PageId::Apps, "video.playback", "Where public videos play from", "Where apps play the videos of public posts from. 'Bluesky's video service' streams them from Bluesky, with a preview picture; 'the author's own server' plays the original file from the account's server, with no preview picture. Videos in private posts always play from the author's server, whatever this says.", Kind::Choice(PLAYBACK)),
+        one(PageId::Apps, "video.playback", "Where public videos play from", "Where apps play the videos of public posts from. 'Bluesky's video service' streams them from Bluesky, with a preview picture; 'the author's own server' plays the original file from the account's server, with no preview picture. Videos in kryphocron posts always play from the author's server, whatever this says.", Kind::Choice(PLAYBACK)),
         // Extra services.
         many(
             PageId::Services,

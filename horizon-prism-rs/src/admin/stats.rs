@@ -333,6 +333,6 @@ mod tests {
         assert_eq!(t.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), ["worker_state", "Posts"]);
         assert_eq!(t[1].rows, 10.0);
         let private = crate::private_tier::stats::admin_posts_table();
-        assert_eq!(table_label(private), Some("Private posts"));
+        assert_eq!(table_label(private), Some("Kryphocron posts"));
     }
 }

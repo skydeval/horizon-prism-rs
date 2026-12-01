@@ -38,7 +38,7 @@ fn read_words(outcome: &str) -> &'static str {
     match outcome {
         "shown" => "shown",
         "withheld" => "withheld by moderation",
-        "invalid" => "not a hidden post's address",
+        "invalid" => "not an Umbrae post's address",
         "not-found" => "not found",
         _ => "other",
     }
@@ -48,8 +48,8 @@ fn read_words(outcome: &str) -> &'static str {
 /// space id only.
 fn read_subject(subject: &str) -> String {
     match subject.strip_prefix("hidden:") {
-        Some(rest) => format!("a hidden post (space {})", rest.split(':').next().unwrap_or_default()),
-        None => "a hidden post".to_string(),
+        Some(rest) => format!("an Umbrae post (space {})", rest.split(':').next().unwrap_or_default()),
+        None => "an Umbrae post".to_string(),
     }
 }
 

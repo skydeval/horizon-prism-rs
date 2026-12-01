@@ -91,7 +91,7 @@ async fn health_jobs_and_home() {
         "<span class=\"l\">Relays</span><span class=\"v\">2 relays, slowest 4 s behind, 200,000 records waiting — <a href=\"/admin/relays\">Relays</a></span>",
         "<span class=\"l\">Lodestar (account lookups)</span><span class=\"v\">off (the PLC directory is asked) — <a href=\"/admin/account-lookups\">Account lookups</a></span>",
         "1.0 GB of",
-        "<span class=\"l\">Could not be read (last hour)</span><span class=\"v\">0 — <a href=\"/admin/private\">Private posts</a></span>",
+        "<span class=\"l\">Could not be read (last hour)</span><span class=\"v\">0 — <a href=\"/admin/private\">Kryphocron posts</a></span>",
         "url=/admin/health?auto=1",
     ] {
         assert!(health.body.contains(text), "{text}: {}", health.body);

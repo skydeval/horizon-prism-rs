@@ -28,7 +28,7 @@ use crate::indexing::PublicMode;
 /// What Horizon-Prism is, the same for every operator.
 pub const ABOUT: &str = "Horizon-Prism, an AT Protocol AppView written in Rust.";
 /// What this instance does.
-pub const DOES: &str = "It reads the AT Protocol network through its relays and answers the apps of its community, with private posts for its members. \
+pub const DOES: &str = "It reads the AT Protocol network through its relays and answers the apps of its community, with kryphocron posts for its members. \
      It never writes to anyone's account: apps write to their own server.";
 
 /// The methods of one namespace.

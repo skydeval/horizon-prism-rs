@@ -56,10 +56,10 @@ member follows, or someone a member replied to, quoted, liked or reposted lately
 <p class="muted">{{ f.blocks_note }}</p>
 </div>
 <div class="card">
-<h3>Private posts</h3>
+<h3>Kryphocron posts</h3>
 {% for x in f.private %}<div class="fact"><span class="l">{{ x.label }}</span><span class="v">{{ x.value }}</span></div>
 {% endfor %}
-<p class="muted">Counts only. Prism never shows private posts here.</p>
+<p class="muted">Counts only. Prism never shows kryphocron posts here.</p>
 </div>
 {% if let Some(r) = f.refract %}
 <div class="card">

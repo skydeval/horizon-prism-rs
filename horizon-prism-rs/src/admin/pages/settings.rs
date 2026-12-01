@@ -711,7 +711,7 @@ pub fn installed_rows(ctx: &SettingsContext) -> Vec<Fixed> {
             "These must match the relay readers set up beside Prism.",
         ),
         row("Relays", list(c.firehose.relay_labels.iter().map(|(url, label)| format!("{label} = {url}"))), "These must match the relay readers set up beside Prism."),
-        row("Relays private posts wait for", list(&c.firehose.private_relays), "These must match the relay readers set up beside Prism."),
+        row("Relays kryphocron posts wait for", list(&c.firehose.private_relays), "These must match the relay readers set up beside Prism."),
         row("Farsight address", c.farsight.url.as_deref().map_or_else(|| "not set".to_string(), without_credentials), "It goes with FARSIGHT_TOKEN in .env."),
         row(
             "Networks",
@@ -736,7 +736,7 @@ pub fn installed_rows(ctx: &SettingsContext) -> Vec<Fixed> {
             "Where requests go is a decision about Prism's network safety, made at install.",
         ));
     }
-    rows.push(row("Admin, database and private-post settings", "see everything Prism is running with".to_string(), "Set in app.toml: they change how Prism itself runs."));
+    rows.push(row("Admin, database and kryphocron post settings", "see everything Prism is running with".to_string(), "Set in app.toml: they change how Prism itself runs."));
     rows
 }
 
