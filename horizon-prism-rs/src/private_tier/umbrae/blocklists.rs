@@ -9,6 +9,10 @@
 //!   blocked set into `private_umbrae_blocks`; the set goes with the space.
 //! - **Both ways** ([`super::context::Ctx`]): a listed pair is a block for
 //!   every access check, ORed in as `true` only.
+//! - **Follows** (the list follow exemption): a list's pair, a block or a
+//!   mute, is not in effect while its owner follows the listed account,
+//!   publicly or by an Umbrae follow in its only-me space; lifted both
+//!   ways, read with every pair. A block-space pair never is.
 //! - **Interactions**: a reply by B under a post whose parent or root
 //!   author lists B is dropped with its subtree; a like or repost of, and a
 //!   quote embed of, such an author's post by B is dropped (the quote post
@@ -44,7 +48,18 @@ pub(crate) fn author_sql(col: &str) -> String {
 /// of the URIs in `subjects`.
 pub(crate) fn not_listed_by(repo: &str, subjects: &[&str]) -> String {
     let owners: Vec<String> = subjects.iter().map(|s| author_sql(s)).collect();
-    format!("NOT EXISTS (SELECT 1 FROM private_umbrae_blocks ub WHERE ub.blocked = {repo} AND ub.owner IN ({}))", owners.join(", "))
+    format!("NOT EXISTS (SELECT 1 FROM private_umbrae_blocks ub WHERE ub.blocked = {repo} AND ub.owner IN ({}) AND {})", owners.join(", "), in_effect("ub"))
+}
+
+/// SQL: the held pair `ub` (an alias of `private_umbrae_blocks`) is in
+/// effect. A block space's pair always is: a block of one account is never
+/// lifted. A list's pair, by the owner's own list or one it subscribes to,
+/// only while the owner doesn't follow the listed account: the list follow
+/// exemption (`schema::subscriber_follows`), read with the pair, so an
+/// unfollow applies the list again at once. Both ways: a pair is lifted by
+/// its owner's follow whichever side the viewer is.
+fn in_effect(ub: &str) -> String {
+    format!("({ub}.hidden OR NOT {})", crate::private_tier::schema::subscriber_follows(&format!("{ub}.owner"), &format!("{ub}.blocked")))
 }
 
 /// The author DID of a record URI, as [`author_sql`] reads it.
@@ -67,7 +82,7 @@ pub(crate) async fn listed(pool: &PgPool, pairs: &[(String, String)]) -> Result<
     }
     let (owners, actors): (Vec<String>, Vec<String>) = pairs.iter().cloned().unzip();
     let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT owner, blocked FROM private_umbrae_blocks WHERE (owner, blocked) IN (SELECT * FROM unnest($1::text[], $2::text[]))")
+        sqlx::query_as(&format!("SELECT ub.owner, ub.blocked FROM private_umbrae_blocks ub WHERE (ub.owner, ub.blocked) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND {}", in_effect("ub")))
             .bind(&owners)
             .bind(&actors)
             .fetch_all(pool)
@@ -87,10 +102,11 @@ pub(crate) async fn hidden_only(pool: &PgPool, pairs: &[(String, String)]) -> Re
         return Ok(HashSet::new());
     }
     let (owners, actors): (Vec<String>, Vec<String>) = pairs.iter().cloned().unzip();
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT owner, blocked FROM private_umbrae_blocks WHERE (owner, blocked) IN (SELECT * FROM unnest($1::text[], $2::text[])) \
-         GROUP BY owner, blocked HAVING bool_and(hidden)",
-    )
+    let rows: Vec<(String, String)> = sqlx::query_as(&format!(
+        "SELECT ub.owner, ub.blocked FROM private_umbrae_blocks ub WHERE (ub.owner, ub.blocked) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND {} \
+         GROUP BY ub.owner, ub.blocked HAVING bool_and(ub.hidden)",
+        in_effect("ub")
+    ))
     .bind(&owners)
     .bind(&actors)
     .fetch_all(pool)
@@ -109,11 +125,14 @@ pub(crate) async fn involving(pool: &PgPool, viewer: &str, others: &[String]) ->
     if others.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query_as("SELECT owner, blocked, hidden FROM private_umbrae_blocks WHERE (owner = $1 AND blocked = ANY($2)) OR (blocked = $1 AND owner = ANY($2))")
-        .bind(viewer)
-        .bind(others)
-        .fetch_all(pool)
-        .await
+    sqlx::query_as(&format!(
+        "SELECT ub.owner, ub.blocked, ub.hidden FROM private_umbrae_blocks ub WHERE ((ub.owner = $1 AND ub.blocked = ANY($2)) OR (ub.blocked = $1 AND ub.owner = ANY($2))) AND {}",
+        in_effect("ub")
+    ))
+    .bind(viewer)
+    .bind(others)
+    .fetch_all(pool)
+    .await
 }
 
 /// Tests outside the tier: `owner` blocks `blocked` by a held pair, a

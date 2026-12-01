@@ -163,7 +163,9 @@ async fn tn1_the_reasons_agree_with_the_read_rule() {
         ("Bob blocks Alice", block_sql(BOB, ALICE), unblock, blocked_bob.clone()),
         // A list block either way (private-blocks design, T-PB5).
         ("Alice list-blocks Bob", list_block_sql(ALICE, ALICE, "3kns1list1", &[BOB]), "DELETE FROM list_references".to_string(), blocked_bob.clone()),
-        ("Bob list-blocks Alice", list_block_sql(BOB, CAROL, "3kns1list2", &[ALICE]), "DELETE FROM list_references".to_string(), blocked_bob),
+        ("Alice list-blocks Bob by a subscribed list", list_block_sql(ALICE, CAROL, "3kns1list2", &[BOB]), "DELETE FROM list_references".to_string(), blocked_bob),
+        // Bob follows Alice: his list naming her is lifted (T-PB10).
+        ("Bob list-blocks Alice he follows", list_block_sql(BOB, CAROL, "3kns1list3", &[ALICE]), "DELETE FROM list_references".to_string(), vec![]),
         (
             "Alice deactivated",
             status("deactivated"),
@@ -561,7 +563,7 @@ async fn tn2_tn3_tn6_tn7_tn8_the_marker_is_the_authors_alone() {
         (block_sql(ALICE, BOB), "DELETE FROM blocks"),
         (block_sql(BOB, ALICE), "DELETE FROM blocks"),
         (list_block_sql(ALICE, ALICE, "3kns7list1", &[BOB]), "DELETE FROM list_references"),
-        (list_block_sql(BOB, CAROL, "3kns7list2", &[ALICE]), "DELETE FROM list_references"),
+        (list_block_sql(ALICE, CAROL, "3kns7list2", &[BOB]), "DELETE FROM list_references"),
     ] {
         exec(&w.f.pool, &apply).await;
         bodies.push(body_of(&w, BOB, &[&rb]).await);

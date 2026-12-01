@@ -1152,6 +1152,10 @@ mod v0106;
 #[path = "list_mutes_tests.rs"]
 mod list_mutes;
 
+/// The list follow exemption.
+#[path = "list_follows_tests.rs"]
+mod list_follows;
+
 /// New Umbrae post notifications, opt-in.
 #[path = "new_posts_tests.rs"]
 mod new_posts;

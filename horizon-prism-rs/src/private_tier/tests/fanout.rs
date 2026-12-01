@@ -493,7 +493,9 @@ async fn t_as8_definitive_refusals() {
     let cases: Vec<Case> = vec![
         ("Bob blocks Alice", block_sql(BOB, ALICE), "DELETE FROM blocks".into(), None, aud.as_str()),
         ("Alice blocks Bob", block_sql(ALICE, BOB), "DELETE FROM blocks".into(), None, aud.as_str()),
-        ("a list block", list_block_sql(BOB, CAROL, "3kmodlist222", &[ALICE]), "DELETE FROM list_references".into(), None, aud.as_str()),
+        // Alice's list naming Bob: Bob follows Alice, so his list naming her
+        // would be lifted (the list follow exemption, T-PB10).
+        ("a list block", list_block_sql(ALICE, CAROL, "3kmodlist222", &[BOB]), "DELETE FROM list_references".into(), None, aud.as_str()),
         (
             "Bob blocks the thread's owner",
             block_sql(BOB, DAVE),

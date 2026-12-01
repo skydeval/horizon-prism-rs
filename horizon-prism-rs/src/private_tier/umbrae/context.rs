@@ -10,7 +10,11 @@
 //!   is a member (Prism indexes members' blocks and list blocks);
 //!   otherwise unknown, which denies. A pair on an owner's hidden block
 //!   list is a block too, and so is one in an owner's block space
-//!   (Umbrae v0.10.6), kept apart. [`Ctx::lifted`] lifts the blocks of
+//!   (Umbrae v0.10.6), kept apart. A list's pair, public or hidden, is
+//!   loaded only while its subscriber doesn't follow the other account
+//!   (the list follow exemption); a block of one account always is, so
+//!   every check over this snapshot, the library's included, sees list
+//!   blocks with the exemption applied. [`Ctx::lifted`] lifts the blocks of
 //!   one pair: whether a viewer would see something but for a block.
 
 use std::collections::{HashMap, HashSet};

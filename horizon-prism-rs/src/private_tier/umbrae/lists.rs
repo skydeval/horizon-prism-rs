@@ -22,6 +22,8 @@
 //!     the client's to mute.
 //!   - Block wins: an account both blocked and muted is only blocked. The
 //!     subscriber is never in either set.
+//!   - Neither applies to an account the subscriber follows, publicly or by
+//!     an Umbrae follow (the list follow exemption), read with each use.
 //! - **Public mod lists** (Umbrae v0.10.3): a subscription may name a
 //!   public `app.bsky.graph.list`; `umbrae::list::public_list_action`
 //!   resolves it from the purpose Prism holds for that list, and a block
@@ -164,18 +166,24 @@ async fn public_items(conn: &mut PgConnection, reader: &str, list: &str, subs: &
 }
 
 /// SQL: `viewer` (a placeholder) doesn't mute `did` (an SQL expression)
-/// through a subscribed list.
+/// through a subscribed list. A list mutes no one `viewer` follows (the
+/// list follow exemption, `schema::subscriber_follows`), read with it.
 pub(crate) fn not_muted_sql(viewer: &str, did: &str) -> String {
-    format!("NOT EXISTS (SELECT 1 FROM private_umbrae_mutes um WHERE um.owner = {viewer} AND um.muted = {did})")
+    format!(
+        "NOT EXISTS (SELECT 1 FROM private_umbrae_mutes um WHERE um.owner = {viewer} AND um.muted = {did} AND NOT {})",
+        crate::private_tier::schema::subscriber_follows("um.owner", "um.muted")
+    )
 }
 
-/// The accounts `viewer` mutes through subscribed lists: one statement.
+/// The accounts `viewer` mutes through subscribed lists, less those it
+/// follows: one statement.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub(crate) async fn muted_by(pool: &sqlx::PgPool, viewer: &str) -> Result<HashSet<String>, sqlx::Error> {
-    Ok(sqlx::query_scalar("SELECT muted FROM private_umbrae_mutes WHERE owner = $1").bind(viewer).fetch_all(pool).await?.into_iter().collect())
+    let sql = format!("SELECT um.muted FROM private_umbrae_mutes um WHERE um.owner = $1 AND NOT {}", crate::private_tier::schema::subscriber_follows("um.owner", "um.muted"));
+    Ok(sqlx::query_scalar(&sql).bind(viewer).fetch_all(pool).await?.into_iter().collect())
 }
 
 /// The subscribers of lists held in space `space_id`, with their only-me

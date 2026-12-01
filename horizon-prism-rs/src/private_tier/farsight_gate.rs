@@ -12,6 +12,11 @@
 //! (`farsight::standing`). Only a gone answer removes a list; one whose
 //! standing is not known is still a block.
 //!
+//! A side's list blocks are lifted while that side follows the other,
+//! publicly or by an Umbrae follow (the list follow exemption,
+//! [`super::schema::subscriber_follows`]), read on each request after the
+//! answer, so the cache never holds a lift. A direct block is never lifted.
+//!
 //! A pair of two members is never asked: both sides' blocks and list
 //! blocks are this AppView's own rows, which the SQL rule reads.
 //!
@@ -123,11 +128,29 @@ pub(super) async fn not_clear(pool: &PgPool, checks: &BlocksCheck, memo: &Memo, 
             keyed.push(((x.clone(), y.clone()), key));
         }
     }
-    let answers = join_all(ask.into_iter().map(|(actor, others)| async move {
+    let mut answers = join_all(ask.into_iter().map(|(actor, others)| async move {
         let got = checks.check(&actor, &others).await;
         (actor, others, got)
     }))
     .await;
+    // The list follow exemption: a side's list blocks are lifted while that
+    // side follows the other. Read now, never cached; direct blocks stay.
+    let asked: Vec<(String, String)> = answers.iter().flat_map(|(actor, others, _)| others.iter().map(|o| (actor.clone(), o.clone()))).collect();
+    let follows = follows_either_way(pool, &asked).await?;
+    for (actor, _, got) in &mut answers {
+        for (other, checked) in got.iter_mut() {
+            if let Checked::Answered(p) = checked
+                && let Some((actor_follows, other_follows)) = follows.get(&(actor.clone(), other.clone()))
+            {
+                if *actor_follows {
+                    p.blocking.lists.clear();
+                }
+                if *other_follows {
+                    p.blocked_by.lists.clear();
+                }
+            }
+        }
+    }
     {
         let mut clear = memo.clear();
         for (actor, others, got) in answers {
@@ -145,6 +168,22 @@ pub(super) async fn not_clear(pool: &PgPool, checks: &BlocksCheck, memo: &Memo, 
     }
     let clear = memo.clear();
     Ok(keyed.into_iter().filter(|(_, key)| !clear.get(key).copied().unwrap_or(false)).map(|(pair, _)| pair).collect())
+}
+
+/// For each pair `(x, y)`, `(x follows y, y follows x)` as the list follow
+/// exemption counts a follow (`schema::subscriber_follows`): one statement.
+async fn follows_either_way(pool: &PgPool, pairs: &[(String, String)]) -> Result<HashMap<(String, String), (bool, bool)>, sqlx::Error> {
+    if pairs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let (xs, ys): (Vec<String>, Vec<String>) = pairs.iter().cloned().unzip();
+    let sql = format!(
+        "SELECT u.x, u.y, {}, {} FROM unnest($1::text[], $2::text[]) AS u (x, y)",
+        super::schema::subscriber_follows("u.x", "u.y"),
+        super::schema::subscriber_follows("u.y", "u.x")
+    );
+    let rows: Vec<(String, String, bool, bool)> = sqlx::query_as(&sql).bind(&xs).bind(&ys).fetch_all(pool).await?;
+    Ok(rows.into_iter().map(|(x, y, xy, yx)| ((x, y), (xy, yx))).collect())
 }
 
 #[cfg(test)]
@@ -215,6 +254,51 @@ mod tests {
         let calls = fake.calls.load(Ordering::SeqCst);
         assert!(not_clear(&db.pool, &checks, &Memo::default(), &[pair(M, O)]).await.expect("db").is_empty());
         assert_eq!(fake.calls.load(Ordering::SeqCst), calls);
+        db.drop_db().await;
+    }
+
+    /// The list follow exemption: a side's list block is lifted while that
+    /// side follows the other, publicly or by an Umbrae follow, and not
+    /// while only the other follows; an unfollow denies again; a direct
+    /// block is never lifted.
+    #[tokio::test]
+    async fn a_list_block_is_lifted_by_the_subscribers_follow() {
+        use crate::farsight::lookup::tests::LIST;
+        use crate::test_support::graph;
+        let Some((db, checks, fake)) = setup("private_farsight_gate_follows").await else {
+            return;
+        };
+        let denied = async |x: &str| not_clear(&db.pool, &checks, &Memo::default(), &[pair(M, x)]).await.expect("db").len();
+        let unfollow = async |author: &str| {
+            sqlx::query("DELETE FROM follows WHERE author = (SELECT id FROM dids WHERE did = $1)").bind(author).execute(&db.pool).await.expect("unfollow");
+        };
+        // Q list-blocks M (Q the subscriber).
+        let q = "did:plc:qqqqqqqqqqqqqqqqqqqqqqqq";
+        fake.pair_blocks.lock().expect("pairs").insert((M.to_string(), q.to_string()));
+        assert_eq!(denied(q).await, 1);
+        graph::follow(&db.pool, M, q, "3kfollowmq22").await;
+        assert_eq!(denied(q).await, 1, "only M, the listed side, follows");
+        graph::follow(&db.pool, q, M, "3kfollowqm22").await;
+        assert_eq!(denied(q).await, 0, "Q follows M");
+        unfollow(q).await;
+        assert_eq!(denied(q).await, 1, "Q unfollowed");
+        sqlx::raw_sql(&crate::private_tier::tests::umbrae_follow_sql(q, M)).execute(&db.pool).await.expect("Umbrae follow");
+        assert_eq!(denied(q).await, 0, "Q's Umbrae follow");
+        sqlx::query("DELETE FROM private_space_records").execute(&db.pool).await.expect("delete");
+        assert_eq!(denied(q).await, 1, "Q's Umbrae follow deleted");
+        // M list-blocks R (M the subscriber); M follows nobody yet but Q.
+        let r = "did:plc:rrrrrrrrrrrrrrrrrrrrrrrr";
+        fake.blocked_through.lock().expect("through").insert(r.to_string(), vec![LIST.to_string()]);
+        graph::follow(&db.pool, r, M, "3kfollowrm22").await;
+        assert_eq!(denied(r).await, 1, "only R, the listed side, follows");
+        graph::follow(&db.pool, M, r, "3kfollowmr22").await;
+        assert_eq!(denied(r).await, 0, "M follows R");
+        // T blocks M directly: never lifted.
+        let t = "did:plc:tttttttttttttttttttttttt";
+        fake.direct_in.lock().expect("direct").insert(t.to_string());
+        graph::follow(&db.pool, M, t, "3kfollowmt22").await;
+        graph::follow(&db.pool, t, M, "3kfollowtm22").await;
+        assert_eq!(denied(t).await, 1, "a direct block");
         db.drop_db().await;
     }
 

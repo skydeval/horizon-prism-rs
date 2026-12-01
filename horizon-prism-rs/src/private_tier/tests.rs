@@ -967,6 +967,18 @@ fn graph_row_sql(table: &str, from: &str, to: &str, rkey: &str, rev: &str, creat
     )
 }
 
+/// `author`'s Umbrae follow of `subject` in its only-me space, as the
+/// Umbrae sync holds one; `DELETE FROM private_space_records` undoes it.
+pub(super) fn umbrae_follow_sql(author: &str, subject: &str) -> String {
+    let space = format!("at:space/{author}/tools.umbrae.space/self");
+    format!(
+        "WITH s AS (INSERT INTO private_spaces (uri, authority, kind) VALUES ('{space}', '{author}', 'only_me') \
+                    ON CONFLICT (uri) DO UPDATE SET kind = EXCLUDED.kind RETURNING id) \
+         INSERT INTO private_space_records (space_id, repo, collection, rkey, uri, cid, value, checked, reply_parent) \
+         SELECT s.id, '{author}', 'tools.umbrae.follow', '3kpb10follow', '{space}/{author}/tools.umbrae.follow/3kpb10follow', 'bafyf', ''::bytea, 'follow', '{subject}' FROM s"
+    )
+}
+
 /// Delete the `follows` or `blocks` rows by `author` (and naming `subject`,
 /// when given), by DID text.
 fn graph_delete_sql(table: &str, author: &str, subject: Option<&str>) -> String {

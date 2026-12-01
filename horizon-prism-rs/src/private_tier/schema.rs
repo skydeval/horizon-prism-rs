@@ -215,16 +215,35 @@ pub(super) fn blocked_for_tests(x: &str, y: &str) -> String {
 /// §2.1): a list block of `x`'s that applies (`hydration::APPLIES`:
 /// admitted, synced, its list active and a moderation list) whose list's
 /// copied items name `y`; never `x` itself, as `actor_viewer`. Only members
-/// have references. The aliases are this builder's own: `blocked` is
-/// inlined where `l`, `r`, `i` and `q` name outer rows.
+/// have references. Never while `x` follows `y` ([`subscriber_follows`]).
+/// The aliases are this builder's own: `blocked` is inlined where `l`,
+/// `r`, `i` and `q` name outer rows.
 fn list_blocks(x: &str, y: &str) -> String {
     format!(
         "EXISTS (SELECT 1 FROM list_references lbr \
            JOIN subscribed_lists lbl ON lbl.list_uri = lbr.list_uri \
            JOIN subscribed_list_items lbi ON lbi.list_uri = lbr.list_uri \
            WHERE lbr.member_did = {x} AND lbr.source = 'block' AND lbi.subject_did = {y} \
-             AND {x} <> {y} AND {applies})",
+             AND {x} <> {y} AND {applies} AND NOT {follows})",
         applies = crate::hydration::applies_as("lbr", "lbl"),
+        follows = subscriber_follows(x, y),
+    )
+}
+
+/// The list follow exemption: a block list or a mute list never applies to
+/// an account its subscriber follows. `subscriber` follows `subject` (SQL
+/// expressions of DID text) by a stored public follow ([`follow_edge`]) or
+/// by an Umbrae follow in the subscriber's own only-me space. Only the
+/// subscriber's follow counts; a block of one account is never lifted.
+/// Read with the block, so an unfollow applies the list again at once. The
+/// aliases are this builder's own.
+pub(super) fn subscriber_follows(subscriber: &str, subject: &str) -> String {
+    format!(
+        "({public} OR EXISTS (SELECT 1 FROM private_space_records xuf JOIN private_spaces xus ON xus.id = xuf.space_id \
+           WHERE xuf.reply_parent = {subject} AND xuf.checked = 'follow' AND xuf.collection = '{coll}' AND xuf.repo = {subscriber} \
+             AND xus.authority = {subscriber} AND xus.kind = 'only_me' AND NOT xus.deleted AND NOT xus.pending))",
+        public = follow_edge(subscriber, subject),
+        coll = umbrae_lexicons::FOLLOW,
     )
 }
 
@@ -2826,15 +2845,17 @@ const REPOST_ARM_FROM: &str = "reposts rp JOIN dids rpa ON rpa.id = rp.author \
 const REPOST_URI: &str = "at_uri(rp.author, 3::smallint, rp.rkey)";
 
 /// `$1` does not fully mute `did` (an SQL expression), directly or through
-/// a moderation list that applies, as on the public timeline.
+/// a moderation list that applies, as on the public timeline; a list not
+/// while `$1` follows `did` ([`subscriber_follows`]).
 fn not_muted(did: &str) -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM mutes m WHERE m.viewer_did = $1 AND m.subject_did = {did} AND m.scope = 'full') \
          AND NOT EXISTS (SELECT 1 FROM list_references r \
                          JOIN subscribed_lists l ON l.list_uri = r.list_uri \
                          JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
-                         WHERE r.member_did = $1 AND i.subject_did = {did} AND {applies})",
+                         WHERE r.member_did = $1 AND i.subject_did = {did} AND {applies} AND NOT {follows})",
         applies = crate::hydration::APPLIES,
+        follows = subscriber_follows("$1", did),
     )
 }
 
@@ -3547,7 +3568,8 @@ pub(super) async fn notification_rows(
 ///   block that applies ([`blocked`]);
 /// - no full mute of its author, and no scoped mute of its reason (a repost
 ///   mute: `repost`; a quote mute: `quote`);
-/// - no moderation list of the recipient's that applies names its author;
+/// - no moderation list of the recipient's that applies names its author,
+///   unless the recipient follows it ([`subscriber_follows`]);
 /// - no muted thread: the record, the root it claims, the subject, or the
 ///   subject's own claimed root is a muted root;
 /// - no enforced `!takedown` on its record or its author;
@@ -3566,7 +3588,7 @@ fn notification_kept() -> String {
          AND NOT EXISTS (SELECT 1 FROM list_references r \
                          JOIN subscribed_lists l ON l.list_uri = r.list_uri \
                          JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
-                         WHERE r.member_did = $1 AND i.subject_did = n.author_did AND {applies}) \
+                         WHERE r.member_did = $1 AND i.subject_did = n.author_did AND {applies} AND NOT {follows}) \
          AND NOT EXISTS (SELECT 1 FROM thread_mutes t WHERE t.viewer_did = $1 AND t.root_uri IN ( \
                n.record_uri, n.record_root, n.reason_subject, \
                (SELECT s.reply_root_uri FROM private_posts s WHERE s.uri = n.reason_subject), \
@@ -3575,6 +3597,7 @@ fn notification_kept() -> String {
          AND {PREFERRED}",
         blocked = blocked("$1", "n.author_did"),
         applies = crate::hydration::APPLIES,
+        follows = subscriber_follows("$1", "n.author_did"),
     )
 }
 
