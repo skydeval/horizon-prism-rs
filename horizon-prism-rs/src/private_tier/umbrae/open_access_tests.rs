@@ -454,3 +454,51 @@ async fn a_ban_freezes_then_purges() {
     assert!(member);
     db.drop_db().await;
 }
+
+/// Turning open access off: within `retention_days` nothing is dropped;
+/// past it, a space only an Umbrae user kept goes and one a member reads
+/// stays; 0 drops nothing; on again before then keeps everything.
+#[tokio::test]
+async fn the_close_sweep_drops_only_what_umbrae_users_alone_kept() {
+    let Some((db, host, u, _)) = setup("umbrae_open_close").await else { return };
+    people(&u.pool, &[CAROL]).await;
+    host.account(DAVE);
+    let alone = umbrae::space::group_space(DAVE, "3mgggggggggg2").expect("space");
+    let shared = umbrae::space::group_space(DAVE, "3mhhhhhhhhhh2").expect("space");
+    host.group(&alone, &umbrae::space::group_policy(None), &[]);
+    host.group(&shared, &umbrae::space::group_policy(None), &[(CAROL, true, false)]);
+    let mut ids = Vec::new();
+    for s in [&alone, &shared] {
+        host.put(s, DAVE, "tools.umbrae.post", &tid(100), &post("x"));
+        let (_, id) = delegate(&host, &u, DAVE, s).await;
+        let id = id.expect("id");
+        u.sync_one(id, false).await.expect("sync");
+        ids.push(id);
+    }
+    sqlx::query("INSERT INTO umbrae_open_users (did) VALUES ($1)").bind(DAVE).execute(&u.pool).await.expect("user");
+    switches(&u, true);
+    u.open_switched(true).await.expect("on");
+    switches(&u, false);
+    u.open_switched(false).await.expect("off");
+    let age = async |u: &Umbrae| {
+        sqlx::query("UPDATE worker_state SET value = to_jsonb(now() - interval '31 days') WHERE key = $1").bind(super::super::open_close::CLOSED_KEY).execute(&u.pool).await.expect("age");
+    };
+    assert_eq!(u.close_sweep().await.expect("sweep"), 0, "within the window");
+    // 0 keeps them until the usual stale drop.
+    u.live.get().expect("live").update(|v| v.umbrae_open_retention_days = 0);
+    age(&u).await;
+    assert_eq!(u.close_sweep().await.expect("sweep"), 0, "0 drops nothing");
+    // On again before the window: the close time goes, nothing is dropped.
+    u.live.get().expect("live").update(|v| v.umbrae_open_retention_days = 30);
+    u.open_switched(true).await.expect("on");
+    assert_eq!(u.close_sweep().await.expect("sweep"), 0, "no close time");
+    // Off for longer than the window: the space only it kept goes.
+    u.open_switched(false).await.expect("off");
+    age(&u).await;
+    assert_eq!(u.close_sweep().await.expect("sweep"), 1);
+    assert!(u.held(ids[0]).is_none(), "only the Umbrae user kept it");
+    assert!(u.held(ids[1]).is_some(), "a member reads it");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM umbrae_open_users").fetch_one(&u.pool).await.expect("count");
+    assert_eq!(left, 0, "its row goes");
+    db.drop_db().await;
+}

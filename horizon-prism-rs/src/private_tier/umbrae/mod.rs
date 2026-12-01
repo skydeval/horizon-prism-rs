@@ -37,6 +37,7 @@ pub(crate) mod membership;
 pub(crate) mod moves;
 pub(crate) mod notifications;
 pub(crate) mod notify;
+pub(crate) mod open_close;
 pub(crate) mod prefs_history;
 pub(crate) mod private_accounts;
 pub(crate) mod private_notifications;
@@ -436,6 +437,7 @@ pub(crate) async fn start(
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_ban_purges()));
+        tasks.push(tokio::spawn(Arc::clone(&umbrae).run_open_watch()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_communities()));
         // Host moves from the firehose's `#identity` events.
         if let Some(rx) = moves::listen() {

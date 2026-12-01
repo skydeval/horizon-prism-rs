@@ -11,6 +11,8 @@
 //!   writer rows nothing names.
 //! - A space unserved since a `SpaceNotFound` after its authority moved
 //!   (Umbrae v0.9.0) goes 72 hours later.
+//! - Open Umbrae's close sweep ([`Umbrae::close_sweep`]); a banned
+//!   authority's spaces are kept for its purge.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,6 +62,9 @@ impl Umbrae {
             self.delete_space(id).await?;
             out.dropped += 1;
         }
+        // Open Umbrae turned off: the spaces only Umbrae users kept, past
+        // `umbrae.open_access.retention_days`.
+        out.dropped += self.close_sweep().await?;
         if self.cfg.stale_days == 0 {
             return Ok(out);
         }
