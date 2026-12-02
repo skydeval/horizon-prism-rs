@@ -12,7 +12,7 @@ use umbrae_core::uri::{SpaceRecordUri, SpaceRef, is_space_uri};
 
 use super::app_views::{Family, not_found, record_view, redacted, space_refs};
 use super::cursor::Keyset;
-use super::serve::{PostRow, Visible, restricted};
+use super::serve::{PostRow, Visible, restricted, sort_bounds, sort_key, sort_sql};
 use super::{Held, Kind, Umbrae, gates};
 
 /// Rows read per pass, as a multiple of the page.
@@ -43,7 +43,7 @@ impl Row {
     }
 
     fn key(&self) -> Keyset {
-        Keyset { at: self.created_at.unwrap_or(self.first_at), uri: self.uri.clone() }
+        sort_key(self.created_at, self.first_at, &self.uri)
     }
 }
 
@@ -226,7 +226,8 @@ impl Umbrae {
 
     #[allow(clippy::too_many_arguments)]
     async fn interaction_rows(&self, viewer: &str, vis: &Visible, subject: &str, public: bool, words: &[&str], at: Option<&Keyset>, n: u32) -> Result<Vec<Row>, sqlx::Error> {
-        let (t, u) = at.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
+        let (t, u) = sort_bounds(at);
+        let sort = sort_sql("r.");
         let words: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
         let which = if public {
             "r.checked = 'post' AND r.quote = $5".to_string()
@@ -236,8 +237,8 @@ impl Umbrae {
         let sql = format!(
             "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, r.first_at, r.checked, r.created_at, r.value, r.reply_parent FROM private_space_records r \
              WHERE {} AND {which} AND r.checked = ANY($6) AND {} \
-               AND (COALESCE(r.created_at, r.first_at), r.uri COLLATE \"C\") < ($7::text::timestamptz, $8 COLLATE \"C\") \
-             ORDER BY COALESCE(r.created_at, r.first_at) DESC, r.uri COLLATE \"C\" DESC LIMIT $9",
+               AND ({sort}, r.uri COLLATE \"C\") < ($7::bigint, $8 COLLATE \"C\") \
+             ORDER BY {sort} DESC, r.uri COLLATE \"C\" DESC LIMIT $9",
             restricted("r.", "$1", "$2", "$3"),
             super::lists::not_muted_sql("$4", "r.repo"),
         );

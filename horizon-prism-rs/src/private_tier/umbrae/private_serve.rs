@@ -219,9 +219,17 @@ pub(crate) struct PaRow {
     pub cid: String,
     pub value: Vec<u8>,
     pub first_at: DateTime<Utc>,
+    pub created_at: Option<DateTime<Utc>>,
 }
 
-const ROW: &str = "repo, collection, rkey, uri, cid, value, first_at";
+impl PaRow {
+    /// Its place in a post list, by `sortAt`.
+    fn sort_key(&self) -> super::cursor::Keyset {
+        super::serve::sort_key(self.created_at, self.first_at, &self.uri)
+    }
+}
+
+const ROW: &str = "repo, collection, rkey, uri, cid, value, first_at, created_at";
 
 /// The records a value names, for redacting it in private space `space`:
 /// every whole string at any depth that is an `at:space` record URI, or an
@@ -1651,8 +1659,9 @@ impl Umbrae {
             .await
     }
 
-    /// `listRecords`: the owner's records in one collection, newest first by
-    /// rkey; the five native collections only, never the rules or
+    /// `listRecords`: the owner's records in one collection, newest first:
+    /// posts by `(sortAt, uri)`, the others by rkey; the five native
+    /// collections only, never the rules or
     /// approvals. Empty alike for nothing there and not allowed. A block
     /// either way with the owner, public, list or hidden, is refused as
     /// `getAuthorFeed` refuses it (Umbrae v0.10.8): `BlockedActor` when the
@@ -1682,23 +1691,52 @@ impl Umbrae {
         if !self.admits(actor, viewer, &mut memo).await? {
             return empty;
         }
-        let rows: Vec<PaRow> = sqlx::query_as(&format!(
-            "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND checked = $4 \
-               AND ($5::text IS NULL OR rkey COLLATE \"C\" < $5 COLLATE \"C\") ORDER BY rkey COLLATE \"C\" DESC LIMIT $6"
-        ))
-        .bind(h.id)
-        .bind(actor)
-        .bind(collection)
-        .bind(word)
-        .bind(after)
-        .bind(i64::from(limit) + 1)
-        .fetch_all(&self.pool)
-        .await?;
+        // Posts run newest first by `(sortAt, uri)`, their cursor that
+        // place; other records by rkey. A posts cursor naming no place ends
+        // the list.
+        let posts = word == "pa_post";
+        let rows: Vec<PaRow> = if posts {
+            let place = match after {
+                Some(a) => match cursor_parts(a) {
+                    Some(p) => Some(p),
+                    None => return empty,
+                },
+                None => None,
+            };
+            let (t, u) = place.map_or_else(|| (i64::MAX, String::new()), |(at, k)| (at.timestamp_millis(), k));
+            let sort = super::serve::sort_sql("");
+            sqlx::query_as(&format!(
+                "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND checked = $4 \
+                   AND ({sort}, uri COLLATE \"C\") < ($5::bigint, $6 COLLATE \"C\") ORDER BY {sort} DESC, uri COLLATE \"C\" DESC LIMIT $7"
+            ))
+            .bind(h.id)
+            .bind(actor)
+            .bind(collection)
+            .bind(word)
+            .bind(t)
+            .bind(u)
+            .bind(i64::from(limit) + 1)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as(&format!(
+                "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND checked = $4 \
+                   AND ($5::text IS NULL OR rkey COLLATE \"C\" < $5 COLLATE \"C\") ORDER BY rkey COLLATE \"C\" DESC LIMIT $6"
+            ))
+            .bind(h.id)
+            .bind(actor)
+            .bind(collection)
+            .bind(word)
+            .bind(after)
+            .bind(i64::from(limit) + 1)
+            .fetch_all(&self.pool)
+            .await?
+        };
         let more = rows.len() > limit as usize;
         let mut out = Vec::new();
         let mut last = None;
         for row in rows.iter().take(limit as usize) {
-            last = Some(row.rkey.clone());
+            last = Some(if posts { cursor_text(row.sort_key().at, &row.uri) } else { row.rkey.clone() });
             if SpaceRecordUri::parse(&row.uri).is_ok_and(|u| h.state.is_taken_down(&u)) {
                 continue;
             }
@@ -1822,13 +1860,15 @@ impl Umbrae {
 
     /// The in-boundary interactions with a record of forms `forms` in the
     /// private space `space_id`, after `pos`: up to `n`, newest first by
-    /// `(first_at, uri)`.
+    /// `(sortAt, uri)`.
     async fn inboundary(&self, space_id: i64, words: &[String], forms: &[String], pos: Option<&(DateTime<Utc>, String)>, n: usize) -> Result<Batch, sqlx::Error> {
         let (at, key) = pos.map_or((None, String::new()), |(a, k)| (Some(*a), k.clone()));
+        // `sortAt` as a time, to the millisecond, beside the public sources'.
+        let sort = "date_trunc('milliseconds', LEAST(first_at, COALESCE(created_at, first_at)))";
         let rows: Vec<PaRow> = sqlx::query_as(&format!(
             "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND checked = ANY($2) AND (reply_parent = ANY($3) OR quote = ANY($3)) \
-               AND ($4::timestamptz IS NULL OR (first_at, uri COLLATE \"C\") < ($4, $5 COLLATE \"C\")) \
-             ORDER BY first_at DESC, uri COLLATE \"C\" DESC LIMIT $6"
+               AND ($4::timestamptz IS NULL OR ({sort}, uri COLLATE \"C\") < ($4, $5 COLLATE \"C\")) \
+             ORDER BY {sort} DESC, uri COLLATE \"C\" DESC LIMIT $6"
         ))
         .bind(space_id)
         .bind(words)
@@ -1838,11 +1878,11 @@ impl Umbrae {
         .bind(i64::try_from(n).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
-        let last = rows.last().filter(|_| rows.len() >= n).map(|r| (r.first_at, r.uri.clone()));
+        let last = rows.last().filter(|_| rows.len() >= n).map(|r| (r.sort_key().at, r.uri.clone()));
         let cands = rows
             .into_iter()
             .map(|r| Cand {
-                at: r.first_at,
+                at: r.sort_key().at,
                 collection: match r.collection.as_str() {
                     pa::LIKE => pa::LIKE,
                     pa::REPOST => pa::REPOST,
@@ -2134,7 +2174,8 @@ impl Umbrae {
             let forms: Vec<String> = SpaceRecordUri::parse(uri).map(|u| pa::forms(&u)).unwrap_or_else(|_| vec![uri.to_string()]);
             let cap = super::app_views::REPLIES_PER_NODE;
             let rows: Vec<PaRow> = sqlx::query_as(&format!(
-                "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND checked = 'pa_post' AND reply_parent = ANY($2) ORDER BY first_at, uri COLLATE \"C\" LIMIT $3"
+                "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND checked = 'pa_post' AND reply_parent = ANY($2) ORDER BY {}, uri COLLATE \"C\" LIMIT $3",
+                super::serve::sort_sql("")
             ))
             .bind(h.id)
             .bind(&forms)

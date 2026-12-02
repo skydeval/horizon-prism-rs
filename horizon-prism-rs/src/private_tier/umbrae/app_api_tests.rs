@@ -150,6 +150,52 @@ async fn space_timeline() {
     w.db.drop_db().await;
 }
 
+/// Lists run by `sortAt`, the earlier of `createdAt` and Prism's first
+/// sighting: a future-dated post sits at its first sighting, under a post
+/// seen after it; a back-dated one at its `createdAt`, under the older
+/// posts. Pages follow the same order.
+#[tokio::test]
+async fn space_timeline_by_sort_at() {
+    let Some(w) = world("umbrae_app_sort_at").await else { return };
+    let m = umbrae_lexicons::SPACE_GET_TIMELINE;
+    w.host.put(&w.g, BOB, POST, &tid(300), &json!({"$type": POST, "text": "future", "createdAt": "2099-01-01T00:00:00.000Z"}));
+    w.u.sync_one(w.gid, false).await.expect("sync");
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    w.host.put(&w.g, BOB, POST, &tid(301), &json!({"$type": POST, "text": "newer", "createdAt": now}));
+    w.host.put(&w.g, BOB, POST, &tid(302), &json!({"$type": POST, "text": "back", "createdAt": "2020-01-01T00:00:00.000Z"}));
+    w.u.sync_one(w.gid, false).await.expect("sync");
+    let (status, v) = (w.get)(m, String::new(), CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    let texts: Vec<&str> = v["items"].as_array().expect("items").iter().filter_map(|i| i["post"]["record"]["value"]["text"].as_str()).collect();
+    assert_eq!(texts, ["newer", "future", "re", "bob one", "back"], "{v}");
+    let sort_of = |text: &str| v["items"].as_array().and_then(|a| a.iter().find(|i| i["post"]["record"]["value"]["text"] == text)).map(|i| i["sortAt"].clone());
+    assert_ne!(sort_of("future"), Some(json!("2099-01-01T00:00:00.000Z")), "a future date isn't its place");
+    assert_eq!(sort_of("back"), Some(json!("2020-01-01T00:00:00.000Z")));
+    // Paged one at a time: the same order.
+    let (mut paged, mut cursor) = (Vec::new(), None::<String>);
+    loop {
+        let query = cursor.as_deref().map_or_else(|| "limit=1".to_string(), |c| format!("limit=1&cursor={}", q(c)));
+        let (status, page) = (w.get)(m, query, CAROL).await;
+        assert_eq!(status, 200, "{page}");
+        paged.extend(page["items"].as_array().expect("items").iter().filter_map(|i| i["post"]["record"]["value"]["text"].as_str().map(str::to_string)));
+        match page["cursor"].as_str() {
+            Some(c) if paged.len() < 10 => cursor = Some(c.to_string()),
+            _ => break,
+        }
+    }
+    assert_eq!(paged, texts);
+    // A thread's replies, oldest first by the same key.
+    let r = json!({"uri": w.b1, "cid": v["items"].as_array().and_then(|a| a.iter().find(|i| i["post"]["record"]["uri"] == json!(w.b1))).map(|i| i["post"]["record"]["cid"].clone())});
+    w.host.put(&w.g, BOB, POST, &tid(303), &json!({"$type": POST, "text": "late future", "createdAt": "2099-01-01T00:00:00.000Z", "reply": {"root": r, "parent": r}}));
+    w.host.put(&w.g, ALICE, POST, &tid(304), &json!({"$type": POST, "text": "early", "createdAt": "2020-01-01T00:00:00.000Z", "reply": {"root": r, "parent": r}}));
+    w.u.sync_one(w.gid, false).await.expect("sync");
+    let (status, t) = (w.get)(umbrae_lexicons::SPACE_GET_POST_THREAD, format!("uri={}", q(&w.b1)), CAROL).await;
+    assert_eq!(status, 200, "{t}");
+    let replies: Vec<&str> = t["thread"]["replies"].as_array().expect("replies").iter().filter_map(|n| n["post"]["record"]["value"]["text"].as_str()).collect();
+    assert_eq!(replies, ["early", "re", "late future"], "{t}");
+    w.db.drop_db().await;
+}
+
 /// `getPostThread`, `listInteractions` and `getRecords` in the space family.
 #[tokio::test]
 async fn space_threads_interactions_and_records() {

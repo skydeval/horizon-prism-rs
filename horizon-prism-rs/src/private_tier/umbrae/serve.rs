@@ -63,6 +63,7 @@ struct FeedRow {
     uri: String,
     cid: String,
     created_at: Option<DateTime<Utc>>,
+    first_at: DateTime<Utc>,
     cid_at: DateTime<Utc>,
     reply_parent: Option<String>,
 }
@@ -221,6 +222,29 @@ pub(crate) fn restricted(alias: &str, spaces: &str, s: &str, r: &str) -> String 
     format!("{alias}space_id = ANY({spaces}) AND ({alias}space_id, {alias}repo) IN (SELECT * FROM unnest({s}::bigint[], {r}::text[]))")
 }
 
+/// SQL: a row's `sortAt` in Unix milliseconds, for `alias` (with its dot):
+/// the earlier of its `createdAt` and Prism's first sighting of it, as
+/// `umbrae::private::sort_at` gives it. Post lists run by it, then by URI,
+/// so a future-dated post sits at its first sighting and a back-dated one
+/// at its `createdAt`.
+pub(crate) fn sort_sql(alias: &str) -> String {
+    super::private_timeline::ms_sql(&format!("LEAST({alias}first_at, COALESCE({alias}created_at, {alias}first_at))"))
+}
+
+/// A row's place in a post list: `sortAt` by `umbrae::private::sort_at`,
+/// then its URI.
+pub(crate) fn sort_key(created_at: Option<DateTime<Utc>>, first_at: DateTime<Utc>, uri: &str) -> Keyset {
+    let first = first_at.timestamp_millis();
+    let ms = created_at.map_or(first, |c| umbrae::private::sort_at(&c.to_rfc3339_opts(SecondsFormat::Micros, true), first));
+    Keyset { at: DateTime::from_timestamp_millis(ms).unwrap_or(first_at), uri: uri.to_string() }
+}
+
+/// The binds of a position in a [`sort_sql`] list: `sortAt` in Unix
+/// milliseconds and the URI; above every row with none.
+pub(crate) fn sort_bounds(at: Option<&Keyset>) -> (i64, String) {
+    at.map_or_else(|| (i64::MAX, String::new()), |k| (k.at.timestamp_millis(), k.uri.clone()))
+}
+
 impl Umbrae {
     /// `$visible` and its allow-list for `viewer`: the spaces of
     /// `candidate_spaces` passing `may_see` (one space when `space` is
@@ -267,11 +291,12 @@ impl Umbrae {
         Ok(out)
     }
 
-    /// A page of posts and reposts newest first by `(created_at, uri)`,
-    /// restricted to `vis` (and to `actor`'s repo when given), older than
-    /// `at`: one query over both (§29.7).
+    /// A page of posts and reposts newest first by `(sortAt, uri)`,
+    /// restricted to `vis` (and to `actor`'s repo when given), after `at`:
+    /// one query over both (§29.7).
     async fn keyset_posts(&self, viewer: &str, vis: &Visible, actor: Option<&str>, at: Option<&Keyset>, limit: u32) -> Result<Vec<FeedRow>, sqlx::Error> {
-        let (t, u) = at.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
+        let (t, u) = sort_bounds(at);
+        let sort = sort_sql("r.");
         let by_actor = if actor.is_some() { " AND r.repo = $8" } else { "" };
         // In a feed, not an author's: a post, or a repost by or of an
         // account the viewer mutes through a subscribed list, is no item.
@@ -289,13 +314,13 @@ impl Umbrae {
         // here, nor is a reply its root's threadgate gates for the
         // viewer, or a repost of one: left out before the limit.
         let sql = format!(
-            "SELECT r.space_id, r.repo, r.collection, r.uri, r.cid, r.created_at, r.cid_at, r.reply_parent FROM private_space_records r \
+            "SELECT r.space_id, r.repo, r.collection, r.uri, r.cid, r.created_at, r.first_at, r.cid_at, r.reply_parent FROM private_space_records r \
              WHERE r.checked IN ('post', 'repost') AND {}{by_actor}{unmuted} \
                AND (r.checked <> 'repost' OR {}) \
                AND (r.checked <> 'post' OR NOT {}) \
                AND (r.checked <> 'repost' OR NOT EXISTS (SELECT 1 FROM private_space_records rs WHERE rs.uri = r.reply_parent AND rs.checked = 'post' AND {})) \
-               AND (r.created_at, r.uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") \
-             ORDER BY r.created_at DESC, r.uri COLLATE \"C\" DESC LIMIT $4",
+               AND ({sort}, r.uri COLLATE \"C\") < ($2::bigint, $3 COLLATE \"C\") \
+             ORDER BY {sort} DESC, r.uri COLLATE \"C\" DESC LIMIT $4",
             restricted("r.", "$1", "$5", "$6"),
             blocklists::not_listed_by("r.repo", &["r.reply_parent"]),
             gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$7", stale),
@@ -320,7 +345,7 @@ impl Umbrae {
         for _ in 0..=REFILLS {
             let rows = self.keyset_posts(viewer, vis, actor, at.as_ref(), limit).await?;
             let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);
-            let last = rows.last().and_then(|r| Some(Keyset { at: r.created_at?, uri: r.uri.clone() }));
+            let last = rows.last().map(|r| sort_key(r.created_at, r.first_at, &r.uri));
             page.items.extend(self.feed_items(viewer, rows).await?);
             page.next = if full { last.clone() } else { None };
             if !page.items.is_empty() || !full {
@@ -1223,8 +1248,9 @@ impl Umbrae {
         Ok(Some((node, public_parent)))
     }
 
-    /// Replies to `uri` the viewer may see, to `depth`, oldest first: each
-    /// level at most 100 rows of the allow-list `vis` (§30.1), then
+    /// Replies to `uri` the viewer may see, to `depth`, oldest first by
+    /// `(sortAt, uri)`: each level at most 100 rows of the allow-list `vis`
+    /// (§30.1), then
     /// the list views' gate as the backstop.
     async fn replies(&self, viewer: &str, vis: &Visible, uri: &str, depth: u32) -> Result<Vec<Value>, sqlx::Error> {
         if depth == 0 || vis.none_allowed() {
@@ -1237,11 +1263,12 @@ impl Umbrae {
         // for the viewer only.
         let rows: Vec<PostRow> = sqlx::query_as(&format!(
             "SELECT {POST_COLUMNS} FROM private_space_records r WHERE r.checked = 'post' AND r.reply_parent = $1 AND {} AND {} AND NOT {} AND {} \
-             ORDER BY r.created_at, r.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}",
+             ORDER BY {sort}, r.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}",
             restricted("r.", "$2", "$3", "$4"),
             blocklists::not_listed_by("r.repo", &["r.reply_parent", "r.reply_root"]),
             gates::gated_sql("r.repo", "r.uri", "r.reply_root", "$5", self.cfg.serve_stale_mins),
-            super::lists::not_muted_sql("$5", "r.repo")
+            super::lists::not_muted_sql("$5", "r.repo"),
+            sort = sort_sql("r."),
         ))
         .bind(uri)
         .bind(&vis.spaces)
@@ -1364,11 +1391,12 @@ impl Umbrae {
             "SELECT p.parent, r.space_id, r.repo, r.uri, r.cid, r.cid_at FROM unnest($1::text[]) AS p(parent) \
              CROSS JOIN LATERAL (SELECT {POST_COLUMNS} FROM private_space_records x \
                WHERE x.checked = 'post' AND x.reply_parent = p.parent AND {} AND {} AND NOT {} AND {}{scoped} \
-               ORDER BY x.created_at, x.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}) AS r",
+               ORDER BY {sort}, x.uri COLLATE \"C\" LIMIT {REPLIES_PER_NODE}) AS r",
             restricted("x.", "$2", "$3", "$4"),
             blocklists::not_listed_by("x.repo", &["x.reply_parent", "x.reply_root"]),
             gates::gated_sql("x.repo", "x.uri", "x.reply_root", "$5", self.cfg.serve_stale_mins),
-            super::lists::not_muted_sql("$5", "x.repo")
+            super::lists::not_muted_sql("$5", "x.repo"),
+            sort = sort_sql("x."),
         );
         let mut q = sqlx::query_as::<_, (String, i64, String, String, String, DateTime<Utc>)>(&sql).bind(asked).bind(&vis.spaces).bind(&vis.pair_s).bind(&vis.pair_r).bind(viewer);
         if let Some((p, s)) = scope {

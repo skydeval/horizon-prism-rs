@@ -81,9 +81,13 @@ pub(crate) async fn write_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
                 .take(umbrae_lexicons::MAX_FEEDS_PER_POST)
                 .collect();
             if !feeds.is_empty() {
+                // Kept at its `sortAt`: the earlier of its `createdAt` and
+                // the row's first sighting.
                 sqlx::query(
                     "INSERT INTO private_umbrae_feed_posts (space_id, repo, collection, rkey, feed_uri, post_uri, author, created_at) \
-                     SELECT $1, $2, $3, $4, f, $5, $2, $6 FROM unnest($7::text[]) AS u (f) ON CONFLICT DO NOTHING",
+                     SELECT $1, $2, $3, $4, f, $5, $2, \
+                       LEAST($6, COALESCE((SELECT x.first_at FROM private_space_records x WHERE x.space_id = $1 AND x.repo = $2 AND x.collection = $3 AND x.rkey = $4), $6)) \
+                     FROM unnest($7::text[]) AS u (f) ON CONFLICT DO NOTHING",
                 )
                 .bind(space_id)
                 .bind(&r.repo)
@@ -236,7 +240,8 @@ impl Umbrae {
     }
 
     /// `getFeedPosts`: the posts sent to a feed the viewer may see, by its
-    /// current authors, newest first; each passes the views' checks.
+    /// current authors, newest first by `(sortAt, uri)`; each passes the
+    /// views' checks.
     ///
     /// # Errors
     ///
@@ -247,15 +252,17 @@ impl Umbrae {
             return Ok(page);
         }
         let limit = limit.clamp(1, MAX_LIMIT);
-        let (t, u) = cursor.as_ref().map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
+        let (t, u) = super::serve::sort_bounds(cursor.as_ref());
+        // The row's time is its `sortAt` (see `write_row`), in milliseconds.
+        let sort = super::private_timeline::ms_sql("fp.created_at");
         // A post by an account the viewer mutes through a subscribed list
         // is left out, for the viewer only.
         let rows: Vec<FeedPost> = sqlx::query_as(&format!(
             "SELECT r.space_id, r.repo, r.uri, r.cid, r.cid_at, fp.created_at FROM private_umbrae_feed_posts fp \
              JOIN private_umbrae_feed_authors fa ON fa.feed_uri = fp.feed_uri AND fa.did = fp.author \
              JOIN private_space_records r ON r.space_id = fp.space_id AND r.repo = fp.repo AND r.collection = fp.collection AND r.rkey = fp.rkey AND r.checked = 'post' \
-             WHERE fp.feed_uri = $1 AND (fp.created_at, fp.post_uri COLLATE \"C\") < ($2::text::timestamptz, $3 COLLATE \"C\") AND {} \
-             ORDER BY fp.created_at DESC, fp.post_uri COLLATE \"C\" DESC LIMIT $4",
+             WHERE fp.feed_uri = $1 AND ({sort}, fp.post_uri COLLATE \"C\") < ($2::bigint, $3 COLLATE \"C\") AND {} \
+             ORDER BY {sort} DESC, fp.post_uri COLLATE \"C\" DESC LIMIT $4",
             super::lists::not_muted_sql("$5", "r.repo")
         ))
         .bind(feed)
@@ -266,7 +273,7 @@ impl Umbrae {
         .fetch_all(&self.pool)
         .await?;
         let full = rows.len() == usize::try_from(limit).unwrap_or(usize::MAX);
-        let last = rows.last().map(|r| Keyset { at: r.5, uri: r.2.clone() });
+        let last = rows.last().map(|r| super::serve::sort_key(Some(r.5), r.5, &r.2));
         let posts: Vec<PostRow> = rows.into_iter().map(|(space_id, repo, uri, cid, cid_at, _)| PostRow { space_id, repo, uri, cid, cid_at }).collect();
         page.items = self.views(viewer, posts, true).await?.into_iter().map(|v| json!({"post": v})).collect();
         page.next = if full { last } else { None };

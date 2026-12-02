@@ -267,6 +267,8 @@ mod tests {
             "0115_umbrae_prefs_receipts",
             // Umbrae v0.11.0: the replies under public posts held before its rule.
             "0116_umbrae_grandfathered_replies",
+            // Umbrae post lists by sortAt.
+            "0117_umbrae_sort_at",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
