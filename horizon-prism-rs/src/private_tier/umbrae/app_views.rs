@@ -141,6 +141,9 @@ pub(crate) struct Ahead {
     others: HashSet<String>,
     /// Public quoted posts whose quotes are detached.
     detached_public: HashSet<String>,
+    /// The spaces of the answer's posts the viewer may write in
+    /// (`umbrae::access::can_write`), by URI.
+    writes: HashSet<String>,
 }
 
 impl Ahead {
@@ -253,6 +256,20 @@ impl Umbrae {
                     ahead.detached_public.insert(q);
                 }
             }
+        }
+        // The posts' spaces the viewer may write in, for `replyDisabled`.
+        let mut spaces: Vec<std::sync::Arc<super::Held>> = Vec::new();
+        for v in views {
+            if let Some(h) = v["space"].as_str().and_then(|s| self.held_space(s))
+                && !spaces.iter().any(|x| x.id == h.id)
+            {
+                spaces.push(h);
+            }
+        }
+        if !spaces.is_empty() {
+            let dids: Vec<String> = spaces.iter().map(|h| h.space.authority().to_string()).collect();
+            let ctx = self.ctx(Some(viewer), &dids, false).await?;
+            ahead.writes = spaces.iter().filter(|h| umbrae::access::can_write(viewer, &self.seen_state(viewer, h), &ctx)).map(|h| h.space.to_string()).collect();
         }
         Ok(ahead)
     }
@@ -370,7 +387,12 @@ impl Umbrae {
                 let role = SpaceRecordUri::parse(uri).ok().and_then(|u| self.kept().of_space(u.space()).and_then(|c| c.role(viewer)));
                 umbrae::app::reply_disabled(role, gate_refuses, blocked_above)
             }
-            Family::Space => gate_refuses || blocked_above,
+            // A viewer who can't write in the post's space (a reader, or an
+            // everyone-space account admitted for read alone) can't reply.
+            Family::Space => {
+                let writes = v["space"].as_str().is_some_and(|s| ahead.writes.contains(s));
+                !writes || gate_refuses || blocked_above
+            }
         };
         state["replyDisabled"] = json!(reply_disabled);
         out["viewer"] = state;

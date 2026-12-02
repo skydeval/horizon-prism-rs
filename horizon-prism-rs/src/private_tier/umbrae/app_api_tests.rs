@@ -244,6 +244,33 @@ async fn served_only_with_a_live_credential() {
     w.db.drop_db().await;
 }
 
+/// `replyDisabled` in the space family: a reader can't reply; a writer can,
+/// until the root's threadgate stops it; the root's author always can.
+#[tokio::test]
+async fn reply_disabled_follows_write_access() {
+    let Some(w) = world("umbrae_app_reply_disabled").await else { return };
+    let disabled = |who: &'static str| {
+        let get = &w.get;
+        let b1 = w.b1.clone();
+        async move {
+            let (status, v) = get(umbrae_lexicons::SPACE_GET_POST_THREAD, format!("uri={}", q(&b1)), who).await;
+            assert_eq!(status, 200, "{v}");
+            v["thread"]["post"]["viewer"]["replyDisabled"].as_bool().expect("replyDisabled")
+        }
+    };
+    assert!(disabled(CAROL).await, "a reader");
+    assert!(!disabled(BOB).await, "a writer");
+    assert!(!disabled(ALICE).await, "the authority writes");
+    // A threadgate on Bob's post admitting nobody: Alice is stopped, Bob
+    // never is.
+    w.host.put(&w.g, BOB, "tools.umbrae.threadgate", &tid(100), &json!({"$type": "tools.umbrae.threadgate", "post": w.b1, "allow": [], "createdAt": "2026-11-14T10:05:00.000Z"}));
+    w.u.sync_one(w.gid, false).await.expect("sync");
+    assert!(disabled(ALICE).await, "gated");
+    assert!(!disabled(BOB).await, "the root's author");
+    assert!(disabled(CAROL).await);
+    w.db.drop_db().await;
+}
+
 /// `getPostThread`, `listInteractions` and `getRecords` in the space family.
 #[tokio::test]
 async fn space_threads_interactions_and_records() {
