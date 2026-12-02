@@ -109,10 +109,10 @@ rustix = { version = "1", features = ["fs"] }
 # Already in the graph.
 zstd = "0.13"
 # Umbrae: post groups, communities, private accounts and labelers.
-umbrae-core = "0.10.16"
-umbrae-lexicons = "0.10.16"
-umbrae = "0.10.16"
-umbrae-sync = "0.10.16"
+umbrae-core = "0.11.0"
+umbrae-lexicons = "0.11.0"
+umbrae = "0.11.0"
+umbrae-sync = "0.11.0"
 # The confidential client's key and its attestations. Already in the graph.
 p256 = { version = "0.13", features = ["ecdsa"] }
 # Badge images (badge design v1 §3): an SVG rasterised by resvg (no text,

@@ -131,7 +131,7 @@ impl World {
     }
 
     async fn pref(&self, who: &str) -> NewPosts {
-        self.u.notify_prefs(who).await.expect("prefs").map_or(NewPosts::Off, |h| h.current())
+        self.u.notify_prefs(who).await.expect("prefs").map_or(NewPosts::Off, |h| match h.current() { umbrae::notify::Source::Record(l) => l, umbrae::notify::Source::Receipts => NewPosts::Off })
     }
 
     /// Write `who`'s preference record (`None`: delete it) and sync their

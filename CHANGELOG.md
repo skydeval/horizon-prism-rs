@@ -29,6 +29,8 @@ released.
 
 ### Changed
 
+- Umbrae 0.11.0. `tools.umbrae.community.registerProfile` and
+  `registerBlocks`, removed from Umbrae, are still served.
 - A refused Communities or Appearance form stays on its page, with the
   fields as typed.
 - `tools.cairn.appview.getRecordVersions` also takes POST with a JSON body.

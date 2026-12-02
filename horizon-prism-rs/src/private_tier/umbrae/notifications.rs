@@ -40,7 +40,7 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use umbrae::notify::{NewPosts, PrefsHistory};
+use umbrae::notify::{NewPosts, PrefsHistory, Receipts, Source};
 use umbrae_core::uri::SpaceRecordUri;
 use umbrae_lexicons::Record;
 
@@ -136,14 +136,34 @@ struct Intervals {
 }
 
 impl Intervals {
-    /// The spans of `history` whose level `keep` accepts.
-    fn of(history: &PrefsHistory, keep: impl Fn(NewPosts) -> bool) -> Self {
+    /// The spans of `history` whose level `keep` accepts; where the
+    /// receipts govern, the spans of `receipts` whose level it accepts.
+    fn of(history: &PrefsHistory, receipts: &Receipts, keep: impl Fn(NewPosts) -> bool) -> Self {
         let v = history.versions();
         let mut out = Self::default();
-        for (i, (at, level)) in v.iter().enumerate() {
-            if keep(*level) {
-                out.lo.push(*at);
-                out.hi.push(v.get(i + 1).map_or(i64::MAX, |(next, _)| *next));
+        for (i, (at, source)) in v.iter().enumerate() {
+            let end = v.get(i + 1).map_or(i64::MAX, |(next, _)| *next);
+            match source {
+                Source::Record(level) => {
+                    if keep(*level) {
+                        out.lo.push(*at);
+                        out.hi.push(end);
+                    }
+                }
+                Source::Receipts => {
+                    let r = receipts.receipts();
+                    for (j, rc) in r.iter().enumerate() {
+                        if !keep(rc.level) {
+                            continue;
+                        }
+                        let next = r.get(j + 1).map_or(i64::MAX, |n| n.at_ms);
+                        let (lo, hi) = (rc.at_ms.max(*at), next.min(rc.expires_ms).min(end));
+                        if lo < hi {
+                            out.lo.push(lo);
+                            out.hi.push(hi);
+                        }
+                    }
+                }
             }
         }
         out
@@ -160,6 +180,7 @@ impl Intervals {
 /// `all`, Prism's community spaces under `all` alone.
 struct PostSource {
     history: PrefsHistory,
+    receipts: Receipts,
     parts: Vec<(Visible, Intervals)>,
 }
 
@@ -250,13 +271,14 @@ impl Umbrae {
     /// covered any of the viewer's readable spaces.
     async fn post_source(&self, viewer: &str, vis: &Visible) -> Result<Option<PostSource>, sqlx::Error> {
         let Some(history) = self.notify_prefs(viewer).await? else { return Ok(None) };
+        let receipts = super::prefs_history::load_receipts(&self.pool, viewer).await?;
         let held = self.all_held();
         let mut parts = Vec::new();
         // Groups and followers spaces, under `groups` or `all`; Prism's own
         // communities' spaces, under `all` alone.
         let groups = |h: &Held| covers(NewPosts::Groups, h);
         let communities = |h: &Held| covers(NewPosts::All, h) && !covers(NewPosts::Groups, h);
-        for (part, levels) in [(&groups as &dyn Fn(&Held) -> bool, Intervals::of(&history, |l| l != NewPosts::Off)), (&communities, Intervals::of(&history, |l| l == NewPosts::All))] {
+        for (part, levels) in [(&groups as &dyn Fn(&Held) -> bool, Intervals::of(&history, &receipts, |l| l != NewPosts::Off)), (&communities, Intervals::of(&history, &receipts, |l| l == NewPosts::All))] {
             if levels.is_empty() {
                 continue;
             }
@@ -266,14 +288,14 @@ impl Umbrae {
                 parts.push((v, levels));
             }
         }
-        Ok((!parts.is_empty()).then_some(PostSource { history, parts }))
+        Ok((!parts.is_empty()).then_some(PostSource { history, receipts, parts }))
     }
 
     /// Whether a new-post row notifies `viewer` now (`new_post_shown`):
     /// its value a top-level post, the level in effect at its
     /// `sort_at(createdAt, firstSeen)` covering its space, not muted by a
     /// mute Prism holds, and `can_view_record` with every block Prism holds.
-    async fn new_post_ok(&self, viewer: &str, row: &NoteRow, history: &PrefsHistory, ctx: &Ctx, muted: &HashSet<String>) -> Result<bool, sqlx::Error> {
+    async fn new_post_ok(&self, viewer: &str, row: &NoteRow, (history, receipts): (&PrefsHistory, &Receipts), ctx: &Ctx, muted: &HashSet<String>) -> Result<bool, sqlx::Error> {
         let Some(held) = self.held(row.space_id) else { return Ok(false) };
         let Ok(uri) = SpaceRecordUri::parse(&row.uri) else { return Ok(false) };
         let bytes: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM private_space_records WHERE space_id = $1 AND uri = $2 AND checked = 'post'")
@@ -283,7 +305,7 @@ impl Umbrae {
             .await?;
         let Some(map) = bytes.as_deref().and_then(super::space_uri::decode_readable) else { return Ok(false) };
         let Ok(Some(Record::Post(post))) = umbrae_lexicons::validate_record(&uri, &map) else { return Ok(false) };
-        let level = history.level_at(umbrae::private::sort_at(&post.created_at, row.first_at.timestamp_millis()));
+        let level = history.level_at(umbrae::private::sort_at(&post.created_at, row.first_at.timestamp_millis()), receipts);
         let level = if covers(level, &held) { level } else { NewPosts::Off };
         Ok(umbrae::notify::new_post_shown(viewer, &uri, &post, &self.seen_state(viewer, &held), ctx, level, muted.contains(&row.repo)))
     }
@@ -443,7 +465,7 @@ impl Umbrae {
     /// views, in order, with the reply+mention dedupe after gating. Uses a
     /// fresh `Ctx`; a new post also passes [`Umbrae::new_post_ok`] under
     /// `history`.
-    async fn gate(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>, history: Option<&PrefsHistory>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
+    async fn gate(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>, history: Option<(&PrefsHistory, &Receipts)>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
         let (invites, notes): (Vec<Note>, Vec<Note>) = notes.into_iter().partition(|n| n.reason == Reason::Invite);
         let invites = self.invite_items(viewer, invites, seen).await?;
         if invites.is_empty() {
@@ -457,7 +479,7 @@ impl Umbrae {
     }
 
     /// [`Umbrae::gate`] for every reason but a community invitation.
-    async fn gate_posts(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>, history: Option<&PrefsHistory>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
+    async fn gate_posts(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>, history: Option<(&PrefsHistory, &Receipts)>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
         if notes.is_empty() {
             return Ok(Vec::new());
         }
@@ -579,7 +601,7 @@ impl Umbrae {
                 notes.retain(|n| at_or_newer(&n.key(), f));
             }
             notes.sort_by(|a, b| newest_first(&a.key(), &b.key()).then(a.reason.cmp(&b.reason)));
-            for (k, v) in self.gate(viewer, notes, seen, posts.as_ref().map(|p| &p.history)).await? {
+            for (k, v) in self.gate(viewer, notes, seen, posts.as_ref().map(|p| (&p.history, &p.receipts))).await? {
                 if page.items.len() == limit {
                     break;
                 }
@@ -623,7 +645,7 @@ impl Umbrae {
             notes.extend(self.source(reason, viewer, (v, spans), None, Some(seen), UNREAD_READ).await?);
         }
         notes.sort_by(|a, b| newest_first(&a.key(), &b.key()).then(a.reason.cmp(&b.reason)));
-        Ok(self.gate(viewer, notes, seen, posts.as_ref().map(|p| &p.history)).await?.len().min(UNREAD_CAP))
+        Ok(self.gate(viewer, notes, seen, posts.as_ref().map(|p| (&p.history, &p.receipts))).await?.len().min(UNREAD_CAP))
     }
 
     /// Mentions of deleted accounts are removed; once, every held post's

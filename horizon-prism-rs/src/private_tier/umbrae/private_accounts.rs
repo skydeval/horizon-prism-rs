@@ -12,8 +12,14 @@ pub use umbrae_lexicons::{
     PRIVATE_LIST_INTERACTIONS as LIST_INTERACTIONS, PRIVATE_LIST_RECORDS as LIST_RECORDS, PRIVATE_LIST_REQUESTS as LIST_REQUESTS, PRIVATE_REGISTER as REGISTER,
     PRIVATE_REQUEST_FOLLOW as REQUEST_FOLLOW, PRIVATE_RULES as RULES, PRIVATE_SPACE_TYPE, PRIVATE_UNFOLLOW as UNFOLLOW, PRIVATE_UNREGISTER as UNREGISTER, PRIVATE_WITHDRAW_REQUEST as WITHDRAW_REQUEST,
     PRIVATE_APPROVAL as APPROVAL, SELF_RKEY as PRIVATE_SKEY,
-    PRIVATE_GET_UNREAD_COUNT as NOTIFICATIONS_UNREAD, PRIVATE_LIST_NOTIFICATIONS as NOTIFICATIONS_LIST, PRIVATE_UPDATE_SEEN as NOTIFICATIONS_SEEN,
 };
+
+/// Removed from Umbrae in v0.11.0 (`tools.umbrae.notification.*`); still served here.
+pub const NOTIFICATIONS_LIST: &str = "tools.umbrae.private.listNotifications";
+/// Removed from Umbrae in v0.11.0 (`tools.umbrae.notification.getUnreadCount`); still served here.
+pub const NOTIFICATIONS_UNREAD: &str = "tools.umbrae.private.getUnreadCount";
+/// Removed from Umbrae in v0.11.0 (`tools.umbrae.notification.updateSeen`); still served here.
+pub const NOTIFICATIONS_SEEN: &str = "tools.umbrae.private.updateSeen";
 
 /// Prism's own, older notifications read for owners; the notifications are
 /// `tools.umbrae.private.listNotifications`.

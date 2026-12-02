@@ -84,12 +84,13 @@ pub const LIST_MEMBERS: &str = umbrae_lexicons::COMMUNITY_LIST_MEMBERS;
 pub const DECIDE: &str = umbrae_lexicons::COMMUNITY_DECIDE;
 pub const INVITE: &str = umbrae_lexicons::COMMUNITY_INVITE;
 pub const REMOVE: &str = umbrae_lexicons::COMMUNITY_REMOVE;
-/// Not in umbrae-lexicons 0.10; served under Umbrae's NSID.
-pub const CANCEL_INVITATION: &str = "tools.umbrae.community.cancelInvitation";
+pub const CANCEL_INVITATION: &str = umbrae_lexicons::COMMUNITY_CANCEL_INVITATION;
 pub const LIST_MINE: &str = umbrae_lexicons::COMMUNITY_LIST_MINE;
 pub const REGISTER_SPACE: &str = umbrae_lexicons::COMMUNITY_REGISTER_SPACE;
-pub const REGISTER_PROFILE: &str = umbrae_lexicons::COMMUNITY_REGISTER_PROFILE;
-pub const REGISTER_BLOCKS: &str = umbrae_lexicons::COMMUNITY_REGISTER_BLOCKS;
+/// Removed from Umbrae in v0.11.0 (`tools.umbrae.space.putDelegations`); still served here.
+pub const REGISTER_PROFILE: &str = "tools.umbrae.community.registerProfile";
+/// Removed from Umbrae in v0.11.0 (`tools.umbrae.space.putDelegations`); still served here.
+pub const REGISTER_BLOCKS: &str = "tools.umbrae.community.registerBlocks";
 pub const GET_COMMUNITIES: &str = "app.nearhorizon.umbrae.getCommunities";
 
 /// The membership methods and `getCommunities`, on the hidden-post side.

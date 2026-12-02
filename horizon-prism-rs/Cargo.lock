@@ -4538,9 +4538,9 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "umbrae"
-version = "0.10.16"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "698c6dfeb50c7e0826fe4903968b18a6d9d9de6a6c7d09b031fbccb911dbc099"
+checksum = "bb761ebf5d6f6fd79420b5b8473fbf491e5d8aca81593e1ac5a264d2a8c73b2e"
 dependencies = [
  "umbrae-core",
  "umbrae-lexicons",
@@ -4548,9 +4548,9 @@ dependencies = [
 
 [[package]]
 name = "umbrae-core"
-version = "0.10.16"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41f3ba5a8c64b52b3cd4248f08d98b71acadaf42167dfd61ec3ce5948d81a2da"
+checksum = "9c7480f3c4afdeb9294202020f64fcf3fc015fdc945bc97be701d721c724fa51"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4567,9 +4567,9 @@ dependencies = [
 
 [[package]]
 name = "umbrae-lexicons"
-version = "0.10.16"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91f60b07e7cbdd9456d017e77337b5f8de4555b43e4ec432c8ffd208103ac83b"
+checksum = "73b07c7dc2130636fed0453daf4f83351ab035c7abe4ed7d9ba4c3dfbe21165b"
 dependencies = [
  "sha2",
  "umbrae-core",
@@ -4578,9 +4578,9 @@ dependencies = [
 
 [[package]]
 name = "umbrae-sync"
-version = "0.10.16"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f50a28d3e23d3039ae26322f182375338ba0d5167d62904069d72e484520452b"
+checksum = "78fdb0548ca05e7c5a5e7ff50591e1d1ac371a531c59a9e60e44f9acb59202fc"
 dependencies = [
  "base64 0.22.1",
  "p256",

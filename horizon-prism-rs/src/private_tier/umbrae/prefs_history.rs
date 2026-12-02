@@ -13,12 +13,15 @@
 //! - A record Prism held before it kept a history (or after it lost one)
 //!   starts at its own sighting: one version, from then. The start's
 //!   backfill does this for every such record at once.
+//! - Umbrae v0.11.0: each version names its source (`Source`). Losing the
+//!   only-me space hands the level to the `putPreferences` receipts
+//!   (`PrefsHistory::set_source`), stored as `[effective_ms, "receipts"]`.
 //! - Purged with the account (`super::writers`).
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use umbrae::notify::{NewPosts, PrefsHistory};
+use umbrae::notify::{NewPosts, PrefsHistory, Receipt, Receipts, Source};
 use umbrae_lexicons::{NOTIFICATION_PREFS, NotificationPrefs, Record, SELF_RKEY};
 
 use super::Umbrae;
@@ -42,14 +45,28 @@ fn history_of(s: &Stored) -> PrefsHistory {
     let versions = s
         .versions
         .as_array()
-        .map(|a| a.iter().filter_map(|v| Some((v.get(0)?.as_i64()?, NewPosts::parse(v.get(1)?.as_str())))).collect())
+        .map(|a| a.iter().filter_map(|v| Some((v.get(0)?.as_i64()?, source_of(v.get(1)?.as_str()?)))).collect())
         .unwrap_or_default();
     PrefsHistory::from_versions(s.floor_ms, versions)
 }
 
-/// The versions as stored: `[[effective_ms, level], ...]`.
+/// The word a source is stored as: the record's level, or `receipts`.
+const RECEIPTS: &str = "receipts";
+
+fn source_of(word: &str) -> Source {
+    if word == RECEIPTS { Source::Receipts } else { Source::Record(NewPosts::parse(Some(word))) }
+}
+
+fn source_word(s: Source) -> &'static str {
+    match s {
+        Source::Record(level) => level.as_str(),
+        Source::Receipts => RECEIPTS,
+    }
+}
+
+/// The versions as stored: `[[effective_ms, level or "receipts"], ...]`.
 fn versions_json(h: &PrefsHistory) -> Value {
-    Value::Array(h.versions().iter().map(|(at, level)| json!([at, level.as_str()])).collect())
+    Value::Array(h.versions().iter().map(|(at, source)| json!([at, source_word(*source)])).collect())
 }
 
 /// The owner's record from its stored bytes, through the validator.
@@ -89,7 +106,7 @@ pub(crate) async fn observe(conn: &mut PgConnection, owner: &str, space_id: Opti
         sqlx::query_as("SELECT floor_ms, versions, cid FROM private_umbrae_prefs_history WHERE did = $1 FOR UPDATE").bind(owner).fetch_optional(&mut *conn).await?;
     let mut history = match (&held, &stored) {
         (None, None) => return Ok(()),
-        (None, Some(s)) if s.cid.is_none() => return Ok(()),
+        (None, Some(s)) if s.cid.is_none() && (space_id.is_some() || history_of(s).current() == Source::Receipts) => return Ok(()),
         (Some(h), Some(s)) if s.cid.as_deref() == Some(h.1.as_str()) => return Ok(()),
         (_, Some(s)) => history_of(s),
         // Held before any history: from its own sighting.
@@ -104,7 +121,13 @@ pub(crate) async fn observe(conn: &mut PgConnection, owner: &str, space_id: Opti
         }
         None => {
             let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(&mut *conn).await?;
-            history.observe(None, now.timestamp_millis());
+            if space_id.is_some() {
+                // The record deleted from a space still held: off.
+                history.observe(None, now.timestamp_millis());
+            } else {
+                // The only-me copy dropped: the receipts govern from now.
+                history.set_source(now.timestamp_millis());
+            }
             None
         }
     };
@@ -129,6 +152,29 @@ pub(crate) async fn observe(conn: &mut PgConnection, owner: &str, space_id: Opti
 pub(crate) async fn load(pool: &PgPool, did: &str) -> Result<Option<PrefsHistory>, sqlx::Error> {
     let stored: Option<Stored> = sqlx::query_as("SELECT floor_ms, versions, cid FROM private_umbrae_prefs_history WHERE did = $1").bind(did).fetch_optional(pool).await?;
     Ok(stored.as_ref().map(history_of))
+}
+
+/// Receipts as stored: `[[at_ms, level, expires_ms], ...]`, oldest first.
+fn receipts_of(v: &Value) -> Receipts {
+    let list = v
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| Some(Receipt { at_ms: r.get(0)?.as_i64()?, level: NewPosts::parse(r.get(1)?.as_str()), expires_ms: r.get(2)?.as_i64()? }))
+                .collect()
+        })
+        .unwrap_or_default();
+    Receipts::from_receipts(list)
+}
+
+/// `did`'s `putPreferences` receipts (none before any call).
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn load_receipts(pool: &PgPool, did: &str) -> Result<Receipts, sqlx::Error> {
+    let v: Option<Value> = sqlx::query_scalar("SELECT receipts FROM private_umbrae_prefs_history WHERE did = $1").bind(did).fetch_optional(pool).await?;
+    Ok(v.as_ref().map(receipts_of).unwrap_or_default())
 }
 
 impl Umbrae {
