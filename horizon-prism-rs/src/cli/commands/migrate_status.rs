@@ -273,6 +273,8 @@ mod tests {
             "0118_umbrae_invite_named",
             // Umbrae listRecords by sortAt.
             "0119_umbrae_record_sort",
+            // Umbrae private listRecords by sortAt.
+            "0120_umbrae_private_record_sort",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

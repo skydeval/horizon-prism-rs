@@ -2118,3 +2118,69 @@ async fn private_threads_hold_answers_to_public_replies() {
     assert_eq!(a["parent"]["post"]["uri"], json!(carols), "{a}");
     w.db.drop_db().await;
 }
+
+/// `listRecords` runs every collection by `sortAt`, not by rkey: a
+/// future-dated record at its first sighting, under one seen after it; a
+/// back-dated one at its `createdAt`; one without a `createdAt` at its first
+/// sighting. Pages follow the same order; an rkey cursor ends the list.
+#[tokio::test]
+async fn private_records_by_sort_at() {
+    let Some(w) = world("umbrae_pa_records_sort").await else { return };
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    let subject = w.uri(ALICE, 1);
+    let value = |collection: &str, at: &str| json!({"$type": collection, "subject": {"uri": subject, "cid": cid}, "createdAt": at});
+    let collections = [pa::LIKE, pa::REPOST];
+    for c in collections {
+        w.host.put(&w.space, ALICE, c, &tid(80), &value(c, "2099-01-01T00:00:00.000Z"));
+    }
+    w.sync_all().await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let now = ms_text(chrono::Utc::now());
+    for c in collections {
+        w.host.put(&w.space, ALICE, c, &tid(60), &value(c, &now));
+        w.host.put(&w.space, ALICE, c, &tid(90), &value(c, "2020-01-01T00:00:00.000Z"));
+        w.host.put(&w.space, ALICE, c, &tid(70), &value(c, "2026-01-01T00:00:00.000Z"));
+    }
+    w.sync_all().await;
+    for c in collections {
+        let uri = |n: u64| w.space.record(ALICE, c, &tid(n)).expect("uri").to_string();
+        // A record held with no createdAt, first seen in 2021.
+        let changed = sqlx::query("UPDATE private_space_records SET created_at = NULL, first_at = '2021-06-01T00:00:00Z' WHERE uri = $1")
+            .bind(uri(70))
+            .execute(&w.u.pool)
+            .await
+            .expect("update")
+            .rows_affected();
+        assert_eq!(changed, 1, "{c}");
+        let want = [uri(60), uri(80), uri(70), uri(90)];
+        let (items, next) = w.u.list_private_records(BOB, ALICE, c, 50, None).await.expect("db").expect("served");
+        let got: Vec<String> = items.iter().filter_map(|i| i["uri"].as_str().map(str::to_string)).collect();
+        assert_eq!(got, want, "{c}");
+        assert_eq!(next, None);
+        // Paged one at a time: the same order.
+        let (mut paged, mut cursor) = (Vec::new(), None::<String>);
+        for _ in 0..10 {
+            let (items, next) = w.u.list_private_records(BOB, ALICE, c, 1, cursor.as_deref()).await.expect("db").expect("served");
+            paged.extend(items.iter().filter_map(|i| i["uri"].as_str().map(str::to_string)));
+            match next {
+                Some(n) => cursor = Some(n),
+                None => break,
+            }
+        }
+        assert_eq!(paged, want, "{c} paged");
+        // An older cursor, an rkey, names no place: the list ends.
+        let (items, next) = w.u.list_private_records(BOB, ALICE, c, 50, Some(&tid(90))).await.expect("db").expect("served");
+        assert!(items.is_empty() && next.is_none(), "{c}");
+    }
+    w.db.drop_db().await;
+}
+
+/// The private `listRecords` predicate is every served word, and its sort
+/// index's predicate is the same list in the same order.
+#[test]
+fn private_record_words_match_the_sort_index() {
+    let words: Vec<String> = pa::WORDS.iter().map(|w| format!("'{w}'")).collect();
+    assert_eq!(super::super::private_serve::PA_WORDS_SQL, format!("checked IN ({})", words.join(", ")));
+    let migration = include_str!("../../../migrations/0120_umbrae_private_record_sort.sql");
+    assert!(migration.contains(&format!("WHERE {};", super::super::private_serve::PA_WORDS_SQL)), "the index's predicate");
+}
