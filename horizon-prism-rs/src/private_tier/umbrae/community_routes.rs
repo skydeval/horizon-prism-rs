@@ -84,6 +84,8 @@ pub const LIST_MEMBERS: &str = umbrae_lexicons::COMMUNITY_LIST_MEMBERS;
 pub const DECIDE: &str = umbrae_lexicons::COMMUNITY_DECIDE;
 pub const INVITE: &str = umbrae_lexicons::COMMUNITY_INVITE;
 pub const REMOVE: &str = umbrae_lexicons::COMMUNITY_REMOVE;
+/// Not in umbrae-lexicons 0.10; served under Umbrae's NSID.
+pub const CANCEL_INVITATION: &str = "tools.umbrae.community.cancelInvitation";
 pub const LIST_MINE: &str = umbrae_lexicons::COMMUNITY_LIST_MINE;
 pub const REGISTER_SPACE: &str = umbrae_lexicons::COMMUNITY_REGISTER_SPACE;
 pub const REGISTER_PROFILE: &str = umbrae_lexicons::COMMUNITY_REGISTER_PROFILE;
@@ -105,6 +107,7 @@ pub(crate) fn membership_routes(router: Router<UmbraeState>) -> Router<UmbraeSta
         .route(&crate::admin::usage::path("private", DECIDE), post(decide))
         .route(&crate::admin::usage::path("private", INVITE), post(invite))
         .route(&crate::admin::usage::path("private", REMOVE), post(remove))
+        .route(&crate::admin::usage::path("private", CANCEL_INVITATION), post(cancel_invitation))
         .route(&crate::admin::usage::path("private", GET_COMMUNITIES), post(get_communities))
 }
 
@@ -116,6 +119,7 @@ fn refusal(r: super::membership::Refusal) -> XrpcError {
         Refusal::JoinClosed => "The community takes members by invitation only",
         Refusal::Removed => "The account was removed from the community",
         Refusal::NoRequest => "There is no request to decide",
+        Refusal::InvitationNotPending => "The account has no pending invitation to cancel",
         Refusal::InvalidRequest => "Invalid request",
         Refusal::SpaceNotFound => "The caller's community space does not exist, or fails the policy check",
         Refusal::ProfileNotFound => "The profile space could not be synced",
@@ -316,6 +320,16 @@ async fn remove(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<Soc
     let input = body_of(&body)?;
     let did = did_of(input.did.as_deref(), "did")?;
     settle(REMOVE, s.umbrae.remove(&caller, &input.key, &did).await)?;
+    Ok(answer(&json!({})))
+}
+
+/// `cancelInvitation {key, did}`, moderators only: an invitation undone,
+/// the account left as if never invited; `{}`.
+async fn cancel_invitation(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Result<Response, XrpcError> {
+    let caller = app_caller(&s, &headers, peer, CANCEL_INVITATION).await?;
+    let input = body_of(&body)?;
+    let did = did_of(input.did.as_deref(), "did")?;
+    settle(CANCEL_INVITATION, s.umbrae.cancel_invitation(&caller, &input.key, &did).await)?;
     Ok(answer(&json!({})))
 }
 

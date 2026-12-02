@@ -2,7 +2,9 @@
 //! communities this Prism keeps (umbrae-communities v2 §3). The two
 //! switches, the managing-app ref and client ID members' spaces name, and
 //! the communities: their settings, and members added, changed or removed
-//! by hand. Counts only, never a member list. The everyone-space labelers
+//! by hand. Counts only, never a member list; only the accounts with an
+//! invitation pending are listed, by handle, each with Cancel invitation
+//! (an invitation sent to the wrong account undone). The everyone-space labelers
 //! (Umbrae v0.9.0) are a people list: write access in members' everyone
 //! spaces, and their labels there trusted for every viewer.
 
@@ -84,29 +86,35 @@ impl Typed {
     }
 }
 
-/// One community: its row, when it was added, and its three forms, each
-/// told apart in a draft by its `which` field.
+/// One community: its row, when it was added, its three forms, each told
+/// apart in a draft by its `which` field, and the accounts invited and not
+/// yet answered, by handle, each with its own Cancel invitation.
 struct Card {
     r: crate::private_tier::umbrae::communities::AdminRow,
     since: String,
     edit_key: String,
     member_key: String,
     remove_key: String,
+    cancel_key: String,
     edit: Typed,
     member: Typed,
     remove: Typed,
+    invited: Vec<Person>,
 }
 
-/// The `which` of a community's form: `edit`, `member` or `remove`, and its
-/// id.
+/// The `which` of a community's form: `edit`, `member`, `remove` or
+/// `cancel`, and its id.
 fn which(form: &str, id: i64) -> String {
     format!("{form}-{id}")
 }
 
 /// The cards, each form as stored (its moderators and labeler by handle)
-/// or as typed in the draft `d` aimed at it.
+/// or as typed in the draft `d` aimed at it, and its invited accounts.
 async fn cards(state: &AdminState, rows: Vec<(crate::private_tier::umbrae::communities::AdminRow, String)>, d: Option<&Draft>) -> Result<Vec<Card>, sqlx::Error> {
-    let dids: Vec<String> = rows.iter().flat_map(|(r, _)| r.moderators.iter().flat_map(|m| m.lines()).chain(r.labeler.as_deref()).map(str::to_string)).collect();
+    let dids: Vec<String> = rows
+        .iter()
+        .flat_map(|(r, _)| r.moderators.iter().chain(r.invited.iter()).flat_map(|m| m.lines()).chain(r.labeler.as_deref()).map(str::to_string))
+        .collect();
     let handles = crate::admin::people::handles(state, &dids).await?;
     let person = |did: &str| crate::admin::people::shown(did, handles.get(did).map(String::as_str));
     Ok(rows.into_iter()
@@ -125,7 +133,9 @@ async fn cards(state: &AdminState, rows: Vec<(crate::private_tier::umbrae::commu
             });
             let member = typed(&member_key).unwrap_or_else(|| Typed { role: r.default_role.clone(), ..Typed::default() });
             let remove = typed(&remove_key).unwrap_or_default();
-            Card { r, since, edit_key, member_key, remove_key, edit, member, remove }
+            let cancel_key = which("cancel", r.id);
+            let invited = r.invited.iter().flat_map(|m| m.lines()).map(|did| Person { did: did.to_string(), handle: handles.get(did).cloned(), note: String::new() }).collect();
+            Card { r, since, edit_key, member_key, remove_key, cancel_key, edit, member, remove, invited }
         })
         .collect())
 }
@@ -246,8 +256,8 @@ pub struct CommunityForm {
     pub member: String,
     #[serde(default)]
     pub role: String,
-    /// Which form of the section sent it: `add`, or `edit-`, `member-` or
-    /// `remove-` and the community's id.
+    /// Which form of the section sent it: `add`, or `edit-`, `member-`,
+    /// `remove-` or `cancel-` and the community's id.
     #[serde(default)]
     pub which: String,
     pub back: Option<String>,
@@ -311,6 +321,8 @@ const NOT_RUNNING: &str = "Communities need Umbrae posts on, with APP_UMBRAE_STA
 const EVERYONE_NOT_RUNNING: &str = "Everyone spaces need Umbrae posts on, with APP_UMBRAE_STATE_KEY_HEX in .env.";
 /// A stale id.
 const NO_SUCH: &str = "That community is no longer kept here; reload the page.";
+/// A cancelled invitation already answered, cancelled or never sent.
+const NOT_PENDING: &str = "That invitation is no longer pending; reload the page.";
 
 /// The settings a form names, with moderators and labeler resolved to
 /// DIDs (a handle is resolved on save); else the field at fault and the
@@ -432,6 +444,29 @@ pub async fn remove(State(state): State<AdminState>, ConnectInfo(peer): ConnectI
         return super::internal_error(&state, &e);
     }
     audit(&state, &op.did, "umbrae community remove", serde_json::json!({"community": id, "did": did})).await;
+    done(&state, &headers, &form)
+}
+
+/// `POST /admin/modules/communities/{id}/cancel-invitation`: an invitation
+/// sent to the wrong account undone, as a moderator's `cancelInvitation`
+/// does it: the account as if never invited, not removed.
+pub async fn cancel_invitation(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<i64>, Form(form): Form<CommunityForm>) -> Response {
+    let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
+        Ok(op) => op,
+        Err(response) => return response,
+    };
+    let Some(u) = umbrae(&state) else { return refuse(&state, &op, &headers, &form, problem(NOT_RUNNING)) };
+    // The row's DID, sent by its button.
+    let did = form.member.trim();
+    if !umbrae_core::uri::is_valid_did(did) {
+        return refuse(&state, &op, &headers, &form, problem(NOT_PENDING));
+    }
+    match u.cancel_invitation_in(id, did).await {
+        Ok(true) => {}
+        Ok(false) => return refuse(&state, &op, &headers, &form, problem(NOT_PENDING)),
+        Err(e) => return super::internal_error(&state, &e),
+    }
+    audit(&state, &op.did, "umbrae community cancel invitation", serde_json::json!({"community": id, "did": did})).await;
     done(&state, &headers, &form)
 }
 

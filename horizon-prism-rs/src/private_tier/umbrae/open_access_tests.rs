@@ -315,6 +315,54 @@ async fn the_gates_over_http() {
     db.drop_db().await;
 }
 
+/// `tools.umbrae.community.cancelInvitation` over HTTP: a POST taking
+/// `{key, did}` on the private bucket; a moderator gets `{}`; a member who
+/// moderates nothing 403 `NotAllowed`, as `invite` gives it; a pending
+/// invitation no longer there, or a member, 400 `InvitationNotPending`.
+/// Communities off: 503.
+#[tokio::test]
+async fn cancel_invitation_over_http() {
+    use serde_json::json;
+    use super::super::community_routes::{CANCEL_INVITATION, INVITE};
+    let Some((db, _host, u, _space)) = setup("umbrae_cancel_invite_http").await else { return };
+    people(&u.pool, &[ALICE, BOB]).await;
+    switches(&u, false);
+    let settings = |moderators: Vec<String>| super::super::communities::Settings {
+        name: "Art".into(),
+        description: None,
+        join_mode: "invite".into(),
+        default_role: umbrae::community::Role::Reader,
+        labeler: None,
+        listed: false,
+        moderators,
+    };
+    let id = u.create_community("art", &settings(vec![]), "did:plc:operator").await.expect("db").expect("made");
+    for who in [ALICE, BOB] {
+        assert!(u.admin_set_member(id, who, umbrae::community::Role::Writer, "did:plc:operator").await.expect("db"));
+    }
+    assert!(u.save_community(id, &settings(vec![BOB.to_string()]), "did:plc:operator").await.expect("db"));
+    let base = serve(&u, &[(ALICE, 2), (BOB, 3)], crate::xrpc::RateLimits::new()).await;
+    let ask = json!({"key": "art", "did": CAROL});
+    assert_eq!(call(&base, INVITE, BOB, 3, false, ask.clone()).await, (200, json!({"state": "invited"})));
+    let refused = call(&base, INVITE, ALICE, 2, false, json!({"key": "art", "did": DAVE})).await;
+    assert_eq!(refused.0, 403);
+    assert_eq!(call(&base, CANCEL_INVITATION, ALICE, 2, false, ask.clone()).await, refused, "the refusal invite gives a non-moderator");
+    assert_eq!(call(&base, CANCEL_INVITATION, BOB, 3, false, ask.clone()).await, (200, json!({})));
+    let again = call(&base, CANCEL_INVITATION, BOB, 3, false, ask.clone()).await;
+    assert_eq!((again.0, again.1["error"].as_str()), (400, Some("InvitationNotPending")), "{}", again.1);
+    let member = call(&base, CANCEL_INVITATION, BOB, 3, false, json!({"key": "art", "did": ALICE})).await;
+    assert_eq!((member.0, member.1["error"].as_str()), (400, Some("InvitationNotPending")));
+    let unknown = call(&base, CANCEL_INVITATION, BOB, 3, false, json!({"key": "nope", "did": CAROL})).await;
+    assert_eq!((unknown.0, unknown.1["error"].as_str()), (400, Some("CommunityNotFound")));
+    let bad = call(&base, CANCEL_INVITATION, BOB, 3, false, json!({"key": "art", "did": "not a did"})).await;
+    assert_eq!((bad.0, bad.1["error"].as_str()), (400, Some("InvalidRequest")));
+    assert!(crate::admin::usage::registered().iter().any(|(n, r)| n == CANCEL_INVITATION && *r == "private"));
+    // Communities off: 503.
+    u.live.get().expect("live").update(|v| v.umbrae_communities_enabled = false);
+    assert_eq!(call(&base, CANCEL_INVITATION, BOB, 3, false, ask).await.0, 503);
+    db.drop_db().await;
+}
+
 const FRANK: &str = "did:plc:umbraefrankfffffffffffff";
 
 /// Posting end to end: an Umbrae user's group is synced from its own

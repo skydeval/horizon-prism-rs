@@ -95,6 +95,12 @@
 <div class="row"><button class="secondary" type="submit">Remove</button></div>
 <span class="muted">At once: the community no longer shows to them, nor their posts to it. They can't rejoin until invited.</span>
 </form>
+<h4>Invited, not yet answered</h4>
+<ul class="people" id="invited-{{ c.r.id }}">
+{% for p in c.invited %}<li><span class="who">{% if let Some(h) = p.handle %}@{{ h }}{% else %}<span class="muted">handle not found</span> · <small class="tech">{{ p.did }}</small>{% endif %}</span><form class="inline" method="post" action="/admin/modules/communities/{{ c.r.id }}/cancel-invitation">{% call m::meta(nav, "umbrae-communities") %}{% endcall %}<input type="hidden" name="which" value="{{ c.cancel_key }}"><input type="hidden" name="member" value="{{ p.did }}"><button class="secondary" type="submit">Cancel invitation</button></form></li>
+{% else %}<li class="muted">No pending invitations.</li>
+{% endfor %}</ul>
+<p class="muted">Cancelling leaves the account as if never invited: it is not removed, and can be invited again.</p>
 </div>
 {% endfor %}
 {% else %}

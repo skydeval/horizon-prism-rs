@@ -24,6 +24,8 @@ released.
   purged.
 - Umbrae community invitations in the invited account's Umbrae
   notifications.
+- Community moderators (`tools.umbrae.community.cancelInvitation`) and the
+  operator (Modules > Communities) cancel a pending invitation.
 
 ### Changed
 

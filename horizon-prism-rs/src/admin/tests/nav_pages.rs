@@ -1173,5 +1173,37 @@ async fn refused_umbrae_community_forms_come_back_as_typed() {
     let (_, back) = refused_back(&h, &alice, "/admin/modules/communities/everyone-labelers/remove", &[("csrf", &csrf), ("back", page), ("at", "everyone-labelers"), ("did", "not a did")]).await;
     assert!(block(&back.body, "everyone-labelers").expect("section").contains("That row is not an account; reload the page."), "{}", back.body);
     assert!(block(&get(&alice, &format!("{}{page}", h.base)).await.body, "everyone-labelers").expect("section").contains("No everyone-space labelers."), "none added");
+
+    // Cancel invitation: Carol, invited by Bob, shows by handle with her
+    // own button; cancelling leaves no row (not `removed`), her invitation
+    // withdrawn, and an operator entry in the Audit log. Again: refused
+    // back on the page, nothing changed.
+    let p = h.pool();
+    assert!(block(&get(&alice, &format!("{}{page}", h.base)).await.body, at).expect("section").contains("No pending invitations."));
+    let standing = || crate::private_tier::umbrae::membership::standing_for_test(p, id, CAROL);
+    crate::private_tier::umbrae::membership::invite_for_test(p, id, CAROL, BOB).await;
+    assert_eq!(standing().await, (Some("invited".to_string()), Some("pending".to_string())));
+    h.identity.handles.lock().expect("lock").insert("invited.example.com".to_string(), CAROL.to_string());
+    h.identity.set(CAROL, PDS);
+    h.identity.claims.lock().expect("lock").insert(CAROL.to_string(), "invited.example.com".to_string());
+    let body = get(&alice, &format!("{}{page}", h.base)).await.body;
+    let shown = block(&body, at).expect("section");
+    assert!(shown.contains("@invited.example.com</span><form class=\"inline\" method=\"post\" action=\"/admin/modules/communities/"), "{shown}");
+    assert!(shown.contains(&format!("action=\"/admin/modules/communities/{id}/cancel-invitation\"")) && shown.contains("Cancel invitation</button>"), "{shown}");
+    let which = format!("cancel-{id}");
+    let cancel = [("csrf", csrf.as_str()), ("back", page), ("at", at), ("which", which.as_str()), ("member", CAROL)];
+    let before = count(p, "SELECT count(*) FROM admin_commands WHERE command = 'umbrae community cancel invitation'").await;
+    let done = post(&alice, &format!("{}/admin/modules/communities/{id}/cancel-invitation", h.base), &cancel).await;
+    assert_eq!(done.status, 303, "{}", done.body);
+    assert_eq!(standing().await, (None, Some("withdrawn".to_string())), "no row (no removal kept), the invitation withdrawn");
+    assert_eq!(count(p, "SELECT count(*) FROM admin_commands WHERE command = 'umbrae community cancel invitation'").await, before + 1);
+    let body = get(&alice, &format!("{}{page}", h.base)).await.body;
+    let shown = block(&body, at).expect("section");
+    assert!(shown.contains("No pending invitations.") && !shown.contains("invited.example.com"), "{shown}");
+    let (_, back) = refused_back(&h, &alice, &format!("/admin/modules/communities/{id}/cancel-invitation"), &cancel).await;
+    let section = block(&back.body, at).expect("section");
+    assert!(section.contains(alert) && section.contains("That invitation is no longer pending; reload the page."), "{section}");
+    assert_eq!(standing().await, (None, Some("withdrawn".to_string())));
+    assert_eq!(count(p, "SELECT count(*) FROM admin_commands WHERE command = 'umbrae community cancel invitation'").await, before + 1);
     h.db.drop_db().await;
 }

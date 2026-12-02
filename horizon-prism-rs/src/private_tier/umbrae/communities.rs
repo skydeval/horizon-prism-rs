@@ -641,6 +641,8 @@ pub(crate) struct AdminRow {
     pub labeler: Option<String>,
     /// The moderators' DIDs, one per line.
     pub moderators: Option<String>,
+    /// The accounts invited and not yet answered, by DID, one per line.
+    pub invited: Option<String>,
     pub since: DateTime<Utc>,
 }
 
@@ -670,6 +672,7 @@ impl Umbrae {
                (SELECT count(*) FROM private_umbrae_community_members m WHERE m.community_id = c.id AND m.state = 'requested') AS requests, \
                c.listed, c.labeler_did AS labeler, \
                (SELECT string_agg(m.did, E'\\n' ORDER BY m.did) FROM private_umbrae_community_members m WHERE m.community_id = c.id AND m.moderator AND m.state = 'member') AS moderators, \
+               (SELECT string_agg(m.did, E'\\n' ORDER BY m.did) FROM private_umbrae_community_members m WHERE m.community_id = c.id AND m.state = 'invited') AS invited, \
                c.created_at AS since \
              FROM private_umbrae_communities c ORDER BY c.id",
         )

@@ -954,6 +954,103 @@ async fn invitations_are_notifications() {
     w.db.drop_db().await;
 }
 
+/// `cancelInvitation`: a moderator undoes an invitation, leaving the
+/// account as if never invited: its row gone (not `removed`), its
+/// invitation item `withdrawn`; a stranger again to an unlisted invite-only
+/// community; invited again as a new item; free to join an open one. A
+/// non-moderator is refused; a member, a request, a removed account or no
+/// row is `InvitationNotPending`, nothing changed.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_moderator_cancels_an_invitation() {
+    use std::time::Duration;
+    const FRANK: &str = "did:plc:umbraefrankffffffffffffff";
+    const OP: &str = "did:plc:operator";
+    let Some(w) = world("umbrae_cv2_cancel_invite").await else { return };
+    let u = &w.u;
+    people(&u.pool, &[FRANK]).await;
+    let states = |who: &'static str| {
+        let u = Arc::clone(&w.u);
+        async move {
+            let (page, _) = u.notifications(who, 50, None).await.expect("n");
+            page.items.into_iter().filter(|n| n["reason"] == "communityInvite").map(|n| n["invitation"]["state"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()
+        }
+    };
+    let row = |who: &'static str| {
+        let pool = w.u.pool.clone();
+        let id = w.id;
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT state FROM private_umbrae_community_members WHERE community_id = $1 AND did = $2").bind(id).bind(who).fetch_optional(&pool).await.expect("row")
+        }
+    };
+    let mut s = settings("invite");
+    s.listed = false;
+    s.moderators = vec![BOB.to_string()];
+    assert!(u.save_community(w.id, &s, OP).await.expect("db"));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    assert!(u.get_community(EVE, "art").await.expect("db").is_ok(), "the invited account sees it");
+
+    // Not a moderator: refused, nothing changed.
+    assert_eq!(u.cancel_invitation(DAN, "art", EVE).await.expect("db"), Err(Refusal::NotAllowed));
+    assert_eq!(u.cancel_invitation(EVE, "art", EVE).await.expect("db"), Err(Refusal::NotAllowed), "the invited account itself");
+    assert_eq!(u.cancel_invitation(BOB, "nope", EVE).await.expect("db"), Err(Refusal::CommunityNotFound));
+    assert_eq!(row(EVE).await.as_deref(), Some("invited"));
+    assert_eq!(states(EVE).await, ["pending"]);
+
+    // Cancelled: no row, the item withdrawn, a stranger again.
+    assert_eq!(u.cancel_invitation(BOB, "art", EVE).await.expect("db"), Ok(()));
+    assert_eq!(row(EVE).await, None, "no removal kept");
+    assert_eq!(states(EVE).await, ["withdrawn"]);
+    assert_eq!(u.get_community(EVE, "art").await.expect("db").err(), Some(Refusal::CommunityNotFound), "unlisted, invite-only");
+    assert_eq!(u.join(EVE, "art").await.expect("db"), Err(Refusal::CommunityNotFound));
+    assert_eq!(u.kept().role(&w.art, EVE), None);
+    assert_eq!(u.cancel_invitation(BOB, "art", EVE).await.expect("db"), Err(Refusal::InvitationNotPending), "already cancelled");
+
+    // Invited again: a new item, and it can join.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(states(EVE).await, ["pending", "withdrawn"]);
+    assert_eq!(u.join(EVE, "art").await.expect("db"), Ok("member"));
+
+    // Not pending: a member, a request, a removed account, no row.
+    assert_eq!(u.cancel_invitation(BOB, "art", EVE).await.expect("db"), Err(Refusal::InvitationNotPending), "a member");
+    assert_eq!(u.cancel_invitation(BOB, "art", DAN).await.expect("db"), Err(Refusal::InvitationNotPending), "a member");
+    assert_eq!(states(EVE).await, ["joined", "withdrawn"]);
+    let mut by_request = settings("request");
+    by_request.moderators = vec![BOB.to_string()];
+    assert!(u.save_community(w.id, &by_request, OP).await.expect("db"));
+    assert_eq!(u.join(CAROL, "art").await.expect("db"), Ok("requested"));
+    assert_eq!(u.cancel_invitation(BOB, "art", CAROL).await.expect("db"), Err(Refusal::InvitationNotPending), "a request");
+    assert_eq!(row(CAROL).await.as_deref(), Some("requested"));
+    assert_eq!(u.remove(BOB, "art", ALICE).await.expect("db"), Ok(()));
+    assert_eq!(u.cancel_invitation(BOB, "art", ALICE).await.expect("db"), Err(Refusal::InvitationNotPending), "removed");
+    assert_eq!(row(ALICE).await.as_deref(), Some("removed"));
+    assert_eq!(u.join(ALICE, "art").await.expect("db"), Err(Refusal::Removed), "the removal stands");
+    assert_eq!(u.cancel_invitation(BOB, "art", FRANK).await.expect("db"), Err(Refusal::InvitationNotPending), "no row");
+    assert_eq!(row(FRANK).await, None);
+
+    // Open: a cancelled account joins as anyone does.
+    let mut open = settings("open");
+    open.moderators = vec![BOB.to_string()];
+    assert!(u.save_community(w.id, &open, OP).await.expect("db"));
+    assert_eq!(u.invite(BOB, "art", FRANK, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.cancel_invitation(BOB, "art", FRANK).await.expect("db"), Ok(()));
+    assert_eq!(states(FRANK).await, ["withdrawn"]);
+    assert_eq!(u.join(FRANK, "art").await.expect("db"), Ok("member"));
+    assert_eq!(states(FRANK).await, ["withdrawn"], "joining open is no answer to it");
+
+    // The operator's path, the same function: by community id.
+    let gus = "did:plc:umbraegusgggggggggggggggggg";
+    assert_eq!(u.invite(BOB, "art", gus, None).await.expect("db"), Ok("invited"));
+    assert!(u.cancel_invitation_in(w.id, gus).await.expect("db"));
+    assert_eq!(row(gus).await, None);
+    assert!(!u.cancel_invitation_in(w.id, gus).await.expect("db"), "not pending");
+    assert!(!u.cancel_invitation_in(w.id, DAN).await.expect("db"), "a member");
+    assert_eq!(row(DAN).await.as_deref(), Some("member"));
+    w.db.drop_db().await;
+}
+
 /// Takedowns (Umbrae v0.9.0): the labeler account's in-space `!takedown`
 /// hides a post from everyone, its author included, until deleted; the
 /// labels outlive a `removeWriter`; a direct untimed `!takedown` from the

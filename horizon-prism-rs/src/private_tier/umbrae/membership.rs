@@ -31,6 +31,8 @@ pub(crate) enum Refusal {
     JoinClosed,
     Removed,
     NoRequest,
+    /// `cancelInvitation` on an account whose row is not `invited`.
+    InvitationNotPending,
     InvalidRequest,
     SpaceNotFound,
     ProfileNotFound,
@@ -50,6 +52,7 @@ impl Refusal {
             Self::JoinClosed => "JoinClosed",
             Self::Removed => "Removed",
             Self::NoRequest => "NoRequest",
+            Self::InvitationNotPending => "InvitationNotPending",
             Self::InvalidRequest => "InvalidRequest",
             Self::SpaceNotFound | Self::SpaceNotYet => "SpaceNotFound",
             Self::ProfileNotFound | Self::ProfileNotYet => "ProfileNotFound",
@@ -519,6 +522,55 @@ impl Umbrae {
         Ok(Ok(next))
     }
 
+    /// `cancelInvitation`, moderators only: an invitation sent to the wrong
+    /// account undone, leaving it as if never invited
+    /// ([`Self::cancel_invitation_in`]); `InvitationNotPending` unless its
+    /// row is `invited`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn cancel_invitation(&self, caller: &str, key: &str, did: &str) -> Outcome<()> {
+        let Some(c) = self.kept_community(key) else { return Ok(Err(Refusal::CommunityNotFound)) };
+        if !c.moderates(caller) {
+            return Ok(Err(Refusal::NotAllowed));
+        }
+        if !self.cancel_invitation_in(c.id, did).await? {
+            return Ok(Err(Refusal::InvitationNotPending));
+        }
+        Ok(Ok(()))
+    }
+
+    /// `did`'s pending invitation to community `id` cancelled, for a
+    /// moderator and the operator alike: in one transaction its `invited`
+    /// row deleted (no removal kept) and its invitation item `withdrawn`;
+    /// then the community reloaded. False, with nothing changed, when its
+    /// row is not `invited`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn cancel_invitation_in(&self, id: i64, did: &str) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let gone = sqlx::query("DELETE FROM private_umbrae_community_members WHERE community_id = $1 AND did = $2 AND state = 'invited'")
+            .bind(id)
+            .bind(did)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if gone == 0 {
+            return Ok(false);
+        }
+        sqlx::query("UPDATE private_umbrae_community_invites SET state = 'withdrawn', updated_at = clock_timestamp() WHERE community_id = $1 AND did = $2 AND state = 'pending'")
+            .bind(id)
+            .bind(did)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        self.community_changed(id).await?;
+        Ok(true)
+    }
+
     /// `remove`, moderators only: the community and the account's posts
     /// stop showing at once. A moderator can't be removed this way.
     ///
@@ -573,4 +625,32 @@ impl Umbrae {
             .collect();
         json!({"communities": out})
     }
+}
+
+/// For tests outside the private tier, which never name its tables: `did`
+/// invited to community `id` by `by`, as `invite` leaves it.
+#[cfg(test)]
+pub(crate) async fn invite_for_test(pool: &sqlx::PgPool, id: i64, did: &str, by: &str) {
+    sqlx::query("INSERT INTO private_umbrae_community_members (community_id, did, role, state, by_did) VALUES ($1, $2, 'reader', 'invited', $3)")
+        .bind(id)
+        .bind(did)
+        .bind(by)
+        .execute(pool)
+        .await
+        .expect("invited");
+    sqlx::query("INSERT INTO private_umbrae_community_invites (community_id, did, by_did, role) VALUES ($1, $2, $3, 'reader')").bind(id).bind(did).bind(by).execute(pool).await.expect("invite");
+}
+
+/// For tests outside the private tier: `did`'s member row state in
+/// community `id`, and its newest invitation's state.
+#[cfg(test)]
+pub(crate) async fn standing_for_test(pool: &sqlx::PgPool, id: i64, did: &str) -> (Option<String>, Option<String>) {
+    let row = sqlx::query_scalar("SELECT state FROM private_umbrae_community_members WHERE community_id = $1 AND did = $2").bind(id).bind(did).fetch_optional(pool).await.expect("row");
+    let invite = sqlx::query_scalar("SELECT state FROM private_umbrae_community_invites WHERE community_id = $1 AND did = $2 ORDER BY id DESC LIMIT 1")
+        .bind(id)
+        .bind(did)
+        .fetch_optional(pool)
+        .await
+        .expect("invite");
+    (row, invite)
 }
