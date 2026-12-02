@@ -347,6 +347,51 @@ async fn membership_methods_take_the_key() {
     w.db.drop_db().await;
 }
 
+/// `getCommunity` for an unlisted community: an account invited or asking
+/// to join gets the answer a listed community gives it, its own state
+/// shown; a removed account and a stranger get `CommunityNotFound`; a
+/// member's answer is unchanged. A listed community answers them all.
+#[tokio::test]
+async fn unlisted_answers_the_invited_and_the_asking() {
+    const FRANK: &str = "did:plc:umbraefrankffffffffffffff";
+    let Some(w) = world("umbrae_cv2_unlisted_pending").await else { return };
+    let u = &w.u;
+    assert_eq!(u.join(CAROL, "art").await.expect("db"), Ok("requested"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    assert_eq!(u.remove(BOB, "art", ALICE).await.expect("db"), Ok(()));
+    // Listed: everyone, each with its own state.
+    let state = |v: &Value| v["viewer"]["state"].as_str().unwrap_or_default().to_string();
+    let listed_eve = u.get_community(EVE, "art").await.expect("db").expect("listed");
+    let listed_carol = u.get_community(CAROL, "art").await.expect("db").expect("listed");
+    let listed_dan = u.get_community(DAN, "art").await.expect("db").expect("listed");
+    assert_eq!(state(&listed_eve), "invited");
+    assert_eq!(state(&listed_carol), "requested");
+    assert_eq!(state(&u.get_community(ALICE, "art").await.expect("db").expect("listed")), "removed");
+    assert_eq!(state(&u.get_community(FRANK, "art").await.expect("db").expect("listed")), "none");
+    // Unlisted.
+    let mut s = settings("request");
+    s.listed = false;
+    s.moderators = vec![BOB.to_string()];
+    assert!(u.save_community(w.id, &s, "did:plc:operator").await.expect("db"));
+    let unlisted = |mut v: Value| {
+        assert_eq!(v["listed"], json!(false));
+        v["listed"] = json!(true);
+        v
+    };
+    let eve = u.get_community(EVE, "art").await.expect("db").expect("the invited account");
+    assert_eq!(eve["viewer"], json!({"state": "invited", "moderator": false}));
+    assert_eq!(unlisted(eve), listed_eve, "what a listed community gives it, no more");
+    let carol = u.get_community(CAROL, "art").await.expect("db").expect("the asking account");
+    assert_eq!(carol["viewer"], json!({"state": "requested", "moderator": false}));
+    assert_eq!(unlisted(carol), listed_carol);
+    assert_eq!(u.get_community(ALICE, "art").await.expect("db").err(), Some(Refusal::CommunityNotFound), "removed");
+    assert_eq!(u.get_community(FRANK, "art").await.expect("db").err(), Some(Refusal::CommunityNotFound), "a stranger");
+    let dan = u.get_community(DAN, "art").await.expect("db").expect("a member");
+    assert_eq!(dan["viewer"], json!({"state": "member", "role": "reader", "moderator": false}));
+    assert_eq!(unlisted(dan), listed_dan);
+    w.db.drop_db().await;
+}
+
 /// `registerSpace`: writers only; the host's refusal is `SpaceNotFound`;
 /// a space that exists is synced at once.
 #[tokio::test]

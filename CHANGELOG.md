@@ -28,6 +28,8 @@ released.
 - A refused Communities or Appearance form stays on its page, with the
   fields as typed.
 - `tools.cairn.appview.getRecordVersions` also takes POST with a JSON body.
+- An unlisted Umbrae community answers the accounts invited to it or asking
+  to join.
 - Admin pages show every account by its current handle, or "handle not
   found" with the DID, never a DID alone.
 
