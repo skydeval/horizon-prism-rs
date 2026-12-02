@@ -39,6 +39,7 @@ released.
 - The `app.nearhorizon.umbrae` methods are deprecated in favour of the
   `tools.umbrae` ones, and still served.
 - Umbrae post lists and thread replies are ordered by `sortAt`.
+- An Umbrae space is served only while Prism's credential for it is live.
 - An Umbrae reply under a public post is no longer served, except those
   Prism already held, kept by URI and CID.
 - Umbrae private-account reads serve each record redacted of the

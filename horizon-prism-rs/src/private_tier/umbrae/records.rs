@@ -342,7 +342,7 @@ impl Umbrae {
         for d in who {
             let ctx = self.ctx(Some(&d), &[r.repo.clone(), held.space.authority().to_string()], false).await?;
             let state = self.seen_state(&d, held);
-            let sees = (held.live(self.cfg.serve_stale_mins, now) || d == held.space.authority()) && can_view_record(Some(&d), &list_uri, &state, &ctx);
+            let sees = held.serves_to(&d, self.cfg.serve_stale_mins, now) && can_view_record(Some(&d), &list_uri, &state, &ctx);
             sight.insert(d, sees);
         }
         Ok(umbrae::list::starterpack_accounts(

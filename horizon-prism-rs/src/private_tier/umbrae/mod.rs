@@ -182,12 +182,29 @@ pub(crate) struct Held {
     pub state: SpaceState,
     /// The last sync that returned.
     pub synced_at: Option<DateTime<Utc>>,
+    /// When Prism's credential for the space expires; `None` without one.
+    pub cred_expires: Option<DateTime<Utc>>,
 }
 
 impl Held {
-    /// Whether the space synced within `serve_stale_mins`.
+    /// Whether Prism's credential for the space is unexpired at `now`.
+    pub(crate) fn credential_live(&self, now: DateTime<Utc>) -> bool {
+        self.cred_expires.is_some_and(|e| e > now)
+    }
+
+    /// Whether the held copy is fresh (`umbrae::app::is_fresh`): synced
+    /// within `serve_stale_mins`, and Prism's credential for the space
+    /// unexpired. A copy that isn't fresh is served to nobody, so a lapsed
+    /// credential stops a space at once.
     pub(crate) fn live(&self, serve_stale_mins: u32, now: DateTime<Utc>) -> bool {
-        self.synced_at.is_some_and(|t| now - t <= chrono::TimeDelta::minutes(i64::from(serve_stale_mins)))
+        let synced = self.synced_at.is_some_and(|t| now - t <= chrono::TimeDelta::minutes(i64::from(serve_stale_mins)));
+        umbrae::app::is_fresh(self.cred_expires.map(|e| e.timestamp()), synced, now.timestamp())
+    }
+
+    /// Whether the held copy may be served to `viewer` now: fresh, or to
+    /// its authority past `serve_stale_mins`, while the credential is live.
+    pub(crate) fn serves_to(&self, viewer: &str, serve_stale_mins: u32, now: DateTime<Utc>) -> bool {
+        self.live(serve_stale_mins, now) || (viewer == self.space.authority() && self.credential_live(now))
     }
 }
 
@@ -325,6 +342,20 @@ impl Umbrae {
         self.states.rcu(|m| {
             let mut m = HashMap::clone(m);
             m.insert(id, Arc::clone(&held));
+            m
+        });
+    }
+
+    /// A held space's credential expiry, as just stored or cleared, so
+    /// serving follows it at once.
+    pub(crate) fn set_cred_expires(&self, id: i64, expires: Option<DateTime<Utc>>) {
+        self.states.rcu(|m| {
+            let mut m = HashMap::clone(m);
+            if let Some(h) = m.get(&id) {
+                let mut h = Held::clone(h);
+                h.cred_expires = expires;
+                m.insert(id, Arc::new(h));
+            }
             m
         });
     }

@@ -352,7 +352,7 @@ impl Umbrae {
                 continue;
             }
             moved.insert(repo.clone());
-            if checked != "profile" || !(h.live(self.cfg.serve_stale_mins, now) || viewer == repo) {
+            if checked != "profile" || !h.serves_to(viewer, self.cfg.serve_stale_mins, now) {
                 continue;
             }
             let Ok(parsed) = SpaceRecordUri::parse(&uri) else { continue };

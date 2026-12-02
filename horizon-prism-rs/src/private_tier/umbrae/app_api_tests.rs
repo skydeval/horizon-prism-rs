@@ -196,6 +196,54 @@ async fn space_timeline_by_sort_at() {
     w.db.drop_db().await;
 }
 
+/// A held group is served only while Prism's credential for it is live and
+/// the viewer still reads it: inside the stale window, a lapsed credential
+/// serves it to nobody, its authority included, on the new methods and the
+/// older ones alike; a removed member gets nothing.
+#[tokio::test]
+async fn served_only_with_a_live_credential() {
+    let Some(w) = world("umbrae_app_fresh").await else { return };
+    let m = umbrae_lexicons::SPACE_GET_TIMELINE;
+    let items = |v: &Value| v["items"].as_array().map_or(0, Vec::len);
+    let (status, v) = (w.get)(m, String::new(), CAROL).await;
+    assert!(status == 200 && items(&v) > 0, "{v}");
+    let set_expiry = |interval: &'static str| {
+        let pool = w.u.pool.clone();
+        let gid = w.gid;
+        async move { sqlx::query(&format!("UPDATE private_spaces SET cred_expires = now() + interval '{interval}' WHERE id = $1")).bind(gid).execute(&pool).await.expect("expiry") }
+    };
+    set_expiry("-1 minute").await;
+    w.u.rederive(w.gid).await.expect("rederive");
+    let held = w.u.held(w.gid).expect("held");
+    assert!(held.synced_at.is_some_and(|t| chrono::Utc::now() - t < chrono::TimeDelta::minutes(5)), "inside the stale window");
+    for who in [CAROL, ALICE, BOB] {
+        let (status, v) = (w.get)(m, String::new(), who).await;
+        assert_eq!((status, items(&v)), (200, 0), "{who}: {v}");
+        let (status, e) = (w.get)(m, format!("space={}", q(&w.g.to_string())), who).await;
+        assert_eq!((status, e["error"].as_str()), (400, Some("SpaceNotFound")), "{who}: {e}");
+        let (status, e) = (w.get)(umbrae_lexicons::SPACE_GET_POST_THREAD, format!("uri={}", q(&w.b1)), who).await;
+        assert_eq!((status, e["error"].as_str()), (400, Some("RecordNotFound")), "{who}: {e}");
+        assert!(w.u.feed(who, None, 30, None).await.expect("feed").items.is_empty(), "{who}: the older timeline");
+        assert_eq!(w.u.posts(who, std::slice::from_ref(&w.b1)).await.expect("posts")["posts"], json!([]), "{who}: the older getPosts");
+    }
+    // Live again: served again.
+    set_expiry("1 hour").await;
+    w.u.rederive(w.gid).await.expect("rederive");
+    let (_, v) = (w.get)(m, String::new(), CAROL).await;
+    assert!(items(&v) > 0, "{v}");
+    // Carol removed: nothing for her, the group still for Bob.
+    w.host.delete(&w.g, ALICE, umbrae_core::policy::MEMBER_RECORD, &umbrae_core::policy::did_to_record_key(CAROL));
+    w.u.sync_one(w.gid, false).await.expect("sync");
+    let (_, v) = (w.get)(m, String::new(), CAROL).await;
+    assert_eq!(items(&v), 0, "{v}");
+    let (_, e) = (w.get)(umbrae_lexicons::SPACE_GET_POST_THREAD, format!("uri={}", q(&w.b1)), CAROL).await;
+    assert_eq!(e["error"], "RecordNotFound", "{e}");
+    assert!(w.u.feed(CAROL, None, 30, None).await.expect("feed").items.is_empty());
+    let (_, v) = (w.get)(m, String::new(), BOB).await;
+    assert!(items(&v) > 0, "{v}");
+    w.db.drop_db().await;
+}
+
 /// `getPostThread`, `listInteractions` and `getRecords` in the space family.
 #[tokio::test]
 async fn space_threads_interactions_and_records() {

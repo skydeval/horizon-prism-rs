@@ -255,6 +255,7 @@ impl Umbrae {
             .bind(notify)
             .execute(&self.pool)
             .await?;
+        self.set_cred_expires(row, expires);
         sqlx::query("DELETE FROM private_space_asks WHERE space_id = $1").bind(row).execute(&self.pool).await?;
         let _ = id;
         Ok(row)

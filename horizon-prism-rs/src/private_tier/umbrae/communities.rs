@@ -330,6 +330,7 @@ impl Umbrae {
             self.rederive(h.id).await?;
             if !kept.of_space(&h.space).is_some_and(|c| c.is_writer(h.space.authority())) {
                 sqlx::query("UPDATE private_spaces SET sealed_cred = NULL, cred_expires = NULL, cred_issued = NULL WHERE id = $1").bind(h.id).execute(&self.pool).await?;
+                self.set_cred_expires(h.id, None);
             }
         }
         // New writers' spaces are tried at the next renewal round, at once.

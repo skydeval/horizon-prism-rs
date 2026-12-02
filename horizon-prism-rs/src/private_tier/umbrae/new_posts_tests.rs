@@ -359,7 +359,7 @@ fn coverage_is_groups_followers_and_prisms_communities() {
         let kind = Kind::of(&space).expect("kind");
         let mut state = umbrae::SpaceState::new(space.clone(), Some(group_policy(None)));
         state.community = community;
-        Held { id: 1, space, kind, state, synced_at: None }
+        Held { id: 1, space, kind, state, synced_at: None, cred_expires: None }
     };
     let sp = |skey: &str| SpaceRef::new(BOB, umbrae::SPACE_TYPE, skey).expect("space");
     let art = CommunityRef::new("did:web:prism.example#umbrae_app", "art").expect("ref");

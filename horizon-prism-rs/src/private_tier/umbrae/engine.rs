@@ -658,6 +658,10 @@ pub(crate) fn derive_state(space: &SpaceRef, kind: Kind, own: &str, records: &[(
     (state, ok)
 }
 
+/// SQL over `private_spaces`: when Prism's credential for the space
+/// expires, `NULL` without one.
+const CRED_EXPIRES: &str = "CASE WHEN sealed_cred IS NULL THEN NULL ELSE cred_expires END";
+
 impl Umbrae {
     /// The space's credential, when sealed and still opening.
     pub(crate) fn credential(&self, space_id: i64, sealed: Option<&[u8]>) -> Option<Credential> {
@@ -679,13 +683,16 @@ impl Umbrae {
     /// Database errors.
     pub(crate) async fn load(&self) -> Result<usize, sqlx::Error> {
         sqlx::query("UPDATE private_spaces SET in_flight = 0 WHERE in_flight <> 0").execute(&self.pool).await?;
-        type Row = (i64, String, String, Option<DateTime<Utc>>, bool);
-        let rows: Vec<Row> =
-            sqlx::query_as("SELECT id, uri, kind, synced_at, unserved_since IS NOT NULL FROM private_spaces WHERE NOT deleted AND NOT pending AND kind <> 'labeler'").fetch_all(&self.pool).await?;
+        type Row = (i64, String, String, Option<DateTime<Utc>>, bool, Option<DateTime<Utc>>);
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT id, uri, kind, synced_at, unserved_since IS NOT NULL, {CRED_EXPIRES} FROM private_spaces WHERE NOT deleted AND NOT pending AND kind <> 'labeler'"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
         let mut conn = self.pool.acquire().await?;
         let own = self.own_ref();
         let mut n = 0;
-        for (id, uri, kind, synced_at, unserved) in rows {
+        for (id, uri, kind, synced_at, unserved, cred_expires) in rows {
             let (Ok(space), Some(kind)) = (SpaceRef::parse(&uri), Kind::parse(&kind)) else { continue };
             let records = authority_records(&mut conn, id, space.authority()).await?;
             let (mut state, _) = derive_state(&space, kind, &own, &records);
@@ -694,7 +701,7 @@ impl Umbrae {
             }
             self.in_space(&mut conn, id, kind, &mut state, false).await?;
             state.deleted |= unserved;
-            self.set_held(Held { id, space, kind, state, synced_at });
+            self.set_held(Held { id, space, kind, state, synced_at, cred_expires });
             n += 1;
         }
         Ok(n)
@@ -867,6 +874,7 @@ impl Umbrae {
 
     async fn clear_credential(&self, id: i64) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE private_spaces SET sealed_cred = NULL, cred_expires = NULL, cred_issued = NULL WHERE id = $1").bind(id).execute(&self.pool).await?;
+        self.set_cred_expires(id, None);
         Ok(())
     }
 
@@ -1185,12 +1193,12 @@ impl Umbrae {
                 }
             }
         }
-        let (synced_at, unserved): (Option<DateTime<Utc>>, bool) =
-            sqlx::query_as("SELECT synced_at, unserved_since IS NOT NULL FROM private_spaces WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
+        let (synced_at, unserved, cred_expires): (Option<DateTime<Utc>>, bool, Option<DateTime<Utc>>) =
+            sqlx::query_as(&format!("SELECT synced_at, unserved_since IS NOT NULL, {CRED_EXPIRES} FROM private_spaces WHERE id = $1")).bind(id).fetch_one(&mut *tx).await?;
         // Umbrae v0.9.0: missing after its authority moved, it shows to
         // nobody until it answers again or is dropped.
         state.deleted |= unserved;
-        Ok(Held { id, space: space.clone(), kind, state, synced_at })
+        Ok(Held { id, space: space.clone(), kind, state, synced_at, cred_expires })
     }
 
     /// At the first start on Umbrae v0.4.0 (§29.7): one full sync of

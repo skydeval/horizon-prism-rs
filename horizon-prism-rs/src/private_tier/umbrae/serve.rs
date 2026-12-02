@@ -2,7 +2,8 @@
 //! by `umbrae::access` from the synced state and the viewer's context.
 //!
 //! - A space whose last successful sync is older than `serve_stale_mins`
-//!   is served to its authority only.
+//!   is served to its authority only; once Prism's credential for it
+//!   lapses, to nobody.
 //! - Lists omit what the viewer cannot see; a single fetch answers not
 //!   found, the same as for a missing record.
 //! - The moderation gate applies on top, by each post's parsed author
@@ -457,14 +458,15 @@ impl Umbrae {
         Ok(bytes.and_then(|b| super::json::block_to_json(&b)))
     }
 
-    /// Whether `viewer` may see `held` now: a hidden-post space, live (or
-    /// the viewer is its authority), and `can_view_space`. A profile space
+    /// Whether `viewer` may see `held` now: a hidden-post space, served to
+    /// the viewer ([`Held::serves_to`]: fresh, with Prism's credential for
+    /// it live), and `can_view_space`. A profile space
     /// is no hidden-post space: its profile is served by its audiences; nor
     /// is a block space.
     pub(crate) fn may_see(&self, viewer: &str, held: &Held, ctx: &Ctx, now: DateTime<Utc>) -> bool {
         !matches!(held.kind, Kind::Labeler | Kind::Profile | Kind::Blocks)
             && self.kind_served(held.kind)
-            && (held.live(self.cfg.serve_stale_mins, now) || viewer == held.space.authority())
+            && held.serves_to(viewer, self.cfg.serve_stale_mins, now)
             && can_view_space(Some(viewer), &self.seen_state(viewer, held), ctx)
     }
 
@@ -1112,7 +1114,7 @@ impl Umbrae {
         let have: HashMap<String, i64> = rows.iter().map(|r| (r.uri.clone(), r.space_id)).collect();
         for u in wanted {
             let Ok(p) = SpaceRecordUri::parse(&u) else { continue };
-            let held = have.get(&u).and_then(|id| self.held(*id)).filter(|h| self.kind_served(h.kind) && (h.live(self.cfg.serve_stale_mins, now) || viewer == h.space.authority()));
+            let held = have.get(&u).and_then(|id| self.held(*id)).filter(|h| self.kind_served(h.kind) && h.serves_to(viewer, self.cfg.serve_stale_mins, now));
             let state = held.as_ref().map(|h| self.seen_state(viewer, h));
             if umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx) == umbrae::community::ReferencedPost::Unavailable {
                 out.insert(u);
@@ -1141,7 +1143,7 @@ impl Umbrae {
             let Some(h) = self.held(r.space_id) else { continue };
             let Ok(p) = SpaceRecordUri::parse(&r.uri) else { continue };
             let seen = if h.kind == Kind::Community {
-                let live = self.kind_served(h.kind) && (h.live(self.cfg.serve_stale_mins, now) || viewer == h.space.authority());
+                let live = self.kind_served(h.kind) && h.serves_to(viewer, self.cfg.serve_stale_mins, now);
                 let state = live.then(|| self.seen_state(viewer, &h));
                 umbrae::community::referenced_post(Some(viewer), &p, state.as_deref(), &ctx) == umbrae::community::ReferencedPost::Blocked
             } else if ctx.blocks(viewer, &r.repo) || ctx.blocks(&r.repo, viewer) {
