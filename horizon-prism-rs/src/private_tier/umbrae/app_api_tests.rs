@@ -1,0 +1,270 @@
+//! The manager-neutral app methods over HTTP (Umbrae v0.11.0, app APIs):
+//! the space family, community reading's refusals and the delegation
+//! handoff.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use umbrae_core::uri::SpaceRef;
+
+use super::super::fake::{Host, tid};
+use super::super::{Umbrae, readers, routes};
+use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
+use super::serving::people;
+use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+use crate::test_support::TestDb;
+
+const DAVE: &str = "did:plc:umbraedaveddddddddddddddd";
+const POST: &str = "tools.umbrae.post";
+const LIKE: &str = "tools.umbrae.like";
+
+type Call = Box<dyn Fn(&'static str, String, &'static str) -> Pin<Box<dyn Future<Output = (u16, Value)> + Send>> + Send + Sync>;
+type Post = Box<dyn Fn(&'static str, Value, &'static str) -> Pin<Box<dyn Future<Output = (u16, Value)> + Send>> + Send + Sync>;
+
+struct World {
+    db: TestDb,
+    host: Host,
+    u: Arc<Umbrae>,
+    g: SpaceRef,
+    gid: i64,
+    b1: String,
+    get: Call,
+    post: Post,
+}
+
+/// Alice's group (Bob writes, Carol reads); Bob's `b1`, Carol's reply to it
+/// and Bob's like of it; Dave is no member of this Prism. Served over HTTP.
+async fn world(name: &str) -> Option<World> {
+    let (db, host, u, g) = setup(name).await?;
+    let b1c = host.put(&g, BOB, POST, &tid(100), &post("bob one"));
+    let b1 = g.record(BOB, POST, &tid(100)).expect("uri").to_string();
+    let r = json!({"uri": b1, "cid": b1c.to_string()});
+    host.put(&g, ALICE, POST, &tid(101), &json!({"$type": POST, "text": "re", "createdAt": "2026-11-14T10:01:00.000Z", "reply": {"root": r, "parent": r}}));
+    host.put(&g, BOB, LIKE, &tid(102), &json!({"$type": LIKE, "subject": r, "createdAt": "2026-11-14T10:02:00.000Z"}));
+    let (_, gid) = delegate(&host, &u, BOB, &g).await;
+    let gid = gid.expect("row");
+    u.sync_one(gid, false).await.expect("sync");
+    people(&u.pool, &[ALICE, BOB, CAROL]).await;
+    let fetcher = StubFetcher::default();
+    for did in [ALICE, BOB, CAROL, DAVE] {
+        fetcher.set_key(did, signing_key(21));
+    }
+    let (auth, drainer) = verifier(fetcher, 100, 16);
+    std::mem::forget(drainer);
+    let app = crate::xrpc::AppState {
+        hydrator: crate::hydration::testing::hydrator(&u.pool, crate::aggregations::ScopeSets::default()),
+        auth: Arc::new(auth),
+        limits: crate::xrpc::RateLimits::new(),
+        enroller: None,
+        trusted_proxy: "172.30.0.10".parse().expect("ip"),
+        did_document: Arc::new(json!({})),
+        membership: Default::default(),
+    };
+    let state = routes::UmbraeState {
+        app: app.clone(),
+        umbrae: Arc::clone(&u),
+        window: Arc::default(),
+        floors: crate::config::PrivateReadFloors::default(),
+        blobs: Arc::new(tokio::sync::Semaphore::new(1)),
+        blob_viewers: Arc::default(),
+        readers: readers::Readers::new(None, Vec::new(), None),
+    };
+    let cfg = crate::xrpc::router::FinalConfig { not_ready_retry_secs: 7, public: crate::honest_501::PublicMessages::default() };
+    let router = crate::xrpc::router::finalize(routes::router(state, true), app, cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve") });
+    let aud = format!("did:web:{AUDIENCE_HOST}#umbrae_app");
+    let aud2 = aud.clone();
+    let get: Call = Box::new(move |method, query, who| {
+        let token = mint(&signing_key(21), who, &aud, Some(method));
+        Box::pin(async move {
+            let r = reqwest::Client::new().get(format!("http://{addr}/xrpc/{method}?{query}")).header("authorization", format!("Bearer {token}")).send().await.expect("request");
+            (r.status().as_u16(), r.json::<Value>().await.unwrap_or(Value::Null))
+        })
+    });
+    let post: Post = Box::new(move |method, body, who| {
+        let token = mint(&signing_key(21), who, &aud2, Some(method));
+        Box::pin(async move {
+            let r = reqwest::Client::new().post(format!("http://{addr}/xrpc/{method}")).header("authorization", format!("Bearer {token}")).json(&body).send().await.expect("request");
+            (r.status().as_u16(), r.json::<Value>().await.unwrap_or(Value::Null))
+        })
+    });
+    Some(World { db, host, u, g, gid, b1, get, post })
+}
+
+fn q(uri: &str) -> String {
+    url::form_urlencoded::byte_serialize(uri.as_bytes()).collect()
+}
+
+/// `tools.umbrae.space.getTimeline`: `#item`s of `#postView`s with their
+/// records, `sortAt`, space, counts and viewer state; limits refused out of
+/// range; a space not served is `SpaceNotFound`; an account Prism doesn't
+/// admit `NotAdmitted`.
+#[tokio::test]
+async fn space_timeline() {
+    let Some(w) = world("umbrae_app_timeline").await else { return };
+    let m = umbrae_lexicons::SPACE_GET_TIMELINE;
+    let (status, v) = (w.get)(m, String::new(), CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    let items = v["items"].as_array().expect("items");
+    let first = items.iter().find(|i| i["post"]["record"]["uri"] == json!(w.b1)).expect("b1");
+    assert_eq!(first["$type"], umbrae_lexicons::SPACE_FEED_ITEM);
+    let p = &first["post"];
+    assert_eq!(p["$type"], umbrae_lexicons::SPACE_POST_VIEW, "{p}");
+    assert_eq!(p["record"]["$type"], umbrae_lexicons::RECORD_VIEW);
+    assert_eq!((p["record"]["author"].as_str(), p["record"]["value"]["text"].as_str()), (Some(BOB), Some("bob one")));
+    assert_eq!(p["space"], w.g.to_string().as_str());
+    assert_eq!((p["likeCount"].as_i64(), p["replyCount"].as_i64()), (Some(1), Some(1)), "{p}");
+    assert!(p["sortAt"].as_str().is_some_and(|s| s.ends_with('Z')) && first["sortAt"] == p["sortAt"]);
+    assert!(p["viewer"]["replyDisabled"].is_boolean());
+    assert!(p.get("author").is_none() && p.get("indexedAt").is_none(), "no prism-only fields: {p}");
+    // The reply's context: root and parent as embedded posts.
+    let reply = items.iter().find(|i| i["post"]["record"]["uri"] == json!(w.g.record(ALICE, POST, &tid(101)).expect("u").to_string())).expect("reply");
+    assert_eq!(reply["post"]["reply"]["parent"]["$type"], umbrae_lexicons::EMBEDDED_POST, "{reply}");
+    assert_eq!(reply["post"]["reply"]["root"]["record"]["uri"], json!(w.b1));
+    // One space, the same; another isn't served.
+    let (status, one) = (w.get)(m, format!("space={}", q(&w.g.to_string())), CAROL).await;
+    assert_eq!((status, one["items"].as_array().map(Vec::len)), (200, Some(items.len())));
+    let other = umbrae::space::group_space(DAVE, "3mbbbbbbbbbb2").expect("space");
+    let (status, e) = (w.get)(m, format!("space={}", q(&other.to_string())), CAROL).await;
+    assert_eq!((status, e["error"].as_str()), (400, Some("SpaceNotFound")), "{e}");
+    // A paged list: a full page carries a cursor that opens for its caller.
+    let (status, page) = (w.get)(m, "limit=1".to_string(), CAROL).await;
+    assert_eq!((status, page["items"].as_array().map(Vec::len)), (200, Some(1)));
+    let cursor = page["cursor"].as_str().expect("a cursor").to_string();
+    let (status, next) = (w.get)(m, format!("limit=1&cursor={}", q(&cursor)), CAROL).await;
+    assert_eq!(status, 200, "{next}");
+    assert_ne!(next["items"][0]["post"]["record"]["uri"], page["items"][0]["post"]["record"]["uri"]);
+    let (status, e) = (w.get)(m, format!("cursor={}", q(&cursor)), BOB).await;
+    assert_eq!((status, e["error"].as_str()), (400, Some("InvalidRequest")), "another caller's cursor");
+    for bad in ["limit=0", "limit=101", "limit=x"] {
+        let (status, e) = (w.get)(m, bad.to_string(), CAROL).await;
+        assert_eq!((status, e["error"].as_str()), (400, Some("InvalidRequest")), "{bad}");
+    }
+    let (status, e) = (w.get)(m, String::new(), DAVE).await;
+    assert_eq!((status, e["error"].as_str()), (403, Some("NotAdmitted")), "{e}");
+    w.db.drop_db().await;
+}
+
+/// `getPostThread`, `listInteractions` and `getRecords` in the space family.
+#[tokio::test]
+async fn space_threads_interactions_and_records() {
+    let Some(w) = world("umbrae_app_thread").await else { return };
+    let (status, v) = (w.get)(umbrae_lexicons::SPACE_GET_POST_THREAD, format!("uri={}", q(&w.b1)), CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    let t = &v["thread"];
+    assert_eq!((t["$type"].as_str(), t["post"]["$type"].as_str()), (Some(umbrae_lexicons::SPACE_THREAD_NODE), Some(umbrae_lexicons::SPACE_POST_VIEW)), "{t}");
+    assert_eq!(t["replies"][0]["post"]["record"]["author"], ALICE);
+    for bad in ["depth=11", "parentHeight=101"] {
+        let (status, e) = (w.get)(umbrae_lexicons::SPACE_GET_POST_THREAD, format!("uri={}&{bad}", q(&w.b1)), CAROL).await;
+        assert_eq!((status, e["error"].as_str()), (400, Some("InvalidRequest")), "{bad}");
+    }
+    let missing = w.g.record(BOB, POST, &tid(999)).expect("u").to_string();
+    let (status, e) = (w.get)(umbrae_lexicons::SPACE_GET_POST_THREAD, format!("uri={}", q(&missing)), CAROL).await;
+    assert_eq!((status, e["error"].as_str()), (400, Some("RecordNotFound")));
+    // Interactions: the reply as a post view, the like as a record.
+    let (status, v) = (w.get)(umbrae_lexicons::SPACE_LIST_INTERACTIONS, format!("subject={}", q(&w.b1)), CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    let types: Vec<&str> = v["records"].as_array().expect("records").iter().filter_map(|r| r["$type"].as_str()).collect();
+    assert!(types.contains(&umbrae_lexicons::SPACE_POST_VIEW) && types.contains(&umbrae_lexicons::RECORD_VIEW), "{v}");
+    let (_, likes) = (w.get)(umbrae_lexicons::SPACE_LIST_INTERACTIONS, format!("subject={}&collection={LIKE}", q(&w.b1)), CAROL).await;
+    assert_eq!(likes["records"].as_array().map(Vec::len), Some(1), "{likes}");
+    assert_eq!(likes["records"][0]["value"]["$type"], LIKE);
+    let (status, e) = (w.get)(umbrae_lexicons::SPACE_LIST_INTERACTIONS, format!("subject={}", q(&missing)), CAROL).await;
+    assert_eq!((status, e["error"].as_str()), (400, Some("RecordNotFound")));
+    let public = "at://did:plc:umbraepublicpppppppppppp/app.bsky.feed.post/3kpublic";
+    let (status, v) = (w.get)(umbrae_lexicons::SPACE_LIST_INTERACTIONS, format!("subject={}", q(public)), CAROL).await;
+    assert_eq!((status, v["records"].as_array().map(Vec::len)), (200, Some(0)), "a public subject is never not found");
+    // getRecords: one per URI, in order.
+    let like = w.g.record(BOB, LIKE, &tid(102)).expect("u").to_string();
+    let (status, v) = (w.get)(umbrae_lexicons::SPACE_GET_RECORDS, format!("uris={}&uris={}&uris={}&uris=nonsense", q(&w.b1), q(&missing), q(&like)), CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    let types: Vec<&str> = v["records"].as_array().expect("records").iter().filter_map(|r| r["$type"].as_str()).collect();
+    assert_eq!(types, [umbrae_lexicons::SPACE_POST_VIEW, umbrae_lexicons::NOT_FOUND_VIEW, umbrae_lexicons::RECORD_VIEW, umbrae_lexicons::NOT_FOUND_VIEW]);
+    assert_eq!(v["records"][3]["uri"], "nonsense", "the URI as asked");
+    let (_, dave) = (w.get)(umbrae_lexicons::SPACE_GET_RECORDS, format!("uris={}", q(&w.b1)), DAVE).await;
+    assert_eq!(dave["error"], "NotAdmitted");
+    w.db.drop_db().await;
+}
+
+/// `listSpaces` and `listRecords`: the group, as its members see it; posts
+/// are no `listRecords` collection.
+#[tokio::test]
+async fn space_lists() {
+    let Some(w) = world("umbrae_app_spaces").await else { return };
+    let (status, v) = (w.get)(umbrae_lexicons::SPACE_LIST_SPACES, String::new(), CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    let g = v["spaces"].as_array().expect("spaces").iter().find(|s| s["space"] == json!(w.g.to_string())).expect("the group").clone();
+    assert_eq!((g["kind"].as_str(), g["authority"].as_str()), (Some("group"), Some(ALICE)));
+    assert_eq!(g["viewer"], json!({"authority": false, "write": false}), "Carol reads");
+    let (_, bob) = (w.get)(umbrae_lexicons::SPACE_LIST_SPACES, "kind=group".to_string(), BOB).await;
+    assert_eq!(bob["spaces"][0]["viewer"]["write"], true);
+    let (_, none) = (w.get)(umbrae_lexicons::SPACE_LIST_SPACES, "kind=everyone".to_string(), BOB).await;
+    assert_eq!(none["spaces"], json!([]));
+    let (status, v) = (w.get)(umbrae_lexicons::SPACE_LIST_RECORDS, format!("space={}&collection={POST}", q(&w.g.to_string())), CAROL).await;
+    assert_eq!((status, &v["records"]), (200, &json!([])), "{v}");
+    let other = umbrae::space::group_space(DAVE, "3mbbbbbbbbbb2").expect("space");
+    let (status, e) = (w.get)(umbrae_lexicons::SPACE_LIST_RECORDS, format!("space={}&collection={POST}", q(&other.to_string())), CAROL).await;
+    assert_eq!((status, e["error"].as_str()), (400, Some("SpaceNotFound")));
+    let _ = (&w.host, w.gid, &w.u);
+    w.db.drop_db().await;
+}
+
+/// `putDelegations`: entries checked by the library; one result per
+/// distinct space; a token exchanged as Prism's own delegations are;
+/// `wanted`, `callAgainBy`.
+#[tokio::test]
+async fn put_delegations() {
+    let Some(w) = world("umbrae_app_handoff").await else { return };
+    let m = umbrae_lexicons::SPACE_PUT_DELEGATIONS;
+    let token = w.host.delegation(CAROL, &w.g);
+    let community = umbrae::space::community_space(BOB, &umbrae_lexicons::CommunityRef::new("did:web:prism.example#umbrae_app", "club").expect("ref")).expect("space");
+    let body = json!({"delegations": [
+        {"space": w.g.to_string(), "token": token},
+        {"space": w.g.to_string(), "token": "again"},
+        {"space": w.g.to_string()},
+        {"space": "nonsense", "token": "t"},
+        {"space": community.to_string(), "token": "t"},
+        {"space": umbrae::space::only_me_space(ALICE).expect("s").to_string(), "withdraw": true},
+    ]});
+    let (status, v) = (w.post)(m, body, CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    let results: Vec<(String, String)> = v["results"].as_array().expect("results").iter().map(|r| (r["space"].as_str().unwrap_or_default().to_string(), r["status"].as_str().unwrap_or_default().to_string())).collect();
+    assert_eq!(results.len(), 4, "one per distinct space: {results:?}");
+    assert_eq!(results[0], (w.g.to_string(), "ok".to_string()));
+    assert_eq!(results[1].1, "invalid");
+    assert_eq!(results[2].1, "notWanted", "a community space");
+    assert_eq!(results[3].1, "invalid", "a withdraw by anyone but the authority");
+    assert!(v["wanted"].is_array() && v["callAgainBy"].is_string());
+    let (status, e) = (w.post)(m, json!({"delegations": []}), DAVE).await;
+    assert_eq!((status, e["error"].as_str()), (403, Some("NotAdmitted")));
+    w.db.drop_db().await;
+}
+
+/// Community reading: 503 while communities are off; with them on, a key
+/// not kept here is `CommunityNotFound` and a missing post
+/// `RecordNotFound`.
+#[tokio::test]
+async fn community_refusals() {
+    let Some(w) = world("umbrae_app_community").await else { return };
+    let m = umbrae_lexicons::COMMUNITY_GET_TIMELINE;
+    let (status, e) = (w.get)(m, "key=club".to_string(), CAROL).await;
+    assert_eq!((status, e["error"].as_str()), (503, Some("Unavailable")), "{e}");
+    let live = crate::admin::settings::LiveSettings::default();
+    live.update(|v| v.umbrae_communities_enabled = true);
+    let _ = w.u.live.set(live);
+    let (status, e) = (w.get)(m, "key=club".to_string(), CAROL).await;
+    assert_eq!((status, e["error"].as_str()), (400, Some("CommunityNotFound")), "{e}");
+    let (status, v) = (w.get)(m, String::new(), CAROL).await;
+    assert_eq!((status, &v["items"]), (200, &json!([])), "no community, no items");
+    let (status, e) = (w.get)(umbrae_lexicons::COMMUNITY_GET_POST_THREAD, format!("uri={}", q(&w.b1)), CAROL).await;
+    assert_eq!((status, e["error"].as_str()), (400, Some("RecordNotFound")), "a group post is no community post");
+    let (status, v) = (w.get)(umbrae_lexicons::COMMUNITY_GET_RECORDS, format!("uris={}", q(&w.b1)), CAROL).await;
+    assert_eq!((status, v["records"][0]["$type"].as_str()), (200, Some(umbrae_lexicons::NOT_FOUND_VIEW)));
+    w.db.drop_db().await;
+}
+

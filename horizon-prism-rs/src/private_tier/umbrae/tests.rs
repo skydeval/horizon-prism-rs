@@ -1181,6 +1181,10 @@ async fn a_slow_host_answer_is_not_issued_in_the_future() {
     db.drop_db().await;
 }
 
+/// Umbrae v0.11.0: the manager-neutral app methods.
+#[path = "app_api_tests.rs"]
+mod app_api;
+
 /// Umbrae v0.11.0: no Umbrae reply under a public post.
 #[path = "public_replies_tests.rs"]
 mod public_replies;

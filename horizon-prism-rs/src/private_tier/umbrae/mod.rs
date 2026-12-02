@@ -14,6 +14,9 @@
 //!   DID, URI, space key, label value or token.
 
 pub(crate) mod access;
+pub(crate) mod app_reads;
+pub(crate) mod app_routes;
+pub(crate) mod app_views;
 pub(crate) mod ban_purge;
 pub(crate) mod blob;
 pub(crate) mod blocklists;

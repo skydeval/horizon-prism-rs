@@ -1030,6 +1030,20 @@ impl Umbrae {
         self.post_list(viewer, &vis, None, limit, cursor).await
     }
 
+    /// A timeline over the viewer's spaces `keep` accepts, by `actor` when
+    /// given: the posts and reposts of [`Self::feed_with`], for the app
+    /// methods (Umbrae v0.11.0).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn feed_where(&self, viewer: &str, keep: impl Fn(&Held) -> bool, actor: Option<&str>, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
+        let mut vis = self.visible(viewer, None, actor).await?;
+        let held = self.all_held();
+        vis.retain(|id| held.get(&id).is_some_and(|h| keep(h)));
+        self.post_list(viewer, &vis, actor, limit, cursor).await
+    }
+
     /// The spaces a thread's replies are read from: the post's own space,
     /// or, for a community space, every held space of that community
     /// (`in_same_community`), since each member replies in their own.
