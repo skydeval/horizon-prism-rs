@@ -954,6 +954,75 @@ async fn invitations_are_notifications() {
     w.db.drop_db().await;
 }
 
+/// `who`'s invitations on `tools.umbrae.notification.listNotifications`.
+async fn invite_items(u: &Umbrae, who: &str) -> Vec<Value> {
+    let (items, _, _) = u.merged_notifications(who, None, 50, super::super::notification_routes::Places::default()).await.expect("n");
+    items.into_iter().filter(|n| n["reason"] == "invite").collect()
+}
+
+/// Each item's `inviteState`, `absent` where it has none.
+fn invite_states(items: &[Value]) -> Vec<String> {
+    items.iter().map(|n| n["inviteState"].as_str().unwrap_or("absent").to_string()).collect()
+}
+
+/// Whether `n` carries an `updatedAt` datetime in UTC.
+fn stamped(n: &Value) -> bool {
+    n["updatedAt"].as_str().is_some_and(|t| t.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(t).is_ok())
+}
+
+/// `invite` on `tools.umbrae.notification.listNotifications`: the
+/// community's name and the role offered; `inviteState` and `updatedAt`
+/// only once the invitation is answered or withdrawn, staying listed in
+/// every state: joined, declined (leaving), withdrawn (`cancelInvitation`,
+/// or a removal before it's answered).
+#[tokio::test]
+async fn invite_notifications_keep_their_state() {
+    use std::time::Duration;
+    let Some(w) = world("umbrae_cv2_invite_states").await else { return };
+    let u = &w.u;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    let got = invite_items(u, EVE).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    let n = &got[0];
+    let mut keys: Vec<&String> = n.as_object().expect("object").keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["community", "communityName", "indexedAt", "isRead", "reason", "role"], "pending: no state, no time, no author: {n}");
+    assert_eq!(n["community"], json!({"app": OWN, "key": "art"}));
+    assert_eq!((n["communityName"].as_str(), n["role"].as_str()), (Some("Art"), Some("writer")));
+
+    // Joined: still listed, with its state and when it changed.
+    assert_eq!(u.join(EVE, "art").await.expect("db"), Ok("member"));
+    let got = invite_items(u, EVE).await;
+    assert_eq!(invite_states(&got), ["joined"]);
+    assert!(stamped(&got[0]), "{}", got[0]);
+
+    // Out again, invited again: pending beside the joined one; declined by
+    // leaving.
+    assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    let got = invite_items(u, EVE).await;
+    assert_eq!(invite_states(&got), ["absent", "joined"]);
+    assert_eq!((got[0]["role"].as_str(), got[0].get("updatedAt")), (Some("reader"), None));
+    assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
+    assert_eq!(invite_states(&invite_items(u, EVE).await), ["declined", "joined"]);
+
+    // Withdrawn by cancelInvitation, and by a removal before it's answered.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.cancel_invitation(BOB, "art", EVE).await.expect("db"), Ok(()));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.remove(BOB, "art", EVE).await.expect("db"), Ok(()));
+    let got = invite_items(u, EVE).await;
+    assert_eq!(invite_states(&got), ["withdrawn", "withdrawn", "declined", "joined"]);
+    for n in &got {
+        assert!(stamped(n) && n["communityName"] == "Art" && n["role"].is_string() && n.get("author").is_none(), "{n}");
+    }
+    w.db.drop_db().await;
+}
+
 /// `cancelInvitation`: a moderator undoes an invitation, leaving the
 /// account as if never invited: its row gone (not `removed`), its
 /// invitation item `withdrawn`; a stranger again to an unlisted invite-only

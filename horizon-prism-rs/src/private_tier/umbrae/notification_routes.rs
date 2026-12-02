@@ -9,8 +9,7 @@
 //!   each source's own place, sealed for the method, the caller and the
 //!   filter.
 //! - **Reasons:** Prism's `post` is `subscribed-post`; a community
-//!   invitation is `invite`, only while pending and never naming who
-//!   invited.
+//!   invitation is `invite`, in any state, never naming who invited.
 //! - **Records** are served with every reference the recipient can't
 //!   follow removed.
 //! - **Seen:** `updateSeen` moves both sources' seen times; `seenAt` is the
@@ -96,18 +95,36 @@ fn newer(a: &Cand, b: &Cand) -> std::cmp::Ordering {
     b.at.cmp(&a.at).then_with(|| b.key.as_bytes().cmp(a.key.as_bytes()))
 }
 
+/// A community invitation, from its `communityInvite` item `v` at `at`, as
+/// the lexicon's `invite`: the community, its name and the role offered;
+/// `inviteState` and `updatedAt` once it is answered or withdrawn (absent
+/// while pending); never naming the inviter.
+fn invite_item(at: DateTime<Utc>, v: &Value) -> Value {
+    let mut out = json!({
+        "reason": "invite",
+        "community": {"app": v["community"]["app"], "key": v["community"]["key"]},
+        "communityName": v["community"]["name"],
+        "role": v["invitation"]["role"],
+        "isRead": v["isRead"],
+        "indexedAt": umbrae::private::datetime_ms(at.timestamp_millis()),
+    });
+    if let Some(state) = v.pointer("/invitation/state").and_then(Value::as_str).filter(|s| *s != "pending") {
+        out["inviteState"] = json!(state);
+        if let Some(t) = v.pointer("/invitation/updatedAt").and_then(Value::as_str).and_then(|t| DateTime::parse_from_rfc3339(t).ok()) {
+            out["updatedAt"] = json!(umbrae::private::datetime_ms(t.timestamp_millis()));
+        }
+    }
+    out
+}
+
 impl Umbrae {
     /// A Umbrae or community notification as the lexicon's `#notification`,
-    /// `None` when it isn't served there (an invitation no longer pending).
+    /// `None` when it isn't served there.
     async fn hidden_item(&self, viewer: &str, at: DateTime<Utc>, v: &Value) -> Result<Option<Value>, sqlx::Error> {
         let word = v["reason"].as_str().unwrap_or_default();
         let reason = lexicon_reason(word);
         if word == "communityInvite" {
-            if v.pointer("/invitation/state").and_then(Value::as_str) != Some("pending") {
-                return Ok(None);
-            }
-            let community = json!({"app": v["community"]["app"], "key": v["community"]["key"]});
-            return Ok(Some(json!({"reason": reason, "community": community, "isRead": v["isRead"], "indexedAt": umbrae::private::datetime_ms(at.timestamp_millis())})));
+            return Ok(Some(invite_item(at, v)));
         }
         let uri = v["uri"].as_str().unwrap_or_default();
         let mut refs = Vec::new();

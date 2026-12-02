@@ -23,7 +23,8 @@ released.
   at once, kept for moderators for `umbrae.bans.mod_retention_days`, then
   purged.
 - Umbrae community invitations in the invited account's Umbrae
-  notifications.
+  notifications, with the community's name, the role and the
+  invitation's state.
 - Community moderators (`tools.umbrae.community.cancelInvitation`) and the
   operator (Modules > Communities) cancel a pending invitation.
 - Umbrae 0.11's app methods: the `tools.umbrae.community` reads (timeline,
