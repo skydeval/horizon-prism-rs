@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use umbrae_core::uri::{SpaceRecordUri, SpaceRef, is_space_uri};
 
@@ -67,12 +67,17 @@ fn record_word(collection: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+/// SQL: a row `listRecords` can serve, every [`record_word`] word, spelled
+/// as its sort index's predicate is, so the index applies.
+const RECORD_WORDS_SQL: &str =
+    "r.checked IN ('feed_generator', 'list', 'listitem', 'starterpack', 'verification', 'list_opt_out', 'feed', 'bookmark', 'follow', 'exemption', 'list_subscription', 'notify_prefs')";
+
 /// A page's cursor position: the last item kept on a full page.
 pub(crate) type Next = Option<Keyset>;
 
-/// One record of `listRecords`: space id, author, URI, CID, first
-/// sighting, value.
-type RecordRow = (i64, String, String, String, DateTime<Utc>, Vec<u8>);
+/// One record of `listRecords`: space id, author, URI, CID, its
+/// `createdAt`, first sighting, value.
+type RecordRow = (i64, String, String, String, Option<DateTime<Utc>>, DateTime<Utc>, Vec<u8>);
 
 /// One interaction kept for a page, before its view is built.
 enum Item {
@@ -257,7 +262,8 @@ impl Umbrae {
     }
 
     /// `listRecords`: one collection's records in `spaces` (held spaces the
-    /// viewer is served), newest first, by `actor` when given, redacted;
+    /// viewer is served), newest first by `(sortAt, uri)` (a record with no
+    /// `createdAt` at its first sighting), by `actor` when given, redacted;
     /// only-me's own records to its authority alone, unredacted. Posts,
     /// likes, reposts, gates, labels and unknown collections: empty.
     ///
@@ -272,14 +278,17 @@ impl Umbrae {
         if spaces.is_empty() {
             return Ok((Vec::new(), None));
         }
-        let (t, u) = cursor.as_ref().map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
+        // An older cursor's place was a first sighting: read as a sortAt,
+        // it may end the list early, as any lapsed cursor does.
+        let (t, u) = sort_bounds(cursor.as_ref());
         let n = i64::from(limit) * 2;
         let rows: Vec<RecordRow> = sqlx::query_as(&format!(
-            "SELECT r.space_id, r.repo, r.uri, r.cid, r.first_at, r.value FROM private_space_records r \
-             WHERE r.checked = $1 AND {} AND ($5::text IS NULL OR r.repo = $5) \
-               AND (r.first_at, r.uri COLLATE \"C\") < ($6::text::timestamptz, $7 COLLATE \"C\") \
-             ORDER BY r.first_at DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
-            restricted("r.", "$2", "$3", "$4")
+            "SELECT r.space_id, r.repo, r.uri, r.cid, r.created_at, r.first_at, r.value FROM private_space_records r \
+             WHERE r.checked = $1 AND {RECORD_WORDS_SQL} AND {} AND ($5::text IS NULL OR r.repo = $5) \
+               AND ({sort}, r.uri COLLATE \"C\") < ($6::bigint, $7 COLLATE \"C\") \
+             ORDER BY {sort} DESC, r.uri COLLATE \"C\" DESC LIMIT $8",
+            restricted("r.", "$2", "$3", "$4"),
+            sort = sort_sql("r."),
         ))
         .bind(word)
         .bind(&spaces)
@@ -294,11 +303,11 @@ impl Umbrae {
         let more = rows.len() >= usize::try_from(n).unwrap_or(usize::MAX);
         let mut out = Vec::new();
         let mut last = None;
-        for (space_id, repo, uri, cid, first, value) in rows {
+        for (space_id, repo, uri, cid, created, first, value) in rows {
             if out.len() >= limit as usize {
                 return Ok((out, last));
             }
-            last = Some(Keyset { at: first, uri: uri.clone() });
+            last = Some(sort_key(created, first, &uri));
             let Some(value) = super::json::block_to_json(&value) else { continue };
             let value = if own_only_me(space_id) {
                 Some(value)
@@ -463,5 +472,29 @@ mod tests {
         for none in [umbrae_lexicons::POST, umbrae_lexicons::LIKE, umbrae_lexicons::REPOST, umbrae_lexicons::THREADGATE, "app.example.other"] {
             assert_eq!(record_word(none), None, "{none}");
         }
+    }
+
+    /// Every word `listRecords` serves is in its predicate, and the sort
+    /// index's predicate is the same list in the same order.
+    #[test]
+    fn record_words_match_the_sort_index() {
+        let collections = [
+            umbrae_lexicons::FEED_GENERATOR,
+            umbrae_lexicons::LIST,
+            umbrae_lexicons::LISTITEM,
+            umbrae_lexicons::STARTERPACK,
+            umbrae_lexicons::BSKY_VERIFICATION,
+            umbrae_lexicons::LIST_OPT_OUT,
+            umbrae_lexicons::FEED,
+            umbrae_lexicons::BOOKMARK,
+            umbrae_lexicons::FOLLOW,
+            umbrae_lexicons::EXEMPTION,
+            umbrae_lexicons::LIST_SUBSCRIPTION,
+            umbrae_lexicons::NOTIFICATION_PREFS,
+        ];
+        let words: Vec<String> = collections.iter().map(|c| format!("'{}'", record_word(c).expect("served").0)).collect();
+        assert_eq!(RECORD_WORDS_SQL, format!("r.checked IN ({})", words.join(", ")));
+        let migration = include_str!("../../../migrations/0119_umbrae_record_sort.sql");
+        assert!(migration.contains(&format!("WHERE {}", RECORD_WORDS_SQL.trim_start_matches("r."))), "the index's predicate");
     }
 }

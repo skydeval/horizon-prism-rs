@@ -39,7 +39,8 @@ released.
   `registerBlocks`, removed from Umbrae, are still served.
 - The `app.nearhorizon.umbrae` methods are deprecated in favour of the
   `tools.umbrae` ones, and still served.
-- Umbrae post lists and thread replies are ordered by `sortAt`.
+- Umbrae post lists, thread replies and `listRecords` are ordered by
+  `sortAt`.
 - An Umbrae space is served only while Prism's credential for it is live.
 - Space post views carry `viewer.replyDisabled` where the viewer can't
   write.

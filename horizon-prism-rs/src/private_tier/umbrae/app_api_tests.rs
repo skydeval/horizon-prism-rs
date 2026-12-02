@@ -196,6 +196,53 @@ async fn space_timeline_by_sort_at() {
     w.db.drop_db().await;
 }
 
+/// `listRecords` runs by `sortAt` too: a record with a `createdAt` at the
+/// earlier of it and Prism's first sighting, so a future-dated one doesn't
+/// jump ahead; one without at its first sighting. Pages follow the same
+/// order.
+#[tokio::test]
+async fn space_records_by_sort_at() {
+    const VERIFICATION: &str = "app.bsky.graph.verification";
+    let Some(w) = world("umbrae_app_records_sort").await else { return };
+    let m = umbrae_lexicons::SPACE_LIST_RECORDS;
+    let verify = |subject: &str, name: &str, at: &str| json!({"$type": VERIFICATION, "subject": subject, "handle": "someone.example.com", "displayName": name, "createdAt": at});
+    w.host.put(&w.g, ALICE, VERIFICATION, &tid(400), &verify(BOB, "future", "2099-01-01T00:00:00.000Z"));
+    w.u.sync_one(w.gid, false).await.expect("sync");
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    w.host.put(&w.g, ALICE, VERIFICATION, &tid(401), &verify(CAROL, "newer", &now));
+    w.host.put(&w.g, ALICE, VERIFICATION, &tid(402), &verify(DAVE, "back", "2020-01-01T00:00:00.000Z"));
+    w.host.put(&w.g, ALICE, VERIFICATION, &tid(403), &verify(BOB, "unstamped", "2026-01-01T00:00:00.000Z"));
+    w.u.sync_one(w.gid, false).await.expect("sync");
+    // A record held with no createdAt, first seen in 2021.
+    let unstamped = w.g.record(ALICE, VERIFICATION, &tid(403)).expect("u").to_string();
+    let changed = sqlx::query("UPDATE private_space_records SET created_at = NULL, first_at = '2021-06-01T00:00:00Z' WHERE uri = $1")
+        .bind(&unstamped)
+        .execute(&w.u.pool)
+        .await
+        .expect("update")
+        .rows_affected();
+    assert_eq!(changed, 1);
+    let query = |extra: String| format!("space={}&collection={VERIFICATION}{extra}", q(&w.g.to_string()));
+    let names = |v: &Value| v["records"].as_array().expect("records").iter().filter_map(|r| r["value"]["displayName"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    let (status, v) = (w.get)(m, query(String::new()), CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(names(&v), ["newer", "future", "unstamped", "back"], "{v}");
+    // Paged one at a time: the same order.
+    let (mut paged, mut cursor) = (Vec::new(), None::<String>);
+    loop {
+        let extra = cursor.as_deref().map_or_else(|| "&limit=1".to_string(), |c| format!("&limit=1&cursor={}", q(c)));
+        let (status, page) = (w.get)(m, query(extra), CAROL).await;
+        assert_eq!(status, 200, "{page}");
+        paged.extend(names(&page));
+        match page["cursor"].as_str() {
+            Some(c) if paged.len() < 10 => cursor = Some(c.to_string()),
+            _ => break,
+        }
+    }
+    assert_eq!(paged, ["newer", "future", "unstamped", "back"]);
+    w.db.drop_db().await;
+}
+
 /// A held group is served only while Prism's credential for it is live and
 /// the viewer still reads it: inside the stale window, a lapsed credential
 /// serves it to nobody, its authority included, on the new methods and the
