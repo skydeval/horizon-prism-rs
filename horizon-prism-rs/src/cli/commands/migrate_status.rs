@@ -263,6 +263,10 @@ mod tests {
             "0113_umbrae_open_access",
             // Umbrae community invitations, kept for the invited account's notifications.
             "0114_umbrae_community_invites",
+            // Umbrae v0.11.0: the new-post levels from putPreferences.
+            "0115_umbrae_prefs_receipts",
+            // Umbrae v0.11.0: the replies under public posts held before its rule.
+            "0116_umbrae_grandfathered_replies",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
