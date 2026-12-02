@@ -397,6 +397,17 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
                         continue;
                     }
                 }
+            } else if matches!(f.kind, registry::Kind::LiveNow) {
+                match resolve_live_now(state, text, &saved_value(&f.key, &rows, ctx)).await {
+                    Ok(t) => {
+                        resolved = t;
+                        resolved.as_str()
+                    }
+                    Err(e) => {
+                        problems.push((Some(f.key.clone()), format!("{}: {e}.", setting_name(&f.key))));
+                        continue;
+                    }
+                }
             } else if matches!(f.kind, registry::Kind::Verifiers) {
                 match resolve_verifiers(state, text, &saved_value(&f.key, &rows, ctx)).await {
                     Ok(t) => {
@@ -491,6 +502,30 @@ async fn resolve_verifiers(state: &AdminState, text: &str, current: &serde_json:
             *v = resolve_accounts(state, v, &known).await?;
         }
         out.push(parts.join(" | "));
+    }
+    Ok(out.join("\n"))
+}
+
+/// Live-now lines with each line's account (its first word) resolved to a
+/// DID, as [`resolve_accounts`] does for an account list. A line shown as
+/// "handle · DID sites…" (or "handle not found · DID sites…") names the DID
+/// after the dot. A refusal names the line as typed.
+async fn resolve_live_now(state: &AdminState, text: &str, current: &serde_json::Value) -> Result<String, String> {
+    let known: Vec<serde_json::Value> = current.as_array().into_iter().flatten().filter_map(|t| t.get("did")).cloned().collect();
+    let known = serde_json::Value::Array(known);
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let rest = crate::admin::people::typed_account(line);
+        let (account, sites) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let did = resolve_accounts(state, account, &known).await.map_err(|e| format!("{e}, on the line: {line}"))?;
+        let sites = sites.trim();
+        if sites.is_empty() {
+            return Err(format!("name at least one site after the account: {line}"));
+        }
+        if let Some(bad) = sites.split_whitespace().find(|d| crate::firehose::extract::normalize_domain(d).is_none()) {
+            return Err(format!("{bad} is not a site: {line}"));
+        }
+        out.push(format!("{did} {sites}"));
     }
     Ok(out.join("\n"))
 }

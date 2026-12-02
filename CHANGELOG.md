@@ -32,6 +32,8 @@ released.
   to join.
 - Admin pages show every account by its current handle, or "handle not
   found" with the DID, never a DID alone.
+- `unspecced.live_now` takes a handle or a DID on each line and shows its
+  accounts by handle.
 
 ### Fixed
 

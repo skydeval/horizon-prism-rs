@@ -374,13 +374,56 @@ pub async fn settings_block(state: &AdminState, op: &Operator, sections: &[Secti
         }
     }
     let accounts: Vec<&str> = sections.iter().flat_map(|s| &s.fields).filter(|f| matches!(f.kind, Kind::Accounts | Kind::Verifiers)).map(|f| f.key.as_str()).collect();
+    let lines: Vec<&str> = sections.iter().flat_map(|s| &s.fields).filter(|f| matches!(f.kind, Kind::LiveNow)).map(|f| f.key.as_str()).collect();
     // A refused save's boxes stay exactly as typed.
     let typed: Vec<&str> = match op.draft.as_ref().filter(|d| d.at.as_deref() == Some(DRAFT_AT)) {
-        Some(d) => accounts.iter().copied().filter(|k| d.value(k).is_some()).collect(),
+        Some(d) => accounts.iter().chain(&lines).copied().filter(|k| d.value(k).is_some()).collect(),
         None => Vec::new(),
     };
-    by_handle(state, everyday.iter_mut().chain(advanced.iter_mut()).flat_map(|s| s.fields.iter_mut()), &accounts, &typed).await?;
+    let fields = everyday.iter_mut().chain(advanced.iter_mut()).flat_map(|s| s.fields.iter_mut());
+    let (beside, rest): (Vec<&mut FieldView>, Vec<&mut FieldView>) = fields.partition(|f| lines.contains(&f.key.as_str()));
+    by_handle(state, rest.into_iter(), &accounts, &typed).await?;
+    handle_beside(state, beside, &typed).await?;
     Ok(SettingsBlock { csrf: op.csrf.clone(), everyday, advanced, open, layout: Layout::Cards })
+}
+
+/// Lines that start with an account (`did site site`): the account shown
+/// as "handle · DID", or "handle not found · DID", in the box (unless
+/// `typed`) and in the saved, running and default values; its "saved by"
+/// by handle. The save takes the DID after the dot.
+async fn handle_beside(state: &AdminState, fields: Vec<&mut FieldView>, typed: &[&str]) -> Result<(), sqlx::Error> {
+    let mut texts: Vec<&mut String> = Vec::new();
+    let mut saved: Vec<&mut String> = Vec::new();
+    for f in fields {
+        saved.extend(f.saved.as_mut());
+        if !typed.contains(&f.key.as_str()) {
+            texts.push(&mut f.value);
+        }
+        texts.extend([&mut f.current, &mut f.default]);
+        texts.extend(f.running.as_mut());
+    }
+    crate::admin::people::swap_dids(state, saved).await?;
+    let mut people: Vec<(String, String)> = Vec::new();
+    for t in &texts {
+        for d in crate::admin::people::dids_in(t) {
+            if !people.iter().any(|(x, _)| x == d) {
+                people.push((d.to_string(), String::new()));
+            }
+        }
+    }
+    if people.is_empty() {
+        return Ok(());
+    }
+    crate::admin::people::fill(state, people.iter_mut().map(|(d, h)| (d.as_str(), h)).collect()).await?;
+    // Longest first, so a did:web never replaces part of a longer one.
+    people.sort_by_key(|(d, _)| std::cmp::Reverse(d.len()));
+    for t in texts {
+        for (did, handle) in &people {
+            let with = if handle.is_empty() { crate::admin::people::shown(did, None) } else { format!("{handle} · {did}") };
+            *t = crate::admin::people::replace_word(t, did, &with);
+        }
+    }
+    Ok(())
 }
 
 /// Accounts by handle: in an account field's box (unless `typed`: a

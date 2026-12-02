@@ -44,7 +44,9 @@ pub enum Kind {
     Accounts,
     /// `name: text`, one per line.
     Lines { left: &'static str },
-    /// `did domain domain …`, one per line.
+    /// `did domain domain …`, one per line. The form takes a handle or a
+    /// DID first and shows `handle · DID domain …`; the save resolves the
+    /// handle, so only DIDs are stored.
     LiveNow,
     /// `topic | link | name | description`, one per line.
     Topics,
@@ -549,7 +551,7 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         .advanced(),
         // What apps see.
         one(PageId::Apps, "unspecced.check_email_confirmed", "Ask users to confirm their email", "Tell apps to ask users to confirm their email.", Kind::Switch),
-        one(PageId::Apps, "unspecced.live_now", "Who may show 'live now'", "Accounts allowed to show a 'live now' badge, and the sites their link may point to. One account per line: its DID, then its sites, separated by spaces.", Kind::LiveNow),
+        one(PageId::Apps, "unspecced.live_now", "Who may show 'live now'", "Accounts allowed to show a 'live now' badge, and the sites their link may point to. One account per line: its handle or DID, then its sites, separated by spaces. A handle is looked up when you save and kept as its account's DID.", Kind::LiveNow),
         one(PageId::Apps, "trends.descriptions", "Descriptions of trending topics", "Your own description for a trending topic. One per line: the topic without #, a colon, then the description.", Kind::Lines { left: "topic" }),
         one(PageId::Apps, "trends.suggested_topics", "Suggested topics", "Topics always suggested, with their link and description. One per line: topic | link | name shown | description (the last two may be left out).", Kind::Topics),
         one(PageId::Apps, "honest_501.status_url", "Link for features Prism does not offer", "The link apps show when Prism does not offer something.", Kind::Text),
@@ -1056,11 +1058,17 @@ pub fn parse(kind: &Kind, text: &str, ctx: &Context) -> Result<Value, String> {
                 let mut parts = line.split_whitespace();
                 let did = parts.next().unwrap_or_default();
                 if !proto_blue::syntax::Did::is_valid(did) {
-                    return Err(format!("each line starts with an account's DID: {line}"));
+                    return Err(format!("each line starts with an account's handle or DID: {line}"));
                 }
-                let domains: Vec<Value> = parts.map(|d| Value::String(d.to_ascii_lowercase())).collect();
+                let mut domains: Vec<Value> = Vec::new();
+                for d in parts {
+                    if crate::firehose::extract::normalize_domain(d).is_none() {
+                        return Err(format!("{d} is not a site: {line}"));
+                    }
+                    domains.push(Value::String(d.to_ascii_lowercase()));
+                }
                 if domains.is_empty() {
-                    return Err(format!("name at least one site after the DID: {line}"));
+                    return Err(format!("name at least one site after the account: {line}"));
                 }
                 out.push(serde_json::json!({ "did": did, "domains": domains }));
             }

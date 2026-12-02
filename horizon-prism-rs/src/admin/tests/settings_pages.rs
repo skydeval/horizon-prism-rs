@@ -199,3 +199,67 @@ async fn a_communities_file_change_links_to_its_page() {
     assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": "refract.enabled", "value": true, "base_version": 1}]})));
     h.db.drop_db().await;
 }
+
+/// Who may show "live now" takes a handle or a DID first on each line: a
+/// handle is saved as its DID, with the line's sites; the page shows each
+/// account as "handle · DID", or "handle not found · DID"; saving those
+/// lines back is nothing to save; an unknown handle or a bad site is
+/// refused, naming the line, with the box as typed.
+#[tokio::test]
+async fn live_now_takes_handles() {
+    let Some(h) = harness("admin_live_now_handles").await else {
+        return;
+    };
+    let p = h.pool();
+    let alice = complete_setup(&h, ALICE).await;
+    let url = |path: &str| format!("{}{path}", h.base);
+    let streamer = "did:plc:examplestreameraaaaaaaaa";
+    let other = "did:plc:exampleotheraaaaaaaaaaaa";
+    h.identity.handles.lock().expect("lock").insert("streamer.example.com".to_string(), streamer.to_string());
+    crate::hydration::testing::actor(p, streamer, "streamer.example.com", "Streamer").await;
+    let apps = "/admin/apps";
+    let page = alice.get(&url(apps)).await;
+    assert!(page.body.contains("name=\"unspecced.live_now\""), "{}", page.body);
+    let csrf = csrf_of(&page);
+    let save = |text: String| {
+        let (alice, csrf, url) = (&alice, csrf.clone(), url("/admin/settings/save"));
+        async move { post(alice, &url, &[("csrf", &csrf), ("back", apps), ("at", "settings"), ("unspecced.live_now", &text)]).await }
+    };
+
+    // A handle line and a DID line: both saved as DIDs with their sites.
+    let saved = save(format!("@Streamer.example.com twitch.tv YouTube.com\n{other} kick.com")).await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let value = json!([{"did": streamer, "domains": ["twitch.tv", "youtube.com"]}, {"did": other, "domains": ["kick.com"]}]);
+    assert_eq!(queued(p).await.last().map(|q| q.1.clone()), Some(json!({"changes": [{"key": "unspecced.live_now", "value": value, "base_version": 0}]})));
+
+    // Saved: the box and the current value show the handle with the DID
+    // beside it, "handle not found · DID" where none checks out.
+    sqlx::query("INSERT INTO operator_settings (key, value, updated_by) VALUES ('unspecced.live_now', $1, 'cli')").bind(&value).execute(p).await.expect("row");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let shown = alice.get(&url(apps)).await;
+    let lines = format!("streamer.example.com · {streamer} twitch.tv youtube.com\nhandle not found · {other} kick.com");
+    assert!(shown.body.contains(&format!("spellcheck=\"false\">{lines}</textarea>")), "{}", shown.body);
+    assert!(shown.body.contains(&format!("streamer.example.com · {streamer} twitch.tv youtube.com; handle not found · {other} kick.com")), "{}", shown.body);
+
+    // Those lines saved back unchanged: nothing to save, no lookup needed.
+    h.identity.handles.lock().expect("lock").clear();
+    let before = queued(p).await.len();
+    let same = save(lines.clone()).await;
+    assert!(refused_page(&alice, &h.base, &same).await.body.contains("Nothing to save."), "{}", same.body);
+    assert_eq!(queued(p).await.len(), before);
+
+    // An unknown handle: refused, the line named, the box as typed.
+    let typed = format!("{lines}\nnobody.example.com twitch.tv");
+    let bad = save(typed.clone()).await;
+    assert_eq!(returned_to(&bad), apps);
+    let bad = refused_page(&alice, &h.base, &bad).await;
+    assert!(bad.body.contains("role=\"alert\"") && bad.body.contains("nobody.example.com:") && bad.body.contains("on the line: nobody.example.com twitch.tv"), "{}", bad.body);
+    assert!(bad.body.contains(&format!("aria-invalid=\"true\" spellcheck=\"false\">{typed}</textarea>")), "{}", bad.body);
+    // A bad site, the same way.
+    let typed = format!("{other} kick.com twitch|tv");
+    let bad = refused_page(&alice, &h.base, &save(typed.clone()).await).await;
+    assert!(bad.body.contains(&format!("twitch|tv is not a site: {typed}")), "{}", bad.body);
+    assert!(bad.body.contains(&format!("aria-invalid=\"true\" spellcheck=\"false\">{typed}</textarea>")), "{}", bad.body);
+    assert_eq!(queued(p).await.len(), before);
+    h.db.drop_db().await;
+}
