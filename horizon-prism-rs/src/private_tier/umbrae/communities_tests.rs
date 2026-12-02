@@ -459,7 +459,7 @@ async fn the_community_audience_is_served_here() {
 /// `registerBlocks` (Umbrae v0.10.6): a member's block space is synced on
 /// its delegation and its blocks hide its community posts from the blocked
 /// member, with no `checkAccess`; a non-member is `NotAllowed`; a block
-/// token refused is `BlocksNotFound` and the list goes with it. The blocked
+/// token refused is `BlocksNotFound` and the list held stays. The blocked
 /// member is told: Bob's quote of and reply to her post show it blocked to
 /// Dan (`referenced_post` `Blocked`), never the placeholder; Bob sees it.
 #[tokio::test]
@@ -494,16 +494,37 @@ async fn register_blocks_locks_out_in_the_community() {
     assert_eq!(w.view(DAN, &r).await["record"]["reply"]["parent"]["uri"], json!(p), "no placeholder: the reference stays");
     assert_eq!(w.view(BOB, &q).await["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord", "a third party sees no change");
     assert_eq!(w.u.thread(BOB, &r, 0, 5).await.expect("thread").expect("seen").0["parent"]["post"]["uri"], json!(p));
-    // A token for another's block space is refused: BlocksNotFound, and
-    // Alice's list goes.
+    // A refused re-registration never touches the held block space, as
+    // with `putDelegations`: a token for another's block space and a
+    // host's refusals are each BlocksNotFound, and Alice's list still
+    // applies.
+    let held = |pool: sqlx::PgPool, uri: String| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM private_spaces WHERE uri = $1 AND NOT pending AND NOT deleted AND sealed_cred IS NOT NULL").bind(uri).fetch_one(&pool).await.expect("count")
+    };
     assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(BOB, &bs)).await.expect("db"), Err(Refusal::BlocksNotFound));
-    assert!(w.sees(DAN, &p).await, "the list was dropped");
+    assert_eq!(held(w.u.pool.clone(), bs.to_string()).await, 1, "kept after an invalid token");
+    assert!(!w.sees(DAN, &p).await, "still blocked after an invalid token");
+    for refusal in ["InvalidToken", "SpaceNotFound"] {
+        w.host.0.lock().expect("lock").refuse_authorize = Some(refusal);
+        assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(ALICE, &bs)).await.expect("db"), Err(Refusal::BlocksNotFound), "{refusal}");
+        assert_eq!(held(w.u.pool.clone(), bs.to_string()).await, 1, "kept after {refusal}");
+        assert!(!w.sees(DAN, &p).await, "still blocked after {refusal}");
+    }
+    w.host.0.lock().expect("lock").refuse_authorize = None;
     assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(ALICE, &bs)).await.expect("db"), Ok(()));
     assert!(!w.sees(DAN, &p).await);
     // Dropped as `member_left` drops it, the blocks go with it.
     w.u.drop_blocks(ALICE).await.expect("db");
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM private_spaces WHERE uri = $1").bind(bs.to_string()).fetch_one(&w.u.pool).await.expect("count");
     assert_eq!(held, 0);
+    assert!(w.sees(DAN, &p).await);
+    // The host says the block space is deleted: it goes, and unblocks.
+    assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(ALICE, &bs)).await.expect("db"), Ok(()));
+    assert!(!w.sees(DAN, &p).await);
+    w.host.0.lock().expect("lock").spaces.get_mut(&bs.to_string()).expect("space").deleted = true;
+    assert_eq!(w.u.register_blocks(ALICE, "art", &w.host.delegation(ALICE, &bs)).await.expect("db"), Err(Refusal::BlocksNotFound));
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM private_spaces WHERE uri = $1").bind(bs.to_string()).fetch_one(&w.u.pool).await.expect("count");
+    assert_eq!(held, 0, "a deleted block space goes");
     assert!(w.sees(DAN, &p).await);
     w.db.drop_db().await;
 }

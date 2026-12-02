@@ -275,6 +275,8 @@ impl Umbrae {
 
     /// `registerProfile`: a member hands over a fresh delegation for its
     /// own profile space, which Prism exchanges and syncs at once (v2 §8).
+    /// Any other result is `ProfileNotFound`; as with `putDelegations`, a
+    /// failed re-delegation never touches a profile space Prism holds.
     ///
     /// # Errors
     ///
@@ -295,9 +297,10 @@ impl Umbrae {
     /// `registerBlocks` (Umbrae v0.10.6): a member hands over a fresh
     /// delegation for its own block space, which Prism exchanges and syncs
     /// at once; its blocks apply from this answer on. When it can't be had
-    /// (no space, a refused token), `BlocksNotFound`, and any block space
-    /// held for the caller is dropped, so a deleted one unblocks; when its
-    /// host is out of reach, `BlocksNotFound` and the list held stays.
+    /// (no space, a refused token, a host out of reach), `BlocksNotFound`.
+    /// As with `putDelegations`, a failed re-delegation never touches a
+    /// block space Prism holds: its blocks still apply. Only the host's
+    /// `SpaceDeleted` removes it, so a deleted one unblocks.
     ///
     /// # Errors
     ///
@@ -311,12 +314,7 @@ impl Umbrae {
         let entry = super::delegations::Entry { space: space.to_string(), token: token.to_string() };
         match Arc::clone(self).one(caller.to_string(), entry).await {
             super::delegations::Status::Ok => Ok(Ok(())),
-            // Out of reach: the list held stays, so its blocks still apply.
-            super::delegations::Status::Unavailable => Ok(Err(Refusal::BlocksNotFound)),
-            _ => {
-                self.drop_blocks(caller).await?;
-                Ok(Err(Refusal::BlocksNotFound))
-            }
+            _ => Ok(Err(Refusal::BlocksNotFound)),
         }
     }
 
