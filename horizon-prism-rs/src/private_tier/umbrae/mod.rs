@@ -203,6 +203,7 @@ impl Held {
 
     /// Whether the held copy may be served to `viewer` now: fresh, or to
     /// its authority past `serve_stale_mins`, while the credential is live.
+    /// The authority reads its own space this way, perhaps a little behind.
     pub(crate) fn serves_to(&self, viewer: &str, serve_stale_mins: u32, now: DateTime<Utc>) -> bool {
         self.live(serve_stale_mins, now) || (viewer == self.space.authority() && self.credential_live(now))
     }
