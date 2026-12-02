@@ -223,6 +223,25 @@ pub(crate) struct PaRow {
 
 const ROW: &str = "repo, collection, rkey, uri, cid, value, first_at";
 
+/// The records a value names, for redacting it in private space `space`:
+/// every whole string at any depth that is an `at:space` record URI, or an
+/// `at://` URI under the space's owner read as its `at:space` form.
+fn named_records(v: &Value, space: &SpaceRef, out: &mut Vec<SpaceRecordUri>) {
+    match v {
+        Value::String(t) if umbrae_core::uri::is_space_uri(t) => out.extend(SpaceRecordUri::parse(t).ok()),
+        Value::String(t) => {
+            if let Some(p) = PublicUri::parse(t).filter(|p| p.did == space.authority())
+                && let Ok(u) = space.record(&p.did, &p.collection, &p.rkey)
+            {
+                out.push(u);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| named_records(x, space, out)),
+        Value::Object(m) => m.values().for_each(|x| named_records(x, space, out)),
+        _ => {}
+    }
+}
+
 /// The text of a page cursor: `<unix micros>|<key>`.
 pub(super) fn cursor_text(at: DateTime<Utc>, key: &str) -> String {
     format!("{}|{key}", at.timestamp_micros())
@@ -1528,14 +1547,17 @@ impl Umbrae {
     /// held here that the viewer can't see.
     async fn item(&self, row: &PaRow, viewer: &str, memo: &mut Memo) -> Result<Option<Value>, sqlx::Error> {
         let Some(value) = super::json::block_to_json_exact(&row.value) else { return Ok(None) };
-        self.item_value(&row.uri, &row.cid, &row.repo, &row.collection, value, viewer, memo).await.map(Some)
+        self.item_value(&row.uri, &row.cid, &row.repo, &row.collection, value, viewer, memo).await
     }
 
     /// [`Umbrae::item`] for a record's parts, in-boundary or public. A quote
     /// the quoted private post's postgate detaches for the viewer carries
-    /// `detached: true`.
+    /// `detached: true`. A held record's value is served redacted
+    /// ([`Umbrae::redact_private`]); `None` when it loses a reference it
+    /// can't do without.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn item_value(&self, uri: &str, cid: &str, author: &str, collection: &str, value: Value, viewer: &str, memo: &mut Memo) -> Result<Value, sqlx::Error> {
+    pub(super) async fn item_value(&self, uri: &str, cid: &str, author: &str, collection: &str, value: Value, viewer: &str, memo: &mut Memo) -> Result<Option<Value>, sqlx::Error> {
+        let Some(value) = self.redact_private(uri, value, viewer, memo).await? else { return Ok(None) };
         let mut unavailable: Vec<&str> = Vec::new();
         let slots: [(&str, Option<String>); 4] = match collection {
             pa::POST => [
@@ -1564,7 +1586,38 @@ impl Umbrae {
         if detached {
             out["detached"] = json!(true);
         }
-        Ok(out)
+        Ok(Some(out))
+    }
+
+    /// A private-space record's value as every private read serves it
+    /// (Umbrae v0.11.0): `umbrae::app::redact_private_value` over the value,
+    /// each reference it names decided by the read surface now: held here,
+    /// and shown to `viewer`. A record not in a private space (a public
+    /// interaction) is served as it is. `None` when a reference the record
+    /// can't do without goes, or the value isn't a record.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn redact_private(&self, uri: &str, value: Value, viewer: &str, memo: &mut Memo) -> Result<Option<Value>, sqlx::Error> {
+        let Some(own) = SpaceRecordUri::parse(uri).ok().filter(|u| pa::is_private_space(u.space())) else { return Ok(Some(value)) };
+        let space = own.space().clone();
+        let Ok(map) = umbrae_sync::json::to_map(&value) else { return Ok(None) };
+        let mut named = Vec::new();
+        named_records(&value, &space, &mut named);
+        let (mut held, mut visible) = (HashSet::new(), HashSet::new());
+        for u in named {
+            let key = u.to_string();
+            if held.contains(&key) || self.held_row(&u).await?.is_none() {
+                continue;
+            }
+            if self.reference_visible(&key, viewer, memo).await? {
+                visible.insert(key.clone());
+            }
+            held.insert(key);
+        }
+        let out = umbrae::app::redact_private_value(&map, &space, |u| held.contains(&u.to_string()), |u| visible.contains(&u.to_string()));
+        Ok(out.map(|m| super::json::to_json(&drisl::Value::Map(m))))
     }
 
     /// Whether a reference is visible: anything outside a private space
@@ -1851,7 +1904,7 @@ impl Umbrae {
         if read == PrivateRead::Blocked {
             return Ok(Got::Blocked(self.notice(&c.uri, &c.author, viewer).await?));
         }
-        self.item_value(&c.uri, &c.cid, &c.author, c.collection, value, viewer, memo).await.map(Got::Shown)
+        Ok(self.item_value(&c.uri, &c.cid, &c.author, c.collection, value, viewer, memo).await?.map_or(Got::Out, Got::Shown))
     }
 
     /// `getBlob`: the space and `mimeType` of blob `cid` of `actor`, when a

@@ -2013,3 +2013,38 @@ async fn umbrae_private_notifications_over_http() {
     w.db.drop_db().await;
 }
 
+/// Umbrae v0.11.0: every private read serves redacted values. Dan's reply
+/// to Carol's reply in Alice's thread, read by Bob, who blocks Carol: the
+/// reply loses its `reply` in `getRecords`, `getTimeline` and the old
+/// notification methods alike, so no URI of a post Bob can't see sits
+/// beside it; Alice, who sees Carol's reply, gets it whole.
+#[tokio::test]
+async fn private_reads_serve_redacted_values() {
+    let Some(w) = world("umbrae_pa_redacted").await else { return };
+    w.all_follow().await;
+    let root = w.uri(ALICE, 1);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    let carol_cid = w.host.put(&w.space, CAROL, POST, &tid(4), &reply(&root, &root, &cid)).to_string();
+    let c4 = w.uri(CAROL, 4);
+    let mut deep = mentioning(reply(&root, &c4, &cid), BOB);
+    deep["reply"]["parent"]["cid"] = json!(carol_cid);
+    w.host.put(&w.space, DAN, POST, &tid(5), &deep);
+    w.sync_all().await;
+    let d5 = w.uri(DAN, 5);
+    assert_eq!(w.get(BOB, &d5).await["value"]["reply"]["parent"]["uri"], json!(c4), "whole while Bob sees Carol's reply");
+    crate::test_support::graph::block(&w.u.pool, BOB, CAROL, "3kblockred01").await;
+    let got = w.get(BOB, &d5).await;
+    assert_eq!(got["$type"], json!(pa::RECORD_DEF), "{got}");
+    assert!(got["value"].get("reply").is_none() && got["value"]["text"] == json!("re"), "{got}");
+    assert!(!got.to_string().contains(&c4), "Carol's post is never named: {got}");
+    assert_eq!(w.get(ALICE, &d5).await["value"]["reply"]["parent"]["uri"], json!(c4), "the owner sees it whole");
+    // getTimeline.
+    let (timeline, _) = w.u.private_timeline(BOB, 50, None).await.expect("timeline");
+    assert!(!Value::Array(timeline).to_string().contains(&c4), "the timeline never names it");
+    // The old notification methods, kept served.
+    let notes = notifications(&w.u, BOB, &["mention"], 50).await;
+    let note = notes.iter().find(|n| n["uri"] == json!(d5)).expect("the mention");
+    assert!(note["record"].get("reply").is_none() && !note.to_string().contains(&c4), "{note}");
+    w.db.drop_db().await;
+}
+

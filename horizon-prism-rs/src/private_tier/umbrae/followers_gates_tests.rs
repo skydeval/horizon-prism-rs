@@ -652,8 +652,17 @@ async fn threadgates() {
     let (dave, hal) = (t.of(DAVE), t.of(HAL));
     w.gate(&t, None, &[dave.as_str(), hal.as_str()]).await;
     assert_eq!(w.admitted(&t).await, vec![BOB, ERIN, FRAN, GUS, ALICE], "hidden replies, with no allow");
-    // A malformed gate (an unknown rule) is closed.
+    // An unknown rule keeps the gate (Umbrae v0.11.0): it admits nobody,
+    // the known rules beside it as ever.
     w.host.put(&w.g, ALICE, THREADGATE, &tid(100), &threadgate(&t.a1, Some(vec![rule("unknownRule")]), &[]));
+    w.sync(w.gid).await;
+    assert_eq!(w.checked(&w.g.record(ALICE, THREADGATE, &tid(100)).expect("u").to_string()).await, "threadgate");
+    assert_eq!(w.admitted(&t).await, vec![ALICE], "nobody but the author may reply");
+    w.host.put(&w.g, ALICE, THREADGATE, &tid(100), &threadgate(&t.a1, Some(vec![rule("unknownRule"), rule("mentionRule")]), &[]));
+    w.sync(w.gid).await;
+    assert_eq!(w.admitted(&t).await, vec![BOB, ALICE], "the known rule admits");
+    // A malformed gate (a list rule naming no list) is closed.
+    w.host.put(&w.g, ALICE, THREADGATE, &tid(100), &threadgate(&t.a1, Some(vec![rule("listRule")]), &[]));
     w.sync(w.gid).await;
     assert_eq!(w.checked(&w.g.record(ALICE, THREADGATE, &tid(100)).expect("u").to_string()).await, "invalid");
     assert_eq!(w.admitted(&t).await, vec![ALICE], "nobody may reply");
@@ -846,11 +855,17 @@ async fn postgates() {
     // A withheld quoted post: #viewNotFound before #viewDetached.
     super::super::takedown::withhold(&w.u.pool, Removal::for_lane(), &t).await.expect("withhold");
     assert_eq!(embed_type(&w.view(CAROL, &at(BOB, 101)).await.expect("q")).as_deref(), Some("app.bsky.embed.record#viewNotFound"));
-    // A malformed postgate disables embedding.
+    // An unknown rule keeps the postgate and disables nothing (Umbrae
+    // v0.11.0).
     let t2c = w.host.put(g, ERIN, POST, &tid(110), &post("erin"));
     let t2 = at(ERIN, 110);
     w.host.put(g, BOB, POST, &tid(111), &quote("bob", (&t2, &t2c), &later(10)));
     w.host.put(g, ERIN, POSTGATE, &tid(110), &json!({"$type": POSTGATE, "post": t2, "embeddingRules": [{"$type": "tools.umbrae.postgate#other"}], "createdAt": AT}));
+    w.sync(w.gid).await;
+    assert_eq!(w.checked(&g.record(ERIN, POSTGATE, &tid(110)).expect("u").to_string()).await, "postgate");
+    assert_eq!(embed_type(&w.view(CAROL, &at(BOB, 111)).await.expect("q")).as_deref(), Some("app.bsky.embed.record#viewRecord"));
+    // A malformed postgate (a disable rule carrying more) disables embedding.
+    w.host.put(g, ERIN, POSTGATE, &tid(110), &json!({"$type": POSTGATE, "post": t2, "embeddingRules": [{"$type": "tools.umbrae.postgate#disableRule", "extra": true}], "createdAt": AT}));
     w.sync(w.gid).await;
     assert_eq!(w.checked(&g.record(ERIN, POSTGATE, &tid(110)).expect("u").to_string()).await, "invalid");
     assert_eq!(embed_type(&w.view(CAROL, &at(BOB, 111)).await.expect("q")).as_deref(), Some("app.bsky.embed.record#viewDetached"));
@@ -1257,7 +1272,7 @@ async fn post_gates_read_directly() {
     let alice = gates_of(w.u.post_gates(ALICE, std::slice::from_ref(&t)).await.expect("gates"));
     assert_eq!(alice[0]["postgate"]["record"]["detachedEmbeddingUris"], json!([bq, dq]));
     // A malformed postgate: none served, embedding still disabled.
-    w.host.put(g, ALICE, POSTGATE, &tid(100), &json!({"$type": POSTGATE, "post": t, "embeddingRules": [{"$type": "tools.umbrae.postgate#other"}], "createdAt": AT}));
+    w.host.put(g, ALICE, POSTGATE, &tid(100), &json!({"$type": POSTGATE, "post": t, "embeddingRules": [{"$type": "tools.umbrae.postgate#disableRule", "extra": true}], "createdAt": AT}));
     w.sync(w.gid).await;
     let got = gates_of(w.u.post_gates(CAROL, std::slice::from_ref(&t)).await.expect("gates"));
     assert!(got[0].get("postgate").is_none() && got[0].get("threadgate").is_some());

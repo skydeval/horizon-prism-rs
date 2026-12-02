@@ -336,18 +336,36 @@ impl Inputs {
     }
 }
 
-/// Whether gate `g` lets account `r` reply: the root's author always; with
-/// no `allow`, anyone who can see the post; else only an account some rule
-/// admits (an empty `allow` admits nobody).
+/// Whether gate `g` lets account `r` reply, by the library's evaluation
+/// (`umbrae::app::gate_admits`): the root's author always; with no `allow`,
+/// anyone who can see the post; else only an account some rule admits (an
+/// empty `allow`, or one of rule types this build doesn't know, admits
+/// nobody). A root whose URI doesn't parse admits only its author.
 pub(crate) fn admits(r: &str, g: &Gate, i: &Inputs) -> bool {
     if r == g.repo || !g.has_allow {
         return true;
     }
+    let Ok(root) = SpaceRecordUri::parse(&g.post_uri) else { return false };
+    let mut rules = Vec::new();
+    if g.mention {
+        rules.push(ReplyRule::Mention);
+    }
+    if g.following {
+        rules.push(ReplyRule::Following);
+    }
+    if g.follower {
+        rules.push(ReplyRule::Follower);
+    }
+    rules.extend(g.lists.iter().cloned().map(ReplyRule::List));
+    let gate = umbrae_lexicons::Threadgate { post: root.clone(), allow: g.has_allow.then_some(rules), hidden_replies: Vec::new(), created_at: String::new() };
     let pair = (g.repo.clone(), r.to_string());
-    (g.mention && i.mentions.contains(&(g.post_uri.clone(), r.to_string())))
-        || (g.following && (i.follows.contains(&pair) || (!g.community && i.hidden_follows.contains(&pair))))
-        || (g.follower && i.followers.contains(&pair))
-        || g.lists.iter().any(|l| i.lists.contains(&(g.repo.clone(), l.clone(), r.to_string())))
+    umbrae::app::gate_admits(r, &root, Some(&gate), |rule| match rule {
+        ReplyRule::Mention => i.mentions.contains(&(g.post_uri.clone(), r.to_string())),
+        ReplyRule::Following => i.follows.contains(&pair) || (!g.community && i.hidden_follows.contains(&pair)),
+        ReplyRule::Follower => i.followers.contains(&pair),
+        ReplyRule::List(l) => i.lists.contains(&(g.repo.clone(), l.clone(), r.to_string())),
+        _ => false,
+    })
 }
 
 /// Whether the reply `uri` by `repo` under gate `g` is gated for `viewer`:
@@ -436,8 +454,10 @@ pub(crate) fn served_postgate(mut record: Value, author: &str, viewer: &str) -> 
 mod tests {
     use super::*;
 
+    const ROOT: &str = "at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3mbbbbbbbbbb2/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.post/3mbaaaaaaaaa2";
+
     fn gate(allow: bool) -> Gate {
-        Gate { post_uri: "p".into(), repo: "a".into(), has_allow: allow, ..Gate::default() }
+        Gate { post_uri: ROOT.into(), repo: "a".into(), has_allow: allow, ..Gate::default() }
     }
 
     /// The rule in Rust: the root's author and no `allow` always pass; an
@@ -449,7 +469,7 @@ mod tests {
         assert!(admits("x", &gate(false), &i) && admits("a", &gate(true), &i) && !admits("x", &gate(true), &i));
         let mut g = gate(true);
         g.mention = true;
-        i.mentions.insert(("p".into(), "m".into()));
+        i.mentions.insert((ROOT.into(), "m".into()));
         g.following = true;
         i.follows.insert(("a".into(), "f".into()));
         g.follower = true;
@@ -467,6 +487,37 @@ mod tests {
         let p = Postgate { repo: "a".into(), disabled: true, detached: vec!["q".into()] };
         assert!(detached("b", "q2", &p, "v") && !detached("b", "q2", &p, "b") && !detached("a", "q3", &p, "v"));
         assert!(detached("a", "q", &p, "v"), "a detached URI is detached even when by the author");
+    }
+
+    /// Umbrae v0.11.0: a rule type this build doesn't know no longer voids
+    /// a gate. The threadgate stays, its known rules admit as ever and the
+    /// unknown one admits nobody; a postgate's unknown rule disables
+    /// nothing.
+    #[test]
+    fn unknown_rules_keep_the_gate() {
+        let space = umbrae::space::group_space("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "3mbbbbbbbbbb2").expect("space");
+        let author = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let post = space.record(author, POST, "3mbaaaaaaaaa2").expect("post");
+        let tg = space.record(author, THREADGATE, "3mbaaaaaaaaa2").expect("gate");
+        let value = json!({"$type": THREADGATE, "post": post.to_string(), "createdAt": "2026-11-14T10:00:00.000Z",
+            "allow": [{"$type": "tools.umbrae.threadgate#laterRule"}, {"$type": "tools.umbrae.threadgate#mentionRule"}]});
+        let m = umbrae_sync::json::to_map(&value).expect("map");
+        let Ok(Some(Record::Threadgate(g))) = umbrae_lexicons::validate_record(&tg, &m) else { panic!("the gate stays valid") };
+        let derived = rules_of(post.to_string(), author.into(), &g);
+        assert!(derived.has_allow && derived.mention && !derived.following && !derived.follower && derived.lists.is_empty());
+        let mut i = Inputs::default();
+        i.mentions.insert((post.to_string(), "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm".into()));
+        assert!(admits("did:plc:mmmmmmmmmmmmmmmmmmmmmmmm", &derived, &i), "the known rule admits");
+        assert!(!admits("did:plc:zzzzzzzzzzzzzzzzzzzzzzzz", &derived, &i), "the unknown one admits nobody");
+        assert!(admits(author, &derived, &i), "the root's author always");
+        let only = json!({"$type": THREADGATE, "post": post.to_string(), "createdAt": "2026-11-14T10:00:00.000Z", "allow": [{"$type": "tools.umbrae.threadgate#laterRule"}]});
+        let Ok(Some(Record::Threadgate(g))) = umbrae_lexicons::validate_record(&tg, &umbrae_sync::json::to_map(&only).expect("map")) else { panic!("valid") };
+        let derived = rules_of(post.to_string(), author.into(), &g);
+        assert!(derived.has_allow && !admits("did:plc:mmmmmmmmmmmmmmmmmmmmmmmm", &derived, &i), "an unknown rule alone: nobody but the author");
+        let pg = space.record(author, POSTGATE, "3mbaaaaaaaaa2").expect("postgate");
+        let value = json!({"$type": POSTGATE, "post": post.to_string(), "createdAt": "2026-11-14T10:00:00.000Z", "embeddingRules": [{"$type": "tools.umbrae.postgate#laterRule"}]});
+        let Ok(Some(Record::Postgate(p))) = umbrae_lexicons::validate_record(&pg, &umbrae_sync::json::to_map(&value).expect("map")) else { panic!("the postgate stays valid") };
+        assert!(!p.disable_quotes, "an unknown rule disables nothing");
     }
 
     /// A served threadgate keeps only a list rule's type.

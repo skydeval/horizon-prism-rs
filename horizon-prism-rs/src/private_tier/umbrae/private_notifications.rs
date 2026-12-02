@@ -392,6 +392,8 @@ impl Umbrae {
                     }
                 };
                 let Some(value) = super::json::block_to_json_exact(&row.value) else { return Ok(None) };
+                // Served redacted, as every private read (Umbrae v0.11.0).
+                let Some(value) = self.redact_private(&row.uri, value, caller, &mut d.memo).await? else { return Ok(None) };
                 let created = value.get("createdAt").and_then(Value::as_str).and_then(parse_datetime_ms);
                 let mut item = json!({
                     "uri": row.uri,

@@ -312,7 +312,7 @@ impl Umbrae {
                 }
                 let created = value.get("createdAt").and_then(Value::as_str).unwrap_or_default();
                 let sort_at = umbrae::private::datetime_ms(umbrae::private::sort_at(created, row.seen_ms));
-                let item = self.item_value(&row.uri, &row.cid, &row.repo, &row.collection, value, caller, &mut memo).await?;
+                let Some(item) = self.item_value(&row.uri, &row.cid, &row.repo, &row.collection, value, caller, &mut memo).await? else { continue };
                 out.push(json!({"record": item, "sortAt": sort_at}));
                 if out.len() >= limit {
                     return Ok((out, pos.as_ref().map(cursor_text)));

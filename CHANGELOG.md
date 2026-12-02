@@ -33,6 +33,9 @@ released.
   `registerBlocks`, removed from Umbrae, are still served.
 - An Umbrae reply under a public post is no longer served, except those
   Prism already held, kept by URI and CID.
+- Umbrae private-account reads serve each record redacted of the
+  references the viewer can't see. A gate with a rule Prism doesn't know
+  keeps the rules it knows.
 - A refused Communities or Appearance form stays on its page, with the
   fields as typed.
 - `tools.cairn.appview.getRecordVersions` also takes POST with a JSON body.
