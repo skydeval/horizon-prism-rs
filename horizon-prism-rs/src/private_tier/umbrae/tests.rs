@@ -86,7 +86,7 @@ fn umbrae_config_is_checked() {
     assert_eq!(parse("").umbrae.labeler_service(None), None);
 }
 
-mod engine {
+pub(crate) mod engine {
     use std::sync::{Arc, Mutex, OnceLock};
 
     use futures::future::BoxFuture;

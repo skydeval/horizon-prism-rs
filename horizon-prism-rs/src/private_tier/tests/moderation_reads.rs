@@ -58,7 +58,20 @@ async fn call(base: &str, method: &str, query: &str, token: Option<&str>) -> (u1
     (status, cache, r.json().await.unwrap_or(Value::Null))
 }
 
-/// `getRecordVersions` as the service, 200 or not.
+/// Status, `Cache-Control` and body of one POST of `body` to `method`.
+async fn post_call(base: &str, method: &str, body: &[u8], token: Option<&str>) -> (u16, Option<String>, Value) {
+    let mut req = reqwest::Client::new().post(format!("{base}/xrpc/{method}")).header("content-type", "application/json").body(body.to_vec());
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let r = req.send().await.expect("request");
+    let status = r.status().as_u16();
+    let cache = r.headers().get("cache-control").map(|v| v.to_str().expect("ascii").to_string());
+    (status, cache, r.json().await.unwrap_or(Value::Null))
+}
+
+/// `getRecordVersions` as the service, 200 or not, by GET; the same call
+/// by POST with a JSON body answers exactly the same.
 async fn versions(base: &str, uri: &str, cid: Option<&str>) -> (u16, Value) {
     let mut query = format!("?uri={}", urlencode(uri));
     if let Some(c) = cid {
@@ -68,6 +81,12 @@ async fn versions(base: &str, uri: &str, cid: Option<&str>) -> (u16, Value) {
     if status == 200 {
         assert_eq!(cache.as_deref(), Some(CACHE_CONTROL));
     }
+    let mut body = json!({"uri": uri});
+    if let Some(c) = cid {
+        body["cid"] = json!(c);
+    }
+    let posted = post_call(base, GET_RECORD_VERSIONS, &serde_json::to_vec(&body).expect("json"), Some(&token(SERVICE, GET_RECORD_VERSIONS))).await;
+    assert_eq!(posted, (status, cache, v.clone()), "POST answers as GET for {uri}");
     (status, v)
 }
 
@@ -192,6 +211,58 @@ async fn refusals_come_before_any_lookup() {
         let (status, _, _) = call(&base, method, good, Some(&token(SERVICE, "tools.cairn.appview.getMemberships"))).await;
         assert_eq!(status, 401, "{method}");
     }
+    // `getRecordVersions` by POST: the same order. No token or another
+    // caller is 401 whatever the body; after auth a malformed body or no
+    // `uri` is 400; a good one meets the dead pool.
+    let good = serde_json::to_vec(&json!({"uri": post})).expect("json");
+    let malformed: [&[u8]; 5] = [b"", b"not json", b"{}", br#"{"uri": ""}"#, br#"{"uri": "not-a-uri"}"#];
+    for body in std::iter::once(good.as_slice()).chain(malformed) {
+        let (status, cache, v) = post_call(&base, GET_RECORD_VERSIONS, body, None).await;
+        assert_eq!((status, v["error"].as_str(), cache), (401, Some("AuthRequired"), None), "{}", String::from_utf8_lossy(body));
+        let (status, _, v) = post_call(&base, GET_RECORD_VERSIONS, body, Some(&token(KRYPHO, GET_RECORD_VERSIONS))).await;
+        assert_eq!((status, v["error"].as_str()), (401, Some("InvalidToken")), "{}", String::from_utf8_lossy(body));
+    }
+    for body in malformed {
+        let (status, _, v) = post_call(&base, GET_RECORD_VERSIONS, body, Some(&token(SERVICE, GET_RECORD_VERSIONS))).await;
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{}: {v}", String::from_utf8_lossy(body));
+    }
+    let big = serde_json::to_vec(&json!({"uri": post, "pad": "x".repeat(20 * 1024)})).expect("json");
+    let (status, _, v) = post_call(&base, GET_RECORD_VERSIONS, &big, Some(&token(SERVICE, GET_RECORD_VERSIONS))).await;
+    assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "over the cap: {v}");
+    let (status, _, v) = post_call(&base, GET_RECORD_VERSIONS, &good, Some(&token(SERVICE, GET_RECORD_VERSIONS))).await;
+    assert_eq!((status, v["error"].as_str()), (500, Some("InternalServerError")), "{v}");
+    db.drop_db().await;
+}
+
+/// `getRecordVersions` by POST for an Umbrae post (an `at:space` URI, as
+/// cairn asks): while Umbrae runs, the same answer as the GET's, the held
+/// version with its value; a post not held is `RecordNotFound` either way.
+#[tokio::test]
+async fn record_versions_by_post_for_umbrae_posts() {
+    use crate::private_tier::umbrae::fake::tid;
+    use crate::private_tier::umbrae::tests::engine::{BOB as U_BOB, delegate, post as umbrae_post, setup};
+
+    let test = "moderation-reads-umbrae-post";
+    let Some((db, host, u, g)) = setup(test).await else {
+        return;
+    };
+    host.put(&g, U_BOB, "tools.umbrae.post", &tid(100), &umbrae_post("bob in the group"));
+    let held = g.record(U_BOB, "tools.umbrae.post", &tid(100)).expect("uri").to_string();
+    let missing = g.record(U_BOB, "tools.umbrae.post", &tid(101)).expect("uri").to_string();
+    let (_, gid) = delegate(&host, &u, U_BOB, &g).await;
+    u.sync_one(gid.expect("row"), false).await.expect("sync");
+    let f = fixture(&db.pool, test).await;
+    let (app, _d) = moderation_app(&f, fetcher());
+    let base = serve(f.state_of(app, Some(Duration::from_secs(1)), Duration::ZERO).with_umbrae(Some(Arc::clone(&u)))).await;
+    let (status, v) = versions(&base, &held, None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["uri"], held.as_str());
+    assert_eq!(v["versions"][0]["value"]["text"], "bob in the group");
+    let cid = v["live"]["cid"].as_str().expect("cid").to_string();
+    let (status, v) = versions(&base, &held, Some(&cid)).await;
+    assert_eq!((status, v["versions"].as_array().map(Vec::len)), (200, Some(1)), "{v}");
+    let (status, v) = versions(&base, &missing, None).await;
+    assert_eq!((status, v["error"].as_str()), (400, Some("RecordNotFound")), "{v}");
     db.drop_db().await;
 }
 

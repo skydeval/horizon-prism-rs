@@ -301,7 +301,7 @@ pub fn router(state: PrivateState) -> Router {
         .route(&xrpc(DELETE_AUDIENCE), post(delete_audience))
         .route(&xrpc(LIST_AUDIENCES), get(list_audiences))
         // The moderation methods' record reads (moderation services only).
-        .route(&xrpc(super::moderation::GET_RECORD_VERSIONS), get(super::moderation::get_record_versions))
+        .route(&xrpc(super::moderation::GET_RECORD_VERSIONS), get(super::moderation::get_record_versions).post(super::moderation::post_record_versions))
         .route(&xrpc(super::moderation::LIST_KRYPHOCRON_POSTS), get(super::moderation::list_kryphocron_posts))
         .with_state(state)
 }

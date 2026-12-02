@@ -7,8 +7,10 @@
 //!   AuthRequired`; a caller not in the method's caller list, a
 //!   `kryphocron_services` entry included, is `401 InvalidToken` before
 //!   anything is resolved or read); the charge (`moderation` class, per
-//!   verified caller DID); the raw query parsed, so a malformed request from
-//!   an unauthenticated caller is `401`, never `400`; then the statement.
+//!   verified caller DID); the raw query (or `getRecordVersions`' POST JSON
+//!   body) parsed, so a malformed request from an unauthenticated caller is
+//!   `401`, never `400`; then the statement. `getRecordVersions` takes GET
+//!   and POST alike, answered by one function.
 //! - No read gate: served whatever the record's hiding state and its
 //!   author's membership. A record taken down is not held, so it is not
 //!   found. Only configured services reach this.
@@ -169,13 +171,12 @@ fn public_degraded(s: &PrivateState) -> bool {
 ///
 /// # Errors
 ///
-/// `400 InvalidRequest` for no `uri`, or a `uri` or `cid` that is malformed.
-fn asked_version(params: &Params) -> Result<(String, Option<String>), XrpcError> {
-    let uri = params.required("uri")?;
+/// `400 InvalidRequest` for a `uri` or `cid` that is malformed.
+fn asked_version(uri: &str, cid: Option<&str>) -> Result<(String, Option<String>), XrpcError> {
     if !AtUri::is_valid(uri) {
         return Err(XrpcError::invalid("Error: uri must be an at-uri"));
     }
-    let cid = match params.one("cid") {
+    let cid = match cid {
         None => None,
         Some(c) if c.parse::<Cid>().is_ok() => Some(c.to_string()),
         Some(_) => return Err(XrpcError::invalid("Error: cid must be a cid")),
@@ -197,29 +198,66 @@ fn stored_value(record: Option<&[u8]>) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// `getRecordVersions`' POST body's cap.
+const BODY_CAP: usize = 16 * 1024;
+
+/// `getRecordVersions`' POST body: the same `uri` and `cid` as the GET's
+/// parameters.
+#[derive(serde::Deserialize)]
+struct VersionsIn {
+    uri: Option<String>,
+    cid: Option<String>,
+}
+
+/// Auth and the charge, shared by both verbs: before any input is read.
+async fn record_versions_caller(s: &PrivateState, headers: &HeaderMap, peer: SocketAddr) -> Result<(), XrpcError> {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let caller = authenticate_moderation(&s.app, authorization, GET_RECORD_VERSIONS).await?;
+    let ip = request_ip(&s.app, headers, peer);
+    s.app.limits.charge(GET_RECORD_VERSIONS, Family::Moderation, Some(&caller.did), ip)?;
+    Ok(())
+}
+
 /// `GET /xrpc/tools.cairn.appview.getRecordVersions?uri=…&cid=…`.
 ///
 /// In this order: auth; the charge (one token); `uri` and `cid` parsed;
-/// then one statement for a kryphocron post, or the row of a stored public
-/// collection read by its keys; nothing for anything else, which this
-/// Prism does not hold.
+/// then [`record_versions`].
 pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(raw): RawQuery) -> ModerationResult {
-    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
-    let caller = authenticate_moderation(&s.app, authorization, GET_RECORD_VERSIONS).await?;
-    let ip = request_ip(&s.app, &headers, peer);
-    s.app.limits.charge(GET_RECORD_VERSIONS, Family::Moderation, Some(&caller.did), ip)?;
+    record_versions_caller(&s, &headers, peer).await?;
     let params = Params::parse(raw.as_deref());
+    let uri = params.required("uri")?;
+    record_versions(&s, uri, params.one("cid")).await
+}
+
+/// `POST /xrpc/tools.cairn.appview.getRecordVersions` with a JSON body
+/// `{uri, cid?}`: answered exactly as the GET. In this order: auth; the
+/// charge; the body parsed (at most [`BODY_CAP`] bytes; malformed or no
+/// `uri` is `400 InvalidRequest`); then [`record_versions`].
+pub(super) async fn post_record_versions(State(s): State<PrivateState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> ModerationResult {
+    record_versions_caller(&s, &headers, peer).await?;
+    if body.len() > BODY_CAP {
+        return Err(XrpcError::invalid("Error: the body is too large"));
+    }
+    let input: VersionsIn = serde_json::from_slice(&body).map_err(|_| XrpcError::invalid("Error: the body must be a JSON object with uri"))?;
+    let uri = input.uri.filter(|u| !u.is_empty()).ok_or_else(|| XrpcError::invalid("Error: uri is required"))?;
+    record_versions(&s, &uri, input.cid.as_deref()).await
+}
+
+/// The versions of `uri` held now, for either verb: one statement for a
+/// kryphocron post, a hidden post's held version for a space URI while
+/// Umbrae runs, or the row of a stored public collection read by its keys;
+/// nothing for anything else, which this Prism does not hold.
+async fn record_versions(s: &PrivateState, given: &str, cid: Option<&str>) -> ModerationResult {
     // A space URI, while Umbrae runs: a hidden post or repost is answered;
     // any other space record is not held. Off, it is malformed below, as
     // before.
     if let Some(umbrae) = &s.umbrae
-        && let Some(given) = params.one("uri")
         && umbrae_core::uri::is_space_uri(given)
     {
         let Some((hidden, checked)) = super::umbrae::duty::hidden_record(given) else {
             return Err(not_found());
         };
-        let asked = match params.one("cid") {
+        let asked = match cid {
             None => None,
             Some(c) if c.parse::<Cid>().is_ok() => Some(c.to_string()),
             Some(_) => return Err(XrpcError::invalid("Error: cid must be a cid")),
@@ -230,7 +268,7 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
             Err(None) => Err(not_found()),
         };
     }
-    let (uri, asked) = asked_version(&params)?;
+    let (uri, asked) = asked_version(given, cid)?;
     let Some((did, collection, rkey)) = record_parts(&uri) else {
         return Err(not_found());
     };
@@ -253,7 +291,7 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
         return Err(not_found());
     };
     let Some((cid, stored, at)) = public_record(pool, kind, &uri, did, rkey).await? else {
-        return Err(not_found().with_degraded(public_degraded(&s)));
+        return Err(not_found().with_degraded(public_degraded(s)));
     };
     // The stored value is checked against its CID now: one that does not
     // hash to it is left out, with the live state still given.
@@ -263,7 +301,7 @@ pub(super) async fn get_record_versions(State(s): State<PrivateState>, ConnectIn
         "uri": uri,
         "versions": versions(&cid, at, value, asked.as_deref()),
         "live": {"cid": cid, "at": ts(at), "tracking": tracking},
-        "degraded": public_degraded(&s),
+        "degraded": public_degraded(s),
     }))
 }
 
