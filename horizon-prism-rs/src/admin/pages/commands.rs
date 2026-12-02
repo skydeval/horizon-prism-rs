@@ -115,6 +115,10 @@ pub async fn page(
         .or_else(|| settings_follow(&state, &row))
         .or_else(|| (row.command == "indexing public-scope").then(|| Link { href: "/admin/indexing".to_string(), label: "Back to Indexing".to_string() }))
     });
+    let mut row = row;
+    if let Err(e) = CommandRow::by_handle(&state, std::slice::from_mut(&mut row)).await {
+        return super::internal_error(&state, &e);
+    }
     render(
         StatusCode::OK,
         &CommandPage {

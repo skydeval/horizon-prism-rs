@@ -10,7 +10,7 @@ async fn get(b: &Browser, url: &str) -> Page {
     b.get(url).await
 }
 
-/// The rows show the current handle, else "Handle not found" with the DID.
+/// The rows show the current handle, else "handle not found" with the DID.
 /// Adding takes a handle and queues `raised-limits add` with its DID; an
 /// unknown handle queues nothing; Remove queues `raised-limits remove` for
 /// that row alone. Past 20 rows the fold is closed.
@@ -43,7 +43,7 @@ async fn the_raised_list_works_by_handle_one_row_at_a_time() {
     assert!(body.contains("Raised limits · 2 people"), "{body}");
     assert!(body.contains("<details class=\"people\" id=\"raised-limits-fold\" open>"), "open while short: {body}");
     assert!(body.contains("<li data-name=\"bob.example.com\"><span class=\"who\">@bob.example.com</span>"), "{body}");
-    assert!(body.contains(&format!("<span class=\"muted\">Handle not found</span> <small class=\"tech\">{dave}</small>")), "{body}");
+    assert!(body.contains(&format!("<span class=\"muted\">handle not found</span> · <small class=\"tech\">{dave}</small>")), "{body}");
     assert!(body.contains("data-filter=\"raised-limits-rows\""), "{body}");
     assert!(!body.contains(&format!("<small class=\"tech\">{BOB}")), "no DID where a handle is known");
     assert_eq!(body.matches("action=\"/admin/limits/raised/remove\"").count(), 2, "a Remove on every row");

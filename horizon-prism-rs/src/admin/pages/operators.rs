@@ -84,7 +84,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Err(e) => return super::internal_error(&state, &e),
     };
     let patterns: Vec<String> = hosts.iter().map(|(p, _, _)| p.clone()).collect();
-    let operators: Vec<OperatorRow> = operators
+    let mut operators: Vec<OperatorRow> = operators
         .into_iter()
         .map(|(did, handle, note, endpoint, checked, added_by, added)| {
             let host = endpoint.as_deref().and_then(endpoint_host).unwrap_or_default();
@@ -100,13 +100,16 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             }
         })
         .collect();
-    let hosts = hosts
+    if let Err(e) = crate::admin::people::fill(&state, operators.iter_mut().map(|o| (o.did.as_str(), &mut o.handle)).collect()).await {
+        return super::internal_error(&state, &e);
+    }
+    let mut hosts: Vec<HostRow> = hosts
         .into_iter()
         .map(|(pattern, added_by, added)| {
-            let covered: Vec<&str> = operators
+            let covered: Vec<String> = operators
                 .iter()
                 .filter(|o| !o.host.is_empty() && host_allowed(std::slice::from_ref(&pattern), &o.host))
-                .map(|o| if o.handle.is_empty() { o.did.as_str() } else { o.handle.as_str() })
+                .map(|o| crate::admin::people::shown(&o.did, Some(&o.handle)))
                 .collect();
             HostRow {
                 covers: if covered.is_empty() { "no operator".to_string() } else { covered.join(", ") },
@@ -116,6 +119,11 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             }
         })
         .collect();
+    // Who added each, by handle.
+    let added_by = operators.iter_mut().map(|o| &mut o.added_by).chain(hosts.iter_mut().map(|h| &mut h.added_by)).collect();
+    if let Err(e) = crate::admin::people::swap_dids(&state, added_by).await {
+        return super::internal_error(&state, &e);
+    }
     render(
         StatusCode::OK,
         &OperatorsPage {
@@ -255,6 +263,10 @@ pub async fn remove(
     } else {
         format!("{did} stops being an operator and is signed out at once.")
     };
+    let mut what = what;
+    if let Err(e) = crate::admin::people::swap_dids(&state, vec![&mut what]).await {
+        return super::internal_error(&state, &e);
+    }
     let mut page = confirm_page(&op, back_to(&state, &headers, form.back.as_deref(), "/admin/operators"), form.at.as_deref(), "Remove an operator", what, "They can be added again later.", "/admin/operators/remove", vec![hidden("did", &did)], Some(word.clone()), "Remove operator");
     if form.confirm.as_deref() != Some("yes") {
         return render(StatusCode::OK, &page);

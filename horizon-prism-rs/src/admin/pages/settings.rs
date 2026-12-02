@@ -459,7 +459,7 @@ async fn save_form(state: &AdminState, peer: SocketAddr, headers: &HeaderMap, pa
 /// list by those handles); any other handle is resolved both ways.
 async fn resolve_accounts(state: &AdminState, text: &str, current: &serde_json::Value) -> Result<String, String> {
     let listed: Vec<String> = current.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-    let known: std::collections::HashMap<String, String> = super::accounts(&state.pool, &listed)
+    let known: std::collections::HashMap<String, String> = super::accounts(state, &listed)
         .await
         .map_err(|_| "the list could not be read; try again".to_string())?
         .into_iter()
@@ -467,7 +467,8 @@ async fn resolve_accounts(state: &AdminState, text: &str, current: &serde_json::
         .map(|m| (m.handle.to_ascii_lowercase(), m.did))
         .collect();
     let mut out = Vec::new();
-    for item in text.lines().flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
+    // A line shown as "handle not found · DID" names its DID.
+    for item in text.lines().map(crate::admin::people::typed_account).flat_map(|l| l.split([',', ' '])).map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(did) = known.get(&item.trim_start_matches('@').to_ascii_lowercase()) {
             out.push(did.clone());
             continue;

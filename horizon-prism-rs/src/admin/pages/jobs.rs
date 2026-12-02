@@ -218,7 +218,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     };
     let mut failed_elsewhere = String::new();
     let mut unavailable = Vec::new();
-    let (depths, failed) = match read_jobs(&state).await {
+    let (depths, mut failed) = match read_jobs(&state).await {
         Ok(JobReads { counts, failed, failed_elsewhere: elsewhere, unavailable: by_error }) => {
             if elsewhere > 0 {
                 failed_elsewhere = format!(
@@ -240,10 +240,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
                     tech: depth,
                 })
                 .collect();
-            let failed = failed
+            let failed: Vec<FailedRow> = failed
                 .into_iter()
                 .map(|(did, handle, depth, attempts, error, at)| FailedRow {
-                    who: handle.unwrap_or_else(|| did.clone()),
+                    who: handle.unwrap_or_default(),
                     kind: depth_words(&depth).to_string(),
                     retry: Depth::parse(&depth).is_some(),
                     did,
@@ -260,6 +260,11 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             (None, None)
         }
     };
+    if let Some(rows) = failed.as_mut()
+        && let Err(e) = crate::admin::people::fill(&state, rows.iter_mut().map(|f| (f.did.as_str(), &mut f.who)).collect()).await
+    {
+        return super::internal_error(&state, &e);
+    }
     let public = match state.scope.public_mode() {
         PublicMode::Filling => {
             let left = state.health.now().and_then(|s| s.sum(crate::indexing::public_fill::METRIC_REMAINING));

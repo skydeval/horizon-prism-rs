@@ -82,7 +82,7 @@ async fn member_actions() {
     // A command's page says what it did in words.
     let location = done_location(&alice, &h, &csrf).await;
     let shown = get(&alice, &format!("{}{location}", h.base)).await;
-    assert!(shown.body.contains("Sync did:plc:bbbbbbbbbbbbbbbbbbbbbbbb again"), "{}", shown.body);
+    assert!(shown.body.contains("Sync bob.example.com again"), "{}", shown.body);
     h.db.drop_db().await;
 }
 

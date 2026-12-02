@@ -284,7 +284,7 @@ fn source_words(did: &str, lodestar_on: bool) -> String {
 /// The identity facts: afresh, both ways, and what Prism has stored.
 async fn identity(state: &AdminState, did: &str, actor: Option<&ActorTuple>) -> (Vec<Fact>, String) {
     let mut facts = vec![fact("DID", did)];
-    let mut name = did.to_string();
+    let mut name = crate::admin::people::shown(did, None);
     match state.identity.resolve_fresh(did).await {
         Ok(info) => {
             let handle = match info.claimed_handle.as_deref() {

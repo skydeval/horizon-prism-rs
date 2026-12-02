@@ -60,11 +60,12 @@ async fn verification_words(state: &AdminState) -> String {
         None => "cairn's trusted verifier: none read (no label service, or not read yet).".to_string(),
         Some(k) => {
             let who = match &k.verifier {
-                Some(did) => super::accounts(&state.pool, std::slice::from_ref(did))
+                Some(did) => super::accounts(state, std::slice::from_ref(did))
                     .await
                     .ok()
                     .and_then(|m| m.into_iter().next())
-                    .map_or_else(|| did.clone(), |m| if m.handle.is_empty() { m.did } else { format!("{} ({})", m.handle, m.did) }),
+                    .filter(|m| !m.handle.is_empty())
+                    .map_or_else(|| crate::admin::people::shown(did, None), |m| format!("{} · {}", m.handle, m.did)),
                 None => "none".to_string(),
             };
             let read = k.checked_at.map_or_else(|| "never".to_string(), |t| format!("{} ({})", super::when(t), k.outcome));

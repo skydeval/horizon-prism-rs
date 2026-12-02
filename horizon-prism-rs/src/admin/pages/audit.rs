@@ -23,7 +23,7 @@ use crate::admin::auth::{Need, require};
 /// A hidden-post read, as the page shows it.
 pub struct ReadRow {
     pub at: String,
-    /// The moderator's stored handle, else its DID.
+    /// The moderator by handle, else "handle not found · DID".
     pub who: String,
     /// The post, by its space's local id alone.
     pub post: String,
@@ -234,13 +234,13 @@ pub async fn page(
         let reads = hidden_reads(&state.pool, moderator, author, PAGE).await?;
         Ok::<_, sqlx::Error>((commands, logins, reads))
     };
-    let (mut commands, logins, reads) = match read.await {
+    let (mut raw, logins, reads) = match read.await {
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),
     };
-    let has_next = commands.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
-    commands.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
-    let logins = logins
+    let has_next = raw.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
+    raw.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
+    let mut logins: Vec<LoginRow> = logins
         .into_iter()
         .map(|(at, did, handle, outcome, ip)| LoginRow {
             at: when(at),
@@ -249,13 +249,24 @@ pub async fn page(
             client_ip: ip.unwrap_or_default(),
         })
         .collect();
+    let mut commands: Vec<CommandRow> = raw.into_iter().map(CommandRow::from_tuple).collect();
+    let mut reads = reads;
+    // Every account by handle, never a DID alone: one batch for the page.
+    let shown = async {
+        CommandRow::by_handle(&state, &mut commands).await?;
+        let texts = logins.iter_mut().map(|l| &mut l.who).chain(reads.iter_mut().map(|r| &mut r.who)).collect();
+        crate::admin::people::swap_dids(&state, texts).await
+    };
+    if let Err(e) = shown.await {
+        return super::internal_error(&state, &e);
+    }
     render(
         StatusCode::OK,
         &AuditPage {
             css: css(),
             nav: Some(Nav::page(&op, crate::admin::menu::PageId::Audit)),
             title: "Audit log".to_string(),
-            commands: commands.into_iter().map(CommandRow::from_tuple).collect(),
+            commands,
             logins,
             who: who.unwrap_or_default().to_string(),
             what: what.unwrap_or_default().to_string(),

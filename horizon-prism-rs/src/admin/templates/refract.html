@@ -52,7 +52,7 @@ an ending one's data here is being deleted. The communities themselves are on <a
 <tbody>
 {% for r in rows %}
 <tr>
-<td class="name">{% if !r.handle.is_empty() %}<strong>{{ r.handle }}</strong><br>{% endif %}<code class="chip">{{ r.did }}</code></td>
+<td class="name">{% if !r.handle.is_empty() %}<strong>{{ r.handle }}</strong><br>{% else %}<span class="muted">handle not found</span> · {% endif %}<code class="chip">{{ r.did }}</code></td>
 <td class="name">{{ r.community }}</td>
 <td class="state">{{ r.state }}</td>
 <td class="when">{{ r.since }}</td>

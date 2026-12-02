@@ -644,25 +644,26 @@ pub async fn notice_of(state: &AdminState, did: &str, done: &str, at: Option<Str
             offer: None,
         },
     };
+    let mut notice = notice;
+    crate::admin::people::swap_dids(state, vec![&mut notice.text]).await?;
     Ok(Some(notice))
 }
 
-/// An account: its stored handle (empty when Prism has none) and DID.
+/// An account: its current handle (empty when none checks out) and DID.
 pub struct AccountRow {
     pub handle: String,
     pub did: String,
 }
 
-/// `dids`, in order, with their stored handles.
+/// `dids`, in order, with their current handles
+/// ([`crate::admin::people::handles`]).
 ///
 /// # Errors
 ///
 /// Database errors.
-pub async fn accounts(pool: &sqlx::PgPool, dids: &[String]) -> Result<Vec<AccountRow>, sqlx::Error> {
-    let rows: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT d.did, a.handle FROM dids d JOIN actors a ON a.id = d.id WHERE d.did = ANY($1)").bind(dids).fetch_all(pool).await?;
-    let handles: std::collections::HashMap<String, Option<String>> = rows.into_iter().collect();
-    Ok(dids.iter().map(|did| AccountRow { handle: handles.get(did).cloned().flatten().unwrap_or_default(), did: did.clone() }).collect())
+pub async fn accounts(state: &AdminState, dids: &[String]) -> Result<Vec<AccountRow>, sqlx::Error> {
+    let handles = crate::admin::people::handles(state, dids).await?;
+    Ok(dids.iter().map(|did| AccountRow { handle: handles.get(did).cloned().unwrap_or_default(), did: did.clone() }).collect())
 }
 
 /// A time as pages show it.
@@ -969,6 +970,17 @@ impl CommandRow {
             command,
             args,
         }
+    }
+
+    /// `rows` with every account in their requester, words and outcome
+    /// shown by handle (one batch); the raw result stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn by_handle(state: &AdminState, rows: &mut [Self]) -> Result<(), sqlx::Error> {
+        let texts = rows.iter_mut().flat_map(|r| [&mut r.who, &mut r.what, &mut r.outcome]).collect();
+        crate::admin::people::swap_dids(state, texts).await
     }
 
     /// Whether the command has not finished.

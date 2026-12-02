@@ -13,7 +13,7 @@ server; that server must be on the list below.</p>
 <tbody>
 {% for o in operators %}
 <tr>
-<td class="name">{% if !o.handle.is_empty() %}<strong>{{ o.handle }}</strong><br>{% endif %}<code>{{ o.did }}</code></td>
+<td class="name">{% if !o.handle.is_empty() %}<strong>{{ o.handle }}</strong><br>{% else %}<span class="muted">handle not found</span> · {% endif %}<code>{{ o.did }}</code></td>
 <td class="text"><div class="cell-text">{{ o.note }}</div></td>
 <td class="name">{% if o.host.is_empty() %}unknown{% else %}{{ o.host }}{% endif %}<br><span class="muted">checked {{ o.checked }}</span>{% if !o.can_sign_in %}<br><span class="bad wrap">cannot sign in: server not allowed</span>{% endif %}</td>
 <td class="when">{{ o.added }}<br><span class="muted">by {{ o.added_by }}</span></td>

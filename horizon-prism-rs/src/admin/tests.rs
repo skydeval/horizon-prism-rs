@@ -39,6 +39,8 @@ mod music_pages;
 mod raised_limits_pages;
 // The Umbrae page's ban list.
 mod umbrae_bans_pages;
+// Accounts by handle on every page.
+mod handles_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -964,7 +966,7 @@ async fn t_a7_csrf_and_confirmation() {
     // The audit log lists it, by who.
     let activity = alice.get(&format!("{}/admin/audit?what=member+remove", h.base)).await;
     assert_eq!(activity.status, 200);
-    assert!(activity.body.contains("Remove member did:plc:cccccccccccccccccccccccc"));
+    assert!(activity.body.contains("Remove member handle not found · did:plc:cccccccccccccccccccccccc"), "{}", activity.body);
     // Sign-out needs the token too.
     assert_eq!(alice.post(&format!("{}/admin/logout", h.base), &[("csrf", "x")]).await.status, 403);
     let out = alice.post(&format!("{}/admin/logout", h.base), &[("csrf", &alice_csrf)]).await;

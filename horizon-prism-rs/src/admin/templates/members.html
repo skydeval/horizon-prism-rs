@@ -39,7 +39,7 @@ account says "not receiving updates", the account's server is not reaching Prism
 <tbody>
 {% for m in rows %}
 <tr>
-<td class="name">{% if !m.handle.is_empty() %}<strong>{{ m.handle }}</strong><br>{% endif %}<code>{{ m.did }}</code>{% if !m.diverged.is_empty() %}<br><span class="bad wrap">not receiving this member's updates since {{ m.diverged }}</span>{% endif %}</td>
+<td class="name">{% if !m.handle.is_empty() %}<strong>{{ m.handle }}</strong><br>{% else %}<span class="muted">handle not found</span> · {% endif %}<code>{{ m.did }}</code>{% if !m.diverged.is_empty() %}<br><span class="bad wrap">not receiving this member's updates since {{ m.diverged }}</span>{% endif %}</td>
 <td class="state">{{ m.source }}</td>
 <td class="when">{{ m.added }}</td>
 <td class="when">{{ m.ready }}</td>
@@ -93,7 +93,7 @@ not add them.</p>
 <tbody>
 {% for d in denials %}
 <tr>
-<td class="name">{% if !d.handle.is_empty() %}<strong>{{ d.handle }}</strong><br>{% endif %}<code>{{ d.did }}</code></td>
+<td class="name">{% if !d.handle.is_empty() %}<strong>{{ d.handle }}</strong><br>{% else %}<span class="muted">handle not found</span> · {% endif %}<code>{{ d.did }}</code></td>
 <td class="text"><div class="cell-text">{{ d.reason }}</div></td>
 <td class="name">{{ d.by }}</td>
 <td class="when">{{ d.at }}</td>

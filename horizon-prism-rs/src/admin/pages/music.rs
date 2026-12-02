@@ -100,10 +100,14 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
-    let marks = match marks(&state).await {
+    let mut marks = match marks(&state).await {
         Ok(m) => m,
         Err(e) => return super::internal_error(&state, &e),
     };
+    // Whose and by whom, by handle.
+    if let Err(e) = crate::admin::people::swap_dids(&state, marks.iter_mut().flat_map(|m| [&mut m.who, &mut m.by]).collect()).await {
+        return super::internal_error(&state, &e);
+    }
     let people = match amp_list(&state).await {
         Ok(p) => p,
         Err(e) => return super::internal_error(&state, &e),

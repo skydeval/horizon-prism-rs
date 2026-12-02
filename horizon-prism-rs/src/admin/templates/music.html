@@ -46,7 +46,7 @@ play the songs a member ticked "plays for others". Prism keeps links only, never
 <thead><tr><th class="name">Member</th><th class="text">What</th><th class="name">By</th><th class="when">When</th></tr></thead>
 <tbody>
 {% for k in marks %}
-<tr><td class="name">{{ k.who }}</td><td class="text"><div class="cell-text">{{ k.what }}</div></td><td class="name"><code>{{ k.by }}</code></td><td class="when">{{ k.at }}</td></tr>
+<tr><td class="name">{{ k.who }}</td><td class="text"><div class="cell-text">{{ k.what }}</div></td><td class="name">{{ k.by }}</td><td class="when">{{ k.at }}</td></tr>
 {% else %}
 <tr><td colspan="4" class="muted">No song removed and no member's sharing off.</td></tr>
 {% endfor %}

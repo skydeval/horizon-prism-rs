@@ -130,7 +130,7 @@ pub async fn page(
     let has_next = members.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     members.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
     let snapshot = state.scope.read_guard().await;
-    let rows = members
+    let mut rows: Vec<MemberRow> = members
         .into_iter()
         .map(|(did, handle, source, added, ready_at, first_ready, diverged)| MemberRow {
             owner: snapshot.is_owner(&did),
@@ -145,7 +145,7 @@ pub async fn page(
         })
         .collect();
     drop(snapshot);
-    let denials = denials
+    let mut denials: Vec<DenialRow> = denials
         .into_iter()
         .map(|(did, handle, reason, by, at)| DenialRow {
             did,
@@ -155,6 +155,16 @@ pub async fn page(
             at: when(at),
         })
         .collect();
+    // Every account by handle: the ones Prism stores none for looked up,
+    // and who denied each by handle too.
+    let shown = async {
+        let pairs = rows.iter_mut().map(|r| (r.did.as_str(), &mut r.handle)).chain(denials.iter_mut().map(|d| (d.did.as_str(), &mut d.handle))).collect();
+        crate::admin::people::fill(&state, pairs).await?;
+        crate::admin::people::swap_dids(&state, denials.iter_mut().map(|d| &mut d.by).collect()).await
+    };
+    if let Err(e) = shown.await {
+        return super::internal_error(&state, &e);
+    }
     let members = state.members();
     let patterns = if members.enroll_pds_patterns.is_empty() {
         "the servers of your own network".to_string()
@@ -279,6 +289,8 @@ fn invalid_did(state: &AdminState, headers: &HeaderMap, op: &Operator, form: &Di
 async fn confirmed(state: &AdminState, form: &DidForm, page: ConfirmPage) -> Result<(), Response> {
     let word = typed_word(state, &form.did).await.map_err(|e| super::internal_error(state, &e))?;
     let mut page = ConfirmPage { typed: Some(word.clone()), ..page };
+    // The account by handle in the words.
+    crate::admin::people::swap_dids(state, vec![&mut page.what]).await.map_err(|e| super::internal_error(state, &e))?;
     if form.confirm.as_deref() != Some("yes") {
         return Err(render(StatusCode::OK, &page));
     }

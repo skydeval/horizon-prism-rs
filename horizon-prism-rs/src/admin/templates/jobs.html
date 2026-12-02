@@ -59,7 +59,7 @@ hours. The 100 most recent. "Try again" queues the same kind of sync for that ac
 <tbody>
 {% for f in rows %}
 <tr>
-<td class="name">{{ f.who }}{% if f.who != f.did %}<br><code>{{ f.did }}</code>{% endif %}</td>
+<td class="name">{% if f.who.is_empty() %}<span class="muted">handle not found</span> · {% else %}{{ f.who }}<br>{% endif %}<code>{{ f.did }}</code></td>
 <td class="state">{{ f.kind }}</td>
 <td class="num">{{ f.attempts }}</td>
 <td class="text"><div class="cell-text">{{ f.error }}</div></td>

@@ -15,7 +15,7 @@
 <summary>{{ people.title }} · {{ people.count() }}</summary>
 {% if !people.rows.is_empty() %}<p class="filter"><label for="{{ people.id }}-filter">Filter by handle</label> <input type="search" id="{{ people.id }}-filter" data-filter="{{ people.id }}-rows" spellcheck="false" autocomplete="off"></p>{% endif %}
 <ul class="people" id="{{ people.id }}-rows">
-{% for p in people.rows %}<li data-name="{{ p.filter_text() }}"><span class="who">{% if let Some(h) = p.handle %}@{{ h }}{% else %}<span class="muted">Handle not found</span> <small class="tech">{{ p.did }}</small>{% endif %}{% if !p.note.is_empty() %} <span class="pill">{{ p.note }}</span>{% endif %}</span><form class="inline" method="post" action="{{ people.remove_action }}">{% call m::meta(nav, people.id) %}{% endcall %}<input type="hidden" name="did" value="{{ p.did }}"><button class="secondary" type="submit">Remove</button></form></li>
+{% for p in people.rows %}<li data-name="{{ p.filter_text() }}"><span class="who">{% if let Some(h) = p.handle %}@{{ h }}{% else %}<span class="muted">handle not found</span> · <small class="tech">{{ p.did }}</small>{% endif %}{% if !p.note.is_empty() %} <span class="pill">{{ p.note }}</span>{% endif %}</span><form class="inline" method="post" action="{{ people.remove_action }}">{% call m::meta(nav, people.id) %}{% endcall %}<input type="hidden" name="did" value="{{ p.did }}"><button class="secondary" type="submit">Remove</button></form></li>
 {% else %}<li class="muted">{{ people.empty }}</li>
 {% endfor %}</ul>
 </details>{% call m::end_section(people.id) %}{% endcall %}

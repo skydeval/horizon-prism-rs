@@ -103,9 +103,13 @@ fn which(form: &str, id: i64) -> String {
     format!("{form}-{id}")
 }
 
-/// The cards, each form as stored or as typed in the draft `d` aimed at it.
-fn cards(rows: Vec<(crate::private_tier::umbrae::communities::AdminRow, String)>, d: Option<&Draft>) -> Vec<Card> {
-    rows.into_iter()
+/// The cards, each form as stored (its moderators and labeler by handle)
+/// or as typed in the draft `d` aimed at it.
+async fn cards(state: &AdminState, rows: Vec<(crate::private_tier::umbrae::communities::AdminRow, String)>, d: Option<&Draft>) -> Result<Vec<Card>, sqlx::Error> {
+    let dids: Vec<String> = rows.iter().flat_map(|(r, _)| r.moderators.iter().flat_map(|m| m.lines()).chain(r.labeler.as_deref()).map(str::to_string)).collect();
+    let handles = crate::admin::people::handles(state, &dids).await?;
+    let person = |did: &str| crate::admin::people::shown(did, handles.get(did).map(String::as_str));
+    Ok(rows.into_iter()
         .map(|(r, since)| {
             let (edit_key, member_key, remove_key) = (which("edit", r.id), which("member", r.id), which("remove", r.id));
             let typed = |key: &str| d.filter(|d| d.value("which") == Some(key)).map(Typed::of);
@@ -114,8 +118,8 @@ fn cards(rows: Vec<(crate::private_tier::umbrae::communities::AdminRow, String)>
                 description: r.description.clone().unwrap_or_default(),
                 join_mode: r.join_mode.clone(),
                 default_role: r.default_role.clone(),
-                moderators: r.moderators.clone().unwrap_or_default(),
-                labeler: r.labeler.clone().unwrap_or_default(),
+                moderators: r.moderators.iter().flat_map(|m| m.lines()).map(&person).collect::<Vec<_>>().join("\n"),
+                labeler: r.labeler.as_deref().map(&person).unwrap_or_default(),
                 listed: r.listed,
                 ..Typed::default()
             });
@@ -123,7 +127,7 @@ fn cards(rows: Vec<(crate::private_tier::umbrae::communities::AdminRow, String)>
             let remove = typed(&remove_key).unwrap_or_default();
             Card { r, since, edit_key, member_key, remove_key, edit, member, remove }
         })
-        .collect()
+        .collect())
 }
 
 /// The everyone-space labelers' section id.
@@ -194,6 +198,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         || Typed { join_mode: "request".to_string(), default_role: "reader".to_string(), listed: true, ..Typed::default() },
         Typed::of,
     );
+    let cards = match cards(&state, rows, draft).await {
+        Ok(c) => c,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     render(
         StatusCode::OK,
         &CommunitiesPage {
@@ -205,7 +213,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             client_id: crate::private_tier::umbrae::client::client_id(&state.public_hostname),
             running: umbrae(&state).is_some(),
             adding,
-            cards: cards(rows, draft),
+            cards,
             people,
         },
     )
@@ -320,7 +328,8 @@ async fn settings_of(state: &AdminState, form: &CommunityForm) -> Result<crate::
     let description = Some(form.description.trim()).filter(|d| !d.is_empty()).map(str::to_string);
     let mut moderators: Vec<String> = Vec::new();
     for line in form.moderators.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        match super::members::account(state, line).await {
+        // A line shown as "handle not found · DID" names its DID.
+        match super::members::account(state, crate::admin::people::typed_account(line)).await {
             Ok(d) if !moderators.contains(&d) => moderators.push(d),
             Ok(_) => {}
             Err(text) => return Err(("moderators", format!("Moderator {line}: {text}"))),
@@ -329,7 +338,7 @@ async fn settings_of(state: &AdminState, form: &CommunityForm) -> Result<crate::
     let labeler = if form.labeler.trim().is_empty() {
         None
     } else {
-        Some(super::members::account(state, &form.labeler).await.map_err(|text| ("labeler", format!("Labeler {}: {text}", form.labeler.trim())))?)
+        Some(super::members::account(state, crate::admin::people::typed_account(&form.labeler)).await.map_err(|text| ("labeler", format!("Labeler {}: {text}", form.labeler.trim())))?)
     };
     Ok(crate::private_tier::umbrae::communities::Settings {
         name: name.to_string(),

@@ -103,7 +103,7 @@ async fn nested_screens_have_trails() {
         (Tab::Accounts.href().to_string(), vec![pair("/admin/communities", "Communities")], "Accounts"),
         (format!("{}?state=restored", Tab::Accounts.href()), vec![pair("/admin/communities", "Communities")], "Accounts"),
         (Tab::Pending.href().to_string(), vec![pair("/admin/communities", "Communities")], "Pending ends"),
-        (account.clone(), vec![pair("/admin/communities", "Communities"), pair("/admin/communities/accounts", "Accounts")], BOB),
+        (account.clone(), vec![pair("/admin/communities", "Communities"), pair("/admin/communities/accounts", "Accounts")], "handle not found"),
         (command.clone(), vec![pair("/admin/audit", "Audit log")], "Command"),
         ("/admin/settings/installed".to_string(), vec![pair("/admin/settings", "All settings")], "Set when Prism was installed"),
         ("/admin/settings/running".to_string(), vec![pair("/admin/settings", "All settings")], "Everything Prism is running with"),
@@ -1040,7 +1040,6 @@ async fn refused_umbrae_community_forms_come_back_as_typed() {
     else {
         return;
     };
-    let p = h.pool();
     let alice = complete_setup(&h, ALICE).await;
     let page = "/admin/modules/communities";
     let csrf = csrf_of(&get(&alice, &format!("{}{page}", h.base)).await);
@@ -1048,7 +1047,12 @@ async fn refused_umbrae_community_forms_come_back_as_typed() {
     let alert = "<div class=\"banner bad\" role=\"alert\">";
     let mark = " aria-invalid=\"true\"";
     let at = "umbrae-communities";
-    let made = || count(p, "SELECT count(*) FROM private_umbrae_communities");
+    // What the page lists: each community's edit form, by id. (Its tables
+    // are named only inside the private tier.)
+    let listed = || async {
+        let body = get(&alice, &format!("{}{page}", h.base)).await.body;
+        body.split("action=\"/admin/modules/communities/").skip(1).filter_map(|rest| rest.split_once("/edit\"").map(|(id, _)| id.to_string())).filter(|id| id.parse::<i64>().is_ok()).collect::<Vec<String>>()
+    };
 
     // An add with one moderator that is not found keeps every field.
     let add = [
@@ -1081,22 +1085,29 @@ async fn refused_umbrae_community_forms_come_back_as_typed() {
     }
     assert!(section.contains(&format!("name=\"moderators\" rows=\"3\"{mark} spellcheck=\"false\">moderator.example.com\nnobody.example.com</textarea>")), "{section}");
     assert_eq!(back.body.matches(alert).count(), 1);
-    assert_eq!(made().await, 0, "nothing made");
+    assert!(listed().await.is_empty(), "nothing made");
     // A key that is not one: the key marked.
     let mut bad_key = add;
     bad_key[4] = ("key", "Not A Key");
     bad_key[9] = ("moderators", "moderator.example.com");
     let (_, back) = refused_back(&h, &alice, "/admin/modules/communities/add", &bad_key).await;
     assert!(block(&back.body, at).expect("section").contains(&format!("name=\"key\" value=\"Not A Key\"{mark}")), "{}", back.body);
-    assert_eq!(made().await, 0, "nothing made");
+    assert!(listed().await.is_empty(), "nothing made");
 
     // Made: back to the section.
     let mut good = add;
     good[9] = ("moderators", "moderator.example.com");
     let made_page = post(&alice, &format!("{}/admin/modules/communities/add", h.base), &good).await;
     assert_eq!(made_page.status, 303, "{}", made_page.body);
-    assert_eq!(made().await, 1);
-    let id: i64 = sqlx::query_scalar("SELECT id FROM private_umbrae_communities WHERE key = 'art'").fetch_one(p).await.expect("id");
+    let ids = listed().await;
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let id: i64 = ids[0].parse().expect("id");
+    // Its moderators show by handle, never as DIDs alone.
+    h.identity.set(BOB, PDS);
+    h.identity.claims.lock().expect("lock").insert(BOB.to_string(), "moderator.example.com".to_string());
+    let shown = get(&alice, &format!("{}{page}", h.base)).await;
+    assert!(shown.body.contains(&format!("id=\"mods-{id}\" name=\"moderators\" rows=\"3\" spellcheck=\"false\">moderator.example.com</textarea>")), "{}", shown.body);
+    assert!(!shown.body.contains(BOB), "{}", shown.body);
 
     // An edit: only that card's form comes back as typed.
     let edit = format!("edit-{id}");
@@ -1112,8 +1123,7 @@ async fn refused_umbrae_community_forms_come_back_as_typed() {
     assert!(section.contains(&format!("id=\"join-{id}\" name=\"join_mode\" value=\"sometimes\"{mark}")), "{section}");
     assert!(section.contains(&format!("id=\"name-{id}\" name=\"name\" value=\"Art, renamed\"")) && section.contains(">New words</textarea>"), "{section}");
     assert!(section.contains("id=\"community-join\" name=\"join_mode\" value=\"request\" spellcheck"), "the add form as new: {section}");
-    let name: String = sqlx::query_scalar("SELECT name FROM private_umbrae_communities WHERE id = $1").bind(id).fetch_one(p).await.expect("name");
-    assert_eq!(name, "Art", "nothing saved");
+    assert!(get(&alice, &format!("{}{page}", h.base)).await.body.contains("<h3>Art (art)</h3>"), "nothing saved");
 
     // A member that is not an account: the member form alone, marked.
     let (_, back) = refused_back(
@@ -1162,6 +1172,6 @@ async fn refused_umbrae_community_forms_come_back_as_typed() {
     assert!(section.contains(alert) && section.contains(&format!("name=\"input\" value=\"nobody.example.com\"{mark}")), "{section}");
     let (_, back) = refused_back(&h, &alice, "/admin/modules/communities/everyone-labelers/remove", &[("csrf", &csrf), ("back", page), ("at", "everyone-labelers"), ("did", "not a did")]).await;
     assert!(block(&back.body, "everyone-labelers").expect("section").contains("That row is not an account; reload the page."), "{}", back.body);
-    assert_eq!(count(p, "SELECT count(*) FROM private_umbrae_everyone_labelers").await, 0);
+    assert!(block(&get(&alice, &format!("{}{page}", h.base)).await.body, "everyone-labelers").expect("section").contains("No everyone-space labelers."), "none added");
     h.db.drop_db().await;
 }

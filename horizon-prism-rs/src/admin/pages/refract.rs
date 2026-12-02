@@ -222,7 +222,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     communities.sort();
     let has_next = rows.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
-    let rows = rows
+    let mut rows: Vec<AccountRow> = rows
         .into_iter()
         .map(|(did, handle, community, st, since, checked, next, job, cursor, error)| AccountRow {
             history: if matches!(st.as_str(), "restored" | "grace") || job.is_some() {
@@ -240,6 +240,9 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             state: st,
         })
         .collect();
+    if let Err(e) = crate::admin::people::fill(&state, rows.iter_mut().map(|r| (r.did.as_str(), &mut r.handle)).collect()).await {
+        return super::internal_error(&state, &e);
+    }
     render(
         StatusCode::OK,
         &RefractPage {
@@ -397,12 +400,16 @@ pub async fn account(
         Err(e) => return super::internal_error(&state, &e),
     };
     let Some(row) = row else {
+        let mut text = format!("Refract has no row for {did}. Add it on the Accounts tab to check it.");
+        if let Err(e) = crate::admin::people::swap_dids(&state, vec![&mut text]).await {
+            return super::internal_error(&state, &e);
+        }
         return message(
             &state,
             Some(Nav::at(&op, ACCOUNTS)),
             StatusCode::NOT_FOUND,
             "Not known",
-            &format!("Refract has no row for {did}. Add it on the Accounts tab to check it."),
+            &text,
             Some((ACCOUNTS, "the Accounts tab")),
         );
     };
@@ -457,13 +464,16 @@ pub async fn account(
     if let Some(s) = verdict.get("suspect") {
         facts.push(Fact { label: "Suspected move", value: s.to_string() });
     }
-    let handle = row.handle.clone().unwrap_or_default();
+    let mut handle = row.handle.clone().unwrap_or_default();
+    if let Err(e) = crate::admin::people::fill(&state, vec![(did.as_str(), &mut handle)]).await {
+        return super::internal_error(&state, &e);
+    }
     render(
         StatusCode::OK,
         &AccountPage {
             css: css(),
             nav: Some(Nav::under(&op, PageId::Communities)),
-            title: if handle.is_empty() { did.clone() } else { handle.clone() },
+            title: crate::admin::people::shown(&did, Some(&handle)),
             lookup: lookup_href(&did),
             enabled: state.settings.live.load().refract_enabled,
             state_words: state_words(&row.state),
@@ -600,7 +610,7 @@ pub async fn end(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         hidden.push(Hidden { name: "reason".to_string(), value: r.clone() });
     }
     let back = back_to(&state, &headers, form.back.as_deref(), &account_href(&form.did));
-    let page = ConfirmPage {
+    let mut page = ConfirmPage {
         css: css(),
         nav: Some(Nav::at(&op, &back)),
         back,
@@ -618,6 +628,10 @@ pub async fn end(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         error: None,
         at: crate::admin::menu::checked_at(form.at.as_deref()),
     };
+    // The account by handle in the words.
+    if let Err(e) = crate::admin::people::swap_dids(&state, vec![&mut page.what]).await {
+        return super::internal_error(&state, &e);
+    }
     if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
         return response;
     }

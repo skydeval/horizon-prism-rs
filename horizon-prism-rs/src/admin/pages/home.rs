@@ -213,6 +213,8 @@ async fn load_tiles(state: &AdminState, banners: Banners) -> Result<Tiles, sqlx:
     ))
     .fetch_all(&state.pool)
     .await?;
+    let mut commands: Vec<CommandRow> = commands.into_iter().map(CommandRow::from_tuple).collect();
+    CommandRow::by_handle(state, &mut commands).await?;
     let (attention, no_data) = super::health::attention(gather(state, banners).await);
     let now = state.health.now();
     Ok(Tiles {
@@ -225,7 +227,7 @@ async fn load_tiles(state: &AdminState, banners: Banners) -> Result<Tiles, sqlx:
         database: super::health::database_words(state, now.as_ref()),
         disk: fullest_disk_words(&crate::admin::stats::read_disks(&state.disks)),
         farsight: super::health::farsight_words(state),
-        commands: commands.into_iter().map(CommandRow::from_tuple).collect(),
+        commands,
         attention,
         no_data,
         as_of: Utc::now().format("%H:%M:%S").to_string(),

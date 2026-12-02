@@ -10,7 +10,7 @@ async fn get(b: &Browser, url: &str) -> Page {
 }
 
 /// The rows show the current handle: the stored one, else the DID
-/// document's when it resolves back, else "Handle not found" with the DID;
+/// document's when it resolves back, else "handle not found" with the DID;
 /// a plan's row its source and end. Adding takes a handle and queues
 /// `music grant` with its DID; an unknown handle queues nothing; Remove
 /// queues `music revoke` for that row alone. Past 20 rows the fold is
@@ -52,7 +52,7 @@ async fn the_amp_list_works_by_handle_one_row_at_a_time() {
     assert!(body.contains("<details class=\"people\" id=\"amp-list-fold\" open>"), "open while short: {body}");
     assert!(body.contains("<li data-name=\"bob.example.com\"><span class=\"who\">@bob.example.com</span>"), "{body}");
     assert!(body.contains("<li data-name=\"carol.example.com\"><span class=\"who\">@carol.example.com</span>"), "{body}");
-    assert!(body.contains(&format!("<span class=\"muted\">Handle not found</span> <small class=\"tech\">{dave}</small>")), "{body}");
+    assert!(body.contains(&format!("<span class=\"muted\">handle not found</span> · <small class=\"tech\">{dave}</small>")), "{body}");
     assert!(body.contains("@erin.example.com <span class=\"pill\">plan · until 2099-03-01</span>"), "{body}");
     assert!(body.contains("data-filter=\"amp-list-rows\""), "{body}");
     assert!(!body.contains(&format!("@{BOB}")) && !body.contains(&format!("<small class=\"tech\">{BOB}")), "no DID where a handle is known");

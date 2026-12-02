@@ -220,8 +220,9 @@ async fn a_kryphocron_service_stands_apart() {
 }
 
 /// The Audit page's hidden-post reads: rows of the hidden-post read log
-/// only, newest first, the moderator by stored handle, else DID, each post
-/// by its space alone; filtered by moderator (DID or handle) and by author.
+/// only, newest first, the moderator by handle, else "handle not found ·
+/// DID", each post by its space alone; filtered by moderator (DID or
+/// handle) and by author.
 #[tokio::test]
 async fn hidden_post_reads_show_on_the_audit_log() {
     let Some(h) = harness("admin_hidden_reads").await else {
@@ -255,7 +256,8 @@ async fn hidden_post_reads_show_on_the_audit_log() {
         .expect("row");
     let audit = get(&alice, &url("/admin/audit")).await;
     let section = &audit.body[audit.body.find("<h2 id=\"hidden-reads\">").expect("section")..];
-    for (who, space, words) in [("mod.example.com", "11", "shown"), (other, "12", "withheld by moderation"), ("mod.example.com", "13", "not found")] {
+    let unknown = format!("handle not found · {other}");
+    for (who, space, words) in [("mod.example.com", "11", "shown"), (unknown.as_str(), "12", "withheld by moderation"), ("mod.example.com", "13", "not found")] {
         assert!(
             section.contains(&format!("<td class=\"name\">{who}</td>")) && section.contains(&format!("an Umbrae post (space {space})")) && section.contains(&format!("<div class=\"cell-text\">{words}</div>")),
             "{who} {space}: {section}"

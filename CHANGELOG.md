@@ -27,6 +27,8 @@ released.
 
 - A refused Communities or Appearance form stays on its page, with the
   fields as typed.
+- Admin pages show every account by its current handle, or "handle not
+  found" with the DID, never a DID alone.
 
 ## [0.3.0] (2026-12-01)
 
