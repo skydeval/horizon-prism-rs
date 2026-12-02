@@ -887,6 +887,61 @@ async fn community_mentions_need_membership() {
     w.db.drop_db().await;
 }
 
+/// `registerSpace`, `registerProfile` and `registerBlocks` answer within
+/// `putDelegations`' budget: with a host slower than it, each answers not
+/// yet done at the deadline, before the host does, and its work runs on
+/// to the host's answer and settles its row.
+#[tokio::test]
+async fn register_calls_answer_within_the_budget() {
+    use std::time::Duration;
+
+    use super::super::delegations::BUDGET;
+
+    let Some(w) = world("umbrae_cv2_register_budget").await else { return };
+    let slow = BUDGET + Duration::from_secs(4);
+    let u = Arc::clone(&w.u);
+    let hook: super::super::fake::ConfirmHook = Arc::new(move |body| {
+        let u = Arc::clone(&u);
+        Box::pin(async move {
+            tokio::time::sleep(slow).await;
+            matches!(u.confirm(&body).await, Ok(super::super::notify::Confirmed::Reply(_)))
+        })
+    });
+    let a = w.make(ALICE, OWN);
+    let bs = umbrae::space::blocks_space(ALICE).expect("blocks");
+    w.host.group(&bs, &umbrae::space::only_me_policy(), &[]);
+    let ps = umbrae::space::profile_space(DAN).expect("profile");
+    w.host.account(DAN);
+    w.host.group(&ps, &umbrae::space::group_policy(None), &[]);
+    let (bt, pt) = (w.host.delegation(ALICE, &bs), w.host.delegation(DAN, &ps));
+    w.host.0.lock().expect("lock").confirm = Some(hook);
+    let started = tokio::time::Instant::now();
+    let (space, blocks, profile) = tokio::join!(w.u.register_space(ALICE, "art"), w.u.register_blocks(ALICE, "art", &bt), w.u.register_profile(DAN, "art", &pt));
+    let took = started.elapsed();
+    assert!(took >= BUDGET && took < slow, "answered at the budget, before the host: {took:?}");
+    assert_eq!(space.expect("db"), Err(Refusal::SpaceNotYet));
+    assert_eq!(blocks.expect("db"), Err(Refusal::BlocksNotYet));
+    assert_eq!(profile.expect("db"), Err(Refusal::ProfileNotYet));
+    assert_eq!(Refusal::SpaceNotYet.word(), "SpaceNotFound", "the method's own error name");
+    // The work ran on past the answers: each call reaches the host's
+    // answer after the deadline, and its row's claim settles.
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while w.host.0.lock().expect("lock").authorized.len() < 3 {
+        assert!(tokio::time::Instant::now() < until, "the calls never reached the host's answer");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let unsettled = || {
+        let pool = w.u.pool.clone();
+        let uris = vec![a.to_string(), bs.to_string(), ps.to_string()];
+        async move { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM private_spaces WHERE uri = ANY($1) AND in_flight > 0").bind(uris).fetch_one(&pool).await.expect("count") }
+    };
+    while unsettled().await > 0 {
+        assert!(tokio::time::Instant::now() < until, "a claim never settled");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    w.db.drop_db().await;
+}
+
 /// The routes space hosts call leave the per-IP global backstop: one host
 /// asks `checkAccess` (a GET) for every space it keeps, and sends every
 /// `confirmRegistration` and `notifySpaceUpdate` (POSTs), all from one IP.

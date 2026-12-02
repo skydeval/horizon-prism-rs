@@ -35,6 +35,8 @@ released.
 - Space hosts' `checkAccess` calls (GET) are exempt from the per-IP limit.
 - A failed `registerBlocks` re-registration keeps the block space already
   held.
+- `registerSpace`, `registerProfile` and `registerBlocks` answer within
+  the delegation time limit.
 
 ## [0.3.0] (2026-12-01)
 

@@ -86,6 +86,21 @@ pub(crate) fn due(live: bool, expires: Option<DateTime<Utc>>, issued: Option<Dat
     now + TimeDelta::seconds(margin(life)) >= exp && now - issued >= TimeDelta::seconds(life / 2)
 }
 
+/// Run `work` spawned and wait for it until `deadline`: its output by
+/// then, else `None`, reported as not yet done. The work is never cancelled
+/// at the deadline: it runs on, so a credential it gets can land after the
+/// answer. That is harmless (the next call finds the space held) and keeps
+/// the host's side whole: the host confirms Prism's notify registration
+/// during `authorizeSpaceSync` and issues the credential, which a cancelled
+/// call would drop, leaving its row's claim unsettled. A credential is
+/// checked against the time its call started, so one a host issues more
+/// than the tokens' clock skew later is refused all the same, and the row
+/// settles as for any refusal. `putDelegations` and the community register
+/// methods share it.
+pub(crate) async fn by_deadline<T: Send + 'static>(deadline: tokio::time::Instant, work: impl std::future::Future<Output = T> + Send + 'static) -> Option<T> {
+    tokio::time::timeout_at(deadline, tokio::spawn(work)).await.ok().and_then(Result::ok)
+}
+
 /// A host's refusal or a failure to reach it, for a delegation.
 fn status_of(e: &SyncError) -> Status {
     match e {
@@ -266,8 +281,8 @@ impl Umbrae {
     }
 
     /// The call, for `caller`: every entry, at most 4 at once, within the
-    /// budget (an entry not done by then is `unavailable` and runs on),
-    /// then `wanted` and `callAgainBy`.
+    /// budget (an entry not done by then is `unavailable` and runs on; see
+    /// [`by_deadline`]), then `wanted` and `callAgainBy`.
     ///
     /// # Errors
     ///
@@ -279,11 +294,7 @@ impl Umbrae {
                 let this = Arc::clone(self);
                 let caller = caller.to_string();
                 let space = entry.space.clone();
-                async move {
-                    let task = tokio::spawn(this.one(caller, entry));
-                    let status = tokio::time::timeout_at(deadline, task).await.ok().and_then(Result::ok).unwrap_or(Status::Unavailable);
-                    (space, status)
-                }
+                async move { (space, by_deadline(deadline, this.one(caller, entry)).await.unwrap_or(Status::Unavailable)) }
             })
             .buffered(4)
             .collect()

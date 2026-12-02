@@ -35,6 +35,11 @@ pub(crate) enum Refusal {
     SpaceNotFound,
     ProfileNotFound,
     BlocksNotFound,
+    /// Not done yet at the call's budget: the register methods' work runs
+    /// on. Each keeps its method's error name, with its own message.
+    SpaceNotYet,
+    ProfileNotYet,
+    BlocksNotYet,
 }
 
 impl Refusal {
@@ -46,9 +51,9 @@ impl Refusal {
             Self::Removed => "Removed",
             Self::NoRequest => "NoRequest",
             Self::InvalidRequest => "InvalidRequest",
-            Self::SpaceNotFound => "SpaceNotFound",
-            Self::ProfileNotFound => "ProfileNotFound",
-            Self::BlocksNotFound => "BlocksNotFound",
+            Self::SpaceNotFound | Self::SpaceNotYet => "SpaceNotFound",
+            Self::ProfileNotFound | Self::ProfileNotYet => "ProfileNotFound",
+            Self::BlocksNotFound | Self::BlocksNotYet => "BlocksNotFound",
         }
     }
 }
@@ -218,19 +223,33 @@ impl Umbrae {
     /// ([`Self::refresh_writer`]), so a writer Prism hasn't indexed yet
     /// shows to members without waiting on the relay.
     ///
+    /// Bounded as `putDelegations` is, by its budget: work not done by then
+    /// answers `SpaceNotYet` and runs on, so the credential can land after
+    /// the answer ([`super::delegations::by_deadline`]).
+    ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn register_space(&self, caller: &str, key: &str) -> Outcome<()> {
+    pub(crate) async fn register_space(self: &Arc<Self>, caller: &str, key: &str) -> Outcome<()> {
+        let deadline = tokio::time::Instant::now() + super::delegations::BUDGET;
         let Some(c) = self.kept_community(key) else { return Ok(Err(Refusal::CommunityNotFound)) };
         if !c.is_writer(caller) {
             return Ok(Err(Refusal::NotAllowed));
         }
-        self.refresh_writer(caller).await;
-        if let Ok(space) = umbrae::space::community_space(caller, &c.r#ref) {
-            self.tried.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&space.to_string());
+        let (this, caller) = (Arc::clone(self), caller.to_string());
+        let work = async move {
+            this.refresh_writer(&caller).await;
+            if let Ok(space) = umbrae::space::community_space(&caller, &c.r#ref) {
+                this.tried.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&space.to_string());
+            }
+            this.sync_writer(&c, &caller).await
+        };
+        match super::delegations::by_deadline(deadline, work).await {
+            Some(Ok(true)) => Ok(Ok(())),
+            Some(Ok(false)) => Ok(Err(Refusal::SpaceNotFound)),
+            Some(Err(e)) => Err(e),
+            None => Ok(Err(Refusal::SpaceNotYet)),
         }
-        if self.sync_writer(&c, caller).await? { Ok(Ok(())) } else { Ok(Err(Refusal::SpaceNotFound)) }
     }
 
     /// A registering writer, on the paths Prism already has: its status
@@ -277,20 +296,25 @@ impl Umbrae {
     /// own profile space, which Prism exchanges and syncs at once (v2 §8).
     /// Any other result is `ProfileNotFound`; as with `putDelegations`, a
     /// failed re-delegation never touches a profile space Prism holds.
+    /// Bounded by `putDelegations`' budget: an entry not done by then
+    /// answers `ProfileNotYet` and runs on, so its credential can land
+    /// after the answer ([`super::delegations::by_deadline`]).
     ///
     /// # Errors
     ///
     /// Database errors.
     pub(crate) async fn register_profile(self: &Arc<Self>, caller: &str, key: &str, token: &str) -> Outcome<()> {
+        let deadline = tokio::time::Instant::now() + super::delegations::BUDGET;
         let Some(c) = self.kept_community(key) else { return Ok(Err(Refusal::CommunityNotFound)) };
         if c.role(caller).is_none() {
             return Ok(Err(Refusal::NotAllowed));
         }
         let Ok(space) = umbrae::space::profile_space(caller) else { return Ok(Err(Refusal::ProfileNotFound)) };
         let entry = super::delegations::Entry { space: space.to_string(), token: token.to_string() };
-        match Arc::clone(self).one(caller.to_string(), entry).await {
-            super::delegations::Status::Ok => Ok(Ok(())),
-            _ => Ok(Err(Refusal::ProfileNotFound)),
+        match super::delegations::by_deadline(deadline, Arc::clone(self).one(caller.to_string(), entry)).await {
+            Some(super::delegations::Status::Ok) => Ok(Ok(())),
+            Some(_) => Ok(Err(Refusal::ProfileNotFound)),
+            None => Ok(Err(Refusal::ProfileNotYet)),
         }
     }
 
@@ -300,21 +324,26 @@ impl Umbrae {
     /// (no space, a refused token, a host out of reach), `BlocksNotFound`.
     /// As with `putDelegations`, a failed re-delegation never touches a
     /// block space Prism holds: its blocks still apply. Only the host's
-    /// `SpaceDeleted` removes it, so a deleted one unblocks.
+    /// `SpaceDeleted` removes it, so a deleted one unblocks. Bounded by
+    /// `putDelegations`' budget: an entry not done by then answers
+    /// `BlocksNotYet` and runs on, so its credential can land after the
+    /// answer ([`super::delegations::by_deadline`]).
     ///
     /// # Errors
     ///
     /// Database errors.
     pub(crate) async fn register_blocks(self: &Arc<Self>, caller: &str, key: &str, token: &str) -> Outcome<()> {
+        let deadline = tokio::time::Instant::now() + super::delegations::BUDGET;
         let Some(c) = self.kept_community(key) else { return Ok(Err(Refusal::CommunityNotFound)) };
         if c.role(caller).is_none() {
             return Ok(Err(Refusal::NotAllowed));
         }
         let Ok(space) = umbrae::space::blocks_space(caller) else { return Ok(Err(Refusal::BlocksNotFound)) };
         let entry = super::delegations::Entry { space: space.to_string(), token: token.to_string() };
-        match Arc::clone(self).one(caller.to_string(), entry).await {
-            super::delegations::Status::Ok => Ok(Ok(())),
-            _ => Ok(Err(Refusal::BlocksNotFound)),
+        match super::delegations::by_deadline(deadline, Arc::clone(self).one(caller.to_string(), entry)).await {
+            Some(super::delegations::Status::Ok) => Ok(Ok(())),
+            Some(_) => Ok(Err(Refusal::BlocksNotFound)),
+            None => Ok(Err(Refusal::BlocksNotYet)),
         }
     }
 

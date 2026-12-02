@@ -120,6 +120,9 @@ fn refusal(r: super::membership::Refusal) -> XrpcError {
         Refusal::SpaceNotFound => "The caller's community space does not exist, or fails the policy check",
         Refusal::ProfileNotFound => "The profile space could not be synced",
         Refusal::BlocksNotFound => "The block space could not be synced",
+        Refusal::SpaceNotYet => "Not done yet: the community space's host has not answered in time; try again shortly",
+        Refusal::ProfileNotYet => "Not done yet: the profile space's host has not answered in time; try again shortly",
+        Refusal::BlocksNotYet => "Not done yet: the block space's host has not answered in time; try again shortly",
     };
     let status = if r == Refusal::NotAllowed { StatusCode::FORBIDDEN } else { StatusCode::BAD_REQUEST };
     XrpcError::new(status, r.word(), message)
