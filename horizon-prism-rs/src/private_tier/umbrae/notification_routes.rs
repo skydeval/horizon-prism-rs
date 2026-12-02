@@ -9,7 +9,8 @@
 //!   each source's own place, sealed for the method, the caller and the
 //!   filter.
 //! - **Reasons:** Prism's `post` is `subscribed-post`; a community
-//!   invitation is `invite`, in any state, never naming who invited.
+//!   invitation is `invite`, in any state, naming who invited only when
+//!   the inviting moderator asked to be named.
 //! - **Records** are served with every reference the recipient can't
 //!   follow removed.
 //! - **Seen:** `updateSeen` moves both sources' seen times; `seenAt` is the
@@ -98,7 +99,7 @@ fn newer(a: &Cand, b: &Cand) -> std::cmp::Ordering {
 /// A community invitation, from its `communityInvite` item `v` at `at`, as
 /// the lexicon's `invite`: the community, its name and the role offered;
 /// `inviteState` and `updatedAt` once it is answered or withdrawn (absent
-/// while pending); never naming the inviter.
+/// while pending); the inviter as `author` only when the item names one.
 fn invite_item(at: DateTime<Utc>, v: &Value) -> Value {
     let mut out = json!({
         "reason": "invite",
@@ -113,6 +114,9 @@ fn invite_item(at: DateTime<Utc>, v: &Value) -> Value {
         if let Some(t) = v.pointer("/invitation/updatedAt").and_then(Value::as_str).and_then(|t| DateTime::parse_from_rfc3339(t).ok()) {
             out["updatedAt"] = json!(umbrae::private::datetime_ms(t.timestamp_millis()));
         }
+    }
+    if let Some(did) = v.pointer("/author/did") {
+        out["author"] = json!({"did": did});
     }
     out
 }

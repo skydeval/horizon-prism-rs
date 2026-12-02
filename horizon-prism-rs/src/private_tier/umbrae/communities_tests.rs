@@ -312,7 +312,7 @@ async fn membership_methods_take_the_key() {
     assert_eq!(u.decide(DAN, "art", CAROL, true).await.expect("db"), Err(Refusal::NotAllowed), "Dan moderates nothing");
     assert_eq!(u.decide(BOB, "art", CAROL, true).await.expect("db"), Ok("member"));
     assert_eq!(u.kept().role(&w.art, CAROL), Some(Role::Reader), "the default role");
-    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer), false).await.expect("db"), Ok("invited"));
     assert_eq!(u.join(EVE, "art").await.expect("db"), Ok("member"));
     assert_eq!(u.kept().role(&w.art, EVE), Some(Role::Writer), "the invitation's role");
     assert_eq!(u.remove(BOB, "art", ALICE).await.expect("db"), Ok(()));
@@ -357,7 +357,7 @@ async fn unlisted_answers_the_invited_and_the_asking() {
     let Some(w) = world("umbrae_cv2_unlisted_pending").await else { return };
     let u = &w.u;
     assert_eq!(u.join(CAROL, "art").await.expect("db"), Ok("requested"));
-    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer), false).await.expect("db"), Ok("invited"));
     assert_eq!(u.remove(BOB, "art", ALICE).await.expect("db"), Ok(()));
     // Listed: everyone, each with its own state.
     let state = |v: &Value| v["viewer"]["state"].as_str().unwrap_or_default().to_string();
@@ -782,7 +782,7 @@ async fn communities_answer_and_admit_by_mode_and_listing() {
     let u = &w.u;
     with_labeler(&w, true).await;
     assert_eq!(u.join(CAROL, "art").await.expect("db"), Ok("requested"));
-    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
     assert_eq!(u.remove(BOB, "art", ALICE).await.expect("db"), Ok(()));
     let state = |r: Result<Value, Refusal>| r.map(|v| v["viewer"]["state"].as_str().unwrap_or_default().to_string());
     let ok = |s: &str| -> Result<String, Refusal> { Ok(s.to_string()) };
@@ -836,7 +836,7 @@ async fn communities_answer_and_admit_by_mode_and_listing() {
                 assert_eq!(u.leave(who, "art").await.expect("db"), Ok(()));
             }
             assert_eq!(u.remove(BOB, "art", EVE).await.expect("db"), Ok(()));
-            assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+            assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
         }
     }
     w.db.drop_db().await;
@@ -864,11 +864,11 @@ async fn invitations_are_notifications() {
     // Eve's seen time starts now; an invitation after it is unread.
     assert_eq!(u.unread_count(EVE).await.expect("unread"), 0);
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer), false).await.expect("db"), Ok("invited"));
     let got = invites(EVE).await;
     assert_eq!(got.len(), 1);
     let n = &got[0];
-    assert_eq!(n["author"]["did"], BOB);
+    assert!(n.get("author").is_none(), "the inviter unnamed by default: {n}");
     assert_eq!(n["community"], json!({"app": OWN, "key": "art", "name": "Art"}));
     assert_eq!((n["invitation"]["role"].as_str(), n["invitation"]["state"].as_str(), n["isRead"].as_bool()), (Some("writer"), Some("pending"), Some(false)));
     assert!(n.get("uri").is_none() && n.get("record").is_none() && n["indexedAt"].is_string() && n["invitation"]["updatedAt"].is_string(), "{n}");
@@ -880,7 +880,7 @@ async fn invitations_are_notifications() {
     // Out again, invited again: a second item; leaving declines it.
     assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
     assert_eq!(states(&invites(EVE).await), ["pending", "joined"]);
     assert_eq!(u.unread_count(EVE).await.expect("unread"), 2);
     assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
@@ -888,17 +888,17 @@ async fn invitations_are_notifications() {
     // Invited a third time; a moderator's removal withdraws it, and so
     // does the operator's.
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
     assert_eq!(u.remove(BOB, "art", EVE).await.expect("db"), Ok(()));
     assert_eq!(states(&invites(EVE).await), ["withdrawn", "declined", "joined"]);
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
     u.admin_remove_member(w.id, EVE, "did:plc:operator").await.expect("db");
     assert_eq!(states(&invites(EVE).await), ["withdrawn", "withdrawn", "declined", "joined"]);
     // Inviting again while one is pending changes it, not a new item.
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Reader)).await.expect("db"), Ok("invited"));
-    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Reader), false).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer), false).await.expect("db"), Ok("invited"));
     let got = invites(EVE).await;
     assert_eq!(states(&got), ["pending", "withdrawn", "withdrawn", "declined", "joined"]);
     assert_eq!(got[0]["invitation"]["role"], "writer");
@@ -906,7 +906,7 @@ async fn invitations_are_notifications() {
     // A blocked inviter's invitation is left out, and not counted.
     assert_eq!(u.unread_count(CAROL).await.expect("unread"), 0);
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", CAROL, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", CAROL, None, false).await.expect("db"), Ok("invited"));
     assert_eq!(invites(CAROL).await.len(), 1);
     crate::test_support::graph::block(&u.pool, CAROL, BOB, "3kb").await;
     assert!(invites(CAROL).await.is_empty(), "blocked");
@@ -925,7 +925,7 @@ async fn invitations_are_notifications() {
     s.listed = false;
     let music = u.create_community("music", &s, "did:plc:operator").await.expect("db").expect("made");
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "music", ALICE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "music", ALICE, None, false).await.expect("db"), Ok("invited"));
     let (first, _) = u.notifications(ALICE, 1, None).await.expect("n");
     assert_eq!(first.items.len(), 1);
     assert_eq!((first.items[0]["reason"].as_str(), first.items[0]["community"]["key"].as_str()), (Some("communityInvite"), Some("music")));
@@ -981,7 +981,7 @@ async fn invite_notifications_keep_their_state() {
     let Some(w) = world("umbrae_cv2_invite_states").await else { return };
     let u = &w.u;
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer), false).await.expect("db"), Ok("invited"));
     let got = invite_items(u, EVE).await;
     assert_eq!(got.len(), 1, "{got:?}");
     let n = &got[0];
@@ -1001,7 +1001,7 @@ async fn invite_notifications_keep_their_state() {
     // leaving.
     assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
     let got = invite_items(u, EVE).await;
     assert_eq!(invite_states(&got), ["absent", "joined"]);
     assert_eq!((got[0]["role"].as_str(), got[0].get("updatedAt")), (Some("reader"), None));
@@ -1010,16 +1010,68 @@ async fn invite_notifications_keep_their_state() {
 
     // Withdrawn by cancelInvitation, and by a removal before it's answered.
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
     assert_eq!(u.cancel_invitation(BOB, "art", EVE).await.expect("db"), Ok(()));
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
     assert_eq!(u.remove(BOB, "art", EVE).await.expect("db"), Ok(()));
     let got = invite_items(u, EVE).await;
     assert_eq!(invite_states(&got), ["withdrawn", "withdrawn", "declined", "joined"]);
     for n in &got {
         assert!(stamped(n) && n["communityName"] == "Art" && n["role"].is_string() && n.get("author").is_none(), "{n}");
     }
+    w.db.drop_db().await;
+}
+
+/// `nameInviter`: the inviting moderator is named to the invitee, on both
+/// notification surfaces, only when it asked to be; otherwise neither names
+/// it. Inviting again while pending sets it afresh.
+#[tokio::test]
+async fn invitations_name_the_inviter_only_on_request() {
+    use std::time::Duration;
+    let Some(w) = world("umbrae_cv2_invite_named").await else { return };
+    let u = &w.u;
+    let older = |who: &'static str| {
+        let u = Arc::clone(&w.u);
+        async move {
+            let (page, _) = u.notifications(who, 50, None).await.expect("n");
+            page.items.into_iter().filter(|n| n["reason"] == "communityInvite").collect::<Vec<Value>>()
+        }
+    };
+    // By default: no author on either surface; the rest of the older item
+    // as it was.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer), false).await.expect("db"), Ok("invited"));
+    let old = older(EVE).await;
+    assert!(old[0].get("author").is_none(), "{}", old[0]);
+    assert_eq!(old[0]["community"], json!({"app": OWN, "key": "art", "name": "Art"}));
+    assert_eq!((old[0]["invitation"]["role"].as_str(), old[0]["invitation"]["state"].as_str()), (Some("writer"), Some("pending")));
+    assert!(old[0]["invitation"]["updatedAt"].is_string());
+    assert!(invite_items(u, EVE).await[0].get("author").is_none());
+
+    // Declined, then invited by a moderator that asks to be named: the
+    // author on both surfaces, the earlier invitation still unnamed.
+    assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None, true).await.expect("db"), Ok("invited"));
+    let old = older(EVE).await;
+    assert_eq!((old[0]["author"]["did"].as_str(), old[0]["author"]["handle"].is_string()), (Some(BOB), true), "{}", old[0]);
+    assert!(old[1].get("author").is_none(), "the earlier one stays unnamed");
+    let got = invite_items(u, EVE).await;
+    assert_eq!(got[0]["author"], json!({"did": BOB}));
+    assert!(got[1].get("author").is_none());
+    // Named while answered too.
+    assert_eq!(u.join(EVE, "art").await.expect("db"), Ok("member"));
+    let got = invite_items(u, EVE).await;
+    assert_eq!((invite_states(&got)[0].as_str(), &got[0]["author"]), ("joined", &json!({"did": BOB})));
+
+    // Invited again while pending, without asking: unnamed again.
+    assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None, true).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
+    assert!(older(EVE).await[0].get("author").is_none());
+    assert!(invite_items(u, EVE).await[0].get("author").is_none());
     w.db.drop_db().await;
 }
 
@@ -1057,7 +1109,7 @@ async fn a_moderator_cancels_an_invitation() {
     s.moderators = vec![BOB.to_string()];
     assert!(u.save_community(w.id, &s, OP).await.expect("db"));
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer), false).await.expect("db"), Ok("invited"));
     assert!(u.get_community(EVE, "art").await.expect("db").is_ok(), "the invited account sees it");
 
     // Not a moderator: refused, nothing changed.
@@ -1078,7 +1130,7 @@ async fn a_moderator_cancels_an_invitation() {
 
     // Invited again: a new item, and it can join.
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, None, false).await.expect("db"), Ok("invited"));
     assert_eq!(states(EVE).await, ["pending", "withdrawn"]);
     assert_eq!(u.join(EVE, "art").await.expect("db"), Ok("member"));
 
@@ -1103,7 +1155,7 @@ async fn a_moderator_cancels_an_invitation() {
     let mut open = settings("open");
     open.moderators = vec![BOB.to_string()];
     assert!(u.save_community(w.id, &open, OP).await.expect("db"));
-    assert_eq!(u.invite(BOB, "art", FRANK, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", FRANK, None, false).await.expect("db"), Ok("invited"));
     assert_eq!(u.cancel_invitation(BOB, "art", FRANK).await.expect("db"), Ok(()));
     assert_eq!(states(FRANK).await, ["withdrawn"]);
     assert_eq!(u.join(FRANK, "art").await.expect("db"), Ok("member"));
@@ -1111,7 +1163,7 @@ async fn a_moderator_cancels_an_invitation() {
 
     // The operator's path, the same function: by community id.
     let gus = "did:plc:umbraegusgggggggggggggggggg";
-    assert_eq!(u.invite(BOB, "art", gus, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", gus, None, false).await.expect("db"), Ok("invited"));
     assert!(u.cancel_invitation_in(w.id, gus).await.expect("db"));
     assert_eq!(row(gus).await, None);
     assert!(!u.cancel_invitation_in(w.id, gus).await.expect("db"), "not pending");

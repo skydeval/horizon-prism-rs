@@ -247,6 +247,8 @@ struct CommunityIn {
     did: Option<String>,
     accept: Option<bool>,
     role: Option<String>,
+    #[serde(rename = "nameInviter")]
+    name_inviter: Option<bool>,
     #[serde(rename = "delegationToken")]
     delegation_token: Option<String>,
 }
@@ -313,7 +315,7 @@ async fn invite(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<Soc
         None => None,
         Some(r) => Some(super::communities::role_of(r).ok_or_else(|| XrpcError::invalid("Error: role must be reader or writer"))?),
     };
-    let state = settle(INVITE, s.umbrae.invite(&caller, &input.key, &did, role).await)?;
+    let state = settle(INVITE, s.umbrae.invite(&caller, &input.key, &did, role, input.name_inviter.unwrap_or(false)).await)?;
     Ok(answer(&json!({"state": state})))
 }
 

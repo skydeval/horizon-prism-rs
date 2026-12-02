@@ -117,18 +117,21 @@ impl Umbrae {
         self.community_changed(c.id).await
     }
 
-    /// An invitation of `did` to community `id` by `by` with `role`: a new
-    /// row in the invitation log, or the pending one's role and inviter
+    /// An invitation of `did` to community `id` by `by` with `role`, naming
+    /// `by` to the invitee only with `name_inviter`: a new row in the
+    /// invitation log, or the pending one's role, inviter and naming
     /// changed.
-    async fn log_invite(&self, id: i64, did: &str, by: &str, role: Role) -> Result<(), sqlx::Error> {
+    async fn log_invite(&self, id: i64, did: &str, by: &str, role: Role, name_inviter: bool) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO private_umbrae_community_invites (community_id, did, by_did, role) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (community_id, did) WHERE state = 'pending' DO UPDATE SET by_did = EXCLUDED.by_did, role = EXCLUDED.role, updated_at = clock_timestamp()",
+            "INSERT INTO private_umbrae_community_invites (community_id, did, by_did, role, name_inviter) VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (community_id, did) WHERE state = 'pending' DO UPDATE SET by_did = EXCLUDED.by_did, role = EXCLUDED.role, \
+               name_inviter = EXCLUDED.name_inviter, updated_at = clock_timestamp()",
         )
         .bind(id)
         .bind(did)
         .bind(by)
         .bind(role_word(role))
+        .bind(name_inviter)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -499,12 +502,13 @@ impl Umbrae {
 
     /// `invite`, moderators only: `invited` with `role` (else the default),
     /// or `member` for an account that had requested (or already is one).
-    /// Re-invites a removed one.
+    /// Re-invites a removed one. The invitee's notification names the
+    /// caller only with `name_inviter`.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn invite(&self, caller: &str, key: &str, did: &str, role: Option<Role>) -> Outcome<&'static str> {
+    pub(crate) async fn invite(&self, caller: &str, key: &str, did: &str, role: Option<Role>, name_inviter: bool) -> Outcome<&'static str> {
         let Some(c) = self.kept_community(key) else { return Ok(Err(Refusal::CommunityNotFound)) };
         if !c.moderates(caller) {
             return Ok(Err(Refusal::NotAllowed));
@@ -516,7 +520,7 @@ impl Umbrae {
             _ => "invited",
         };
         if next == "invited" {
-            self.log_invite(c.id, did, caller, role).await?;
+            self.log_invite(c.id, did, caller, role, name_inviter).await?;
         }
         self.set_state(&c, did, next, role, caller).await?;
         Ok(Ok(next))

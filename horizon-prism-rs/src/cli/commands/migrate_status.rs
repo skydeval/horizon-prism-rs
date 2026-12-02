@@ -269,6 +269,8 @@ mod tests {
             "0116_umbrae_grandfathered_replies",
             // Umbrae post lists by sortAt.
             "0117_umbrae_sort_at",
+            // Umbrae community invitations that name their inviter.
+            "0118_umbrae_invite_named",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

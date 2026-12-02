@@ -30,9 +30,10 @@
 //!   post's own gates apply as a mention's do.
 //! - Community invitations (`communityInvite`), from the invitation log, to
 //!   the invited account alone, whatever their state now, at the time of
-//!   the invitation; with no URI or record, the inviter as the author, and
-//!   left out when the inviter and the viewer block each other. They show
-//!   whether or not the viewer can read any space.
+//!   the invitation; with no URI or record, the inviter as the author only
+//!   when it asked to be named, and left out when the inviter and the
+//!   viewer block each other. They show whether or not the viewer can read
+//!   any space.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -117,6 +118,8 @@ struct InviteRow {
     state: String,
     invited_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    /// Whether the inviter asked to be named to the invitee.
+    name_inviter: bool,
 }
 
 /// Whether `level` covers new posts in held space `h`: `NewPosts::covers`
@@ -385,7 +388,7 @@ impl Umbrae {
     /// `n`. The key is [`super::cursor::INVITE_KEY`] and the id.
     async fn invite_source(&self, viewer: &str, (t, u): (String, String), lo: String, n: i64) -> Result<Vec<Note>, sqlx::Error> {
         let rows: Vec<InviteRow> = sqlx::query_as(
-            "SELECT i.key, i.community_id, i.by_did, i.role, i.state, i.invited_at, i.updated_at FROM ( \
+            "SELECT i.key, i.community_id, i.by_did, i.role, i.state, i.invited_at, i.updated_at, i.name_inviter FROM ( \
                SELECT $2::text || lpad(id::text, 20, '0') AS key, * FROM private_umbrae_community_invites WHERE did = $1) i \
              WHERE (i.invited_at, i.key COLLATE \"C\") < ($3::text::timestamptz, $4 COLLATE \"C\") AND i.invited_at > $5::text::timestamptz \
              ORDER BY i.invited_at DESC, i.key COLLATE \"C\" DESC LIMIT $6",
@@ -418,7 +421,8 @@ impl Umbrae {
         inviters.sort_unstable();
         inviters.dedup();
         let ctx = self.ctx(Some(viewer), &inviters, false).await?;
-        let handles = self.handles(&inviters).await?;
+        let named: Vec<String> = notes.iter().filter_map(|n| n.invite.as_ref().filter(|i| i.name_inviter).map(|i| i.by_did.clone())).collect();
+        let handles = self.handles(&named).await?;
         let kept = self.kept();
         let mut out = Vec::new();
         for n in notes {
@@ -429,14 +433,17 @@ impl Umbrae {
             let Some(c) = kept.by_key.values().find(|c| c.id == i.community_id) else { continue };
             let mut community = super::membership::ref_json(c);
             community["name"] = json!(c.name);
-            let v = json!({
+            let mut v = json!({
                 "reason": Reason::Invite.word(),
-                "author": {"did": i.by_did, "handle": handles.get(&i.by_did).cloned().unwrap_or_else(|| "handle.invalid".to_string())},
                 "indexedAt": ts(i.invited_at),
                 "isRead": i.invited_at <= seen,
                 "community": community,
                 "invitation": {"role": i.role, "state": i.state, "updatedAt": ts(i.updated_at)},
             });
+            // A moderator is named to the invitee only when it asked to be.
+            if i.name_inviter {
+                v["author"] = json!({"did": i.by_did, "handle": handles.get(&i.by_did).cloned().unwrap_or_else(|| "handle.invalid".to_string())});
+            }
             out.push((n.key(), v));
         }
         Ok(out)

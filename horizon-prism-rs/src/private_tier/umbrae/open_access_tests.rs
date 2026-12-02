@@ -356,6 +356,16 @@ async fn cancel_invitation_over_http() {
     assert_eq!((unknown.0, unknown.1["error"].as_str()), (400, Some("CommunityNotFound")));
     let bad = call(&base, CANCEL_INVITATION, BOB, 3, false, json!({"key": "art", "did": "not a did"})).await;
     assert_eq!((bad.0, bad.1["error"].as_str()), (400, Some("InvalidRequest")));
+    // `invite`'s `nameInviter` is kept with the invitation; absent, it's off.
+    let named = |did: &'static str| {
+        let pool = u.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>("SELECT name_inviter FROM private_umbrae_community_invites WHERE did = $1 ORDER BY id DESC LIMIT 1").bind(did).fetch_one(&pool).await.expect("row")
+        }
+    };
+    assert!(!named(CAROL).await, "off by default");
+    assert_eq!(call(&base, INVITE, BOB, 3, false, json!({"key": "art", "did": CAROL, "nameInviter": true})).await, (200, json!({"state": "invited"})));
+    assert!(named(CAROL).await);
     assert!(crate::admin::usage::registered().iter().any(|(n, r)| n == CANCEL_INVITATION && *r == "private"));
     // Communities off: 503.
     u.live.get().expect("live").update(|v| v.umbrae_communities_enabled = false);

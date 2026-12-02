@@ -24,7 +24,7 @@ released.
   purged.
 - Umbrae community invitations in the invited account's Umbrae
   notifications, with the community's name, the role and the
-  invitation's state.
+  invitation's state. The inviter is named only when it asked to be.
 - Community moderators (`tools.umbrae.community.cancelInvitation`) and the
   operator (Modules > Communities) cancel a pending invitation.
 - Umbrae 0.11's app methods: the `tools.umbrae.community` reads (timeline,
