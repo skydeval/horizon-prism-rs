@@ -92,7 +92,7 @@ async fn global_limit(
     next: Next,
 ) -> Response {
     let exempt = (request.uri().path() == HEALTH_PATH && matches!(*request.method(), Method::GET | Method::HEAD))
-        || (*request.method() == Method::POST && crate::private_tier::umbrae::routes::notify_exempt(request.uri().path()));
+        || crate::private_tier::umbrae::routes::notify_exempt(request.method(), request.uri().path());
     if exempt {
         return next.run(request).await;
     }

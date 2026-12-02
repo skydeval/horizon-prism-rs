@@ -30,6 +30,10 @@ released.
 - Admin pages show every account by its current handle, or "handle not
   found" with the DID, never a DID alone.
 
+### Fixed
+
+- Space hosts' `checkAccess` calls (GET) are exempt from the per-IP limit.
+
 ## [0.3.0] (2026-12-01)
 
 Umbrae support (Umbrae 0.10.16).

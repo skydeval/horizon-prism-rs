@@ -98,11 +98,22 @@ pub fn hidden_follow_edges_sql() -> Option<&'static str> {
     )
 }
 
-/// Whether `path` is a mounted notify route, exempt from the per-IP
-/// global backstop as the health path is.
+/// Whether a request is to a mounted route the space hosts call, exempt
+/// from the per-IP global backstop as the health path is: one host sends
+/// them for every space it keeps. Each matches the verb it is routed by:
+/// `confirmRegistration` and `notifySpaceUpdate` by POST, `checkAccess` by
+/// GET (and HEAD, which a GET route serves).
 #[must_use]
-pub fn notify_exempt(path: &str) -> bool {
-    NOTIFY_MOUNTED.load(std::sync::atomic::Ordering::Relaxed) && (path == CONFIRM_PATH || path == NOTIFY_PATH || path == super::community_routes::CHECK_ACCESS_PATH)
+pub fn notify_exempt(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    if !NOTIFY_MOUNTED.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    match *method {
+        Method::POST => path == CONFIRM_PATH || path == NOTIFY_PATH,
+        Method::GET | Method::HEAD => path == super::community_routes::CHECK_ACCESS_PATH,
+        _ => false,
+    }
 }
 
 /// Handler state.

@@ -865,3 +865,86 @@ async fn community_mentions_need_membership() {
     assert_eq!(notes(CAROL).await, (vec![("mention".to_string(), p)], 1), "a member now");
     w.db.drop_db().await;
 }
+
+/// The routes space hosts call leave the per-IP global backstop: one host
+/// asks `checkAccess` (a GET) for every space it keeps, and sends every
+/// `confirmRegistration` and `notifySpaceUpdate` (POSTs), all from one IP.
+/// A burst of each past the backstop is answered by its handler; another
+/// method from the same IP is refused by the backstop.
+#[tokio::test]
+async fn space_host_calls_leave_the_ip_backstop() {
+    use std::net::SocketAddr;
+
+    use super::super::{readers, routes};
+    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::xrpc::handlers::membership::MembershipSettings;
+
+    const BURST: usize = 12;
+    let Some(w) = world("umbrae_cv2_host_backstop").await else { return };
+    let fetcher = StubFetcher::default();
+    fetcher.set_key(ALICE, signing_key(30));
+    let (auth, _drainer) = verifier(fetcher, 1000, 64);
+    // A backstop of 1 a second, burst 2, by IP; the private class roomy.
+    let cfg = crate::config::FileConfig::parse(concat!("[rate_limits.private]\nper_sec = 1000.0\nburst = 10000\n", "[rate_limits.global]\nper_sec = 1.0\nburst = 2\n")).expect("parse");
+    let app = crate::xrpc::AppState {
+        hydrator: crate::hydration::testing::hydrator(&w.u.pool, crate::aggregations::ScopeSets::default()),
+        auth: Arc::new(auth),
+        limits: crate::xrpc::RateLimits::from_config(&cfg.rate_limits),
+        enroller: None,
+        trusted_proxy: "172.30.0.10".parse().expect("ip"),
+        did_document: Arc::new(json!({})),
+        membership: MembershipSettings::default(),
+    };
+    let state = routes::UmbraeState {
+        app: app.clone(),
+        umbrae: Arc::clone(&w.u),
+        window: Arc::default(),
+        floors: crate::config::PrivateReadFloors::default(),
+        blobs: Arc::new(tokio::sync::Semaphore::new(1)),
+        blob_viewers: Arc::default(),
+        readers: readers::Readers::new(None, Vec::new(), None),
+    };
+    let fin = crate::xrpc::router::FinalConfig { not_ready_retry_secs: 7, public: crate::honest_501::PublicMessages::default() };
+    let router = crate::xrpc::router::finalize(routes::router(state, true), app, fin);
+    routes::set_notify_mounted();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve") });
+    let client = reqwest::Client::new();
+    let aud = format!("did:web:{AUDIENCE_HOST}");
+    let space = w.space(ALICE).to_string();
+    let own = client_id("prism.example");
+    // `checkAccess` by GET, past the backstop's burst: each answered.
+    for n in 0..BURST {
+        let token = mint(&signing_key(30), ALICE, &aud, Some(super::super::community_routes::CHECK_ACCESS));
+        let r = client
+            .get(format!("http://{addr}{}", super::super::community_routes::CHECK_ACCESS_PATH))
+            .query(&[("space", space.as_str()), ("clientId", own.as_str())])
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("request");
+        let status = r.status().as_u16();
+        let v = r.json::<Value>().await.unwrap_or(Value::Null);
+        assert_eq!((status, v["read"].as_bool()), (200, Some(true)), "check {n}: {v}");
+    }
+    // The notify routes by POST: each answered by its handler.
+    for n in 0..BURST {
+        let r = client.post(format!("http://{addr}{}", routes::CONFIRM_PATH)).header("content-type", "application/json").body(b"{}".to_vec()).send().await.expect("request");
+        let status = r.status().as_u16();
+        let v = r.json::<Value>().await.unwrap_or(Value::Null);
+        assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "confirm {n}: {v}");
+        let r = client.post(format!("http://{addr}{}", routes::NOTIFY_PATH)).header("content-type", "application/json").body(b"{}".to_vec()).send().await.expect("request");
+        assert_eq!(r.status().as_u16(), 200, "notify {n}");
+    }
+    // Any other call from the same IP meets the backstop.
+    let mut limited = 0;
+    for _ in 0..BURST {
+        let r = client.get(format!("http://{addr}/xrpc/{}", routes::GET_SPACES)).send().await.expect("request");
+        if r.status().as_u16() == 429 {
+            limited += 1;
+        }
+    }
+    assert!(limited > 0, "the backstop is live for other methods");
+    w.db.drop_db().await;
+}
