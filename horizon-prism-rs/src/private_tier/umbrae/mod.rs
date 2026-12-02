@@ -46,6 +46,7 @@ pub(crate) mod private_serve;
 pub(crate) mod private_threads;
 pub(crate) mod private_timeline;
 pub(crate) mod profiles;
+pub(crate) mod public_replies;
 pub(crate) mod read_log;
 pub(crate) mod readers;
 pub(crate) mod record_routes;
@@ -437,6 +438,12 @@ pub(crate) async fn start(
         let resync = umbrae.resync_v0106().await.map_err(|e| format!("queueing the Umbrae v0.10.6 re-sync: {e}"))?;
         if !resync.is_empty() {
             tracing::info!(event = "umbrae_v0106_resync", spaces = resync.len(), "every held space is synced in full once for v0.10.6");
+        }
+        // Umbrae v0.11.0's rule on replies under public posts, once, before
+        // any sync: the held posts it refuses are listed and kept as they
+        // were.
+        if let Some(listed) = umbrae.list_public_replies().await.map_err(|e| format!("listing the Umbrae replies under public posts: {e}"))? {
+            tracing::info!(event = "umbrae_v0110_public_replies", posts = listed, "Umbrae posts held under public posts before v0.11.0 are kept as they were");
         }
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));

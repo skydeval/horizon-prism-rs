@@ -230,8 +230,10 @@ fn audience_authority(record: &SyncedRecord) -> bool {
 }
 
 /// The row for `record`: a refused post or like is `withheld`, its CID
-/// kept and its value empty.
-pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
+/// kept and its value empty. A post `listed` from before Umbrae v0.11.0's
+/// rule on replies under public posts reads as it did
+/// (`super::public_replies`).
+pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused, listed: &super::public_replies::Listed) -> RowOut {
     // A private account's records are its own words (umbrae-private-accounts
     // v1 §10), never a hidden post's.
     if super::private_accounts::is_private_space(record.uri.space()) {
@@ -241,7 +243,13 @@ pub(crate) fn row_of(record: &SyncedRecord, refused: &Refused) -> RowOut {
     let author = record.uri.author().to_string();
     // Old-form refs in the value are read as the new form; the stored
     // bytes stay the author's.
-    let read = super::space_uri::checked(record);
+    let mut read = super::space_uri::checked(record);
+    if matches!(&*read, Checked::Invalid(_))
+        && listed.holds(&uri, &record.cid.to_string())
+        && let Some(post) = super::public_replies::listed_post(&record.uri, &super::space_uri::readable(&record.value))
+    {
+        read = std::borrow::Cow::Owned(Checked::Hidden(Record::Post(post)));
+    }
     let mut checked = checked_word(&read);
     let (mut created_at, mut reply_root, mut reply_parent, mut quote) = (None, None, None, None);
     match &*read {
@@ -872,13 +880,14 @@ impl Umbrae {
         // A profile space leaves a tombstone: its owner's legacy copies
         // stay ignored (Umbrae v0.7.4).
         let gone: Option<(String, String)> = sqlx::query_as("DELETE FROM private_spaces WHERE id = $1 RETURNING authority, kind").bind(id).fetch_optional(&self.pool).await?;
+        sqlx::query("DELETE FROM private_umbrae_grandfathered WHERE space_id = $1").bind(id).execute(&self.pool).await?;
         if let Some((owner, kind)) = &gone
             && kind == Kind::Profile.word()
         {
             super::profiles::mark_profile_owner(&self.pool, owner, true).await?;
         }
-        // An only-me space gone takes its notification choices with it:
-        // off from now (Umbrae v0.10.13).
+        // An only-me space gone hands its owner's new-post level to their
+        // `putPreferences` receipts from now (Umbrae v0.11.0).
         if let Some((owner, kind)) = &gone
             && kind == Kind::OnlyMe.word()
         {
@@ -918,6 +927,7 @@ impl Umbrae {
         }
         let subjects: Vec<String> = subjects.into_iter().collect();
         let refused = standing(&mut tx, &subjects).await?;
+        let listed = super::public_replies::listed(&mut tx, &subjects).await?;
         // The deleted-account lookup covers the repos and every DID a post
         // in hand mentions.
         let mut lookup: BTreeSet<String> = repos.clone();
@@ -969,7 +979,7 @@ impl Umbrae {
                     let mut keep_c = Vec::with_capacity(records.len());
                     let mut keep_k = Vec::with_capacity(records.len());
                     for r in records {
-                        let out = row_of(r, &refused);
+                        let out = row_of(r, &refused, &listed);
                         apply_row(&mut tx, id, &out, Seen::Bulk, &gone).await?;
                         keep_c.push(out.collection);
                         keep_k.push(out.rkey);
@@ -1000,7 +1010,7 @@ impl Umbrae {
                                     .execute(&mut *tx)
                                     .await?;
                             }
-                            (Some(_), Some(record)) => apply_row(&mut tx, id, &row_of(record, &refused), Seen::Live, &gone).await?,
+                            (Some(_), Some(record)) => apply_row(&mut tx, id, &row_of(record, &refused, &listed), Seen::Live, &gone).await?,
                             // A later op of the path carries its record.
                             (Some(_), None) => {}
                         }
@@ -1061,6 +1071,8 @@ impl Umbrae {
             .bind(&kept_labels)
             .execute(&mut *tx)
             .await?;
+        // Listed posts deleted or replaced by this apply leave the list.
+        super::public_replies::prune(&mut tx).await?;
         // The owner's notification choices as this apply leaves them
         // (Umbrae v0.10.13): a changed or deleted version enters their
         // history.

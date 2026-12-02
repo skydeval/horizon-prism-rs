@@ -154,6 +154,25 @@ async fn the_rules_apply_live_and_answers_match() {
     w.db.drop_db().await;
 }
 
+/// Umbrae v0.11.0's rule on replies under public posts leaves a private
+/// account's space alone: the owner's reply to a public post is held and
+/// served as before, and the one-time step lists nothing there.
+#[tokio::test]
+async fn private_replies_to_public_posts_are_unchanged() {
+    let Some(w) = world("umbrae_pa_public_replies").await else { return };
+    let public = "at://did:plc:umbraepublicpppppppppppp/app.bsky.feed.post/3kpublic".to_string();
+    let cid = umbrae_core::Cid::for_drisl(b"public").to_string();
+    w.host.put(&w.space, ALICE, POST, &tid(3), &reply(&public, &public, &cid));
+    w.sync_all().await;
+    let checked: String = sqlx::query_scalar("SELECT checked FROM private_space_records WHERE uri = $1").bind(w.uri(ALICE, 3)).fetch_one(&w.u.pool).await.expect("row");
+    assert_eq!(checked, "pa_post");
+    assert_eq!(w.records(BOB).await.first(), Some(&w.uri(ALICE, 3)), "served to an approved follower");
+    assert_eq!(w.u.list_public_replies().await.expect("step"), Some(0));
+    w.sync_all().await;
+    assert_eq!(w.records(BOB).await.first(), Some(&w.uri(ALICE, 3)), "still served after the step");
+    w.db.drop_db().await;
+}
+
 /// The followers space unsynced: its last list keeps counting within
 /// `followers_stale_hours`; past that `#approvedFollowers` admits nobody in
 /// `checkAccess` and every read, while the other rules still apply; a sync
@@ -1993,3 +2012,4 @@ async fn umbrae_private_notifications_over_http() {
     assert_eq!((status, v["error"].as_str()), (503, Some("Unavailable")), "{v}");
     w.db.drop_db().await;
 }
+

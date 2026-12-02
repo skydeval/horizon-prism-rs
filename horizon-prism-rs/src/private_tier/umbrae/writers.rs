@@ -229,6 +229,9 @@ impl Umbrae {
         sqlx::query("DELETE FROM private_umbrae_follow_notes WHERE owner_did = $1 OR account_did = $1").bind(did).execute(&mut *tx).await?;
         // Umbrae v0.10.13: its notification preference history.
         sqlx::query("DELETE FROM private_umbrae_prefs_history WHERE did = $1").bind(did).execute(&mut *tx).await?;
+        // Umbrae v0.11.0: the posts kept from before the rule on replies
+        // under public posts, theirs and those in the spaces they held.
+        sqlx::query("DELETE FROM private_umbrae_grandfathered WHERE repo = $1 OR space_id = ANY($2)").bind(did).bind(&authored).execute(&mut *tx).await?;
         // Invitations to it, and those it made.
         sqlx::query("DELETE FROM private_umbrae_community_invites WHERE did = $1 OR by_did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_mentions WHERE mentioned_did = $1").bind(did).execute(&mut *tx).await?;

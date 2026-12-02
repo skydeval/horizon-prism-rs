@@ -510,7 +510,16 @@ async fn public_quotes_over_http() {
     w.host.put(&w.g, ERIN, POST, &tid(602), &quote("quoting gone", &gone, &w.b1c));
     w.host.put(&w.g, ERIN, POST, &tid(603), &quote("quoting hidden", &w.b1, &w.b1c));
     w.host.put(&w.g, ERIN, REPOST, &tid(604), &repost(&w.b1, &w.b1c, &later(1)));
-    w.host.put(&w.g, ERIN, POST, &tid(605), &as_reply(post("replying to public"), &public, &w.b1c));
+    // A reply under the public post, held from before Umbrae v0.11.0's rule.
+    let c605 = w.host.put(&w.g, ERIN, POST, &tid(605), &as_reply(post("replying to public"), &public, &w.b1c));
+    sqlx::query("INSERT INTO private_umbrae_grandfathered (uri, cid, space_id, repo) VALUES ($1, $2, $3, $4)")
+        .bind(w.uri(ERIN, POST, 605))
+        .bind(c605.to_string())
+        .bind(w.gid)
+        .bind(ERIN)
+        .execute(&w.u.pool)
+        .await
+        .expect("list");
     w.sync().await;
     // The slot finder skips hidden URIs: they never reach the public views.
     let mut hidden = w.view(BOB, &w.uri(ERIN, POST, 603)).await.expect("v");

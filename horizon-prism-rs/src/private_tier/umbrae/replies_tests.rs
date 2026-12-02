@@ -1,4 +1,6 @@
-//! umbrae-sync §30: hidden replies under any post.
+//! umbrae-sync §30: hidden replies under any post. Under Umbrae v0.11.0
+//! a reply under a public post is refused unless held before the rule;
+//! these replies are listed as such ([`World::keep`]).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -50,6 +52,7 @@ struct World {
     gid: i64,
     b1: String,
     b1c: Cid,
+    listed: std::sync::Mutex<Vec<(String, String, String)>>,
 }
 
 impl World {
@@ -74,6 +77,30 @@ impl World {
         uris(&self.replies(viewer, parent, 6).await)
     }
 
+    /// Put a reply under a public post, listed as held before Umbrae
+    /// v0.11.0's rule (`super::super::public_replies`).
+    fn keep(&self, repo: &str, n: u64, value: &Value) -> Cid {
+        let cid = self.host.put(&self.g, repo, POST, &tid(n), value);
+        self.listed.lock().expect("lock").push((self.uri(repo, n), cid.to_string(), repo.to_string()));
+        cid
+    }
+
+    /// Record the kept replies, then sync.
+    async fn sync_kept(&self) {
+        let kept: Vec<(String, String, String)> = std::mem::take(&mut *self.listed.lock().expect("lock"));
+        for (uri, cid, repo) in kept {
+            sqlx::query("INSERT INTO private_umbrae_grandfathered (uri, cid, space_id, repo) VALUES ($1, $2, $3, $4)")
+                .bind(uri)
+                .bind(cid)
+                .bind(self.gid)
+                .bind(repo)
+                .execute(&self.u.pool)
+                .await
+                .expect("list");
+        }
+        self.sync().await;
+    }
+
     async fn count(&self, viewer: &str, parent: &str) -> Option<usize> {
         self.u.reply_counts(viewer, &[parent.to_string()]).await.expect("counts").get(parent).copied()
     }
@@ -94,7 +121,7 @@ async fn world(name: &str) -> Option<World> {
     u.sync_one(gid, false).await.expect("sync");
     people(&u.pool, &[ALICE, BOB, CAROL, DAVE, ERIN]).await;
     let b1 = g.record(BOB, POST, &tid(100)).expect("uri").to_string();
-    Some(World { db, host, u, g, gid, b1, b1c })
+    Some(World { db, host, u, g, gid, b1, b1c, listed: std::sync::Mutex::default() })
 }
 
 async fn exec(pool: &sqlx::PgPool, sql: &str) {
@@ -109,10 +136,10 @@ async fn replies_under_public_and_kryphocron_posts() {
     let Some(w) = world("umbrae_replies_public").await else { return };
     let (p, k) = (public_post(), kryphocron_post());
     // Stored verbatim, the same text the parent is asked by.
-    w.host.put(&w.g, ERIN, POST, &tid(201), &reply("erin second", &p, &w.b1c, &at(2, 0)));
-    w.host.put(&w.g, BOB, POST, &tid(200), &reply("bob first", &p, &w.b1c, &at(1, 0)));
-    w.host.put(&w.g, BOB, POST, &tid(210), &reply("to kryphocron", &k, &w.b1c, &at(1, 0)));
-    w.sync().await;
+    w.keep(ERIN, 201, &reply("erin second", &p, &w.b1c, &at(2, 0)));
+    w.keep(BOB, 200, &reply("bob first", &p, &w.b1c, &at(1, 0)));
+    w.keep(BOB, 210, &reply("to kryphocron", &k, &w.b1c, &at(1, 0)));
+    w.sync_kept().await;
     let (r200, r201, r210) = (w.uri(BOB, 200), w.uri(ERIN, 201), w.uri(BOB, 210));
     w.host.put(&w.g, ALICE, POST, &tid(202), &reply("nested", &r200, &w.b1c, &at(3, 0)));
     w.sync().await;
@@ -167,10 +194,10 @@ async fn the_cap_follows_the_allow_list() {
     let Some(w) = world("umbrae_replies_cap").await else { return };
     let p = public_post();
     for n in 0..100u32 {
-        w.host.put(&w.g, CAROL, POST, &tid(1000 + u64::from(n)), &reply("reader", &p, &w.b1c, &at(0, n % 60)));
+        w.keep(CAROL, 1000 + u64::from(n), &reply("reader", &p, &w.b1c, &at(0, n % 60)));
     }
-    w.host.put(&w.g, BOB, POST, &tid(300), &reply("writer", &p, &w.b1c, &at(5, 0)));
-    w.sync().await;
+    w.keep(BOB, 300, &reply("writer", &p, &w.b1c, &at(5, 0)));
+    w.sync_kept().await;
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM private_space_records WHERE repo = $1 AND checked = 'post' AND reply_parent = $2")
         .bind(CAROL)
         .bind(&p)
@@ -181,9 +208,9 @@ async fn the_cap_follows_the_allow_list() {
     assert_eq!(w.top(ALICE, &p).await, vec![w.uri(BOB, 300)]);
     assert_eq!(w.count(ALICE, &p).await, Some(1));
     for n in 0..100u32 {
-        w.host.put(&w.g, ERIN, POST, &tid(2000 + u64::from(n)), &reply("writer", &p, &w.b1c, &at(6, n % 60)));
+        w.keep(ERIN, 2000 + u64::from(n), &reply("writer", &p, &w.b1c, &at(6, n % 60)));
     }
-    w.sync().await;
+    w.sync_kept().await;
     let top = w.top(ALICE, &p).await;
     assert_eq!(top.len(), 100);
     assert_eq!(top[0], w.uri(BOB, 300), "oldest first");
@@ -229,8 +256,8 @@ async fn replies_over_http() {
     let public = crate::hydration::testing::post(&w.u.pool, PUBLIC, "3kpublic", "a public post", None, None).await;
     let mut quoting = reply("quotes it", &public, &w.b1c, &at(1, 0));
     quoting["embed"] = json!({"$type": "app.bsky.embed.record", "record": {"uri": public, "cid": w.b1c.to_string()}});
-    w.host.put(&w.g, ERIN, POST, &tid(500), &quoting);
-    w.sync().await;
+    w.keep(ERIN, 500, &quoting);
+    w.sync_kept().await;
     let r500 = w.uri(ERIN, 500);
     let fetcher = StubFetcher::default();
     fetcher.set_key(BOB, signing_key(3));

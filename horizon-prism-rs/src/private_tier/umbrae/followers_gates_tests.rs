@@ -1315,7 +1315,8 @@ async fn mentions_notify_only_readers_of_the_space() {
 }
 
 /// An Umbrae reply whose parent is a public (`at://`) post by Bob gives Bob
-/// no reply notification.
+/// no reply notification: refused under Umbrae v0.11.0, and, held from
+/// before it, still none.
 #[tokio::test]
 async fn a_reply_to_a_public_post_notifies_nobody() {
     let Some(w) = world("umbrae_followers_gates_public_parent").await else { return };
@@ -1323,9 +1324,15 @@ async fn a_reply_to_a_public_post_notifies_nobody() {
     let cid = w.host.put(&w.g, BOB, POST, &tid(320), &post("bob here"));
     let public = format!("at://{BOB}/app.bsky.feed.post/3kpublicpost1");
     let parent = sref(&public, &cid);
-    w.host.put(&w.g, ERIN, POST, &tid(321), &json!({"$type": POST, "text": "re", "createdAt": "2099-01-01T00:00:00.000Z", "reply": {"root": parent, "parent": parent}}));
+    let ecid = w.host.put(&w.g, ERIN, POST, &tid(321), &json!({"$type": POST, "text": "re", "createdAt": "2099-01-01T00:00:00.000Z", "reply": {"root": parent, "parent": parent}}));
     w.sync(w.gid).await;
     let e321 = w.g.record(ERIN, POST, &tid(321)).expect("uri").to_string();
+    let held: (String, Option<String>) = sqlx::query_as("SELECT checked, reply_parent FROM private_space_records WHERE uri = $1").bind(&e321).fetch_one(&w.u.pool).await.expect("row");
+    assert_eq!(held, ("invalid".to_string(), None), "refused under Umbrae v0.11.0");
+    assert!(w.notes(BOB).await.is_empty(), "no reply item");
+    // Held from before the rule: a reply to the public post, still no item.
+    sqlx::query("INSERT INTO private_umbrae_grandfathered (uri, cid, space_id, repo) VALUES ($1, $2, $3, $4)").bind(&e321).bind(ecid.to_string()).bind(w.gid).bind(ERIN).execute(&w.u.pool).await.expect("list");
+    assert_eq!(w.u.sync_one(w.gid, true).await.expect("sync"), super::super::engine::Synced::Done);
     let held: (String, Option<String>) = sqlx::query_as("SELECT checked, reply_parent FROM private_space_records WHERE uri = $1").bind(&e321).fetch_one(&w.u.pool).await.expect("row");
     assert_eq!(held, ("post".to_string(), Some(public)), "held as a reply to the public post");
     assert!(w.notes(BOB).await.is_empty(), "no reply item");

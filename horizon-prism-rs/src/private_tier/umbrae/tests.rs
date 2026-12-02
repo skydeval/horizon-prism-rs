@@ -35,7 +35,7 @@ fn t16_the_image_check_covers_umbrae_tables() {
     let Some(pattern) = dockerfile_pattern() else {
         return;
     };
-    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_community_invites", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions", "private_umbrae_mutes", "private_umbrae_private_seen", "private_umbrae_notify_targets", "private_umbrae_follow_notes", "private_umbrae_prefs_history"] {
+    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_community_invites", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions", "private_umbrae_mutes", "private_umbrae_private_seen", "private_umbrae_notify_targets", "private_umbrae_follow_notes", "private_umbrae_prefs_history", "private_umbrae_grandfathered"] {
         assert!(pattern.is_match(table), "{table} is not in the pattern");
     }
     let fixture = "async fn leak(pool: &PgPool) { sqlx::query(\"DELETE FROM private_space_records\").execute(pool).await; }";
@@ -1155,6 +1155,10 @@ mod block_lists;
 /// umbrae-sync §30.
 #[path = "replies_tests.rs"]
 mod replies;
+
+/// Umbrae v0.11.0: no Umbrae reply under a public post.
+#[path = "public_replies_tests.rs"]
+mod public_replies;
 
 /// umbrae-sync §29.
 #[path = "reposts_quotes_tests.rs"]
