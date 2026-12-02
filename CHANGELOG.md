@@ -55,6 +55,8 @@ released.
   held.
 - `registerSpace`, `registerProfile` and `registerBlocks` answer within
   the delegation time limit.
+- A space credential from a slow host is no longer refused as issued in
+  the future.
 
 ## [0.3.0] (2026-12-01)
 

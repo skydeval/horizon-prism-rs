@@ -194,7 +194,7 @@ impl Umbrae {
         };
         let attestation = self.client.as_ref().map(|c| c.attest(&self.hostname, space.authority(), unix_now()));
         let notify = Notify { endpoint: self.notify_endpoint(), token: token.clone() };
-        let result = umbrae_sync::authorize(&self.wire, &self.dir, &space, Authorize { delegation: &entry.token, attestation: attestation.as_deref(), notify: Some(&notify) }, unix_now()).await;
+        let result = umbrae_sync::authorize_with_clock(&self.wire, &self.dir, &space, Authorize { delegation: &entry.token, attestation: attestation.as_deref(), notify: Some(&notify) }, unix_now).await;
         let status = match result {
             Ok(cred) => match self.store_credential(id, &entry.space, space.authority(), kind, &cred, &token).await {
                 Ok(id) => {

@@ -426,8 +426,10 @@ impl Umbrae {
 
     /// Prism's own credential for a writer's space: `authorizeSpaceSync`
     /// with its client attestation, its notify registration and no
-    /// delegation, the credential verified as `umbrae_sync::authorize`
-    /// does it.
+    /// delegation, the credential verified as
+    /// `umbrae_sync::authorize_with_clock` does it: its `iat` and expiry
+    /// against a time read after the host's answer arrives, so a slow answer
+    /// isn't refused as issued in the future.
     ///
     /// # Errors
     ///
@@ -454,6 +456,8 @@ impl Umbrae {
             .send(umbrae_sync::Request { method: umbrae_sync::Method::Post, base: authority.pds.clone(), nsid: "com.atproto.space.authorizeSpaceSync", query: vec![], headers: vec![], body: Some(body) })
             .await
             .map_err(SyncError::Transport)?;
+        // The clock after the answer, not before the request.
+        let now = unix_now();
         let j: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
         if r.status != 200 {
             return Err(SyncError::Xrpc { status: r.status, error: XrpcName::new(j["error"].as_str().unwrap_or_default()) });

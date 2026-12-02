@@ -81,6 +81,9 @@ pub(crate) struct State {
     pub taken: std::collections::HashSet<(String, String, String)>,
     /// Accounts whose `#atproto_pds` is not [`PDS`]: they moved.
     pub moved: HashMap<String, String>,
+    /// `authorizeSpaceSync` answers this long after the request, issuing
+    /// its credential when it answers: a slow host.
+    pub authorize_delay: Option<std::time::Duration>,
 }
 
 /// A `confirmRegistration` receiver: the body in, matched out.
@@ -318,8 +321,16 @@ impl Host {
 
 impl Net for Host {
     fn send(&self, req: Request, cap: usize) -> BoxFuture<'_, Result<Response, TransportError>> {
-        let hook = if req.nsid == "com.atproto.space.authorizeSpaceSync" { self.0.lock().expect("lock").confirm.clone() } else { None };
+        let (hook, delay) = if req.nsid == "com.atproto.space.authorizeSpaceSync" {
+            let s = self.0.lock().expect("lock");
+            (s.confirm.clone(), s.authorize_delay)
+        } else {
+            (None, None)
+        };
         Box::pin(async move {
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
             if let Some(hook) = hook
                 && let Some(body) = req.body.as_ref().filter(|b| b["notify"].is_object())
             {

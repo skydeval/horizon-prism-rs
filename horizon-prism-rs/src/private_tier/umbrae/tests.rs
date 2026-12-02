@@ -1156,6 +1156,31 @@ mod block_lists;
 #[path = "replies_tests.rs"]
 mod replies;
 
+/// Umbrae v0.11.0's clock fix: a host answering `authorizeSpaceSync` six
+/// seconds late, issuing its credential when it answers, is accepted by a
+/// delegation and by Prism's own credential for a writer's space alike:
+/// each checks the credential against a time read after the answer.
+#[tokio::test]
+async fn a_slow_host_answer_is_not_issued_in_the_future() {
+    use self::engine::{ALICE, BOB, delegate, setup};
+    let Some((db, host, u, g)) = setup("umbrae_slow_authorize").await else { return };
+    host.0.lock().expect("lock").authorize_delay = Some(std::time::Duration::from_secs(6));
+    let (status, id) = delegate(&host, &u, BOB, &g).await;
+    assert_eq!(status, super::delegations::Status::Ok, "a delegation through a slow host");
+    assert!(id.is_some());
+    // Prism's own credential, as for a writer's community space.
+    let client = {
+        let mut bytes = [0u8; 32];
+        bytes[31] = 7;
+        super::client::ClientKeys::from_secrets(Some(&crate::config::Secret32::from_hex(&hex::encode(bytes)).expect("secret")), None, None).expect("keys")
+    };
+    let u = super::Umbrae::new(db.pool.clone(), super::tests::engine::config(), "prism.example", Some(super::seal::StateKey::new(&[9; 32])), host.parts().0, host.parts().1, Some(client), super::writers::Writers::new(None, None));
+    let notify = umbrae_sync::Notify { endpoint: "https://prism.example".into(), token: "t".into() };
+    let space = umbrae::space::group_space(ALICE, "3mbbbbbbbbbb3").expect("space");
+    assert!(u.authorize_app(&space, &notify).await.is_ok(), "Prism's own credential through a slow host");
+    db.drop_db().await;
+}
+
 /// Umbrae v0.11.0: no Umbrae reply under a public post.
 #[path = "public_replies_tests.rs"]
 mod public_replies;
