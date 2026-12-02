@@ -747,7 +747,9 @@ impl Umbrae {
         .bind(by)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await
+        tx.commit().await?;
+        // A pending invitation the operator's change overtook.
+        self.settle_invites(id, moderators, "withdrawn").await
     }
 
     /// The operator adds `did` to community `id` as `role`, or changes its
@@ -771,6 +773,7 @@ impl Umbrae {
         .bind(by)
         .execute(&self.pool)
         .await?;
+        self.settle_invites(id, &[did.to_string()], "withdrawn").await?;
         self.community_changed(id).await?;
         Ok(true)
     }
@@ -788,6 +791,7 @@ impl Umbrae {
             .bind(by)
             .execute(&self.pool)
             .await?;
+        self.settle_invites(id, &[did.to_string()], "withdrawn").await?;
         self.community_changed(id).await?;
         self.member_left(did).await
     }

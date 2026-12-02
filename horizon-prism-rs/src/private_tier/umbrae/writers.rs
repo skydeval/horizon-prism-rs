@@ -229,6 +229,8 @@ impl Umbrae {
         sqlx::query("DELETE FROM private_umbrae_follow_notes WHERE owner_did = $1 OR account_did = $1").bind(did).execute(&mut *tx).await?;
         // Umbrae v0.10.13: its notification preference history.
         sqlx::query("DELETE FROM private_umbrae_prefs_history WHERE did = $1").bind(did).execute(&mut *tx).await?;
+        // Invitations to it, and those it made.
+        sqlx::query("DELETE FROM private_umbrae_community_invites WHERE did = $1 OR by_did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_mentions WHERE mentioned_did = $1").bind(did).execute(&mut *tx).await?;
         // Its hidden block lists' pairs (its only-me space went
         // above), and every pair listing it.

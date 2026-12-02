@@ -261,6 +261,8 @@ mod tests {
             "0112_rate_limits_raised",
             // Umbrae open access: the bans and the Umbrae users.
             "0113_umbrae_open_access",
+            // Umbrae community invitations, kept for the invited account's notifications.
+            "0114_umbrae_community_invites",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

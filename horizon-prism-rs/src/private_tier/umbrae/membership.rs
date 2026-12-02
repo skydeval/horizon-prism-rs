@@ -114,6 +114,39 @@ impl Umbrae {
         self.community_changed(c.id).await
     }
 
+    /// An invitation of `did` to community `id` by `by` with `role`: a new
+    /// row in the invitation log, or the pending one's role and inviter
+    /// changed.
+    async fn log_invite(&self, id: i64, did: &str, by: &str, role: Role) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO private_umbrae_community_invites (community_id, did, by_did, role) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (community_id, did) WHERE state = 'pending' DO UPDATE SET by_did = EXCLUDED.by_did, role = EXCLUDED.role, updated_at = clock_timestamp()",
+        )
+        .bind(id)
+        .bind(did)
+        .bind(by)
+        .bind(role_word(role))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The pending invitations of `dids` to community `id` answered as
+    /// `state`: `joined`, `declined` or `withdrawn`.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn settle_invites(&self, id: i64, dids: &[String], state: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE private_umbrae_community_invites SET state = $3, updated_at = clock_timestamp() WHERE community_id = $1 AND did = ANY($2) AND state = 'pending'")
+            .bind(id)
+            .bind(dids)
+            .bind(state)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// `getCommunity` for `caller`. A listed community answers anyone. An
     /// unlisted one answers a member, an account invited or asking to join
     /// (so a client can offer the invitation or show the request pending),
@@ -210,6 +243,9 @@ impl Umbrae {
             (_, "invite") => return Ok(Err(Refusal::CommunityNotFound)),
             _ => return Ok(Err(Refusal::JoinClosed)),
         };
+        if row.as_ref().is_some_and(|r| r.state == "invited") {
+            self.settle_invites(c.id, &[caller.to_string()], "joined").await?;
+        }
         self.set_state(&c, caller, next, role, caller).await?;
         Ok(Ok(next))
     }
@@ -225,6 +261,9 @@ impl Umbrae {
         let Some(row) = self.member_row(c.id, caller).await? else { return Ok(Ok(())) };
         if row.state == "removed" {
             return Ok(Ok(()));
+        }
+        if row.state == "invited" {
+            self.settle_invites(c.id, &[caller.to_string()], "declined").await?;
         }
         sqlx::query("DELETE FROM private_umbrae_community_members WHERE community_id = $1 AND did = $2").bind(c.id).bind(caller).execute(&self.pool).await?;
         self.community_changed(c.id).await?;
@@ -473,6 +512,9 @@ impl Umbrae {
             Some(s) if s == "requested" => "member",
             _ => "invited",
         };
+        if next == "invited" {
+            self.log_invite(c.id, did, caller, role).await?;
+        }
         self.set_state(&c, did, next, role, caller).await?;
         Ok(Ok(next))
     }
@@ -493,6 +535,7 @@ impl Umbrae {
             return Ok(Err(Refusal::NotAllowed));
         }
         let role = row.as_ref().and_then(|r| role_of(&r.role)).unwrap_or(c.default_role);
+        self.settle_invites(c.id, &[did.to_string()], "withdrawn").await?;
         self.set_state(&c, did, "removed", role, caller).await?;
         self.member_left(did).await?;
         Ok(Ok(()))

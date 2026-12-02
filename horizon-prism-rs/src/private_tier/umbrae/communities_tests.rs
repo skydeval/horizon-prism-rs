@@ -842,6 +842,118 @@ async fn communities_answer_and_admit_by_mode_and_listing() {
     w.db.drop_db().await;
 }
 
+/// Community invitations in the invited account's Umbrae notifications:
+/// pending, then joined, declined or withdrawn as the invitation is
+/// answered; a new invitation is a new item; counted while unseen; left
+/// out when the inviter and the account block each other; gone with a
+/// purge and with the community.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn invitations_are_notifications() {
+    use std::time::Duration;
+    let Some(w) = world("umbrae_cv2_invite_notes").await else { return };
+    let u = &w.u;
+    let invites = |who: &'static str| {
+        let u = Arc::clone(&w.u);
+        async move {
+            let (page, _) = u.notifications(who, 50, None).await.expect("n");
+            page.items.into_iter().filter(|n| n["reason"] == "communityInvite").collect::<Vec<Value>>()
+        }
+    };
+    let states = |items: &[Value]| items.iter().map(|n| n["invitation"]["state"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+    // Eve's seen time starts now; an invitation after it is unread.
+    assert_eq!(u.unread_count(EVE).await.expect("unread"), 0);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    let got = invites(EVE).await;
+    assert_eq!(got.len(), 1);
+    let n = &got[0];
+    assert_eq!(n["author"]["did"], BOB);
+    assert_eq!(n["community"], json!({"app": OWN, "key": "art", "name": "Art"}));
+    assert_eq!((n["invitation"]["role"].as_str(), n["invitation"]["state"].as_str(), n["isRead"].as_bool()), (Some("writer"), Some("pending"), Some(false)));
+    assert!(n.get("uri").is_none() && n.get("record").is_none() && n["indexedAt"].is_string() && n["invitation"]["updatedAt"].is_string(), "{n}");
+    assert_eq!(u.unread_count(EVE).await.expect("unread"), 1);
+    assert!(invites(CAROL).await.is_empty(), "the invited account's alone");
+    // Joined.
+    assert_eq!(u.join(EVE, "art").await.expect("db"), Ok("member"));
+    assert_eq!(states(&invites(EVE).await), ["joined"]);
+    // Out again, invited again: a second item; leaving declines it.
+    assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(states(&invites(EVE).await), ["pending", "joined"]);
+    assert_eq!(u.unread_count(EVE).await.expect("unread"), 2);
+    assert_eq!(u.leave(EVE, "art").await.expect("db"), Ok(()));
+    assert_eq!(states(&invites(EVE).await), ["declined", "joined"]);
+    // Invited a third time; a moderator's removal withdraws it, and so
+    // does the operator's.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.remove(BOB, "art", EVE).await.expect("db"), Ok(()));
+    assert_eq!(states(&invites(EVE).await), ["withdrawn", "declined", "joined"]);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    u.admin_remove_member(w.id, EVE, "did:plc:operator").await.expect("db");
+    assert_eq!(states(&invites(EVE).await), ["withdrawn", "withdrawn", "declined", "joined"]);
+    // Inviting again while one is pending changes it, not a new item.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Reader)).await.expect("db"), Ok("invited"));
+    assert_eq!(u.invite(BOB, "art", EVE, Some(Role::Writer)).await.expect("db"), Ok("invited"));
+    let got = invites(EVE).await;
+    assert_eq!(states(&got), ["pending", "withdrawn", "withdrawn", "declined", "joined"]);
+    assert_eq!(got[0]["invitation"]["role"], "writer");
+
+    // A blocked inviter's invitation is left out, and not counted.
+    assert_eq!(u.unread_count(CAROL).await.expect("unread"), 0);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "art", CAROL, None).await.expect("db"), Ok("invited"));
+    assert_eq!(invites(CAROL).await.len(), 1);
+    crate::test_support::graph::block(&u.pool, CAROL, BOB, "3kb").await;
+    assert!(invites(CAROL).await.is_empty(), "blocked");
+    assert_eq!(u.unread_count(CAROL).await.expect("unread"), 0);
+
+    // Paging across reasons: Alice, a member here, has a reply, then an
+    // invitation to a second community; one a page, newest first.
+    let (a, b) = (w.make(ALICE, OWN), w.make(BOB, OWN));
+    let pc = w.host.put(&a, ALICE, POST, &tid(100), &post("hello art"));
+    let pref = json!({"uri": a.record(ALICE, POST, &tid(100)).expect("u").to_string(), "cid": pc.to_string()});
+    w.host.put(&b, BOB, POST, &tid(101), &json!({"$type": POST, "text": "lovely", "createdAt": AT, "reply": {"root": pref, "parent": pref}}));
+    let r = b.record(BOB, POST, &tid(101)).expect("u").to_string();
+    w.u.renew_communities().await.expect("renew");
+    let mut s = settings("invite");
+    s.moderators = vec![BOB.to_string()];
+    s.listed = false;
+    let music = u.create_community("music", &s, "did:plc:operator").await.expect("db").expect("made");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(u.invite(BOB, "music", ALICE, None).await.expect("db"), Ok("invited"));
+    let (first, _) = u.notifications(ALICE, 1, None).await.expect("n");
+    assert_eq!(first.items.len(), 1);
+    assert_eq!((first.items[0]["reason"].as_str(), first.items[0]["community"]["key"].as_str()), (Some("communityInvite"), Some("music")));
+    let next = first.next.expect("more");
+    let text = next.text().expect("a cursor");
+    assert_eq!(super::super::cursor::Keyset::parse(&text), Some(next.clone()), "an invitation's place reads back");
+    let (second, _) = u.notifications(ALICE, 1, Some(next)).await.expect("n");
+    assert_eq!((second.items.len(), second.items[0]["reason"].as_str(), second.items[0]["uri"].as_str()), (1, Some("reply"), Some(r.as_str())));
+    if let Some(after) = second.next {
+        assert!(u.notifications(ALICE, 1, Some(after)).await.expect("n").0.items.is_empty());
+    }
+
+    // Purged with the account, and with the community.
+    let rows = |who: &'static str| {
+        let pool = w.u.pool.clone();
+        async move { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM private_umbrae_community_invites WHERE did = $1").bind(who).fetch_one(&pool).await.expect("count") }
+    };
+    assert_eq!(rows(EVE).await, 5);
+    u.purge_account(EVE).await.expect("purge");
+    assert_eq!(rows(EVE).await, 0);
+    assert!(invites(EVE).await.is_empty());
+    assert_eq!(rows(ALICE).await, 1);
+    sqlx::query("DELETE FROM private_umbrae_community_members WHERE community_id = $1").bind(music).execute(&u.pool).await.expect("members");
+    sqlx::query("DELETE FROM private_umbrae_communities WHERE id = $1").bind(music).execute(&u.pool).await.expect("community");
+    assert_eq!(rows(ALICE).await, 0);
+    w.db.drop_db().await;
+}
+
 /// Takedowns (Umbrae v0.9.0): the labeler account's in-space `!takedown`
 /// hides a post from everyone, its author included, until deleted; the
 /// labels outlive a `removeWriter`; a direct untimed `!takedown` from the

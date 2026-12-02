@@ -22,6 +22,10 @@ pub(crate) const PAD: usize = 1100;
 /// A cursor string longer than this is refused before decoding.
 pub(crate) const MAX_TEXT: usize = 2048;
 
+/// The start of a community invitation's place in the notifications, in a
+/// keyset's `uri`: then its id, as 20 digits.
+pub(crate) const INVITE_KEY: &str = "invite:";
+
 /// A keyset position: newest first by `(at, uri COLLATE "C")`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Keyset {
@@ -44,6 +48,13 @@ impl Keyset {
         let at = DateTime::from_timestamp_micros(micros.parse().ok()?)?;
         if uri.len() > MAX_URI {
             return None;
+        }
+        // A community invitation's place: its key, not a URI.
+        if let Some(n) = uri.strip_prefix(INVITE_KEY)
+            && n.len() == 20
+            && n.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(Self { at, uri: uri.to_string() });
         }
         // A cursor sealed before v0.5.0 holds the old form: read as the new.
         let uri = super::space_uri::record(uri).ok()?.to_string();

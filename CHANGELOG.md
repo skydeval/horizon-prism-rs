@@ -22,6 +22,8 @@ released.
   banned account may no longer use Umbrae here; its Umbrae posts are hidden
   at once, kept for moderators for `umbrae.bans.mod_retention_days`, then
   purged.
+- Umbrae community invitations in the invited account's Umbrae
+  notifications.
 
 ### Changed
 

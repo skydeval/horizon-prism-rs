@@ -28,6 +28,11 @@
 //!   notification. Each is checked on every read with `new_post_shown`
 //!   (access, every block Prism holds, the mutes Prism holds), and the
 //!   post's own gates apply as a mention's do.
+//! - Community invitations (`communityInvite`), from the invitation log, to
+//!   the invited account alone, whatever their state now, at the time of
+//!   the invitation; with no URI or record, the inviter as the author, and
+//!   left out when the inviter and the viewer block each other. They show
+//!   whether or not the viewer can read any space.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -75,6 +80,7 @@ pub(crate) enum Reason {
     Like,
     Repost,
     Post,
+    Invite,
 }
 
 impl Reason {
@@ -86,6 +92,7 @@ impl Reason {
             Self::Like => "like",
             Self::Repost => "repost",
             Self::Post => "post",
+            Self::Invite => "communityInvite",
         }
     }
 
@@ -95,8 +102,21 @@ impl Reason {
             Self::Reply | Self::Quote | Self::Mention | Self::Post => "post",
             Self::Like => "like",
             Self::Repost => "repost",
+            Self::Invite => "invite",
         }
     }
+}
+
+/// A community invitation of the viewer's, from the invitation log.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct InviteRow {
+    key: String,
+    community_id: i64,
+    by_did: String,
+    role: String,
+    state: String,
+    invited_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 }
 
 /// Whether `level` covers new posts in held space `h`: `NewPosts::covers`
@@ -159,6 +179,9 @@ struct NoteRow {
 struct Note {
     reason: Reason,
     row: NoteRow,
+    /// A community invitation's own fields; its `row` holds the inviter
+    /// as `repo`, its key as `uri` and its time.
+    invite: Option<InviteRow>,
 }
 
 impl Note {
@@ -270,6 +293,9 @@ impl Umbrae {
     async fn source(&self, reason: Reason, viewer: &str, (vis, spans): (&Visible, Option<&Intervals>), before: Option<&Keyset>, after: Option<DateTime<Utc>>, n: i64) -> Result<Vec<Note>, sqlx::Error> {
         let (t, u) = before.map_or_else(|| ("infinity".to_string(), String::new()), |k| (k.at.to_rfc3339_opts(SecondsFormat::Micros, true), k.uri.clone()));
         let lo = after.map_or_else(|| "-infinity".to_string(), |a| a.to_rfc3339_opts(SecondsFormat::Micros, true));
+        if reason == Reason::Invite {
+            return self.invite_source(viewer, (t, u), lo, n).await;
+        }
         // A reply the root's author lists its author for is dropped from
         // the thread, so it notifies no one; the parent's author is
         // the viewer, whose lists the allow-list already applies.
@@ -321,6 +347,8 @@ impl Umbrae {
                 restricted("r.", "$2", "$3", "$4"),
                 sort = super::private_timeline::sort_sql()
             ),
+            // Read by `invite_source`, above.
+            Reason::Invite => return Ok(Vec::new()),
         };
         let mut q = sqlx::query_as(&sql).bind(viewer).bind(&vis.spaces).bind(&vis.pair_s).bind(&vis.pair_r).bind(t).bind(u).bind(lo).bind(n);
         if reason == Reason::Post {
@@ -328,13 +356,80 @@ impl Umbrae {
             q = q.bind(spans.lo).bind(spans.hi);
         }
         let rows: Vec<NoteRow> = q.fetch_all(&self.pool).await?;
-        Ok(rows.into_iter().map(|row| Note { reason, row }).collect())
+        Ok(rows.into_iter().map(|row| Note { reason, row, invite: None }).collect())
+    }
+
+    /// The viewer's community invitations, any state, newest first by
+    /// `(invited_at, key)`, older than `(t, u)`, newer than `lo`, at most
+    /// `n`. The key is [`super::cursor::INVITE_KEY`] and the id.
+    async fn invite_source(&self, viewer: &str, (t, u): (String, String), lo: String, n: i64) -> Result<Vec<Note>, sqlx::Error> {
+        let rows: Vec<InviteRow> = sqlx::query_as(
+            "SELECT i.key, i.community_id, i.by_did, i.role, i.state, i.invited_at, i.updated_at FROM ( \
+               SELECT $2::text || lpad(id::text, 20, '0') AS key, * FROM private_umbrae_community_invites WHERE did = $1) i \
+             WHERE (i.invited_at, i.key COLLATE \"C\") < ($3::text::timestamptz, $4 COLLATE \"C\") AND i.invited_at > $5::text::timestamptz \
+             ORDER BY i.invited_at DESC, i.key COLLATE \"C\" DESC LIMIT $6",
+        )
+        .bind(viewer)
+        .bind(super::cursor::INVITE_KEY)
+        .bind(t)
+        .bind(u)
+        .bind(lo)
+        .bind(n)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|i| {
+                let row = NoteRow { space_id: 0, repo: i.by_did.clone(), uri: i.key.clone(), cid: String::new(), cid_at: i.invited_at, first_at: i.invited_at, subject: None };
+                Note { reason: Reason::Invite, row, invite: Some(i) }
+            })
+            .collect())
+    }
+
+    /// The community invitations of `notes` the viewer is shown, as
+    /// views: any whose inviter and viewer block each other is left out,
+    /// and any whose community is gone.
+    async fn invite_items(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
+        if notes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut inviters: Vec<String> = notes.iter().map(|n| n.row.repo.clone()).collect();
+        inviters.sort_unstable();
+        inviters.dedup();
+        let ctx = self.ctx(Some(viewer), &inviters, false).await?;
+        let handles = self.handles(&inviters).await?;
+        let kept = self.kept();
+        let mut out = Vec::new();
+        for n in notes {
+            let Some(i) = &n.invite else { continue };
+            if ctx.blocks(viewer, &i.by_did) || ctx.blocks(&i.by_did, viewer) {
+                continue;
+            }
+            let Some(c) = kept.by_key.values().find(|c| c.id == i.community_id) else { continue };
+            let mut community = super::membership::ref_json(c);
+            community["name"] = json!(c.name);
+            let v = json!({
+                "reason": Reason::Invite.word(),
+                "author": {"did": i.by_did, "handle": handles.get(&i.by_did).cloned().unwrap_or_else(|| "handle.invalid".to_string())},
+                "indexedAt": ts(i.invited_at),
+                "isRead": i.invited_at <= seen,
+                "community": community,
+                "invitation": {"role": i.role, "state": i.state, "updatedAt": ts(i.updated_at)},
+            });
+            out.push((n.key(), v));
+        }
+        Ok(out)
     }
 
     /// The sources of this read, each with its spaces: the new-post source
     /// only with `posts`, once per part, over its covered spaces and spans.
+    /// Community invitations always; nothing else when the viewer can read
+    /// no space.
     fn reasons<'a>(&self, vis: &'a Visible, posts: Option<&'a PostSource>) -> Vec<(Reason, &'a Visible, Option<&'a Intervals>)> {
-        let mut r: Vec<(Reason, &Visible, Option<&Intervals>)> = [Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost].into_iter().map(|x| (x, vis, None)).collect();
+        if vis.none_allowed() {
+            return vec![(Reason::Invite, vis, None)];
+        }
+        let mut r: Vec<(Reason, &Visible, Option<&Intervals>)> = [Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost, Reason::Invite].into_iter().map(|x| (x, vis, None)).collect();
         if self.mentions_ready() {
             r.push((Reason::Mention, vis, None));
         }
@@ -349,6 +444,20 @@ impl Umbrae {
     /// fresh `Ctx`; a new post also passes [`Umbrae::new_post_ok`] under
     /// `history`.
     async fn gate(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>, history: Option<&PrefsHistory>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
+        let (invites, notes): (Vec<Note>, Vec<Note>) = notes.into_iter().partition(|n| n.reason == Reason::Invite);
+        let invites = self.invite_items(viewer, invites, seen).await?;
+        if invites.is_empty() {
+            return self.gate_posts(viewer, notes, seen, history).await;
+        }
+        let mut out = self.gate_posts(viewer, notes, seen, history).await?;
+        out.extend(invites);
+        // In order again: a stable sort keeps one key's reasons as they were.
+        out.sort_by(|a, b| newest_first(&a.0, &b.0));
+        Ok(out)
+    }
+
+    /// [`Umbrae::gate`] for every reason but a community invitation.
+    async fn gate_posts(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>, history: Option<&PrefsHistory>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
         if notes.is_empty() {
             return Ok(Vec::new());
         }
@@ -398,6 +507,8 @@ impl Umbrae {
             let record = match n.reason {
                 Reason::Like | Reason::Repost => self.record_value(&adm, n.reason.checked()).await?,
                 Reason::Reply | Reason::Quote | Reason::Mention | Reason::Post => self.value(&adm).await?,
+                // Never here: `gate` takes them apart.
+                Reason::Invite => None,
             };
             let Some(record) = record else { continue };
             kept.push((n, record));
@@ -447,10 +558,8 @@ impl Umbrae {
         let w = i64::try_from(limit * 2).unwrap_or(200);
         let vis = self.visible(viewer, None, None).await?;
         let mut page = Page::default();
-        if vis.none_allowed() {
-            return Ok((page, seen));
-        }
-        let posts = self.post_source(viewer, &vis).await?;
+        // With no space to read, community invitations alone.
+        let posts = if vis.none_allowed() { None } else { self.post_source(viewer, &vis).await? };
         let mut key = cursor;
         let mut last_emitted: Option<Keyset> = None;
         for _ in 0..ROUNDS {
@@ -508,10 +617,7 @@ impl Umbrae {
     pub(crate) async fn unread_count(&self, viewer: &str) -> Result<usize, sqlx::Error> {
         let seen = self.seen_at(viewer).await?;
         let vis = self.visible(viewer, None, None).await?;
-        if vis.none_allowed() {
-            return Ok(0);
-        }
-        let posts = self.post_source(viewer, &vis).await?;
+        let posts = if vis.none_allowed() { None } else { self.post_source(viewer, &vis).await? };
         let mut notes = Vec::new();
         for (reason, v, spans) in self.reasons(&vis, posts.as_ref()) {
             notes.extend(self.source(reason, viewer, (v, spans), None, Some(seen), UNREAD_READ).await?);
