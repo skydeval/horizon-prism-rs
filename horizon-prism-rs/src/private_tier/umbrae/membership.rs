@@ -114,11 +114,13 @@ impl Umbrae {
         self.community_changed(c.id).await
     }
 
-    /// `getCommunity` for `caller`: an unlisted community is
-    /// `CommunityNotFound` to anyone but a member, an account invited or
-    /// asking to join (so a client can offer the invitation or show the
-    /// request pending), and its labeler account. A removed account gets
-    /// `CommunityNotFound` too.
+    /// `getCommunity` for `caller`. A listed community answers anyone. An
+    /// unlisted one answers a member, an account invited or asking to join
+    /// (so a client can offer the invitation or show the request pending),
+    /// its labeler account, and, unless it is invite-only, an account with
+    /// no standing in it (naming the key already lets it join). Anyone else
+    /// (a removed account; a stranger to an unlisted invite-only community)
+    /// gets `CommunityNotFound`.
     ///
     /// # Errors
     ///
@@ -128,10 +130,11 @@ impl Umbrae {
         let row = self.member_row(c.id, caller).await?;
         let member = row.as_ref().is_some_and(|r| r.state == "member");
         let pending = row.as_ref().is_some_and(|r| matches!(r.state.as_str(), "invited" | "requested"));
+        let stranger = row.is_none() && c.join_mode != "invite";
         // The community's labeler account reads it to learn it is named
         // (cairn writes in-space labels only while it is).
         let labeler = self.labeler_account(&c);
-        if !c.listed && !member && !pending && labeler.as_deref() != Some(caller) {
+        if !c.listed && !member && !pending && !stranger && labeler.as_deref() != Some(caller) {
             return Ok(Err(Refusal::CommunityNotFound));
         }
         let mut viewer = json!({"state": row.as_ref().map_or("none", |r| r.state.as_str()), "moderator": member && c.moderates(caller)});
@@ -180,7 +183,12 @@ impl Umbrae {
         out
     }
 
-    /// `join` for `caller`: `member` or `requested`.
+    /// `join` for `caller`: `member` or `requested`. An invitation makes a
+    /// member. Otherwise an open community makes a member, and one by
+    /// request, or a listed invite-only one, takes a request for a
+    /// moderator to answer. An unlisted invite-only community is
+    /// `CommunityNotFound` to an account it hasn't invited (`JoinClosed`
+    /// to its labeler account, which may read it).
     ///
     /// # Errors
     ///
@@ -196,6 +204,10 @@ impl Umbrae {
             (Some("requested"), _) => return Ok(Ok("requested")),
             (_, "open") => ("member", c.default_role),
             (_, "request") => ("requested", c.default_role),
+            (_, "invite") if c.listed => ("requested", c.default_role),
+            // The labeler account reads it anyway.
+            (_, "invite") if self.labeler_account(&c).as_deref() == Some(caller) => return Ok(Err(Refusal::JoinClosed)),
+            (_, "invite") => return Ok(Err(Refusal::CommunityNotFound)),
             _ => return Ok(Err(Refusal::JoinClosed)),
         };
         self.set_state(&c, caller, next, role, caller).await?;

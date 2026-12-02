@@ -334,7 +334,7 @@ async fn membership_methods_take_the_key() {
     assert!(u.save_community(w.id, &s, "did:plc:operator").await.expect("db"));
     assert_eq!(u.get_community(ALICE, "art").await.expect("db").err(), Some(Refusal::CommunityNotFound), "unlisted, to a non-member");
     assert!(u.get_community(EVE, "art").await.expect("db").is_ok());
-    assert_eq!(u.join("did:plc:umbraefrankffffffffffffff", "art").await.expect("db"), Err(Refusal::JoinClosed));
+    assert_eq!(u.join("did:plc:umbraefrankffffffffffffff", "art").await.expect("db"), Err(Refusal::CommunityNotFound), "unlisted, invite-only");
     // listMyCommunities and getCommunities.
     let mine = u.my_communities(EVE, None);
     assert_eq!(mine["communities"], json!([{"community": {"app": OWN, "key": "art"}, "name": "Art", "role": "writer", "moderator": false}]));
@@ -385,7 +385,7 @@ async fn unlisted_answers_the_invited_and_the_asking() {
     assert_eq!(carol["viewer"], json!({"state": "requested", "moderator": false}));
     assert_eq!(unlisted(carol), listed_carol);
     assert_eq!(u.get_community(ALICE, "art").await.expect("db").err(), Some(Refusal::CommunityNotFound), "removed");
-    assert_eq!(u.get_community(FRANK, "art").await.expect("db").err(), Some(Refusal::CommunityNotFound), "a stranger");
+    assert_eq!(state(&u.get_community(FRANK, "art").await.expect("db").expect("by request: the key lets a stranger ask")), "none");
     let dan = u.get_community(DAN, "art").await.expect("db").expect("a member");
     assert_eq!(dan["viewer"], json!({"state": "member", "role": "reader", "moderator": false}));
     assert_eq!(unlisted(dan), listed_dan);
@@ -763,8 +763,82 @@ async fn the_labeler_account_writes_and_is_named() {
     assert_eq!(w.u.check_access(&w.space(DAN), Some(ACCOUNT), None).await.0, Answer::NONE, "a reader's space");
     let got = w.u.get_community(ACCOUNT, "art").await.expect("db").expect("the labeler reads it unlisted");
     assert_eq!(got["labeler"], json!(ACCOUNT));
-    assert!(w.u.get_community(CAROL, "art").await.expect("db").is_err(), "unlisted to others");
+    assert!(w.u.get_community(CAROL, "art").await.expect("db").is_ok(), "unlisted by request: the key is enough");
     assert_eq!(w.u.get_community(DAN, "art").await.expect("db").expect("a member")["labeler"], json!(ACCOUNT));
+    w.db.drop_db().await;
+}
+
+/// `getCommunity`, `join` and the lists by join mode and listing, for a
+/// stranger, an invited account, a requesting one, a member, a removed one
+/// and the labeler account. A listed community answers everyone, and a
+/// stranger's join to a listed invite-only one is a request; an unlisted
+/// one answers a stranger only when it isn't invite-only, and never a
+/// removed account; the lists name only a member's own communities.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn communities_answer_and_admit_by_mode_and_listing() {
+    const FRANK: &str = "did:plc:umbraefrankffffffffffffff";
+    let Some(w) = world("umbrae_cv2_mode_listing").await else { return };
+    let u = &w.u;
+    with_labeler(&w, true).await;
+    assert_eq!(u.join(CAROL, "art").await.expect("db"), Ok("requested"));
+    assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+    assert_eq!(u.remove(BOB, "art", ALICE).await.expect("db"), Ok(()));
+    let state = |r: Result<Value, Refusal>| r.map(|v| v["viewer"]["state"].as_str().unwrap_or_default().to_string());
+    let ok = |s: &str| -> Result<String, Refusal> { Ok(s.to_string()) };
+    let gone: Result<String, Refusal> = Err(Refusal::CommunityNotFound);
+    for mode in ["open", "request", "invite"] {
+        for listed in [true, false] {
+            let mut s = settings(mode);
+            s.moderators = vec![BOB.to_string()];
+            s.labeler = Some(LABELER.to_string());
+            s.listed = listed;
+            assert!(u.save_community(w.id, &s, "did:plc:operator").await.expect("db"));
+            let at = format!("{mode}, listed {listed}");
+            let hidden = !listed && mode == "invite";
+
+            // getCommunity.
+            assert_eq!(state(u.get_community(EVE, "art").await.expect("db")), ok("invited"), "{at}: invited");
+            assert_eq!(state(u.get_community(CAROL, "art").await.expect("db")), ok("requested"), "{at}: requested");
+            assert_eq!(state(u.get_community(DAN, "art").await.expect("db")), ok("member"), "{at}: member");
+            assert_eq!(state(u.get_community(ACCOUNT, "art").await.expect("db")), ok("none"), "{at}: labeler");
+            let removed = if listed { ok("removed") } else { gone.clone() };
+            assert_eq!(state(u.get_community(ALICE, "art").await.expect("db")), removed, "{at}: removed");
+            let stranger = if hidden { gone.clone() } else { ok("none") };
+            assert_eq!(state(u.get_community(FRANK, "art").await.expect("db")), stranger, "{at}: stranger");
+
+            // The lists: a member's own communities only.
+            for who in [EVE, CAROL, ALICE, ACCOUNT, FRANK] {
+                assert!(u.my_communities(who, None)["communities"].as_array().expect("a").is_empty(), "{at}: {who}");
+                assert!(u.communities_view(who)["communities"].as_array().expect("a").is_empty(), "{at}: {who}");
+            }
+            assert_eq!(u.my_communities(DAN, None)["communities"].as_array().map(Vec::len), Some(1), "{at}");
+
+            // join.
+            assert_eq!(u.join(CAROL, "art").await.expect("db"), Ok("requested"), "{at}");
+            assert_eq!(u.join(DAN, "art").await.expect("db"), Ok("member"), "{at}");
+            assert_eq!(u.join(ALICE, "art").await.expect("db"), Err(Refusal::Removed), "{at}");
+            let stranger = match (mode, listed) {
+                ("open", _) => Ok("member"),
+                ("request", _) | ("invite", true) => Ok("requested"),
+                _ => Err(Refusal::CommunityNotFound),
+            };
+            assert_eq!(u.join(FRANK, "art").await.expect("db"), stranger, "{at}: stranger");
+            if stranger == Ok("requested") {
+                let asks = u.list_members(BOB, "art", Some("requested"), 50, None).await.expect("db").expect("list");
+                assert!(asks["members"].as_array().expect("a").iter().any(|m| m["did"] == FRANK), "{at}: a request for the moderators");
+            }
+            let labeler = if hidden { Err(Refusal::JoinClosed) } else { stranger };
+            assert_eq!(u.join(ACCOUNT, "art").await.expect("db"), labeler, "{at}: labeler");
+            assert_eq!(u.join(EVE, "art").await.expect("db"), Ok("member"), "{at}: the invitation");
+            // Back to where each stood.
+            for who in [FRANK, ACCOUNT] {
+                assert_eq!(u.leave(who, "art").await.expect("db"), Ok(()));
+            }
+            assert_eq!(u.remove(BOB, "art", EVE).await.expect("db"), Ok(()));
+            assert_eq!(u.invite(BOB, "art", EVE, None).await.expect("db"), Ok("invited"));
+        }
+    }
     w.db.drop_db().await;
 }
 

@@ -30,6 +30,8 @@ released.
 - `tools.cairn.appview.getRecordVersions` also takes POST with a JSON body.
 - An unlisted Umbrae community answers the accounts invited to it or asking
   to join.
+- A listed invite-only Umbrae community takes join requests; an unlisted
+  one that is open or by request answers anyone who names its key.
 - Admin pages show every account by its current handle, or "handle not
   found" with the DID, never a DID alone.
 - `unspecced.live_now` takes a handle or a DID on each line and shows its
