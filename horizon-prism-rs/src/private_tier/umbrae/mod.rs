@@ -26,6 +26,7 @@ pub(crate) mod community_routes;
 pub(crate) mod context;
 pub(crate) mod cursor;
 pub(crate) mod delegations;
+pub(crate) mod deprecated;
 pub(crate) mod directory;
 pub(crate) mod duty;
 pub(crate) mod engine;

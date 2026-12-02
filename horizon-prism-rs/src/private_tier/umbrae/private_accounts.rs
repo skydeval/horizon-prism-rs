@@ -14,15 +14,16 @@ pub use umbrae_lexicons::{
     PRIVATE_APPROVAL as APPROVAL, SELF_RKEY as PRIVATE_SKEY,
 };
 
-/// Removed from Umbrae in v0.11.0 (`tools.umbrae.notification.*`); still served here.
+/// Removed in Umbrae v0.11.0; deprecated, replaced by `tools.umbrae.notification.listNotifications` (`super::deprecated`).
 pub const NOTIFICATIONS_LIST: &str = "tools.umbrae.private.listNotifications";
-/// Removed from Umbrae in v0.11.0 (`tools.umbrae.notification.getUnreadCount`); still served here.
+/// Removed in Umbrae v0.11.0; deprecated, replaced by `tools.umbrae.notification.getUnreadCount` (`super::deprecated`).
 pub const NOTIFICATIONS_UNREAD: &str = "tools.umbrae.private.getUnreadCount";
-/// Removed from Umbrae in v0.11.0 (`tools.umbrae.notification.updateSeen`); still served here.
+/// Removed in Umbrae v0.11.0; deprecated, replaced by `tools.umbrae.notification.updateSeen` (`super::deprecated`).
 pub const NOTIFICATIONS_SEEN: &str = "tools.umbrae.private.updateSeen";
 
 /// Prism's own, older notifications read for owners; the notifications are
 /// `tools.umbrae.private.listNotifications`.
+/// Deprecated, replaced by `tools.umbrae.notification.listNotifications` (`super::deprecated`).
 pub const LIST_NOTIFICATIONS: &str = "app.nearhorizon.umbrae.listPrivateNotifications";
 /// `getRecords`' union members.
 pub const RECORD_DEF: &str = "tools.umbrae.private.getRecords#record";

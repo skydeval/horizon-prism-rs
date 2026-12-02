@@ -28,32 +28,55 @@ use super::access::UmbraeAccess;
 use crate::xrpc::AppState;
 use crate::xrpc::errors::XrpcError;
 
+/// Deprecated, replaced by `tools.umbrae.space.putDelegations` (`super::deprecated`).
 pub const PUT_DELEGATIONS: &str = "app.nearhorizon.umbrae.putDelegations";
+/// Deprecated, replaced by `tools.umbrae.space.listSpaces` (`super::deprecated`).
 pub const GET_SPACES: &str = "app.nearhorizon.umbrae.getSpaces";
+/// Deprecated, replaced by `tools.umbrae.space.getTimeline` (`super::deprecated`).
 pub const GET_FEED: &str = "app.nearhorizon.umbrae.getFeed";
+/// Deprecated, replaced by `tools.umbrae.space.getRecords` (`super::deprecated`).
 pub const GET_POSTS: &str = "app.nearhorizon.umbrae.getPosts";
+/// Deprecated, replaced by `tools.umbrae.space.getPostThread` (`super::deprecated`).
 pub const GET_POST_THREAD: &str = "app.nearhorizon.umbrae.getPostThread";
+/// Deprecated, replaced by `tools.umbrae.space.getBlob` (`super::deprecated`).
 pub const GET_BLOB: &str = "app.nearhorizon.umbrae.getBlob";
+/// Deprecated, replaced by `tools.umbrae.space.listRecords` (`super::deprecated`).
 pub const GET_BOOKMARKS: &str = "app.nearhorizon.umbrae.getBookmarks";
+/// Deprecated, replaced by `tools.umbrae.space.getTimeline` (`super::deprecated`).
 pub const GET_AUTHOR_FEED: &str = "app.nearhorizon.umbrae.getAuthorFeed";
+/// Deprecated, replaced by `tools.umbrae.notification.listNotifications` (`super::deprecated`).
 pub const LIST_NOTIFICATIONS: &str = "app.nearhorizon.umbrae.listNotifications";
+/// Deprecated, replaced by `tools.umbrae.notification.getUnreadCount` (`super::deprecated`).
 pub const GET_UNREAD_COUNT: &str = "app.nearhorizon.umbrae.getUnreadCount";
+/// Deprecated, replaced by `tools.umbrae.notification.updateSeen` (`super::deprecated`).
 pub const UPDATE_SEEN: &str = "app.nearhorizon.umbrae.updateSeen";
+/// Deprecated, replaced by `tools.umbrae.space.getPostThread` (`super::deprecated`).
 pub const GET_REPLIES: &str = "app.nearhorizon.umbrae.getReplies";
+/// Deprecated, replaced by `tools.umbrae.space.getRecords` (`super::deprecated`).
 pub const GET_REPLY_COUNTS: &str = "app.nearhorizon.umbrae.getReplyCounts";
 /// `getReplyCounts`' URIs at most.
 pub const MAX_REPLY_COUNT_URIS: usize = 50;
+/// Deprecated, replaced by `tools.umbrae.space.getRecords` (`super::deprecated`).
 pub const GET_POST_GATES: &str = "app.nearhorizon.umbrae.getPostGates";
 /// `getPostGates`' URIs at most.
 pub const MAX_POST_GATE_URIS: usize = 25;
+/// Deprecated, replaced by `tools.umbrae.actor.getProfiles` (`super::deprecated`).
 pub const GET_PROFILES: &str = "app.nearhorizon.umbrae.getProfiles";
+/// Deprecated, replaced by `tools.umbrae.actor.getProfileBlob` (`super::deprecated`).
 pub const GET_PROFILE_IMAGE: &str = "app.nearhorizon.umbrae.getProfileImage";
+/// Deprecated, replaced by `tools.umbrae.space.listRecords` (`super::deprecated`).
 pub const GET_FOLLOWS: &str = "app.nearhorizon.umbrae.getFollows";
+/// Deprecated with the rest of `app.nearhorizon.umbrae.*` (`super::deprecated`); served as is, with no `tools.umbrae.*` replacement.
 pub const GET_FOLLOWING_TIMELINE: &str = "app.nearhorizon.umbrae.getFollowingTimeline";
+/// Deprecated, replaced by `tools.umbrae.actor.getProfile` (`super::deprecated`).
 pub const GET_MY_PROFILE_COPIES: &str = "app.nearhorizon.umbrae.getMyProfileCopies";
+/// Deprecated with the rest of `app.nearhorizon.umbrae.*` (`super::deprecated`); served as is, with no `tools.umbrae.*` replacement.
 pub const GET_HIDDEN_POST: &str = "app.nearhorizon.umbrae.getHiddenPost";
+/// Deprecated with the rest of `app.nearhorizon.umbrae.*` (`super::deprecated`); served as is, with no `tools.umbrae.*` replacement.
 pub const GET_LABELERS: &str = "app.nearhorizon.umbrae.getLabelers";
+/// Deprecated with the rest of `app.nearhorizon.umbrae.*` (`super::deprecated`); served as is, with no `tools.umbrae.*` replacement.
 pub const GET_LABELER_IMAGE: &str = "app.nearhorizon.umbrae.getLabelerImage";
+/// Deprecated with the rest of `app.nearhorizon.umbrae.*` (`super::deprecated`); served as is, with no `tools.umbrae.*` replacement.
 pub const GET_LABELS: &str = "app.nearhorizon.umbrae.getLabels";
 /// `getLabels`' subjects at most.
 pub const MAX_SUBJECTS: usize = 100;

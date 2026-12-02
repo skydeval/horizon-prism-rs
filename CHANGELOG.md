@@ -36,6 +36,8 @@ released.
 
 - Umbrae 0.11.0. `tools.umbrae.community.registerProfile` and
   `registerBlocks`, removed from Umbrae, are still served.
+- The `app.nearhorizon.umbrae` methods are deprecated in favour of the
+  `tools.umbrae` ones, and still served.
 - An Umbrae reply under a public post is no longer served, except those
   Prism already held, kept by URI and CID.
 - Umbrae private-account reads serve each record redacted of the

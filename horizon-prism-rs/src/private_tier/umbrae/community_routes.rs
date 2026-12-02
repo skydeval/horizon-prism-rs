@@ -87,10 +87,11 @@ pub const REMOVE: &str = umbrae_lexicons::COMMUNITY_REMOVE;
 pub const CANCEL_INVITATION: &str = umbrae_lexicons::COMMUNITY_CANCEL_INVITATION;
 pub const LIST_MINE: &str = umbrae_lexicons::COMMUNITY_LIST_MINE;
 pub const REGISTER_SPACE: &str = umbrae_lexicons::COMMUNITY_REGISTER_SPACE;
-/// Removed from Umbrae in v0.11.0 (`tools.umbrae.space.putDelegations`); still served here.
+/// Removed in Umbrae v0.11.0; deprecated, replaced by `tools.umbrae.space.putDelegations` (`super::deprecated`).
 pub const REGISTER_PROFILE: &str = "tools.umbrae.community.registerProfile";
-/// Removed from Umbrae in v0.11.0 (`tools.umbrae.space.putDelegations`); still served here.
+/// Removed in Umbrae v0.11.0; deprecated, replaced by `tools.umbrae.space.putDelegations` (`super::deprecated`).
 pub const REGISTER_BLOCKS: &str = "tools.umbrae.community.registerBlocks";
+/// Deprecated, replaced by `tools.umbrae.community.listMyCommunities` (`super::deprecated`).
 pub const GET_COMMUNITIES: &str = "app.nearhorizon.umbrae.getCommunities";
 
 /// The membership methods and `getCommunities`, on the hidden-post side.
@@ -343,8 +344,11 @@ async fn get_communities(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
     Ok(super::routes::private_vary(&body))
 }
 
+/// Deprecated, replaced by `tools.umbrae.community.listRecords` (`super::deprecated`).
 pub const GET_COMMUNITY_FEEDS: &str = "app.nearhorizon.umbrae.getCommunityFeeds";
+/// Deprecated, replaced by `tools.umbrae.community.getRecords` (`super::deprecated`).
 pub const GET_COMMUNITY_FEED: &str = "app.nearhorizon.umbrae.getCommunityFeed";
+/// Deprecated, replaced by `tools.umbrae.community.getFeedPosts` (`super::deprecated`).
 pub const GET_FEED_POSTS: &str = "app.nearhorizon.umbrae.getFeedPosts";
 
 /// The feed methods (design §11), on the hidden-post side.
@@ -421,8 +425,11 @@ async fn get_feed_posts(State(s): State<UmbraeState>, ConnectInfo(peer): Connect
     Ok(super::routes::private_vary(&body))
 }
 
+/// Deprecated, replaced by `tools.umbrae.space.listRecords` (`super::deprecated`).
 pub const GET_LISTS: &str = "app.nearhorizon.umbrae.getLists";
+/// Deprecated, replaced by `tools.umbrae.space.getRecords` (`super::deprecated`).
 pub const GET_LIST: &str = "app.nearhorizon.umbrae.getList";
+/// Deprecated, replaced by `tools.umbrae.space.listRecords` (`super::deprecated`).
 pub const GET_LIST_SUBSCRIPTIONS: &str = "app.nearhorizon.umbrae.getListSubscriptions";
 
 /// The list methods (design §11), on the hidden-post side.

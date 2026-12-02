@@ -17,10 +17,15 @@ use super::routes::UmbraeState;
 use crate::xrpc::auth::Params;
 use crate::xrpc::errors::XrpcError;
 
+/// Deprecated, replaced by `tools.umbrae.space.listRecords` (`super::deprecated`).
 pub const GET_VERIFICATIONS: &str = "app.nearhorizon.umbrae.getVerifications";
+/// Deprecated, replaced by `tools.umbrae.space.listRecords` (`super::deprecated`).
 pub const GET_FEED_GENERATORS: &str = "app.nearhorizon.umbrae.getFeedGenerators";
+/// Deprecated, replaced by `tools.umbrae.space.listRecords` (`super::deprecated`).
 pub const GET_STARTER_PACKS: &str = "app.nearhorizon.umbrae.getStarterPacks";
+/// Deprecated, replaced by `tools.umbrae.space.getRecords` (`super::deprecated`).
 pub const GET_STARTER_PACK: &str = "app.nearhorizon.umbrae.getStarterPack";
+/// Deprecated, replaced by `tools.umbrae.space.listRecords` (`super::deprecated`).
 pub const GET_LIST_OPT_OUTS: &str = "app.nearhorizon.umbrae.getListOptOuts";
 pub const GET_FEED_SKELETON: &str = umbrae_lexicons::FEED_GET_SKELETON;
 
