@@ -38,6 +38,7 @@ pub(crate) mod labels;
 pub(crate) mod lists;
 pub(crate) mod membership;
 pub(crate) mod moves;
+pub(crate) mod notification_routes;
 pub(crate) mod notifications;
 pub(crate) mod notify;
 pub(crate) mod open_close;

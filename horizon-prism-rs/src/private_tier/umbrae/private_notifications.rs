@@ -421,6 +421,20 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn list_private_notifications(&self, caller: &str, wanted: Option<&[String]>, limit: u32, after: Option<(i64, String)>) -> Result<(Vec<Value>, Option<String>, Option<i64>), sqlx::Error> {
+        let (items, full, seen) = self.private_notifications_keyed(caller, wanted, limit, after).await?;
+        let next = items.last().filter(|_| full).map(|((at, key), _)| format!("{at}|{key}"));
+        Ok((items.into_iter().map(|(_, v)| v).collect(), next, seen))
+    }
+
+    /// [`Umbrae::list_private_notifications`] with each item's place
+    /// `(indexedAt ms, key)`, whether the page is full, and `seenAt`, for
+    /// the merged `tools.umbrae.notification.listNotifications` (Umbrae
+    /// v0.11.0).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn private_notifications_keyed(&self, caller: &str, wanted: Option<&[String]>, limit: u32, after: Option<(i64, String)>) -> Result<(Vec<((i64, String), Value)>, bool, Option<i64>), sqlx::Error> {
         let mut d = self.notes_deciding(caller).await?;
         let limit = limit as usize;
         let mut n = limit;
@@ -431,13 +445,16 @@ impl Umbrae {
             self.notes_ahead(caller, &notes, &mut d).await?;
             for note in notes {
                 pos = Some(note.pos());
-                out.extend(self.note_item(caller, note, &mut d).await?);
+                let place = note.pos();
+                if let Some(item) = self.note_item(caller, note, &mut d).await? {
+                    out.push((place, item));
+                }
                 if out.len() >= limit {
-                    return Ok((out, pos.map(|(at, key)| format!("{at}|{key}")), d.seen));
+                    return Ok((out, true, d.seen));
                 }
             }
             if floor.is_none() {
-                return Ok((out, None, d.seen));
+                return Ok((out, false, d.seen));
             }
             n = (n * 2).min(MAX_READ.max(limit));
         }

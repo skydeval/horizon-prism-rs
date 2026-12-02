@@ -2027,3 +2027,151 @@ impl Umbrae {
         Ok(out)
     }
 }
+
+/// `tools.umbrae.private.getPostThread` (Umbrae v0.11.0): plain thread
+/// assembly in one private space, decided by `private_read` node by node.
+///
+/// - The anchor is a `#threadPost` the viewer may see, or the block notice
+///   where a block alone hides it; anything else is not found.
+/// - Parents follow each post's stored `reply.parent`, up to `height`: a
+///   held one the viewer may see is a `#threadPost`, one only a block hides
+///   the notice, any other held one `#unavailablePost` (the chain goes on
+///   above it), one no longer held `#unavailablePost` (the chain stops
+///   there), and a public record a `#publicPost`, which ends the chain.
+/// - Replies are the held posts whose stored parent is the node, in either
+///   form, oldest first, at most 50 per node with `moreReplies`, to `depth`
+///   levels; one the viewer may not see is left out with its replies.
+///   Public replies are left to the client. Gates are the client's.
+impl Umbrae {
+    /// The thread around `uri`, `None` when not found for the viewer.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn private_thread(&self, viewer: &str, uri: &str, depth: u32, height: u32) -> Result<Option<Value>, sqlx::Error> {
+        let Some(p) = pa::as_private(uri) else { return Ok(None) };
+        let Some(h) = self.private_held(p.space().authority()) else { return Ok(None) };
+        let mut memo = Memo::default();
+        let Some(row) = self.held_row(&p).await? else { return Ok(None) };
+        if row.collection != pa::POST {
+            return Ok(None);
+        }
+        let mut node = match self.read_of(&h, &p, viewer, &mut memo).await? {
+            PrivateRead::Shown => match self.thread_post(&row, viewer, &mut memo).await? {
+                Some(post) => thread_node(post),
+                None => return Ok(None),
+            },
+            PrivateRead::Blocked => return Ok(Some(thread_node(self.notice(&row.uri, &row.repo, viewer).await?))),
+            _ => return Ok(None),
+        };
+        // Parents.
+        let mut chain: Vec<Value> = Vec::new();
+        let mut parent = stored_parent(&row);
+        for _ in 0..height {
+            let Some(next) = parent.take() else { break };
+            let held = match pa::as_private(&next) {
+                Some(u) if u.space() == &h.space => self.held_row(&u).await?.map(|r| (u, r)),
+                _ => None,
+            };
+            match held {
+                Some((u, r)) => {
+                    parent = stored_parent(&r);
+                    chain.push(match self.read_of(&h, &u, viewer, &mut memo).await? {
+                        PrivateRead::Shown => match self.thread_post(&r, viewer, &mut memo).await? {
+                            Some(post) => thread_node(post),
+                            None => thread_node(super::app_views::unavailable()),
+                        },
+                        PrivateRead::Blocked => thread_node(self.notice(&r.uri, &r.repo, viewer).await?),
+                        _ => thread_node(super::app_views::unavailable()),
+                    });
+                }
+                // The owner's record no longer held: a placeholder, and the
+                // chain stops.
+                None if pa::as_private(&next).is_some_and(|u| u.space() == &h.space && umbrae::space::public_uri(&u).is_none()) => {
+                    chain.push(thread_node(super::app_views::unavailable()));
+                    break;
+                }
+                // A public record ends the chain.
+                None => {
+                    let public = if next.starts_with("at://") { next.clone() } else { pa::as_private(&next).and_then(|u| umbrae::space::public_uri(&u)).map_or(next.clone(), |x| x.to_string()) };
+                    chain.push(thread_node(json!({"$type": umbrae_lexicons::PRIVATE_PUBLIC_POST, "uri": public})));
+                    break;
+                }
+            }
+        }
+        let mut above: Option<Value> = None;
+        for mut n in chain.into_iter().rev() {
+            if let Some(prev) = above.take() {
+                n["parent"] = prev;
+            }
+            above = Some(n);
+        }
+        if let Some(a) = above {
+            node["parent"] = a;
+        }
+        self.private_replies(&h, &row.uri, viewer, depth, &mut node, &mut memo).await?;
+        Ok(Some(node))
+    }
+
+    /// A shown post as `#threadPost`: its record view, redacted, and
+    /// `sortAt`.
+    async fn thread_post(&self, row: &PaRow, viewer: &str, memo: &mut Memo) -> Result<Option<Value>, sqlx::Error> {
+        let Some(record) = self.item(row, viewer, memo).await? else { return Ok(None) };
+        let created = record.pointer("/value/createdAt").and_then(Value::as_str).map(str::to_string);
+        Ok(Some(json!({
+            "$type": umbrae_lexicons::PRIVATE_THREAD_POST,
+            "record": record,
+            "sortAt": super::app_views::sort_at(created.as_deref(), row.first_at),
+        })))
+    }
+
+    /// The replies under `uri` to `depth`, into `node`.
+    fn private_replies<'a>(&'a self, h: &'a Held, uri: &'a str, viewer: &'a str, depth: u32, node: &'a mut Value, memo: &'a mut Memo) -> futures::future::BoxFuture<'a, Result<(), sqlx::Error>> {
+        Box::pin(async move {
+            if depth == 0 {
+                return Ok(());
+            }
+            let forms: Vec<String> = SpaceRecordUri::parse(uri).map(|u| pa::forms(&u)).unwrap_or_else(|_| vec![uri.to_string()]);
+            let cap = super::app_views::REPLIES_PER_NODE;
+            let rows: Vec<PaRow> = sqlx::query_as(&format!(
+                "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND checked = 'pa_post' AND reply_parent = ANY($2) ORDER BY first_at, uri COLLATE \"C\" LIMIT $3"
+            ))
+            .bind(h.id)
+            .bind(&forms)
+            .bind(i64::try_from(cap * 4).unwrap_or(200))
+            .fetch_all(&self.pool)
+            .await?;
+            let mut replies = Vec::new();
+            let mut more = false;
+            for r in rows {
+                let Ok(u) = SpaceRecordUri::parse(&r.uri) else { continue };
+                if h.state.is_taken_down(&u) || self.read_of(h, &u, viewer, memo).await? != PrivateRead::Shown {
+                    continue;
+                }
+                if replies.len() >= cap {
+                    more = true;
+                    break;
+                }
+                let Some(post) = self.thread_post(&r, viewer, memo).await? else { continue };
+                let mut child = thread_node(post);
+                self.private_replies(h, &r.uri, viewer, depth - 1, &mut child, memo).await?;
+                replies.push(child);
+            }
+            node["replies"] = Value::Array(replies);
+            if more {
+                node["moreReplies"] = json!(true);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A `#threadNode` holding `post`.
+fn thread_node(post: Value) -> Value {
+    json!({"$type": umbrae_lexicons::PRIVATE_THREAD_NODE, "post": post})
+}
+
+/// A held post's stored `reply.parent`.
+fn stored_parent(row: &PaRow) -> Option<String> {
+    super::json::block_to_json_exact(&row.value)?.pointer("/reply/parent/uri")?.as_str().map(str::to_string)
+}

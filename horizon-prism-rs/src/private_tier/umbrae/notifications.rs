@@ -252,19 +252,18 @@ impl Umbrae {
         Ok(())
     }
 
-    /// The viewer's new-post preference history, while their only-me space
-    /// is held and live; `None` otherwise or before Prism saw any version
-    /// of their record.
+    /// The viewer's new-post preference history: while their only-me space
+    /// is held and live, or while their `putPreferences` receipts govern
+    /// (Umbrae v0.11.0); `None` otherwise or before Prism saw any version.
     ///
     /// # Errors
     ///
     /// Database errors.
     pub(crate) async fn notify_prefs(&self, viewer: &str) -> Result<Option<PrefsHistory>, sqlx::Error> {
         let Ok(only_me) = umbrae::space::only_me_space(viewer) else { return Ok(None) };
-        if self.held_space(&only_me.to_string()).filter(|h| h.kind == Kind::OnlyMe && h.live(self.cfg.serve_stale_mins, Utc::now())).is_none() {
-            return Ok(None);
-        }
-        super::prefs_history::load(&self.pool, viewer).await
+        let live = self.held_space(&only_me.to_string()).filter(|h| h.kind == Kind::OnlyMe && h.live(self.cfg.serve_stale_mins, Utc::now())).is_some();
+        let history = super::prefs_history::load(&self.pool, viewer).await?;
+        Ok(history.filter(|h| live || h.current() == Source::Receipts))
     }
 
     /// The new-post sources for this read: `None` while the history never
@@ -575,11 +574,23 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn notifications(&self, viewer: &str, limit: u32, cursor: Option<Keyset>) -> Result<(Page<Keyset>, DateTime<Utc>), sqlx::Error> {
+        let (items, next, seen) = self.notifications_keyed(viewer, limit, cursor).await?;
+        Ok((Page { items: items.into_iter().map(|(_, v)| v).collect(), next }, seen))
+    }
+
+    /// [`Umbrae::notifications`] with each item's place, for the merged
+    /// `tools.umbrae.notification.listNotifications` (Umbrae v0.11.0).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn notifications_keyed(&self, viewer: &str, limit: u32, cursor: Option<Keyset>) -> Result<(Vec<(Keyset, Value)>, Option<Keyset>, DateTime<Utc>), sqlx::Error> {
         let seen = self.seen_at(viewer).await?;
         let limit = usize::try_from(limit.clamp(1, MAX_LIMIT)).unwrap_or(1);
         let w = i64::try_from(limit * 2).unwrap_or(200);
         let vis = self.visible(viewer, None, None).await?;
-        let mut page = Page::default();
+        let mut items: Vec<(Keyset, Value)> = Vec::new();
+        let mut next: Option<Keyset> = None;
         // With no space to read, community invitations alone.
         let posts = if vis.none_allowed() { None } else { self.post_source(viewer, &vis).await? };
         let mut key = cursor;
@@ -602,32 +613,32 @@ impl Umbrae {
             }
             notes.sort_by(|a, b| newest_first(&a.key(), &b.key()).then(a.reason.cmp(&b.reason)));
             for (k, v) in self.gate(viewer, notes, seen, posts.as_ref().map(|p| (&p.history, &p.receipts))).await? {
-                if page.items.len() == limit {
+                if items.len() == limit {
                     break;
                 }
-                page.items.push(v);
+                items.push((k.clone(), v));
                 last_emitted = Some(k);
             }
-            if page.items.len() == limit {
-                page.next = last_emitted.clone();
+            if items.len() == limit {
+                next = last_emitted.clone();
                 break;
             }
             // Everything newer than the frontier is settled.
             match frontier {
                 None => {
-                    page.next = None;
+                    next = None;
                     break;
                 }
                 Some(f) => {
-                    page.next = Some(f.clone());
+                    next = Some(f.clone());
                     key = Some(f);
                 }
             }
         }
-        if page.items.is_empty() {
-            page.next = None;
+        if items.is_empty() {
+            next = None;
         }
-        Ok((page, seen))
+        Ok((items, next, seen))
     }
 
     /// `getUnreadCount`: gated notifications newer than `seenAt`, at most

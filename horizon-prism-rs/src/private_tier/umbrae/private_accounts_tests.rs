@@ -2048,3 +2048,41 @@ async fn private_reads_serve_redacted_values() {
     w.db.drop_db().await;
 }
 
+/// `tools.umbrae.private.getPostThread` (Umbrae v0.11.0): the anchor and its
+/// parents as `#threadPost`s, its shown replies; a public parent ends the
+/// chain as `#publicPost`; a block alone hides the anchor behind its
+/// notice; not allowed and missing are alike.
+#[tokio::test]
+async fn private_threads() {
+    let Some(w) = world("umbrae_pa_thread").await else { return };
+    w.all_follow().await;
+    let root = w.uri(ALICE, 1);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    let carol_cid = w.host.put(&w.space, CAROL, POST, &tid(4), &reply(&root, &root, &cid)).to_string();
+    let c4 = w.uri(CAROL, 4);
+    let mut deep = reply(&root, &c4, &cid);
+    deep["reply"]["parent"]["cid"] = json!(carol_cid);
+    w.host.put(&w.space, DAN, POST, &tid(5), &deep);
+    let public = "at://did:plc:umbraepublicpppppppppppp/app.bsky.feed.post/3kpublic".to_string();
+    w.host.put(&w.space, ALICE, POST, &tid(6), &reply(&public, &public, &cid));
+    w.sync_all().await;
+    let t = w.u.private_thread(BOB, &c4, 6, 80).await.expect("db").expect("found");
+    assert_eq!(t["$type"], umbrae_lexicons::PRIVATE_THREAD_NODE);
+    assert_eq!((t["post"]["$type"].as_str(), t["post"]["record"]["uri"].as_str()), (Some(umbrae_lexicons::PRIVATE_THREAD_POST), Some(c4.as_str())), "{t}");
+    assert!(t["post"]["sortAt"].is_string());
+    assert_eq!(t["parent"]["post"]["record"]["uri"], json!(root));
+    assert_eq!(t["replies"][0]["post"]["record"]["uri"], json!(w.uri(DAN, 5)));
+    let p = w.u.private_thread(BOB, &w.uri(ALICE, 6), 6, 80).await.expect("db").expect("found");
+    assert_eq!(p["parent"]["post"], json!({"$type": umbrae_lexicons::PRIVATE_PUBLIC_POST, "uri": public}), "{p}");
+    assert!(p["parent"].get("parent").is_none(), "a public parent ends the chain");
+    let top = w.u.private_thread(BOB, &root, 0, 80).await.expect("db").expect("found");
+    assert!(top.get("parent").is_none() && top["replies"].is_null(), "depth 0: no replies");
+    crate::test_support::graph::block(&w.u.pool, BOB, CAROL, "3kblockthr01").await;
+    let blocked = w.u.private_thread(BOB, &c4, 6, 80).await.expect("db").expect("a notice");
+    assert_eq!(blocked["post"]["$type"], umbrae_lexicons::BLOCKED_POST, "{blocked}");
+    assert!(blocked.get("parent").is_none() && blocked.get("replies").is_none());
+    let missing = w.uri(ALICE, 9);
+    assert!(w.u.private_thread(BOB, &missing, 6, 80).await.expect("db").is_none());
+    assert!(w.u.private_thread(CAROL, &root, 6, 80).await.expect("db").is_some(), "Carol follows");
+    w.db.drop_db().await;
+}

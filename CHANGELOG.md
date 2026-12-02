@@ -28,7 +28,9 @@ released.
   operator (Modules > Communities) cancel a pending invitation.
 - Umbrae 0.11's app methods: the `tools.umbrae.community` reads (timeline,
   feed posts, thread, interactions, records, blobs), the
-  `tools.umbrae.space` reads, `listSpaces` and `putDelegations`.
+  `tools.umbrae.space` reads, `listSpaces` and `putDelegations`; the
+  `tools.umbrae.notification` methods, `tools.umbrae.actor.getProfiles` and
+  `tools.umbrae.private.getPostThread`.
 
 ### Changed
 

@@ -177,6 +177,47 @@ pub(crate) async fn load_receipts(pool: &PgPool, did: &str) -> Result<Receipts, 
     Ok(v.as_ref().map(receipts_of).unwrap_or_default())
 }
 
+fn receipts_json(r: &Receipts) -> Value {
+    Value::Array(r.receipts().iter().map(|r| json!([r.at_ms, r.level.as_str(), r.expires_ms])).collect())
+}
+
+/// A `putPreferences {newPosts}` call from `did`, received now, good until
+/// `expires_ms`: kept in the receipts. With no history yet (Prism never
+/// held their only-me), the history starts here with the receipts
+/// governing. Returns the receipt time.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn receive(pool: &PgPool, did: &str, level: NewPosts, expires_ms: i64) -> Result<i64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(&mut *tx).await?;
+    let now_ms = now.timestamp_millis();
+    let row: Option<(i64, Value, Value)> =
+        sqlx::query_as("SELECT floor_ms, versions, receipts FROM private_umbrae_prefs_history WHERE did = $1 FOR UPDATE").bind(did).fetch_optional(&mut *tx).await?;
+    let (history, mut receipts) = match &row {
+        Some((floor, versions, r)) => (history_of(&Stored { floor_ms: *floor, versions: versions.clone(), cid: None }), receipts_of(r)),
+        None => {
+            let mut h = PrefsHistory::new(now_ms);
+            h.set_source(now_ms);
+            (h, Receipts::new())
+        }
+    };
+    receipts.receive(now_ms, level, expires_ms);
+    sqlx::query(
+        "INSERT INTO private_umbrae_prefs_history (did, floor_ms, versions, cid, receipts, updated_at) VALUES ($1, $2, $3, NULL, $4, now()) \
+         ON CONFLICT (did) DO UPDATE SET receipts = EXCLUDED.receipts, updated_at = now()",
+    )
+    .bind(did)
+    .bind(history.floor_ms())
+    .bind(versions_json(&history))
+    .bind(receipts_json(&receipts))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(now_ms)
+}
+
 impl Umbrae {
     /// Every record held with no history yet gets one, from its own
     /// sighting: one version each. Returns the histories written.

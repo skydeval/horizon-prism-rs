@@ -268,3 +268,53 @@ async fn community_refusals() {
     w.db.drop_db().await;
 }
 
+/// One notifications surface: a reply to Bob in the group in the lexicon's
+/// shape; `putPreferences` sets the level from a receipt, so a new post
+/// notifies Carol as `subscribed-post` without her only-me space; the
+/// unread count and `updateSeen`; `getProfiles`.
+#[tokio::test]
+async fn notifications_and_profiles() {
+    let Some(w) = world("umbrae_app_notifications").await else { return };
+    let list = umbrae_lexicons::NOTIFICATION_LIST;
+    let (status, v) = (w.get)(list, String::new(), BOB).await;
+    assert_eq!(status, 200, "{v}");
+    let reply = v["notifications"].as_array().expect("notifications").iter().find(|n| n["reason"] == "reply").expect("a reply").clone();
+    assert_eq!(reply["author"], json!({"did": ALICE}), "{reply}");
+    assert_eq!(reply["reasonSubject"], json!(w.b1));
+    assert!(reply["uri"].is_string() && reply["cid"].is_string() && reply["record"]["text"] == "re" && reply["isRead"].is_boolean() && reply["indexedAt"].is_string());
+    let (status, c) = (w.get)(umbrae_lexicons::NOTIFICATION_GET_UNREAD_COUNT, String::new(), BOB).await;
+    assert_eq!(status, 200, "{c}");
+    assert!(c["count"].as_u64().is_some());
+    let (status, _) = (w.post)(umbrae_lexicons::NOTIFICATION_UPDATE_SEEN, json!({"seenAt": "2099-01-01T00:00:00.000Z"}), BOB).await;
+    assert_eq!(status, 200);
+    let (_, c) = (w.get)(umbrae_lexicons::NOTIFICATION_GET_UNREAD_COUNT, String::new(), BOB).await;
+    assert_eq!(c["count"], 0, "{c}");
+    let (_, v) = (w.get)(list, String::new(), BOB).await;
+    assert!(v["seenAt"].is_string(), "{v}");
+    // putPreferences: callAgainBy at least a week ahead.
+    let (status, p) = (w.post)(umbrae_lexicons::NOTIFICATION_PUT_PREFERENCES, json!({"newPosts": "groups"}), CAROL).await;
+    assert_eq!(status, 200, "{p}");
+    let by = umbrae::private::parse_datetime_ms(p["callAgainBy"].as_str().expect("callAgainBy")).expect("datetime");
+    assert!(by >= chrono::Utc::now().timestamp_millis() + umbrae::notify::MIN_CALL_AGAIN_MS - 60_000);
+    let (status, e) = (w.post)(umbrae_lexicons::NOTIFICATION_PUT_PREFERENCES, json!({"newPosts": "x".repeat(65)}), CAROL).await;
+    assert_eq!((status, e["error"].as_str()), (400, Some("InvalidRequest")));
+    w.host.put(&w.g, BOB, POST, &tid(200), &json!({"$type": POST, "text": "new", "createdAt": "2099-01-01T00:00:00.000Z"}));
+    assert_eq!(w.u.sync_one(w.gid, false).await.expect("sync"), super::super::engine::Synced::Done);
+    let (_, v) = (w.get)(list, "reasons=subscribed-post".to_string(), CAROL).await;
+    let posts: Vec<&Value> = v["notifications"].as_array().expect("notifications").iter().collect();
+    assert_eq!(posts.len(), 1, "{v}");
+    assert_eq!((posts[0]["reason"].as_str(), posts[0]["author"]["did"].as_str()), (Some("subscribed-post"), Some(BOB)));
+    // Off: nothing more from then on.
+    (w.post)(umbrae_lexicons::NOTIFICATION_PUT_PREFERENCES, json!({"newPosts": "off"}), CAROL).await;
+    w.host.put(&w.g, BOB, POST, &tid(201), &json!({"$type": POST, "text": "newer", "createdAt": "2099-01-01T00:00:00.000Z"}));
+    w.u.sync_one(w.gid, false).await.expect("sync");
+    let (_, v) = (w.get)(list, "reasons=subscribed-post".to_string(), CAROL).await;
+    assert_eq!(v["notifications"].as_array().map(Vec::len), Some(1), "{v}");
+    // getProfiles: one per actor, in order.
+    let (status, v) = (w.get)(umbrae_lexicons::ACTOR_GET_PROFILES, format!("actors={BOB}&actors={DAVE}"), CAROL).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["profiles"], json!([{"$type": "tools.umbrae.actor.getProfiles#notFound", "did": BOB}, {"$type": "tools.umbrae.actor.getProfiles#notFound", "did": DAVE}]));
+    let (status, _) = (w.get)(umbrae_lexicons::ACTOR_GET_PROFILES, "actors=nope".to_string(), CAROL).await;
+    assert_eq!(status, 400);
+    w.db.drop_db().await;
+}

@@ -39,6 +39,7 @@ pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
         .route(&p(pa::GET_RECORDS), get(get_records))
         .route(&p(pa::LIST_INTERACTIONS), get(list_interactions))
         .route(&p(pa::GET_BLOB), get(get_blob))
+        .route(&p(umbrae_lexicons::PRIVATE_GET_POST_THREAD), get(get_post_thread))
         .route(&p(pa::LIST_NOTIFICATIONS), get(list_notifications))
         .route(&p(pa::NOTIFICATIONS_LIST), get(notifications_list))
         .route(&p(pa::NOTIFICATIONS_UNREAD), get(notifications_unread))
@@ -345,6 +346,28 @@ async fn get_blob(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<S
         Err(super::blob::BlobError::NotFound | super::blob::BlobError::Mismatch) => Err(super::community_routes::blob_not_found()),
         Err(_) => Err(unavailable()),
     }
+}
+
+/// `GET tools.umbrae.private.getPostThread?uri&depth&parentHeight`
+/// (Umbrae v0.11.0): `{thread: #threadNode}`; `depth` 0 to 10 (default 6)
+/// and `parentHeight` 0 to 100 (default 80), refused out of range; a post
+/// the caller may not see is `RecordNotFound`.
+async fn get_post_thread(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
+    let method = umbrae_lexicons::PRIVATE_GET_POST_THREAD;
+    let viewer = caller(&s, &headers, peer, method).await?;
+    let start = std::time::Instant::now();
+    let params = Params::parse(query.as_deref());
+    let uri = super::space_uri::accept_owned(params.required("uri")?.to_string());
+    let bounded = |name: &str, (min, max, default): (i64, i64, i64)| -> Result<u32, XrpcError> {
+        let raw = params.one(name).map(|v| v.parse::<i64>().map_err(|_| XrpcError::invalid(format!("Error: {name} must be an integer")))).transpose()?;
+        umbrae::app::bounded(raw, min, max, default).and_then(|v| u32::try_from(v).ok()).ok_or_else(|| XrpcError::invalid(format!("Error: {name} must be {min} to {max}")))
+    };
+    let depth = bounded("depth", umbrae::app::THREAD_DEPTH)?;
+    let height = bounded("parentHeight", umbrae::app::THREAD_PARENT_HEIGHT)?;
+    let got = s.umbrae.private_thread(&viewer, &uri, depth, height).await?;
+    super::routes::floor(start, s.floors.get_posts).await;
+    let thread = settled(method, got.ok_or(Refusal::RecordNotFound))?;
+    Ok(super::routes::private_vary(&json!({"thread": thread})))
 }
 
 async fn list_notifications(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, XrpcError> {
