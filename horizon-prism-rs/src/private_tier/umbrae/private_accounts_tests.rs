@@ -2086,3 +2086,35 @@ async fn private_threads() {
     assert!(w.u.private_thread(CAROL, &root, 6, 80).await.expect("db").is_some(), "Carol follows");
     w.db.drop_db().await;
 }
+
+/// `tools.umbrae.private.getPostThread`: Carol's public reply under Alice's
+/// post, which Alice answers in her private space, is a `#publicPost` node
+/// holding Alice's answer; Dan's public reply, with no held reply under it,
+/// is left to the client.
+#[tokio::test]
+async fn private_threads_hold_answers_to_public_replies() {
+    let Some(w) = world("umbrae_pa_thread_public").await else { return };
+    w.all_follow().await;
+    let root = w.uri(ALICE, 1);
+    let cid = w.host.put(&w.space, ALICE, POST, &tid(1), &post("one")).to_string();
+    let alias = format!("at://{ALICE}/{POST}/{}", tid(1));
+    let carols = crate::hydration::testing::post(&w.u.pool, CAROL, "3kcarolpublic", "carol in public", Some(&alias), Some(&alias)).await;
+    let dans = crate::hydration::testing::post(&w.u.pool, DAN, "3kdanpublic", "dan in public", Some(&alias), Some(&alias)).await;
+    w.host.put(&w.space, ALICE, POST, &tid(7), &reply(&alias, &carols, &cid));
+    w.host.put(&w.space, BOB, POST, &tid(8), &reply(&root, &root, &cid));
+    w.sync_all().await;
+    let t = w.u.private_thread(BOB, &root, 6, 80).await.expect("db").expect("found");
+    let replies = t["replies"].as_array().expect("replies");
+    let public = replies.iter().find(|n| n["post"]["$type"] == umbrae_lexicons::PRIVATE_PUBLIC_POST).expect("the public reply's node");
+    assert_eq!(public["post"], json!({"$type": umbrae_lexicons::PRIVATE_PUBLIC_POST, "uri": carols}), "{t}");
+    assert_eq!(public["replies"].as_array().map(Vec::len), Some(1), "{public}");
+    assert_eq!(public["replies"][0]["post"]["record"]["uri"], json!(w.uri(ALICE, 7)), "Alice's answer");
+    assert!(!t.to_string().contains(&dans), "no held reply under Dan's: {t}");
+    assert!(replies.iter().any(|n| n["post"]["record"]["uri"] == json!(w.uri(BOB, 8))), "the held reply stays: {t}");
+    // Under Carol's reply, Alice's answer isn't a reply to the root itself.
+    assert!(!replies.iter().any(|n| n["post"]["record"]["uri"] == json!(w.uri(ALICE, 7))));
+    // From Alice's answer, its public parent ends the chain.
+    let a = w.u.private_thread(BOB, &w.uri(ALICE, 7), 6, 80).await.expect("db").expect("found");
+    assert_eq!(a["parent"]["post"]["uri"], json!(carols), "{a}");
+    w.db.drop_db().await;
+}

@@ -42,6 +42,8 @@ released.
 - An Umbrae space is served only while Prism's credential for it is live.
 - Space post views carry `viewer.replyDisabled` where the viewer can't
   write.
+- `tools.umbrae.private.getPostThread` holds the owner's answers to a
+  public reply, under that reply.
 - An Umbrae reply under a public post is no longer served, except those
   Prism already held, kept by URI and CID.
 - Umbrae private-account reads serve each record redacted of the

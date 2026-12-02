@@ -2080,8 +2080,10 @@ impl Umbrae {
 ///   there), and a public record a `#publicPost`, which ends the chain.
 /// - Replies are the held posts whose stored parent is the node, in either
 ///   form, oldest first, at most 50 per node with `moreReplies`, to `depth`
-///   levels; one the viewer may not see is left out with its replies.
-///   Public replies are left to the client. Gates are the client's.
+///   levels; one the viewer may not see is left out with its replies. A
+///   public reply is left to the client, unless it has held replies the
+///   viewer may see: then it's a `#publicPost` node holding them. Gates are
+///   the client's.
 impl Umbrae {
     /// The thread around `uri`, `None` when not found for the viewer.
     ///
@@ -2149,7 +2151,7 @@ impl Umbrae {
         if let Some(a) = above {
             node["parent"] = a;
         }
-        self.private_replies(&h, &row.uri, viewer, depth, &mut node, &mut memo).await?;
+        self.private_replies(&h, &row.uri, false, viewer, depth, &mut node, &mut memo).await?;
         Ok(Some(node))
     }
 
@@ -2165,13 +2167,19 @@ impl Umbrae {
         })))
     }
 
-    /// The replies under `uri` to `depth`, into `node`.
-    fn private_replies<'a>(&'a self, h: &'a Held, uri: &'a str, viewer: &'a str, depth: u32, node: &'a mut Value, memo: &'a mut Memo) -> futures::future::BoxFuture<'a, Result<(), sqlx::Error>> {
+    /// The replies under `uri` to `depth`, into `node`, oldest first by
+    /// `(sortAt, uri)`: the held posts whose stored parent is `uri` in
+    /// either form, and, under a held post, each public reply to it that
+    /// has held replies the viewer may see, as a `#publicPost` node holding
+    /// them (the owner answering a public reply). `public`: `uri` is such a
+    /// public reply, whose node holds only held posts.
+    #[allow(clippy::too_many_arguments)]
+    fn private_replies<'a>(&'a self, h: &'a Held, uri: &'a str, public: bool, viewer: &'a str, depth: u32, node: &'a mut Value, memo: &'a mut Memo) -> futures::future::BoxFuture<'a, Result<(), sqlx::Error>> {
         Box::pin(async move {
             if depth == 0 {
                 return Ok(());
             }
-            let forms: Vec<String> = SpaceRecordUri::parse(uri).map(|u| pa::forms(&u)).unwrap_or_else(|_| vec![uri.to_string()]);
+            let forms: Vec<String> = if public { vec![uri.to_string()] } else { SpaceRecordUri::parse(uri).map(|u| pa::forms(&u)).unwrap_or_else(|_| vec![uri.to_string()]) };
             let cap = super::app_views::REPLIES_PER_NODE;
             let rows: Vec<PaRow> = sqlx::query_as(&format!(
                 "SELECT {ROW} FROM private_space_records WHERE space_id = $1 AND checked = 'pa_post' AND reply_parent = ANY($2) ORDER BY {}, uri COLLATE \"C\" LIMIT $3",
@@ -2182,20 +2190,46 @@ impl Umbrae {
             .bind(i64::try_from(cap * 4).unwrap_or(200))
             .fetch_all(&self.pool)
             .await?;
+            // Held replies and public ones, merged by `(sortAt, uri)`.
+            let mut cands: Vec<(i64, String, Option<PaRow>)> = rows.into_iter().map(|r| (r.sort_key().at.timestamp_millis(), r.uri.clone(), Some(r))).collect();
+            // A public reply's own node needs a level below it for its held
+            // replies.
+            if !public && depth >= 2 {
+                cands.extend(self.public_with_held(h, uri, viewer, memo).await?.into_iter().map(|(ms, u)| (ms, u, None)));
+                cands.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.as_bytes().cmp(b.1.as_bytes())));
+            }
             let mut replies = Vec::new();
             let mut more = false;
-            for r in rows {
-                let Ok(u) = SpaceRecordUri::parse(&r.uri) else { continue };
-                if h.state.is_taken_down(&u) || self.read_of(h, &u, viewer, memo).await? != PrivateRead::Shown {
-                    continue;
-                }
-                if replies.len() >= cap {
-                    more = true;
-                    break;
-                }
-                let Some(post) = self.thread_post(&r, viewer, memo).await? else { continue };
-                let mut child = thread_node(post);
-                self.private_replies(h, &r.uri, viewer, depth - 1, &mut child, memo).await?;
+            for (_, c_uri, row) in cands {
+                let child = match row {
+                    Some(r) => {
+                        let Ok(u) = SpaceRecordUri::parse(&r.uri) else { continue };
+                        if h.state.is_taken_down(&u) || self.read_of(h, &u, viewer, memo).await? != PrivateRead::Shown {
+                            continue;
+                        }
+                        if replies.len() >= cap {
+                            more = true;
+                            break;
+                        }
+                        let Some(post) = self.thread_post(&r, viewer, memo).await? else { continue };
+                        let mut child = thread_node(post);
+                        self.private_replies(h, &r.uri, false, viewer, depth - 1, &mut child, memo).await?;
+                        child
+                    }
+                    None => {
+                        let mut child = thread_node(json!({"$type": umbrae_lexicons::PRIVATE_PUBLIC_POST, "uri": c_uri}));
+                        self.private_replies(h, &c_uri, true, viewer, depth - 1, &mut child, memo).await?;
+                        // Only for the held replies the viewer sees under it.
+                        if child["replies"].as_array().is_none_or(Vec::is_empty) {
+                            continue;
+                        }
+                        if replies.len() >= cap {
+                            more = true;
+                            break;
+                        }
+                        child
+                    }
+                };
                 replies.push(child);
             }
             node["replies"] = Value::Array(replies);
@@ -2204,6 +2238,41 @@ impl Umbrae {
             }
             Ok(())
         })
+    }
+
+    /// The public replies to the held post `uri` (by its public alias, as
+    /// the public index holds them) that have held replies in `h`'s space,
+    /// as `(sortAt in Unix milliseconds, uri)`; one moderation hides, or
+    /// whose author a block the app knows of stands between with the
+    /// viewer, is left out.
+    async fn public_with_held(&self, h: &Held, uri: &str, viewer: &str, memo: &mut Memo) -> Result<Vec<(i64, String)>, sqlx::Error> {
+        let Some(alias) = pa::as_private(uri).and_then(|u| umbrae::space::public_uri(&u)) else { return Ok(Vec::new()) };
+        let Some(key) = crate::db::ids::whole_key(&self.pool, &alias.to_string()).await? else { return Ok(Vec::new()) };
+        let p_uri = crate::db::posts::uri_sql("p");
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(&format!(
+            "SELECT {p_uri}, {}, {} FROM posts p WHERE p.parent_author = $1 AND p.parent_rkey = $3 AND p.parent_coll = $2 \
+               AND EXISTS (SELECT 1 FROM private_space_records r WHERE r.space_id = $4 AND r.checked = 'pa_post' AND r.reply_parent = {p_uri}) \
+             LIMIT $5",
+            crate::db::posts::author_sql("p"),
+            super::private_timeline::ms_sql("LEAST(p.created_at, p.indexed_at)"),
+        ))
+        .bind(key.0)
+        .bind(key.1)
+        .bind(key.2)
+        .bind(h.id)
+        .bind(i64::try_from(super::app_views::REPLIES_PER_NODE * 4).unwrap_or(200))
+        .fetch_all(&self.pool)
+        .await?;
+        let items: Vec<(String, String)> = rows.iter().map(|(u, a, _)| (u.clone(), a.clone())).collect();
+        let moderated = crate::moderation::gate_hidden(&self.pool, &items).await?;
+        let mut out = Vec::new();
+        for (u, author, ms) in rows {
+            if moderated.get(&u).is_some_and(|g| g.is_hidden()) || self.blocked_between(viewer, &author, memo).await? == Tri::Yes {
+                continue;
+            }
+            out.push((ms, u));
+        }
+        Ok(out)
     }
 }
 
