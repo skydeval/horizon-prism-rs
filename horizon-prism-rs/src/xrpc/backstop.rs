@@ -838,7 +838,7 @@ mod tests {
         let fetcher = StubFetcher::default();
         let (v, _drainer) = verifier(fetcher.clone(), 100, 16);
         let key = signing_key(3);
-        let compressed = key.verifying_key().to_encoded_point(true).as_bytes().to_vec();
+        let compressed = key.verifying_key().to_sec1_point(true).as_bytes().to_vec();
         let doc = json!({"id": MEMBER, "verificationMethod": [{
             "id": format!("{MEMBER}#atproto"), "type": "Multikey", "controller": MEMBER,
             "publicKeyMultibase": multikey(&compressed),

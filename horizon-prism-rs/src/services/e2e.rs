@@ -401,7 +401,7 @@ async fn the_backstops_429s_carry_retry_after() {
         "[services.contact]\nstate = \"proxy\"\nproxy_url = \"{target}\"\nallow_private_network = true\n",
     );
     let key = signing_key(5);
-    let compressed = key.verifying_key().to_encoded_point(true).as_bytes().to_vec();
+    let compressed = key.verifying_key().to_sec1_point(true).as_bytes().to_vec();
     let doc = json!({"id": MEMBER, "verificationMethod": [{
         "id": format!("{MEMBER}#atproto"), "type": "Multikey", "controller": MEMBER,
         "publicKeyMultibase": multikey(&compressed),
@@ -438,7 +438,7 @@ async fn a_member_is_keyed_by_did_and_meets_the_allowlist() {
         "aud_fragments = [\"eu_notices\"]\nmethods = { \"eu.example.region.getNotices\" = \"GET\" }\n",
     );
     let key = signing_key(5);
-    let compressed = key.verifying_key().to_encoded_point(true).as_bytes().to_vec();
+    let compressed = key.verifying_key().to_sec1_point(true).as_bytes().to_vec();
     let doc = json!({"id": MEMBER, "verificationMethod": [{
         "id": format!("{MEMBER}#atproto"), "type": "Multikey", "controller": MEMBER,
         "publicKeyMultibase": multikey(&compressed),

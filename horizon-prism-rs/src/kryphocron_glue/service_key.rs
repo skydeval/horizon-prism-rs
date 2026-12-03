@@ -98,7 +98,7 @@ impl ServiceKey {
     #[must_use]
     pub fn compressed_public_key(&self) -> Vec<u8> {
         VerifyingKey::from(&self.signing)
-            .to_encoded_point(true)
+            .to_sec1_point(true)
             .as_bytes()
             .to_vec()
     }
@@ -109,7 +109,7 @@ impl ServiceKey {
     #[must_use]
     pub fn sign_es256k(&self, message: &[u8]) -> [u8; 64] {
         let signature: Signature = self.signing.sign(message);
-        let signature = signature.normalize_s().unwrap_or(signature);
+        let signature = signature.normalize_s();
         signature.to_bytes().into()
     }
 

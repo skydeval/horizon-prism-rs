@@ -94,7 +94,7 @@ fn key_for(did: &str, extra: &[String]) -> SigningKey {
 
 /// The DID document of `key`'s holder, as `StubFetcher::doc` builds it.
 fn document(did: &str, key: &SigningKey) -> Value {
-    let compressed = key.verifying_key().to_encoded_point(true).as_bytes().to_vec();
+    let compressed = key.verifying_key().to_sec1_point(true).as_bytes().to_vec();
     json!({
         "id": did,
         "verificationMethod": [{

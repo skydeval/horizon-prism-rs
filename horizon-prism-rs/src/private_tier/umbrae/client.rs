@@ -47,7 +47,7 @@ impl ClientKey {
     /// The key from its 32-byte scalar; `None` when it is not one.
     pub(crate) fn from_secret(secret: &Secret32) -> Option<Self> {
         let signing = SigningKey::from_slice(secret.expose()).ok()?;
-        let point = signing.verifying_key().to_encoded_point(false);
+        let point = signing.verifying_key().to_sec1_point(false);
         let (x, y) = (URL_SAFE_NO_PAD.encode(point.x()?), URL_SAFE_NO_PAD.encode(point.y()?));
         let thumb = Sha256::digest(format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#).as_bytes());
         Some(Self { kid: URL_SAFE_NO_PAD.encode(thumb), signing, x, y })

@@ -547,7 +547,7 @@ pub(crate) mod tests {
             let keys = self.keys.lock().expect("lock");
             let key = keys.get(did).ok_or(DidResolutionError::NotFound)?;
             let method = |fragment: &str, key: &SigningKey| {
-                let compressed = key.verifying_key().to_encoded_point(true).as_bytes().to_vec();
+                let compressed = key.verifying_key().to_sec1_point(true).as_bytes().to_vec();
                 json!({
                     "id": format!("{did}#{fragment}"),
                     "type": "Multikey",
@@ -607,7 +607,7 @@ pub(crate) mod tests {
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).expect("json"));
         let signing_input = format!("{header}.{payload}");
         let sig: Signature = key.sign(signing_input.as_bytes());
-        let sig = sig.normalize_s().unwrap_or(sig);
+        let sig = sig.normalize_s();
         format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
     }
 
@@ -920,7 +920,7 @@ pub(crate) mod tests {
         let Some(db) = crate::test_support::fresh_db("jwt_labeler_real_path").await else {
             return;
         };
-        let key = |seed: u8| multikey(signing_key(seed).verifying_key().to_encoded_point(true).as_bytes());
+        let key = |seed: u8| multikey(signing_key(seed).verifying_key().to_sec1_point(true).as_bytes());
         let doc = json!({
             "id": MODERATION,
             "alsoKnownAs": ["at://moderation.community-a.example"],

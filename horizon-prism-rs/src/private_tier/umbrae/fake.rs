@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::future::BoxFuture;
 use p256::SecretKey;
+use p256::elliptic_curve::Generate as _;
 use serde_json::{Value, json};
 use umbrae_core::cid::Cid;
 use umbrae_core::commit::Commit;
@@ -138,7 +139,7 @@ impl Host {
     pub(crate) fn account(&self, did: &str) -> Arc<Account> {
         let mut s = self.0.lock().expect("lock");
         Arc::clone(s.accounts.entry(did.to_string()).or_insert_with(|| {
-            Arc::new(Account { signer: Signer::P256(p256::ecdsa::SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng)), kem: SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng) })
+            Arc::new(Account { signer: Signer::P256(p256::ecdsa::SigningKey::generate()), kem: SecretKey::generate() })
         }))
     }
 

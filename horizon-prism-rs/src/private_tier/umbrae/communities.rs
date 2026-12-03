@@ -20,16 +20,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, TimeDelta, Utc};
 use umbrae::Members;
 use umbrae::community::Role;
 use umbrae_core::policy::MemberAccess;
-use umbrae_core::tokens::{self, Expect, TokenKind};
 use umbrae_core::uri::SpaceRef;
 use umbrae_lexicons::{CommunityRef, community_skey};
-use umbrae_sync::{Credential, Notify, SyncError, XrpcName};
+use umbrae_sync::{Credential, Notify, SyncError};
 
 use super::{Kind, Umbrae, unix_now};
 
@@ -427,57 +424,17 @@ impl Umbrae {
 
     /// Prism's own credential for a writer's space: `authorizeSpaceSync`
     /// with its client attestation, its notify registration and no
-    /// delegation, the credential verified as
-    /// `umbrae_sync::authorize_with_clock` does it: its `iat` and expiry
-    /// against a time read after the host's answer arrives, so a slow answer
-    /// isn't refused as issued in the future.
+    /// delegation (`umbrae_sync::authorize_attested`). The credential's
+    /// `iat` and expiry are checked against a time read after the host's
+    /// answer arrives, so a slow answer isn't refused as issued in the
+    /// future.
     ///
     /// # Errors
     ///
     /// The host's refusal, an unreachable host, or no client key.
     pub(crate) async fn authorize_app(&self, space: &SpaceRef, notify: &Notify) -> Result<Credential, SyncError> {
-        use umbrae_sync::{Directory, Transport};
-        let now = unix_now();
-        let attestation = self.client.as_ref().map(|c| c.attest(&self.hostname, space.authority(), now)).ok_or(SyncError::MissingKey("client"))?;
-        let authority = self.dir.resolve(space.authority(), false).await.map_err(SyncError::Resolve)?;
-        let key = loop {
-            if let Ok(k) = p256::ecdsa::SigningKey::from_slice(&rand::random::<[u8; 32]>()) {
-                break k;
-            }
-        };
-        let kid = umbrae_core::didkey::format_p256(&key.verifying_key().into());
-        let body = serde_json::json!({
-            "space": space.to_string(),
-            "credentialKey": kid,
-            "clientAttestation": attestation,
-            "notify": {"endpoint": notify.endpoint, "token": notify.token},
-        });
-        let r = self
-            .wire
-            .send(umbrae_sync::Request { method: umbrae_sync::Method::Post, base: authority.pds.clone(), nsid: "com.atproto.space.authorizeSpaceSync", query: vec![], headers: vec![], body: Some(body) })
-            .await
-            .map_err(SyncError::Transport)?;
-        // The clock after the answer, not before the request.
-        let now = unix_now();
-        let j: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
-        if r.status != 200 {
-            return Err(SyncError::Xrpc { status: r.status, error: XrpcName::new(j["error"].as_str().unwrap_or_default()) });
-        }
-        let token = j["credential"].as_str().ok_or(SyncError::Malformed("no credential"))?.to_string();
-        let sub = space.to_string();
-        let expect = Expect { aud: None, sub: Some(&sub) };
-        let first = authority.signing_key.clone();
-        let mut claims = tokens::verify(TokenKind::Credential, &token, now, &expect, |_, _| first.clone());
-        if matches!(claims, Err(tokens::TokenError::BadJwtSignature)) {
-            let fresh = self.dir.resolve(space.authority(), true).await.map_err(SyncError::Resolve)?.signing_key;
-            claims = tokens::verify(TokenKind::Credential, &token, now, &expect, |_, _| fresh.clone());
-        }
-        let claims = claims.map_err(SyncError::Token)?;
-        if claims.iss != space.authority() || claims.cnf_kid.as_deref() != Some(kid.as_str()) {
-            return Err(SyncError::CredentialMismatch);
-        }
-        let stored = serde_json::json!({"space": sub, "token": token, "key": URL_SAFE_NO_PAD.encode(key.to_bytes()), "expires_at": claims.exp, "space_rev": j["spaceRev"].as_str()});
-        serde_json::from_value(stored).map_err(|_| SyncError::Malformed("credential"))
+        let attestation = self.client.as_ref().map(|c| c.attest(&self.hostname, space.authority(), unix_now())).ok_or(SyncError::MissingKey("client"))?;
+        umbrae_sync::authorize_attested(&self.wire, &self.dir, space, &attestation, Some(notify), unix_now).await
     }
 
     /// Get Prism's own credential for `author`'s space in community `c`

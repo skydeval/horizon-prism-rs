@@ -68,7 +68,7 @@ ipnet = "2"
 kryphocron = { git = "https://github.com/skydeval/kryphocron", rev = "a045d270a41cf002d5640b31a56f609f46470bf5" }
 kryphocron-lexicons = "0.3"
 proto-blue = "0.3.3"
-k256 = { version = "0.13", features = ["ecdsa"] }
+k256 = { version = "0.14", features = ["ecdsa"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order`: a private post's payload keeps the key order it was sent
 # in, byte for byte with the PDS's encoder (private-encode design §5.3). It
@@ -89,7 +89,7 @@ chrono = "0.4"
 hex = "0.4"
 base64 = "0.22"
 # The admin script's integrity value (SHA-384); already in the lock.
-sha2 = "0.10"
+sha2 = "0.11"
 # Seals Thread Lens paging cursors (design-v3 §5.15.14).
 chacha20poly1305 = "0.10"
 blake3 = "1"
@@ -109,12 +109,12 @@ rustix = { version = "1", features = ["fs"] }
 # Already in the graph.
 zstd = "0.13"
 # Umbrae: post groups, communities, private accounts and labelers.
-umbrae-core = "0.11.0"
-umbrae-lexicons = "0.11.0"
-umbrae = "0.11.0"
-umbrae-sync = "0.11.0"
+umbrae-core = "0.12.0"
+umbrae-lexicons = "0.12.0"
+umbrae = "0.12.0"
+umbrae-sync = "0.12.0"
 # The confidential client's key and its attestations. Already in the graph.
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256 = { version = "0.14", features = ["ecdsa", "getrandom"] }
 # Badge images (badge design v1 §3): an SVG rasterised by resvg (no text,
 # no fonts, no images inside it, nothing fetched), a PNG decoded and
 # re-encoded with png (resvg's own encoder), a WebP decoded with image-webp.
@@ -131,4 +131,4 @@ regex = "1"
 tokio = { version = "1", features = ["test-util"] }
 # The vendored moderation lexicons' byte pin (admin/lexicons.rs). Already in
 # the graph.
-sha2 = "0.10"
+sha2 = "0.11"

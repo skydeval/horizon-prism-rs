@@ -57,7 +57,7 @@ fn claims(header: &str) -> (Value, String) {
     assert_eq!(parts.len(), 3);
     let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).expect("b64")).expect("json");
     let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(parts[2]).expect("b64")).expect("r||s");
-    assert!(signature.normalize_s().is_none(), "low-S");
+    assert!(signature.normalize_s() == signature, "low-S");
     VerifyingKey::from_sec1_bytes(&key().compressed_public_key())
         .expect("key")
         .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)

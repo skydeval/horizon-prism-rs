@@ -96,7 +96,7 @@ mod tests {
         assert_ne!(jti, serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(mint(&key, "a", "b", now).split('.').nth(1).expect("payload")).expect("b64")).expect("json")["jti"].as_str().expect("jti"));
 
         let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(parts[2]).expect("b64")).expect("r||s");
-        assert!(signature.normalize_s().is_none(), "signature must be low-S");
+        assert!(signature.normalize_s() == signature, "signature must be low-S");
         did_json_key(&key)
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .expect("verifies with the did.json key");
@@ -109,7 +109,7 @@ mod tests {
             let token = mint(&key, "did:web:x", &format!("m{i}"), i64::from(i));
             let sig = Signature::from_slice(&URL_SAFE_NO_PAD.decode(token.rsplit('.').next().expect("sig")).expect("b64"))
                 .expect("sig");
-            assert!(sig.normalize_s().is_none(), "token {i} is high-S");
+            assert!(sig.normalize_s() == sig, "token {i} is high-S");
         }
     }
 
