@@ -38,6 +38,7 @@ released.
 - Umbrae 0.11.0. `tools.umbrae.community.registerProfile` and
   `registerBlocks`, removed from Umbrae, are still served.
 - Umbrae 0.12.0.
+- kryphocron 0.4.7, from crates.io.
 - The `app.nearhorizon.umbrae` methods are deprecated in favour of the
   `tools.umbrae` ones, and still served.
 - Umbrae post lists, thread replies and `listRecords`, private ones

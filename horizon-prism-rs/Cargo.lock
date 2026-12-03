@@ -2232,8 +2232,9 @@ dependencies = [
 
 [[package]]
 name = "kryphocron"
-version = "0.4.5"
-source = "git+https://github.com/skydeval/kryphocron?rev=a045d270a41cf002d5640b31a56f609f46470bf5#a045d270a41cf002d5640b31a56f609f46470bf5"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c0aa8c512b1132c94fec7ab219a6b6b957ac786a46712942c85978f3a4dcf22"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2244,9 +2245,9 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "hkdf 0.12.4",
- "k256 0.13.4",
+ "k256 0.14.0",
  "kryphocron-lexicons",
- "p256 0.13.2",
+ "p256 0.14.0",
  "ruzstd",
  "serde_json",
  "sha2 0.10.9",
@@ -3718,9 +3719,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ruzstd"
-version = "0.7.3"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fad02996bfc73da3e301efe90b1837be9ed8f4a462b6ed410aa35d00381de89f"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 dependencies = [
  "twox-hash",
 ]
@@ -4308,12 +4309,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
-name = "static_assertions"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4840,13 +4835,9 @@ dependencies = [
 
 [[package]]
 name = "twox-hash"
-version = "1.6.3"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fee6b57c6a41524a810daee9286c02d7752c4253064d0b05472833a438f675"
-dependencies = [
- "cfg-if",
- "static_assertions",
-]
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typenum"
