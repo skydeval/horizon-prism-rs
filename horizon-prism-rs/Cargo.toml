@@ -68,7 +68,10 @@ ipnet = "2"
 # 0.4.7: k256/p256 0.14.
 kryphocron = "0.4.7"
 kryphocron-lexicons = "0.3"
-proto-blue = "0.3.3"
+# Pinned to proto-blue's main for the RUSTSEC-2026-0387 fix (k256/p256
+# 0.14, off crypto-bigint 0.5). The [patch.crates-io] below keeps
+# kryphocron-lexicons on the same copy.
+proto-blue = { git = "https://github.com/dollspace-gay/proto-blue", rev = "e024aec79a23fd420599d0d20ad3d72ee70a99d1" }
 k256 = { version = "0.14", features = ["ecdsa"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order`: a private post's payload keeps the key order it was sent
@@ -122,6 +125,13 @@ p256 = { version = "0.14", features = ["ecdsa", "getrandom"] }
 resvg = { version = "=0.45.1", default-features = false }
 png = "=0.17.16"
 image-webp = "=0.2.4"
+
+# proto-blue's main, for the crates kryphocron-lexicons takes from crates.io,
+# so the graph has one proto-blue (see `proto-blue` above).
+[patch.crates-io]
+proto-blue-lex-data = { git = "https://github.com/dollspace-gay/proto-blue", rev = "e024aec79a23fd420599d0d20ad3d72ee70a99d1" }
+proto-blue-lexicon = { git = "https://github.com/dollspace-gay/proto-blue", rev = "e024aec79a23fd420599d0d20ad3d72ee70a99d1" }
+proto-blue-syntax = { git = "https://github.com/dollspace-gay/proto-blue", rev = "e024aec79a23fd420599d0d20ad3d72ee70a99d1" }
 
 [dev-dependencies]
 # The fake labeler's `subscribeLabels` stream in the label tests.

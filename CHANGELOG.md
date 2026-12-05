@@ -39,6 +39,7 @@ released.
   `registerBlocks`, removed from Umbrae, are still served.
 - Umbrae 0.12.0.
 - kryphocron 0.4.7, from crates.io.
+- proto-blue from its main branch, for RUSTSEC-2026-0387.
 - The `app.nearhorizon.umbrae` methods are deprecated in favour of the
   `tools.umbrae` ones, and still served.
 - Umbrae post lists, thread replies and `listRecords`, private ones

@@ -310,12 +310,6 @@ checksum = "4cbbc9d0964165b47557570cce6c952866c2678457aca742aafc9fb771d30270"
 
 [[package]]
 name = "base16ct"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
-
-[[package]]
-name = "base16ct"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
@@ -785,18 +779,6 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto-bigint"
-version = "0.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0dc92fb57ca44df6db8059111ab3af99a63d5d0f8375d9972e319a379c6bab76"
-dependencies = [
- "generic-array",
- "rand_core 0.6.4",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "crypto-bigint"
 version = "0.7.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "914c195c4d7fbc5ed7f88d14cbf85914d5c664967658d43404b263913a477e82"
@@ -987,28 +969,14 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
-version = "0.16.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee27f32b5c5292967d2d4a9d7f1e0b0aed2c15daded5a60300e4abb9d8020bca"
-dependencies = [
- "der 0.7.10",
- "digest 0.10.7",
- "elliptic-curve 0.13.8",
- "rfc6979 0.4.0",
- "signature 2.2.0",
- "spki 0.7.3",
-]
-
-[[package]]
-name = "ecdsa"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
- "elliptic-curve 0.14.3",
- "rfc6979 0.6.0",
+ "elliptic-curve",
+ "rfc6979",
  "signature 3.0.0",
  "spki 0.8.1",
  "zeroize",
@@ -1049,42 +1017,22 @@ dependencies = [
 
 [[package]]
 name = "elliptic-curve"
-version = "0.13.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
-dependencies = [
- "base16ct 0.2.0",
- "crypto-bigint 0.5.5",
- "digest 0.10.7",
- "ff 0.13.1",
- "generic-array",
- "group 0.13.0",
- "pem-rfc7468 0.7.0",
- "pkcs8 0.10.2",
- "rand_core 0.6.4",
- "sec1 0.7.3",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "elliptic-curve"
 version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
 dependencies = [
- "base16ct 1.0.0",
- "crypto-bigint 0.7.11",
+ "base16ct",
+ "crypto-bigint",
  "crypto-common 0.2.2",
  "digest 0.11.3",
- "ff 0.14.0",
- "group 0.14.0",
+ "ff",
+ "group",
  "hkdf 0.13.0",
  "hybrid-array",
  "pem-rfc7468 1.0.0",
  "pkcs8 0.11.0",
  "rand_core 0.10.1",
- "sec1 0.8.1",
+ "sec1",
  "subtle",
  "zeroize",
 ]
@@ -1178,16 +1126,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
-]
-
-[[package]]
-name = "ff"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0b50bfb653653f9ca9095b427bed08ab8d75a137839d9ad64eb11810d5b6393"
-dependencies = [
- "rand_core 0.6.4",
- "subtle",
 ]
 
 [[package]]
@@ -1401,7 +1339,6 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
- "zeroize",
 ]
 
 [[package]]
@@ -1510,22 +1447,11 @@ dependencies = [
 
 [[package]]
 name = "group"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0f9ef7462f7c099f518d754361858f86d8a07af53ba9af0fe635bbccb151a63"
-dependencies = [
- "ff 0.13.1",
- "rand_core 0.6.4",
- "subtle",
-]
-
-[[package]]
-name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7fd1a1c7a5206c5b7a3f5a0d7ccd3ff85d0c8f5133d62a02680255b0004af5f4"
 dependencies = [
- "ff 0.14.0",
+ "ff",
  "rand_core 0.10.1",
  "subtle",
 ]
@@ -1750,13 +1676,13 @@ dependencies = [
  "hickory-resolver",
  "image-webp",
  "ipnet",
- "k256 0.14.0",
+ "k256",
  "kryphocron",
  "kryphocron-lexicons",
  "metrics",
  "metrics-exporter-prometheus",
  "moka",
- "p256 0.14.0",
+ "p256",
  "png",
  "proto-blue",
  "rand 0.9.5",
@@ -2203,28 +2129,14 @@ dependencies = [
 
 [[package]]
 name = "k256"
-version = "0.13.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6e3919bbaa2945715f0bb6d3934a173d1e9a59ac23767fbaaef277265a7411b"
-dependencies = [
- "cfg-if",
- "ecdsa 0.16.9",
- "elliptic-curve 0.13.8",
- "once_cell",
- "sha2 0.10.9",
- "signature 2.2.0",
-]
-
-[[package]]
-name = "k256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
 dependencies = [
  "cpubits",
- "ecdsa 0.17.0",
- "elliptic-curve 0.14.3",
- "primeorder 0.14.0",
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
  "sha2 0.11.3",
  "signature 3.0.0",
  "wnaf",
@@ -2245,9 +2157,9 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "hkdf 0.12.4",
- "k256 0.14.0",
+ "k256",
  "kryphocron-lexicons",
- "p256 0.14.0",
+ "p256",
  "ruzstd",
  "serde_json",
  "sha2 0.10.9",
@@ -2685,26 +2597,14 @@ dependencies = [
 
 [[package]]
 name = "p256"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
-dependencies = [
- "ecdsa 0.16.9",
- "elliptic-curve 0.13.8",
- "primeorder 0.13.6",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "p256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
- "ecdsa 0.17.0",
- "elliptic-curve 0.14.3",
+ "ecdsa",
+ "elliptic-curve",
  "primefield",
- "primeorder 0.14.0",
+ "primeorder",
  "sha2 0.11.3",
 ]
 
@@ -2901,21 +2801,12 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4"
 dependencies = [
- "crypto-bigint 0.7.11",
+ "crypto-bigint",
  "crypto-common 0.2.2",
- "ff 0.14.0",
+ "ff",
  "rand_core 0.10.1",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "primeorder"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
-dependencies = [
- "elliptic-curve 0.13.8",
 ]
 
 [[package]]
@@ -2924,7 +2815,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
 dependencies = [
- "elliptic-curve 0.14.3",
+ "elliptic-curve",
  "once_cell",
  "primefield",
  "serdect",
@@ -2943,8 +2834,7 @@ dependencies = [
 [[package]]
 name = "proto-blue"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0496f1e47a65960577f967268e709b2149d8348753f316450c1ce8104463a93"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "proto-blue-api",
  "proto-blue-common",
@@ -2964,8 +2854,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-api"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2d4678f5669058609c2ac0386d5036ccc1b0bc6cd71fb1634ca057b700852ab"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "chrono",
  "once_cell",
@@ -2985,8 +2874,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-common"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a097408ed41aeefb44f1a25e8b43d7072ddd1dcb6d58304dc7bff02eea3b1e7"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3014,14 +2902,14 @@ dependencies = [
 [[package]]
 name = "proto-blue-crypto"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f30d359b27dc973a16c849ad9fa62fef1e4da271a3d33b91cf9a1acd37ce3dc"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "base64 0.22.1",
  "bs58",
  "getrandom 0.2.17",
- "k256 0.13.4",
- "p256 0.13.2",
+ "getrandom 0.4.3",
+ "k256",
+ "p256",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
  "serde",
@@ -3032,8 +2920,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-identity"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f343ad4e5a0fc271a91173350f39aefe23dcc449aa8081da0088a2da0772aac0"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "futures",
  "hickory-resolver",
@@ -3049,8 +2936,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-lex-cbor"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3401aceb571e86b15ed0b67f8acb3a34353f27bcda6ea4be1bc07f5f3930821"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "ciborium",
  "proto-blue-lex-data",
@@ -3061,8 +2947,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-lex-data"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d1cbe6b58f9f8fcd303478f482d41472e92ae2c4f72249d537f9acfe9e13bd6"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "multibase",
  "serde",
@@ -3074,8 +2959,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-lex-json"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d979414e5232ce0e934ed05775a5c119e1d51a221df1f90932b18216d290c3b4"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "base64 0.22.1",
  "proto-blue-lex-data",
@@ -3086,8 +2970,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-lexicon"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf281ccbf0fc30f1d075ececdc85c5ec793a41c989e4b346e04f98ecedf2a07b"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "proto-blue-common",
  "proto-blue-lex-data",
@@ -3100,14 +2983,13 @@ dependencies = [
 [[package]]
 name = "proto-blue-oauth"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d68f63e577caeebcc9bd517dc8a273c5caf11142cb6644514749f3a863682ae0"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
- "k256 0.13.4",
- "p256 0.13.2",
+ "k256",
+ "p256",
  "proto-blue-common",
  "proto-blue-crypto",
  "proto-blue-identity",
@@ -3125,8 +3007,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-repo"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a854867c28fbf24ed09402dcb9f2b8745917639120f596b449b0e81b0ea6802"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "futures",
  "proto-blue-common",
@@ -3147,8 +3028,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-syntax"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a90d01d1c84072229bfed56be3062fe605ace06bebb5b9ca011f069c374048f"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "chrono",
  "once_cell",
@@ -3160,8 +3040,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-ws"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5fda321b044859f23d9ca2726549b7faacaeb13dfb154f8e012ead4cb0c7345f"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "async-trait",
  "futures",
@@ -3179,8 +3058,7 @@ dependencies = [
 [[package]]
 name = "proto-blue-xrpc"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d4b312395ef65853d2577517814b13015a438962f344e88ba6f3fbf682cd548"
+source = "git+https://github.com/dollspace-gay/proto-blue?rev=e024aec79a23fd420599d0d20ad3d72ee70a99d1#e024aec79a23fd420599d0d20ad3d72ee70a99d1"
 dependencies = [
  "axum",
  "chrono",
@@ -3567,21 +3445,11 @@ dependencies = [
 
 [[package]]
 name = "rfc6979"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
-dependencies = [
- "hmac 0.12.1",
- "subtle",
-]
-
-[[package]]
-name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
 dependencies = [
- "crypto-bigint 0.7.11",
+ "crypto-bigint",
  "hmac 0.13.0",
 ]
 
@@ -3758,25 +3626,11 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sec1"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
-dependencies = [
- "base16ct 0.2.0",
- "der 0.7.10",
- "generic-array",
- "pkcs8 0.10.2",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "sec1"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
 dependencies = [
- "base16ct 1.0.0",
+ "base16ct",
  "ctutils",
  "der 0.8.3",
  "hybrid-array",
@@ -3895,7 +3749,7 @@ version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
- "base16ct 1.0.0",
+ "base16ct",
  "serde",
 ]
 
@@ -4867,8 +4721,8 @@ dependencies = [
  "getrandom 0.4.3",
  "hkdf 0.13.0",
  "hmac 0.13.0",
- "k256 0.14.0",
- "p256 0.14.0",
+ "k256",
+ "p256",
  "serde_json",
  "sfv",
  "sha2 0.11.3",
@@ -4893,7 +4747,7 @@ checksum = "4750dc8812c4fe571fa671415cb600940ecd8636970bbbae80555dfa91b8318f"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
- "p256 0.14.0",
+ "p256",
  "serde",
  "serde_json",
  "umbrae-core",
@@ -5474,8 +5328,8 @@ version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "795ca18b3fdb5e62bf982199278341ddcf7ebf7d32e25e212ad05d496e95f6fa"
 dependencies = [
- "ff 0.14.0",
- "group 0.14.0",
+ "ff",
+ "group",
  "hybrid-array",
  "primefield",
 ]
