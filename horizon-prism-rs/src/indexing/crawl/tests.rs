@@ -17,7 +17,7 @@ use super::client::{CrawlSource, Identity, IdentityMiss, ListedRepo, RepoFetch, 
 use super::state::{self, Claim};
 use super::task::{Crawler, Relay};
 use crate::aggregations::ScopeState;
-use crate::config::{FullConfig, FullCrawlConfig, FullGroup, IndexingConfig, PublicScope, ScopePolicy};
+use crate::config::{AtBudget, FullConfig, FullCrawlConfig, FullGroup, IndexingConfig, PublicScope, ScopePolicy};
 use crate::firehose::backfill::{ListPage, ListedRecord};
 use crate::firehose::tier::CopyTier;
 use crate::firehose::writer::{Action, ApplyOptions, RawOp, WriteSource, Writer};
@@ -203,6 +203,9 @@ fn crawl_config() -> FullCrawlConfig {
 }
 
 async fn stack(p: &PgPool, full: FullConfig, crawl: FullCrawlConfig, relays: &[(&str, &str)]) -> Stack {
+    // The free-space floor reads the host's disk; a nearly full disk must
+    // not pause the crawl under test.
+    let full = FullConfig { at_budget: AtBudget::None, ..full };
     exec(p, &format!("INSERT INTO members (did, source, ready_at) VALUES ('{MEMBER}', 'admin', now())")).await;
     exec(p, &format!("INSERT INTO scope_dids (did, reasons) VALUES ('{MEMBER}', 2), ('{S_AUTHOR}', 2)")).await;
     sqlx::query("INSERT INTO operator_settings (key, value, file_value, updated_by) VALUES ('indexing.public_scope', '\"community\"', $1, 'cli')")
@@ -604,7 +607,7 @@ async fn complete_needs_the_whole_list_and_every_row() {
     let turned = state::complete_groups(&s.pool, g).await.expect("complete");
     assert_eq!(turned.len(), 9, "every group turns Complete: {turned:?}");
     // With no listing relay, the crawl never tests Complete.
-    let none = Crawler::new(s.writer.clone(), s.fake.clone(), crawl_config(), FullConfig::default(), Vec::new(), Arc::default(), Vec::new(), 600).without_claimers();
+    let none = Crawler::new(s.writer.clone(), s.fake.clone(), crawl_config(), FullConfig { at_budget: AtBudget::None, ..FullConfig::default() }, Vec::new(), Arc::default(), Vec::new(), 600).without_claimers();
     let (mut e2, mut s2, mut l2) = (None, false, std::time::Instant::now() - std::time::Duration::from_secs(60));
     exec(&s.pool, "UPDATE worker_state SET value = jsonb_set(value, '{groups,posts,state}', '\"crawling\"') WHERE key = 'full_groups'").await;
     none.tick(&mut e2, &mut s2, &mut l2).await.expect("tick");
