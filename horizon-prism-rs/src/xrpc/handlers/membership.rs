@@ -156,6 +156,9 @@ pub struct MembershipSettings {
     /// The moderation services' kept profiles: a kryphocron service's
     /// labeler view and images.
     pub profiles: crate::moderation::profiles::Profiles,
+    /// Who may use Cairn Mod Reveal: the label service's Reveal holders
+    /// and the Umbrae labeler groups' lists.
+    pub aster_holders: crate::aster::holders::RevealHolders,
 }
 
 impl MembershipSettings {
@@ -179,6 +182,7 @@ impl MembershipSettings {
             moderation_services: std::sync::Arc::from(Vec::new()),
             kryphocron_services: std::sync::Arc::from(Vec::new()),
             profiles: crate::moderation::profiles::Profiles::default(),
+            aster_holders: crate::aster::holders::RevealHolders::default(),
         }
     }
 
@@ -200,6 +204,13 @@ impl MembershipSettings {
     #[must_use]
     pub fn with_profiles(mut self, profiles: crate::moderation::profiles::Profiles) -> Self {
         self.profiles = profiles;
+        self
+    }
+
+    /// Who may use Cairn Mod Reveal, shared with the holders' reader.
+    #[must_use]
+    pub fn with_aster_holders(mut self, holders: crate::aster::holders::RevealHolders) -> Self {
+        self.aster_holders = holders;
         self
     }
 

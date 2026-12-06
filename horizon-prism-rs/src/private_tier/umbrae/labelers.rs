@@ -6,7 +6,7 @@
 //!   Every call carries Prism's service token, `aud` the bare service DID.
 //! - `listLabelers` answers the held set: a new id adds a row and forces a
 //!   full pull; an id gone from the answer drops the row with every record,
-//!   label and audience of it; a failure keeps the set.
+//!   label, audience and Reveal list of it; a failure keeps the set.
 //! - `pullRecords` pages one set-wide cursor until a page comes back
 //!   empty, the cursor stored after every page. A full pull (no cursor)
 //!   runs at first, for a new id, on `CursorAhead` and once a day; at its
@@ -21,6 +21,9 @@
 //!   public DID (`did:plc` or `did:web`), which Prism still never looks up.
 //! - Liveness is set-wide: every labeler is live while the last complete
 //!   pull is within `serve_stale_mins`.
+//! - Cairn Mod Reveal for active moderation labelers: `getRevealHolders
+//!   {labeler}`, each list kept by the labeler's local id; a `400` is no
+//!   holders.
 //! - Logs carry local ids and words, never an id.
 //! - A community labeler (Umbrae v0.8.0) is listed with `community`
 //!   (`{app, key}`) and `policy`. It is held only when `app` is this
@@ -55,17 +58,24 @@ use umbrae_lexicons::validate_labeler_record;
 use super::Umbrae;
 use super::blob::BlobError;
 use super::engine::{RowOut, upsert};
+use crate::aster::holders::{Kept, RevealHolders, apply, read_answer};
 use crate::moderation::cairn::{Answer, Call, CallError, direct_base, xrpc_error};
 use crate::moderation::label_service::LabelService;
 
 pub const LIST_LABELERS: &str = "tools.cairn.umbrae.listLabelers";
 pub const PULL_RECORDS: &str = "tools.cairn.umbrae.pullRecords";
 pub const GET_IMAGE: &str = "tools.cairn.umbrae.getImage";
+pub const GET_REVEAL_HOLDERS: &str = "tools.cairn.umbrae.getRevealHolders";
 /// The kept pull state: the set-wide cursor and when pulls ended.
 pub const CURSOR_KEY: &str = "umbrae_labeler_cursor";
 
 /// The one-time full pull for Umbrae v0.4.3's repost labels.
 pub const V043_FULL_PULL_KEY: &str = "umbrae_v043_full_pull";
+/// A labeler's kept Reveal holders, by its local id.
+#[must_use]
+pub fn holders_key(local_id: i64) -> String {
+    format!("aster_reveal_holders_umbrae_{local_id}")
+}
 /// Records asked per page.
 pub const PAGE: u32 = 500;
 /// A round every 5 minutes; a stream connect starts one when the last is
@@ -206,6 +216,9 @@ pub(crate) struct RoundStatus {
 pub(crate) struct Labelers {
     /// The labeler service; `None`: no Umbrae labelers.
     pub(crate) service: Option<Arc<LabelService>>,
+    /// Who may use Cairn Mod Reveal: each moderation labeler's list is
+    /// kept here.
+    pub(crate) reveal: RevealHolders,
     set: ArcSwap<BTreeMap<i64, Arc<Labeler>>>,
     pull: Mutex<PullState>,
     status: Mutex<RoundStatus>,
@@ -214,9 +227,10 @@ pub(crate) struct Labelers {
 }
 
 impl Labelers {
-    pub(crate) fn new(service: Option<Arc<LabelService>>) -> Self {
+    pub(crate) fn new(service: Option<Arc<LabelService>>, reveal: RevealHolders) -> Self {
         Self {
             service,
+            reveal,
             set: ArcSwap::from_pointee(BTreeMap::new()),
             pull: Mutex::new(PullState::default()),
             status: Mutex::new(RoundStatus::default()),
@@ -409,8 +423,8 @@ impl Umbrae {
         self.labelers.get()
     }
 
-    /// Load the held labelers, the pull state and their audiences at the
-    /// start.
+    /// Load the held labelers, the pull state, their audiences and their
+    /// Reveal lists at the start.
     ///
     /// # Errors
     ///
@@ -455,6 +469,12 @@ impl Umbrae {
         }
         l.set_pull(pull);
         self.load_audiences(l).await?;
+        for lab in l.all().values() {
+            let v: Option<Value> = sqlx::query_scalar("SELECT value FROM worker_state WHERE key = $1").bind(holders_key(lab.local)).fetch_optional(&self.pool).await?;
+            if let Some(kept) = v.and_then(|v| serde_json::from_value::<Kept>(v).ok()).filter(|k| k.service == lab.id) {
+                l.reveal.set_extra(lab.local, Some(kept));
+            }
+        }
         Ok(n)
     }
 
@@ -495,11 +515,17 @@ impl Umbrae {
             set.insert(local, Arc::new(Labeler { local, id: e.id.clone(), kind: e.kind, state: e.state, space, public: e.public, community: e.community, writer: e.writer.clone() }));
         }
         let gone: Vec<(i64, String)> = sqlx::query_as("DELETE FROM private_spaces WHERE kind = 'labeler' AND NOT (uri = ANY($1)) RETURNING id, authority").bind(&uris).fetch_all(&mut *tx).await?;
+        for (local, _) in &gone {
+            sqlx::query("DELETE FROM worker_state WHERE key = $1").bind(holders_key(*local)).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         l.set.store(Arc::new(set));
         rewritten.extend(gone.iter().map(|(_, id)| id.clone()));
         self.rederive_labeled(&rewritten).await?;
         if !gone.is_empty() {
+            for (local, _) in &gone {
+                l.reveal.set_extra(*local, None);
+            }
             let ids: HashSet<String> = gone.iter().map(|(_, id)| id.clone()).collect();
             self.audiences.rcu(|m| {
                 let mut m = HashMap::clone(m);
@@ -671,7 +697,7 @@ impl Umbrae {
         }
     }
 
-    /// One round: the list, then the pull. A failure keeps
+    /// One round: the list, the pull, the Reveal lists. A failure keeps
     /// what is held.
     pub(crate) async fn labeler_round(&self, l: &Labelers) {
         let _one = l.round.lock().await;
@@ -717,6 +743,38 @@ impl Umbrae {
             l.note(|s| s.pull_error = pulled.err());
         }
         l.note(|s| s.at = Some(now));
+        self.reveal_round(l, &service, &base).await;
+    }
+
+    /// Cairn Mod Reveal for Umbrae moderation labelers' moderators: each
+    /// active moderation labeler's holders, kept by its local id; any
+    /// other's list cleared. A `400` is no holders; anything else that is
+    /// not an answer keeps the copy.
+    pub(crate) async fn reveal_round(&self, l: &Labelers, service: &LabelService, base: &str) {
+        for lab in l.all().values() {
+            let clear = || async {
+                l.reveal.set_extra(lab.local, None);
+                let _ = sqlx::query("DELETE FROM worker_state WHERE key = $1").bind(holders_key(lab.local)).execute(&self.pool).await;
+            };
+            if lab.kind != LabelerKind::Moderation || lab.state != LabelerState::Active {
+                clear().await;
+                continue;
+            }
+            let answer = service.calls.call(Call::post(&service.key, &service.did, base, GET_REVEAL_HOLDERS, &json!({"labeler": lab.id}), TIMEOUT, LIST_CAP)).await;
+            if answer.as_ref().is_ok_and(|a| a.status == 400) {
+                clear().await;
+                continue;
+            }
+            let read = read_answer(answer, &lab.id);
+            let before = l.reveal.extra(lab.local).unwrap_or_else(|| Kept::empty(&lab.id));
+            let after = apply(before, &read, Utc::now());
+            let _ = sqlx::query("INSERT INTO worker_state (key, value, updated_at) VALUES ($1, $2, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()")
+                .bind(holders_key(lab.local))
+                .bind(sqlx::types::Json(&after))
+                .execute(&self.pool)
+                .await;
+            l.reveal.set_extra(lab.local, Some(after));
+        }
     }
 
     /// Run the rounds until aborted: at once, every 5 minutes, and when the

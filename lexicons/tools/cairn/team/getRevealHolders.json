@@ -1,0 +1,33 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.getRevealHolders",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Who may use Reveal in Horizon, through prism, on this moderation labeler's kryphocron posts: the members holding horizon.reveal on it. Served on each moderation labeler's public origin. prism only: a service JWT whose iss is cairn's configured prism DID and whose aud is the labeler's public DID. The answer carries an ETag; If-None-Match with it answers 304.",
+      "parameters": {
+        "type": "params",
+        "properties": {
+          "labeler": { "type": "string", "format": "did", "description": "Optional; given, it must be this origin's labeler's public DID." }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler", "holders", "updatedAt"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did", "description": "The labeler's public DID." },
+            "twin": { "type": "string", "format": "did", "description": "Its kryphocron twin's DID, when it has one." },
+            "holders": { "type": "array", "items": { "type": "string", "format": "did" }, "description": "Every enabled member whose effective permissions on the labeler hold horizon.reveal, sorted, each once." },
+            "updatedAt": { "type": "string", "format": "datetime", "description": "When the holder list last changed." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "labeler is not this origin's labeler." },
+        { "name": "AuthenticationRequired", "description": "Not prism's service JWT for this labeler and method." }
+      ]
+    }
+  }
+}

@@ -354,6 +354,9 @@ pub struct HealthInputs {
     pub counts: Option<Arc<crate::counts::FoldStatus>>,
     /// The moderation services' kept profiles and label definitions.
     pub profiles: Option<crate::moderation::profiles::Profiles>,
+    /// Who may use Cairn Mod Reveal: the label service's kept Reveal
+    /// holders and the Umbrae labeler groups' lists.
+    pub aster_holders: Option<crate::aster::holders::RevealHolders>,
     /// Umbrae, when `[umbrae]` is on.
     pub(crate) umbrae: Option<crate::private_tier::umbrae::health::UmbraeHealth>,
     /// Verification badges (used while `verification.enabled` is on).
@@ -486,7 +489,47 @@ pub struct Inputs {
     pub profiles: Option<crate::moderation::profiles::Profiles>,
     /// The label service and its last check.
     pub label_requests: Option<LabelRequestFacts>,
+    /// Who may use Cairn Mod Reveal: the label service's kept Reveal
+    /// holders.
+    pub aster_holders: Option<crate::aster::holders::RevealHolders>,
 }
+
+/// The "Reveal (Moderation)" check: fine without a label service and
+/// while the label service's list reads well; a note before the first
+/// read, while the service does not serve the list, and for a failure
+/// under an hour old; a warning when reading it has failed for over an
+/// hour. Never a problem.
+#[must_use]
+pub fn reveal_holders_check(h: Option<&crate::aster::holders::RevealHolders>, now: DateTime<Utc>) -> Check {
+    use crate::aster::holders::outcome;
+
+    const NAME: &str = "Reveal (Moderation)";
+    let Some(h) = h else {
+        return Check::no_data(NAME, "who may use it is not connected to these pages.");
+    };
+    let Some(service) = h.service() else {
+        return Check::new(NAME, Level::Ok, "No label service is set: no cairn team's Reveal list is read.");
+    };
+    let Some(c) = h.copy() else {
+        return Check::new(NAME, Level::Info, format!("{service}'s Reveal list has not been read yet: it grants nobody.")).link(REVEAL_LINK.0, REVEAL_LINK.1);
+    };
+    let kept = if c.read() { "the last list read is used" } else { "it grants nobody" };
+    let check = match c.outcome.as_str() {
+        outcome::OK => {
+            let n = c.holders.len();
+            Check::new(NAME, Level::Ok, format!("{service}'s team names {n} moderator{}.", if n == 1 { "" } else { "s" }))
+        }
+        outcome::NOT_SERVED => Check::new(NAME, Level::Info, format!("{service} does not serve its Reveal list: {kept}.")),
+        word if c.failing_since.is_some_and(|t| now - t > TimeDelta::hours(1)) => {
+            Check::new(NAME, Level::Amber, format!("Reading {service}'s Reveal list has failed ({word}) for over an hour: {kept}."))
+        }
+        word => Check::new(NAME, Level::Info, format!("Reading {service}'s Reveal list failed ({word}): {kept}.")),
+    };
+    check.link(REVEAL_LINK.0, REVEAL_LINK.1)
+}
+
+/// Where the Reveal (Moderation) check links, and the link's words.
+const REVEAL_LINK: (&str, &str) = ("/admin/labels", "Labels");
 
 /// What the Label requests check reads.
 #[derive(Debug, Clone, Default)]
@@ -1054,6 +1097,7 @@ pub fn checks(i: &Inputs, ring: &Ring) -> Vec<Check> {
     out.push(moderation_check(i.moderation.as_ref(), Role::Kryphocron, Utc::now()));
     out.push(definitions_check(i.profiles.as_ref(), Utc::now()));
     out.push(label_requests_check(i.label_requests.as_ref(), Utc::now()));
+    out.push(reveal_holders_check(i.aster_holders.as_ref(), Utc::now()));
 
     out.push(match latest.as_ref().and_then(|s| s.sum(crate::indexing::public_sweep::METRIC_STALLED)) {
         None => Check::no_data("Public data clean-up", "nothing is being deleted, or it has not been measured yet."),
@@ -1309,6 +1353,7 @@ pub async fn gather(state: &AdminState, banners: Banners) -> Vec<Check> {
         values_overdue,
         profiles: state.health.profiles.clone(),
         label_requests,
+        aster_holders: state.health.aster_holders.clone(),
         failed_jobs,
         unavailable_accounts,
         members_not_ready,
@@ -1666,6 +1711,7 @@ mod tests {
             values_overdue: Some(2),
             profiles: None,
             label_requests: None,
+            aster_holders: None,
         };
         let all = checks(&inputs, &ring);
         let get = |name: &str, text: &str| all.iter().find(|c| c.name == name && c.text.contains(text)).unwrap_or_else(|| panic!("{name}: {all:#?}")).level;
