@@ -68,17 +68,17 @@ async fn every_menu_item_renders() {
     // A tag makes the title differ from the h1.
     let blocks = get(&alice, &format!("{}/admin/blocks", h.base)).await;
     assert!(blocks.body.contains("<title>Blocks · Farsight · Horizon-Prism admin</title>") && blocks.body.contains("<h1>Blocks</h1>"), "{}", blocks.body);
-    // The tabs: each h1 "Communities", their own titles, one tab marked.
+    // The tabs: each h1 "Bans", their own titles, one tab marked.
     for (path, title, current) in [
-        ("/admin/communities", "Communities · Refract", "Communities"),
-        ("/admin/communities/accounts", "Accounts · Communities · Refract", "Accounts"),
-        ("/admin/communities/pending", "Pending ends · Communities · Refract", "Pending ends"),
+        ("/admin/communities", "Bans · Refract", "Bans"),
+        ("/admin/communities/accounts", "Accounts · Bans · Refract", "Accounts"),
+        ("/admin/communities/pending", "Pending ends · Bans · Refract", "Pending ends"),
     ] {
         let page = get(&alice, &format!("{}{path}", h.base)).await;
         assert_eq!(page.status, 200, "{path}");
-        assert!(page.body.contains("<h1>Communities</h1>") && page.body.contains(&format!("<title>{title} · Horizon-Prism admin</title>")), "{path}: {}", page.body);
+        assert!(page.body.contains("<h1>Bans</h1>") && page.body.contains(&format!("<title>{title} · Horizon-Prism admin</title>")), "{path}: {}", page.body);
         assert!(page.body.contains("<p class=\"eyebrow\">Moderation · Refract</p>"), "{path}");
-        let tabs = &page.body[page.body.find("<nav class=\"tabs\" aria-label=\"Communities · Refract\">").expect("tabs")..];
+        let tabs = &page.body[page.body.find("<nav class=\"tabs\" aria-label=\"Bans · Refract\">").expect("tabs")..];
         let tabs = &tabs[..tabs.find("</nav>").expect("tabs end")];
         assert_eq!(tabs.matches("aria-current").count(), 1, "{tabs}");
         assert!(tabs.contains(&format!("aria-current=\"page\">{current}</a>")), "{tabs}");
@@ -109,7 +109,7 @@ async fn the_sidebar_markup_is_the_mocks() {
             &[
                 ("/admin/labels", "Labels", Some("Cairn/Ozone")),
                 ("/admin/blocks", "Blocks", Some("Farsight")),
-                ("/admin/communities", "Communities", Some("Refract")),
+                ("/admin/communities", "Bans", Some("Refract")),
                 ("/admin/thread-lens", "Thread Lens", None),
             ],
         ),
@@ -658,7 +658,7 @@ async fn seed(h: &Harness) {
 }
 
 /// The configuration of the frame's page tests: a relay and a listed
-/// community, so Relays' and the Communities tab's tables have rows.
+/// community, so Relays' and the Bans tab's tables have rows.
 fn frame_config() -> crate::config::FileConfig {
     let mut file = test_support::no_auto_join();
     file.firehose.relay_labels =
@@ -1053,9 +1053,9 @@ async fn sub_pages_mark_their_parent() {
     seed(&h).await;
     let alice = complete_setup(&h, ALICE).await;
     for (path, item) in [
-        ("/admin/communities/accounts".to_string(), "Communities"),
-        (menu::account_href(BOB), "Communities"),
-        ("/admin/communities/pending".to_string(), "Communities"),
+        ("/admin/communities/accounts".to_string(), "Bans"),
+        (menu::account_href(BOB), "Bans"),
+        ("/admin/communities/pending".to_string(), "Bans"),
         ("/admin/settings/installed".to_string(), "All settings"),
         ("/admin/settings/running".to_string(), "All settings"),
     ] {

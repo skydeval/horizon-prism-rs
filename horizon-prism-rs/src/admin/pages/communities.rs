@@ -1,4 +1,4 @@
-//! Communities · Refract, its Communities tab (`/admin/communities`): the
+//! Bans · Refract, its Bans tab (`/admin/communities`): the
 //! accounts
 //! Prism keeps serving because a listed community still hosts them after
 //! Bluesky took them down.
@@ -288,7 +288,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         &CommunitiesPage {
             css: css(),
             nav: Some(Nav::tab_with(&op, Tab::Communities, pending)),
-            title: "Communities".to_string(),
+            title: "Bans".to_string(),
             enabled,
             communities: list
                 .iter()

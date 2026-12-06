@@ -138,7 +138,7 @@ async fn instance_page_and_lexicons() {
         // What it serves: one paragraph each, leading to its page.
         "Public data is being turned on: Prism is refilling it, and answers public requests when that is done. — <a href=\"/admin/indexing\">Indexing</a>",
         "Prism applies its own labels, as did:web:prism.example.com, and follows no labeler&#39;s stream. Restored accounts also carry the labels of their community&#39;s labeler (1 community has one). — <a href=\"/admin/labels\">Labels</a>",
-        "Refract is on: accounts other communities still host stay readable, for 2 listed communities (1 in use). — <a href=\"/admin/communities\">Communities</a>",
+        "Refract is on: accounts other communities still host stay readable, for 2 listed communities (1 in use). — <a href=\"/admin/communities\">Bans</a>",
         "Moderation policy: Not configured",
         // For developers.
         "test.instance.served",

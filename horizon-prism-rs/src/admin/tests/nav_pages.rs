@@ -63,7 +63,7 @@ pub(super) fn post_forms(body: &str) -> Vec<(String, Option<String>, String)> {
 }
 
 /// Each nested screen has its trail and a back link to its parent; no
-/// menu page, Appearance or the Communities tab has one. Every form a page
+/// menu page, Appearance or the Bans tab has one. Every form a page
 /// posts names the page as its way back.
 #[tokio::test]
 async fn nested_screens_have_trails() {
@@ -100,10 +100,10 @@ async fn nested_screens_have_trails() {
     let account = menu::account_href(BOB);
     let command = format!("/admin/commands/{id}");
     for (path, trail, current) in [
-        (Tab::Accounts.href().to_string(), vec![pair("/admin/communities", "Communities")], "Accounts"),
-        (format!("{}?state=restored", Tab::Accounts.href()), vec![pair("/admin/communities", "Communities")], "Accounts"),
-        (Tab::Pending.href().to_string(), vec![pair("/admin/communities", "Communities")], "Pending ends"),
-        (account.clone(), vec![pair("/admin/communities", "Communities"), pair("/admin/communities/accounts", "Accounts")], "handle not found"),
+        (Tab::Accounts.href().to_string(), vec![pair("/admin/communities", "Bans")], "Accounts"),
+        (format!("{}?state=restored", Tab::Accounts.href()), vec![pair("/admin/communities", "Bans")], "Accounts"),
+        (Tab::Pending.href().to_string(), vec![pair("/admin/communities", "Bans")], "Pending ends"),
+        (account.clone(), vec![pair("/admin/communities", "Bans"), pair("/admin/communities/accounts", "Accounts")], "handle not found"),
         (command.clone(), vec![pair("/admin/audit", "Audit log")], "Command"),
         ("/admin/settings/installed".to_string(), vec![pair("/admin/settings", "All settings")], "Set when Prism was installed"),
         ("/admin/settings/running".to_string(), vec![pair("/admin/settings", "All settings")], "Everything Prism is running with"),
@@ -127,7 +127,7 @@ async fn nested_screens_have_trails() {
     let asked = post(&alice, &format!("{}/admin/communities/accounts/end", h.base), &[("csrf", &csrf_of(&get(&alice, &format!("{}{account}", h.base)).await)), ("did", BOB), ("back", &account)]).await;
     assert_eq!(asked.status, 200, "{}", asked.body);
     let (links, cur) = crumbs(&asked.body).expect("trail");
-    assert_eq!(links, [pair("/admin/communities", "Communities"), pair("/admin/communities/accounts", "Accounts"), pair(&account, "Account")]);
+    assert_eq!(links, [pair("/admin/communities", "Bans"), pair("/admin/communities/accounts", "Accounts"), pair(&account, "Account")]);
     assert_eq!(cur, "Remove a restored account");
     assert_eq!(back_link(&asked.body), Some((account.clone(), "← Account".to_string())));
     // The tabs keep their mark.

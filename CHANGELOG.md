@@ -63,6 +63,7 @@ released.
   one that is open or by request answers anyone who names its key.
 - Admin pages show every account by its current handle, or "handle not
   found" with the DID, never a DID alone.
+- The Refract admin page (Moderation) is called Bans.
 - `unspecced.live_now` takes a handle or a DID on each line and shows its
   accounts by handle.
 

@@ -1,4 +1,4 @@
-//! Communities · Refract, its Accounts tab (`/admin/communities/accounts`;
+//! Bans · Refract, its Accounts tab (`/admin/communities/accounts`;
 //! the old `/admin/refract` redirects): every account
 //! Refract knows, with its community, state, checks and, once restored, how
 //! far the fetch of its history has got. Add an account (a handle or a
@@ -501,7 +501,7 @@ pub async fn account(
 /// The refusal of a check while Refract is off: the command would fail.
 fn off(state: &AdminState, op: &Operator, ret: &Return) -> Option<Response> {
     (!state.settings.live.load().refract_enabled).then(|| {
-        super::draft_back(state, op, ret, Vec::new(), super::problem("Refract is off, so nothing is checked. Turn it on on the Communities tab first."))
+        super::draft_back(state, op, ret, Vec::new(), super::problem("Refract is off, so nothing is checked. Turn it on on the Bans tab first."))
     })
 }
 

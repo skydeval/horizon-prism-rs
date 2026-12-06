@@ -93,7 +93,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::LookUp, "/admin/lookup", "Look up", None, Some(SectionKey::People)),
     page(PageId::Labels, "/admin/labels", "Labels", Some("Cairn/Ozone"), Some(SectionKey::Moderation)),
     page(PageId::Blocks, "/admin/blocks", "Blocks", Some("Farsight"), Some(SectionKey::Moderation)),
-    page(PageId::Communities, "/admin/communities", "Communities", Some("Refract"), Some(SectionKey::Moderation)),
+    page(PageId::Communities, "/admin/communities", "Bans", Some("Refract"), Some(SectionKey::Moderation)),
     page(PageId::ThreadLens, "/admin/thread-lens", "Thread Lens", None, Some(SectionKey::Moderation)),
     page(PageId::Music, "/admin/modules/music", "Music", Some("Horizon Amp"), Some(SectionKey::Modules)),
     page(PageId::Verification, "/admin/modules/verification", "Verification", None, Some(SectionKey::Modules)),
@@ -133,7 +133,7 @@ pub const MENU: &[(SectionKey, &[PageId])] = &[
     (SectionKey::System, &[PageId::Health, PageId::Stats, PageId::About, PageId::Audit, PageId::Settings]),
 ];
 
-/// A tab of Communities · Refract.
+/// A tab of Bans · Refract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
     Communities,
@@ -157,7 +157,7 @@ impl Tab {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Self::Communities => "Communities",
+            Self::Communities => "Bans",
             Self::Accounts => "Accounts",
             Self::Pending => "Pending ends",
         }
@@ -607,14 +607,14 @@ mod tests {
         assert_eq!(PageId::Private.eyebrow(), "Kryphocron and Umbrae · kryphocron");
         assert_eq!(PageId::Settings.eyebrow(), "System");
         assert_eq!(PageId::Appearance.eyebrow(), "Your account");
-        assert_eq!(Tab::Communities.title(), "Communities · Refract");
-        assert_eq!(Tab::Accounts.title(), "Accounts · Communities · Refract");
+        assert_eq!(Tab::Communities.title(), "Bans · Refract");
+        assert_eq!(Tab::Accounts.title(), "Accounts · Bans · Refract");
         assert!(PageId::Blocks.built() && PageId::Appearance.built() && PageId::Relays.built() && PageId::Limits.built());
         assert_eq!(PageId::AccountLookups.title(), "Account lookups · lodestar");
         assert_eq!(PageId::AccountLookups.eyebrow(), "Network · lodestar");
         assert_eq!(PageId::Private.title(), "Kryphocron posts · kryphocron");
         assert!(Tab::Accounts.built() && Tab::Pending.built() && PageId::ThreadLens.built());
-        assert_eq!(Tab::Pending.title(), "Pending ends · Communities · Refract");
+        assert_eq!(Tab::Pending.title(), "Pending ends · Bans · Refract");
     }
 
     #[test]
@@ -734,11 +734,11 @@ mod tests {
         assert!(trail("/admin/members?page=2").is_empty());
         // Music's path looks nested, but it is a menu page.
         assert!(trail("/admin/modules/music").is_empty());
-        assert_eq!(names("/admin/communities/accounts?state=restored"), [pair("/admin/communities", "Communities")]);
-        assert_eq!(names("/admin/communities/pending"), [pair("/admin/communities", "Communities")]);
+        assert_eq!(names("/admin/communities/accounts?state=restored"), [pair("/admin/communities", "Bans")]);
+        assert_eq!(names("/admin/communities/pending"), [pair("/admin/communities", "Bans")]);
         assert_eq!(
             names("/admin/communities/accounts/did:plc:abc"),
-            [pair("/admin/communities", "Communities"), pair("/admin/communities/accounts", "Accounts")]
+            [pair("/admin/communities", "Bans"), pair("/admin/communities/accounts", "Accounts")]
         );
         assert_eq!(names("/admin/commands/12"), [pair("/admin/audit", "Audit log")]);
         assert_eq!(names("/admin/settings/installed"), [pair("/admin/settings", "All settings")]);

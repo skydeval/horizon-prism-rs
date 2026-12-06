@@ -6,7 +6,7 @@
 <p><code>{{ did }}</code> · <a href="/admin/communities/accounts">All accounts</a> · <a href="{{ lookup }}">Look up</a></p>
 {% call m::refreshed(nav, "account-state", false) %}{% endcall %}
 {% if !enabled %}
-<div class="banner">Refract is off: nothing is checked and no account is kept. Turn it on on <a href="/admin/communities">the Communities tab</a>.</div>
+<div class="banner">Refract is off: nothing is checked and no account is kept. Turn it on on <a href="/admin/communities">the Bans tab</a>.</div>
 {% endif %}
 {% if !pending.is_empty() %}
 <div class="banner">Hidden while a pending end runs: {% for p in pending %}<code>{{ p }}</code>{% if !loop.last %}, {% endif %}{% endfor %}. See <a href="/admin/communities/pending">Pending ends</a>.</div>

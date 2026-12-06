@@ -187,15 +187,15 @@ async fn communities_page() {
     sqlx::query("INSERT INTO refract_pending (scope) VALUES ('feature')").execute(p).await.expect("pending");
     let page = get(&alice, &format!("{}/admin/communities", h.base)).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert_eq!(current_item(&page.body), Some(("Communities".to_string(), "page".to_string())), "{}", page.body);
+    assert_eq!(current_item(&page.body), Some(("Bans".to_string(), "page".to_string())), "{}", page.body);
     for text in [
         "<strong>community-a</strong>",
         "1 pending end, hidden now and ended unless kept — <a href=\"/admin/communities/pending\">Pending ends</a>",
         "Add a community",
-        "<title>Communities · Refract · Horizon-Prism admin</title>",
+        "<title>Bans · Refract · Horizon-Prism admin</title>",
         "<p class=\"eyebrow\">Moderation · Refract</p>",
-        "<h1>Communities</h1>",
-        "<nav class=\"tabs\" aria-label=\"Communities · Refract\"><a href=\"/admin/communities\" aria-current=\"page\">Communities</a><a href=\"/admin/communities/accounts\">Accounts</a><a href=\"/admin/communities/pending\">Pending ends<span class=\"pill\">1</span></a></nav>",
+        "<h1>Bans</h1>",
+        "<nav class=\"tabs\" aria-label=\"Bans · Refract\"><a href=\"/admin/communities\" aria-current=\"page\">Bans</a><a href=\"/admin/communities/accounts\">Accounts</a><a href=\"/admin/communities/pending\">Pending ends<span class=\"pill\">1</span></a></nav>",
         "on <a href=\"/admin/communities/accounts\">the Accounts tab</a>",
     ] {
         assert!(page.body.contains(text), "{text}: {}", page.body);
@@ -205,11 +205,11 @@ async fn communities_page() {
     assert!(!page.body.contains("action=\"/admin/communities/keep\"") && !page.body.contains("<th class=\"name\">Why</th>"), "{}", page.body);
     let tab = get(&alice, &format!("{}/admin/communities/pending", h.base)).await;
     assert_eq!(tab.status, 200, "{}", tab.body);
-    assert_eq!(current_item(&tab.body), Some(("Communities".to_string(), "true".to_string())), "{}", tab.body);
+    assert_eq!(current_item(&tab.body), Some(("Bans".to_string(), "true".to_string())), "{}", tab.body);
     for text in [
-        "<title>Pending ends · Communities · Refract · Horizon-Prism admin</title>",
+        "<title>Pending ends · Bans · Refract · Horizon-Prism admin</title>",
         "<p class=\"eyebrow\">Moderation · Refract</p>",
-        "<h1>Communities</h1>",
+        "<h1>Bans</h1>",
         "<a href=\"/admin/communities/pending\" aria-current=\"page\">Pending ends<span class=\"pill\">1</span></a>",
         "<code class=\"chip\">feature</code>",
         "action=\"/admin/communities/keep\"",
@@ -238,7 +238,7 @@ async fn communities_page() {
     h.db.drop_db().await;
 }
 
-/// The Accounts tab of Communities · Refract: the list with its state
+/// The Accounts tab of Bans · Refract: the list with its state
 /// filter and history progress; adding by handle and by DID (refused while
 /// Refract is off); an account's page; check again; a removal typed with
 /// the handle and offered only for restored accounts; the command's page
@@ -279,10 +279,10 @@ async fn refract_accounts_page() {
     // Off: everything listed, said plainly, and nothing can be added.
     let page = get(&alice, &list).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert_eq!(current_item(&page.body), Some(("Communities".to_string(), "true".to_string())), "{}", page.body);
+    assert_eq!(current_item(&page.body), Some(("Bans".to_string(), "true".to_string())), "{}", page.body);
     for text in [
-        "<title>Accounts · Communities · Refract · Horizon-Prism admin</title>",
-        "<h1>Communities</h1>",
+        "<title>Accounts · Bans · Refract · Horizon-Prism admin</title>",
+        "<h1>Bans</h1>",
         "<a href=\"/admin/communities/accounts\" aria-current=\"page\">Accounts</a>",
         "action=\"/admin/communities/accounts\"",
         "Refract is off",
@@ -324,7 +324,7 @@ async fn refract_accounts_page() {
     // The account's page: what `admin refract show` gives.
     let detail = get(&alice, &url(BOB)).await;
     assert_eq!(detail.status, 200, "{}", detail.body);
-    assert_eq!(current_item(&detail.body), Some(("Communities".to_string(), "true".to_string())), "{}", detail.body);
+    assert_eq!(current_item(&detail.body), Some(("Bans".to_string(), "true".to_string())), "{}", detail.body);
     for text in [
         "<p class=\"eyebrow\">Moderation · Refract</p>",
         "<a href=\"/admin/communities/accounts\">All accounts</a>",

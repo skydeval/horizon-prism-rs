@@ -872,7 +872,7 @@ async fn the_command_page_leads_back() {
         ("community.reindex_retry_secs", "7", "/admin/members?open=advanced#s-community-reindex_retry_secs", "Back to Members"),
         ("threadlens.access", "members", "/admin/thread-lens#s-threadlens-access", "Back to Thread Lens"),
         ("farsight.burst", "77", "/admin/blocks?open=advanced#s-farsight-rate_per_sec", "Back to Blocks"),
-        ("rate_limits.refract.burst", "77", "/admin/communities?open=advanced#s-rate_limits-refract-per_sec", "Back to Communities"),
+        ("rate_limits.refract.burst", "77", "/admin/communities?open=advanced#s-rate_limits-refract-per_sec", "Back to Bans"),
         ("indexing.fill_max_wait_hours", "5", "/admin/indexing#s-indexing-fill_max_wait_hours", "Back to Indexing"),
         ("retention.notification_days", "9", "/admin/storage#s-retention-notification_days", "Back to Storage"),
         ("scope.sweep_max_purges", "9", "/admin/storage?open=advanced#s-scope-sweep_max_purges", "Back to Storage"),
@@ -1073,12 +1073,12 @@ async fn look_up_shows_refract() {
     h.identity.set(CAROL, PDS);
     let bob = get(&alice, &format!("{}/admin/lookup?q={BOB}", h.base)).await;
     assert_eq!(bob.status, 200, "{}", bob.body);
-    let card = &bob.body[bob.body.find("<h3>Communities · Refract</h3>").expect("card")..];
+    let card = &bob.body[bob.body.find("<h3>Bans · Refract</h3>").expect("card")..];
     let card = &card[..card.find("See the account</a>").map_or(card.len(), |e| e + "See the account</a>".len())];
     assert!(card.contains("restored: kept and served") && card.contains("community-a"), "{card}");
     assert!(card.contains(&format!("<a href=\"/admin/communities/accounts/{BOB}\">See the account</a>")), "{card}");
     let carol = get(&alice, &format!("{}/admin/lookup?q={CAROL}", h.base)).await;
     assert_eq!(carol.status, 200, "{}", carol.body);
-    assert!(!carol.body.contains("<h3>Communities · Refract</h3>"), "{}", carol.body);
+    assert!(!carol.body.contains("<h3>Bans · Refract</h3>"), "{}", carol.body);
     h.db.drop_db().await;
 }
