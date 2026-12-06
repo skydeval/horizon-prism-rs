@@ -1,0 +1,49 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.aster.getPostThread",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Get the thread around a post as a signed-out reader of this AppView would see it: no viewer state, whatever blocks there are between the caller and its authors. Nodes are as threadLens.getThread gives them, never bridged; a post the AppView's moderation hides is a not-found gap, or left out among the replies. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["uri"],
+          "properties": {
+            "uri": { "type": "string", "format": "at-uri", "description": "The anchor: an app.bsky.feed.post record, in DID form." },
+            "depth": { "type": "integer", "description": "How many levels of replies to include.", "default": 6, "minimum": 0, "maximum": 1000 },
+            "parentHeight": { "type": "integer", "description": "How many levels of parent posts to include.", "default": 80, "minimum": 0, "maximum": 1000 }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["anchor", "nodes", "truncated"],
+          "properties": {
+            "anchor": { "type": "string", "format": "at-uri" },
+            "nodes": {
+              "type": "array",
+              "description": "The parent chain, root-most first; the anchor; then replies, level by level.",
+              "items": {
+                "type": "union",
+                "refs": [
+                  "app.nearhorizon.threadLens.defs#postNode",
+                  "app.nearhorizon.threadLens.defs#gapNode"
+                ]
+              }
+            },
+            "truncated": { "type": "boolean", "description": "True when some node carries moreParents or moreReplies: ask again anchored there." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "Malformed request body, a uri that is not an app.bsky.feed.post at-uri in DID form, or depth or parentHeight out of range." },
+        { "name": "NotPermitted", "description": "The caller does not hold Cairn Mod's Reveal permission." },
+        { "name": "Unavailable", "description": "The call could not be completed now; try again." }
+      ]
+    }
+  }
+}

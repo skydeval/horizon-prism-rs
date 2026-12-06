@@ -23,7 +23,7 @@ pub const GET_ACTOR_LIKES: &str = "app.bsky.feed.getActorLikes";
 pub const GET_AUTHOR_POLLS: &str = "app.nearhorizon.feed.getAuthorPolls";
 
 // The lexicon's known values at `b3d7c33` (design-v3 §11 G-2).
-const FILTERS: [&str; 5] = [
+pub const FILTERS: [&str; 5] = [
     "posts_with_replies",
     "posts_no_replies",
     "posts_with_media",

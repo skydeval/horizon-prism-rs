@@ -1,0 +1,41 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.aster.getFollowers",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Get an account's followers as a signed-out reader of this AppView would see them, as app.bsky.graph.getFollowers does: no viewer state, and no account left out for a block with the caller. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["actor"],
+          "properties": {
+            "actor": { "type": "string", "format": "at-identifier", "description": "Handle or DID of the account." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+            "cursor": { "type": "string" }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["subject", "followers"],
+          "properties": {
+            "subject": { "type": "ref", "ref": "app.bsky.actor.defs#profileView" },
+            "cursor": { "type": "string" },
+            "followers": { "type": "array", "items": { "type": "ref", "ref": "app.bsky.actor.defs#profileView" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "Malformed request body, an actor that is neither a DID nor a handle, or no such profile ('Profile not found')." },
+        { "name": "AccountTakedown", "description": "The account is taken down or suspended." },
+        { "name": "AccountDeactivated", "description": "The account is deactivated." },
+        { "name": "NotPermitted", "description": "The caller does not hold Cairn Mod's Reveal permission." },
+        { "name": "Unavailable", "description": "The call could not be completed now; try again." }
+      ]
+    }
+  }
+}

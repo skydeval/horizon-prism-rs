@@ -200,6 +200,7 @@ impl PrivateState {
                 retry_max_secs: cfg.degraded_retry_max_secs,
                 scope: Some(scope),
                 farsight,
+                unblocked: None,
             },
             floors: Floors {
                 get_posts: Duration::from_millis(cfg.floor_ms.get_posts),
@@ -1435,9 +1436,28 @@ pub async fn get_author_feed(
         return Err(XrpcError::invalid("Error: actor must be a valid did"));
     }
     let limit = feed_limit(&p)?;
+    let ip = request_ip(&s.app, &headers, peer);
+    let page = AuthorPage { method: GET_AUTHOR_FEED, actor: &actor, limit, filter: p.one("filter"), cursor: p.one("cursor") };
+    author_page(&s, &caller, ip, page, start, gate).await
+}
+
+/// One `getAuthorFeed` page's request, parsed but for the filter and the
+/// cursor.
+pub(crate) struct AuthorPage<'a> {
+    /// The method the cursor is sealed to.
+    pub method: &'static str,
+    pub actor: &'a str,
+    pub limit: usize,
+    pub filter: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+}
+
+/// `getAuthorFeed`'s page from its filter on: the cursor, the feed, the
+/// floor. `gate` is how long the gate took from `start`.
+async fn author_page(s: &PrivateState, caller: &VerifiedCaller, ip: IpAddr, page: AuthorPage<'_>, start: Instant, gate: Duration) -> Result<Response, XrpcError> {
     // P-20 (§4.14): normalized, so an absent and an explicit default give
     // the same cursor binding (§3.6).
-    let (filter, by) = match p.one("filter").unwrap_or(POSTS_WITH_REPLIES) {
+    let (filter, by) = match page.filter.unwrap_or(POSTS_WITH_REPLIES) {
         f @ POSTS_WITH_REPLIES => (f, AuthorFilter::Replies),
         f @ POSTS_AND_AUTHOR_THREADS => (f, AuthorFilter::OwnThreads),
         f @ POSTS_WITH_MEDIA => (f, AuthorFilter::Media),
@@ -1448,20 +1468,45 @@ pub async fn get_author_feed(
             ));
         }
     };
-    let aad = sealed::aad(GET_AUTHOR_FEED, &caller.did, &actor, filter);
-    let after = sealed::open(&s.cursor_key, &aad, p.one("cursor"))?;
-    let ip = request_ip(&s.app, &headers, peer);
-    let of = FeedOf::Author { actor: &actor, filter: by };
+    let aad = sealed::aad(page.method, &caller.did, page.actor, filter);
+    let after = sealed::open(&s.cursor_key, &aad, page.cursor)?;
+    let of = FeedOf::Author { actor: page.actor, filter: by };
     let rs = RequestState::new(&s.env);
-    let (result, timed) = stages::run(feed_body(&s, &rs, &caller, ip, of, limit, after, &aad, start)).await;
+    let (result, timed) = stages::run(feed_body(s, &rs, caller, ip, of, page.limit, after, &aad, start)).await;
     floor("getAuthorFeed", start, gate, &timed, s.floors.get_author_feed).await;
     note_page("getAuthorFeed", &result);
     result.map(|b| ok(b.with_signals(rs.signals())))
 }
 
+/// `app.nearhorizon.aster.getPrivateAuthorFeed`'s page, for a caller the
+/// Cairn Mod Reveal module has admitted: `getAuthorFeed`'s page of `page.actor` for
+/// `caller`, with every block between the two set aside, either way and by
+/// list. Everything else applies as for `getAuthorFeed`: the audiences, as
+/// for the caller; the moderation gate; the takedowns; the kryphocron
+/// moderation labels; blocks with any other account. The caller must be a
+/// ready member, as for `getAuthorFeed`.
+///
+/// # Errors
+///
+/// `NotEnrolled`, `NotReady`, `Reindexing`, `InvalidRequest` and the
+/// read's own.
+pub(crate) async fn unblocked_author_feed(s: &PrivateState, caller: &VerifiedCaller, ip: IpAddr, page: AuthorPage<'_>) -> Result<Response, XrpcError> {
+    let start = Instant::now();
+    crate::xrpc::auth::private_ready(&s.app, &caller.did).await?;
+    let gate = start.elapsed();
+    let mut s = s.clone();
+    s.env.unblocked = Some(page.actor.to_string());
+    author_page(&s, caller, ip, page, start, gate).await
+}
+
 /// `limit` 1–50, default 30: the feeds and `getReplies`.
 fn feed_limit(p: &Params) -> Result<usize, XrpcError> {
-    match p.u32("limit")?.unwrap_or(30) {
+    feed_limit_of(p.u32("limit")?)
+}
+
+/// [`feed_limit`] of a given `limit`.
+pub(crate) fn feed_limit_of(limit: Option<u32>) -> Result<usize, XrpcError> {
+    match limit.unwrap_or(30) {
         l @ 1..=50 => Ok(l as usize),
         _ => Err(XrpcError::invalid("Error: limit must be between 1 and 50")),
     }

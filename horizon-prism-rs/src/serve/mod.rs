@@ -1550,6 +1550,13 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .map_or_else(crate::cursor_key::CursorKey::generated, |key| crate::cursor_key::CursorKey::new(key.expose())),
         outline: outline_reader,
     };
+    let aster = crate::aster::AsterState {
+        app: app.clone(),
+        ladder: thread_lens.ladder.clone(),
+        thread: thread_lens.cfg.clone(),
+        cursor_key: thread_lens.cursor_key.clone(),
+        private: Some(private_state.clone()),
+    };
     let index = crate::xrpc::handlers::index::IndexState {
         app: app.clone(),
         source,
@@ -1626,6 +1633,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(umbrae_routes)
         .merge(crate::constellation::resolve_did::router(resolve_did))
         .merge(crate::threadlens::router(thread_lens))
+        .merge(crate::aster::router(aster))
         .merge(crate::refract::handlers::router(crate::refract::handlers::RefractState {
             app: app.clone(),
             refract: refract.clone(),

@@ -63,6 +63,8 @@ mod moderation_reads;
 mod shown_labels;
 // Farsight's word on pairs with a non-member side (blocks-check plan).
 mod farsight_gate;
+// The Cairn Mod Reveal read of kryphocron posts past a block.
+mod aster;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

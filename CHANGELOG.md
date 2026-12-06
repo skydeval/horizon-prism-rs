@@ -32,6 +32,11 @@ released.
   `tools.umbrae.space` reads, `listSpaces` and `putDelegations`; the
   `tools.umbrae.notification` methods, `tools.umbrae.actor.getProfiles` and
   `tools.umbrae.private.getPostThread`.
+- **Cairn Mod Reveal**, a moderation feature integration with Cairn Mod:
+  moderators holding cairn's Reveal permission can view posts, threads,
+  profiles, feeds and follows past blocks, as a signed-out reader sees them
+  (`app.nearhorizon.aster.*`, request class `rate_limits.aster`). Requires
+  a cairn label service (`moderation.label_service`).
 
 ### Changed
 

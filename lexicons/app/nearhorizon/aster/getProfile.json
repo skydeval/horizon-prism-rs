@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.aster.getProfile",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Get an account's profile as a signed-out reader of this AppView would see it, as app.bsky.actor.getProfile does: no viewer state, whatever blocks there are between the caller and the account. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["actor"],
+          "properties": {
+            "actor": { "type": "string", "format": "at-identifier", "description": "Handle or DID of the account." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": { "type": "ref", "ref": "app.bsky.actor.defs#profileViewDetailed" }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "Malformed request body, an actor that is neither a DID nor a handle, or no such profile ('Profile not found')." },
+        { "name": "AccountTakedown", "description": "The account is taken down or suspended." },
+        { "name": "AccountDeactivated", "description": "The account is deactivated." },
+        { "name": "NotPermitted", "description": "The caller does not hold Cairn Mod's Reveal permission." },
+        { "name": "Unavailable", "description": "The call could not be completed now; try again." }
+      ]
+    }
+  }
+}

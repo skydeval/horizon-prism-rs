@@ -632,17 +632,26 @@ fn thread_outline_defaults_and_bounds() {
     }
 }
 
-/// The removed `[aster]` section and its request class are unknown keys
-/// to a strict load.
+/// The removed `[aster]` section is unknown to a strict load. The
+/// `aster` request class (Cairn Mod Reveal) is 2/s, burst 10 by default,
+/// and checked as every class is.
 #[test]
 fn the_removed_aster_section_is_unknown() {
-    for text in ["[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\"]\n", "[aster]\nlog_retention_days = 30\n", "[rate_limits.aster]\nper_sec = 2.0\nburst = 10\n"] {
+    for text in ["[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\"]\n", "[aster]\nlog_retention_days = 30\n"] {
         let problems = match load(text) {
             Err(e) => e.to_string(),
             Ok(_) => String::new(),
         };
         assert!(problems.contains("unknown field `aster`"), "{text}: {problems}");
     }
+    assert_eq!(load("").expect("defaults").file.rate_limits.aster, crate::config::RateClassConfig::new(2.0, 10));
+    assert_eq!(load("[rate_limits.aster]\nper_sec = 5.0\nburst = 20\n").expect("valid").file.rate_limits.aster, crate::config::RateClassConfig::new(5.0, 20));
+    let problems = match load("[rate_limits.aster]\nper_sec = 0.0\nburst = 10\n") {
+        Err(ConfigError::Invalid(p)) => p.join("; "),
+        Err(e) => e.to_string(),
+        Ok(_) => String::new(),
+    };
+    assert!(problems.contains("rate_limits.aster: per_sec"), "{problems}");
 }
 
 /// Refract T-15 (refract design §3.1): the default is off with no community

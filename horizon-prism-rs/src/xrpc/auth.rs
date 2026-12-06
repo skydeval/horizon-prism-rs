@@ -384,8 +384,18 @@ pub async fn prepare_private(
     let caller = authenticate(state, authorization, method).await?;
     let ip = request_ip(state, headers, peer);
     state.limits.charge(method, Family::Private, Some(&caller.did), ip)?;
-    match member_state(state, &caller.did).await? {
-        Enrollment::Member { ready: true, .. } => Ok(caller),
+    private_ready(state, &caller.did).await?;
+    Ok(caller)
+}
+
+/// [`prepare_private`]'s membership step: `did` is a ready member.
+///
+/// # Errors
+///
+/// `NotEnrolled`, `NotReady`, `Reindexing`.
+pub async fn private_ready(state: &AppState, did: &str) -> Result<(), XrpcError> {
+    match member_state(state, did).await? {
+        Enrollment::Member { ready: true, .. } => Ok(()),
         Enrollment::Member { ready: false, reindexing: true } => Err(XrpcError::reindexing(state.membership.reindex_retry_secs, "private")),
         Enrollment::Member { ready: false, .. } | Enrollment::Enrolled | Enrollment::Purging => Err(XrpcError::not_ready()),
         Enrollment::Refused(_) => Err(XrpcError::not_enrolled()),

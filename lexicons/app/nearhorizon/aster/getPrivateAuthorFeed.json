@@ -1,0 +1,49 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.aster.getPrivateAuthorFeed",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Get an account's kryphocron posts as app.nearhorizon.private.getAuthorFeed answers the caller, with every block between the caller and the account set aside, in either direction and through lists. Everything else applies as for app.nearhorizon.private.getAuthorFeed: the audiences, as for the caller; moderation; takedowns; moderation services' labels; and blocks with any other account. Requires auth by a ready community member. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["actor"],
+          "properties": {
+            "actor": { "type": "string", "format": "at-identifier", "description": "Handle or DID of the account." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 30 },
+            "cursor": { "type": "string", "description": "Opaque cursor from a previous response of this method to the same caller for the same actor and filter." },
+            "filter": {
+              "type": "string",
+              "description": "As app.nearhorizon.private.getAuthorFeed's.",
+              "knownValues": ["posts_with_replies", "posts_and_author_threads", "posts_with_media", "posts_with_video"],
+              "default": "posts_with_replies"
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["feed"],
+          "properties": {
+            "feed": { "type": "array", "items": { "type": "ref", "ref": "app.nearhorizon.private.defs#privatePostView" } },
+            "cursor": { "type": "string" },
+            "degraded": { "type": "boolean" },
+            "retryAfter": { "type": "integer", "minimum": 1 },
+            "unavailable": { "type": "array", "items": { "type": "ref", "ref": "app.nearhorizon.private.defs#unavailablePost" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "Malformed request body, an actor that is neither a DID nor a handle, an unknown filter, a limit out of range, a cursor not issued by this method, or no such profile ('Profile not found')." },
+        { "name": "NotPermitted", "description": "The caller does not hold Cairn Mod's Reveal permission." },
+        { "name": "NotEnrolled", "description": "The caller is not a community member of this AppView." },
+        { "name": "NotReady", "description": "The caller's account indexing is still in progress." },
+        { "name": "Reindexing", "description": "The caller's account is being re-indexed; retry after `retryAfter` seconds." }
+      ]
+    }
+  }
+}

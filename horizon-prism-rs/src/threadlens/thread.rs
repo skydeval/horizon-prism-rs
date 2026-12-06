@@ -1850,10 +1850,14 @@ pub async fn get_thread_outlined(
     }
     let h = ladder.hydrator();
     let me = r.viewer.did.clone().unwrap_or_default();
-    let lookup = h.farsight().map(|farsight| lens_lookup(farsight, r.viewer, r.req));
+    // A signed-out reader (a Cairn Mod Reveal read) has no blocks to judge: no round asks
+    // Farsight or reads the stored lists, bridging stays off, and the
+    // response is the ordinary view.
+    let signed_in = r.viewer.did.is_some();
+    let lookup = h.farsight().filter(|_| signed_in).map(|farsight| lens_lookup(farsight, r.viewer, r.req));
     // Full indexing holding every account's blocks and lists: stored rows
     // answer the rounds.
-    let mut judge = Judge::new(h.pool().clone(), &me, lookup, cfg).with_local_blocks(h.interactions().await.list_blocks());
+    let mut judge = Judge::new(h.pool().clone(), &me, lookup, cfg).with_local_blocks(signed_in && h.interactions().await.list_blocks());
 
     // A request with a cursor evaluates its anchor as any request does,
     // but builds no parent chain and collects no replies again: the
@@ -1865,7 +1869,7 @@ pub async fn get_thread_outlined(
     let mut phases = Phases::start();
     // F7: the anchor's first page of listed replies is asked for now, beside
     // the baseline, when bridging can be on and the replies will be read.
-    let anchor_page = (cursor.is_none() && r.depth > 0 && h.farsight().is_some() && h.lists_replies())
+    let anchor_page = (signed_in && cursor.is_none() && r.depth > 0 && h.farsight().is_some() && h.lists_replies())
         .then(|| listing_call(h, r.req, r.anchor, None));
     // The outline's reads, beside the baseline and F7 (thread outline
     // design §5.1).

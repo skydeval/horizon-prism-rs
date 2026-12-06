@@ -122,7 +122,10 @@ impl OracleSnapshot {
         let audience_row = schema::audience_row(pool, f8.gov.as_deref().unwrap_or("")).await?;
         let relation_owner = f8.owner.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| owner.to_string());
         let viewer_follows = schema::follows(pool, input.requester, &relation_owner).await?;
-        let viewer_block = schema::blocks_between(pool, input.requester, &relation_owner).await?;
+        // A Cairn Mod Reveal read sets aside the blocks between the reader and one
+        // account (`Chain::unblocked`): read all the same, then dropped.
+        let set_aside = |did: &str, found: (bool, bool)| if input.chain.sets_aside(did) { (false, false) } else { found };
+        let viewer_block = set_aside(&relation_owner, schema::blocks_between(pool, input.requester, &relation_owner).await?);
         let author_block = schema::blocks_between(pool, owner, &relation_owner).await?;
         // Facts 10–12 (S10), one statement: O follows the requester, and
         // the post's owner, and its follow-verification flag holds.
@@ -164,7 +167,7 @@ impl OracleSnapshot {
         let view_audience = f8.gov.clone().filter(|_| {
             f8.anchored && (o == owner || (audience_row.is_some() && !author_blocked && inside))
         });
-        let (requester_blocks_owner, owner_blocks_requester) = schema::blocks_between(pool, input.requester, owner).await?;
+        let (requester_blocks_owner, owner_blocks_requester) = set_aside(owner, schema::blocks_between(pool, input.requester, owner).await?);
         // A full mute only: a mute scoped to reposts or quote posts
         // (design-v3 §5.3) is not a mute of the account.
         let muted: bool = sqlx::query_scalar(

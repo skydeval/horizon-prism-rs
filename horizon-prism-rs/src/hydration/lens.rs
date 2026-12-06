@@ -322,6 +322,18 @@ pub fn lens_items(nodes: &[LensNode], bridging: Bridging, member: bool) -> Publi
     PublicEmit::new(json!({ "items": items, "bridging": bridging.label(), "servedAs": served_as(member) }))
 }
 
+/// `aster.getPostThread` output: `getThread`'s, without `bridging` and
+/// `servedAs` (always off, and a signed-out reader's).
+#[must_use]
+pub fn aster_thread(anchor: &str, nodes: &[LensNode]) -> PublicEmit<Value> {
+    let truncated = nodes.iter().any(|n| n.walkable() && n.markers().any());
+    PublicEmit::new(json!({
+        "anchor": anchor,
+        "nodes": nodes.iter().map(LensNode::to_json).collect::<Vec<_>>(),
+        "truncated": truncated,
+    }))
+}
+
 /// Every account a view names: authors, creators and the authorities of
 /// the at-uris in it (reply parents and roots, embedded records). These
 /// are the authors a baseline round judges (§5.15.6).

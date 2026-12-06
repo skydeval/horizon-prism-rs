@@ -150,16 +150,15 @@ fn both_moderation_lists_set_aside_entry_by_entry() {
     assert_eq!(sources[3], (c.to_string(), crate::moderation::subscriber::Role::Kryphocron));
 }
 
-/// An older config's `[aster]` section and its request class are no
-/// longer settings: each is set aside, shown like any other, and the start
-/// goes on.
+/// An older config's `[aster]` section is no longer a setting: it is set
+/// aside, shown like any other, and the start goes on. The `aster`
+/// request class is kept.
 #[test]
 fn the_removed_aster_section_is_set_aside() {
-    let loaded = loads("[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\"]\nlog_retention_days = 30\n[rate_limits.aster]\nper_sec = 2.0\nburst = 10\n");
-    let mut aside = keys(&loaded);
-    aside.sort_unstable();
-    assert_eq!(aside, ["aster", "rate_limits.aster"]);
+    let loaded = loads("[aster]\nmoderators = [\"did:plc:exampleaaaaaaaaaaaaaaaaa\"]\nlog_retention_days = 30\n[rate_limits.aster]\nper_sec = 3.0\nburst = 10\n");
+    assert_eq!(keys(&loaded), ["aster"]);
     assert!(loaded.set_aside.iter().all(|s| s.problem.contains("unknown field `aster`")), "{:?}", loaded.set_aside);
+    assert_eq!(loaded.cfg.file.rate_limits.aster, crate::config::RateClassConfig::new(3.0, 10));
 }
 
 #[test]

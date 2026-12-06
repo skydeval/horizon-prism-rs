@@ -372,6 +372,14 @@ pub const KEPT_METHODS: &[&str] = &[
     "tools.cairn.appview.getRecordVersions",
     "tools.cairn.appview.listKryphocronPosts",
     "tools.cairn.appview.checkCommunityMembership",
+    // Cairn Mod Reveal: served in every public-indexing mode, as Thread
+    // Lens is.
+    "app.nearhorizon.aster.getPostThread",
+    "app.nearhorizon.aster.getProfile",
+    "app.nearhorizon.aster.getAuthorFeed",
+    "app.nearhorizon.aster.getPrivateAuthorFeed",
+    "app.nearhorizon.aster.getFollowers",
+    "app.nearhorizon.aster.getFollows",
     // Block state for Horizon (blocks-check plan): always routed; without
     // Farsight every result is `partial`.
     "app.nearhorizon.blocks.check",
@@ -551,23 +559,24 @@ mod tests {
     /// S11's running totals, private notification preferences' two,
     /// private activity subscriptions' two, private appearance's two, its
     /// retention's one and private audiences' four): every served method is
-    /// in exactly one of the two sets, 56 public and 80 kept (Refract's
+    /// in exactly one of the two sets, 56 public and 86 kept (Refract's
     /// eleven, the two plural reads, the five system-accounts methods, the
-    /// five moderation methods, `blocks.check`, the two settings methods,
-    /// the two verification methods, the three music methods and
-    /// `getPublicFeatures` included), 136 served. Their verbs are checked against the routes in
+    /// five moderation methods, the six Cairn Mod Reveal methods,
+    /// `blocks.check`, the two settings methods, the two verification
+    /// methods, the three music methods
+    /// and `getPublicFeatures` included), 142 served. Their verbs are checked against the routes in
     /// `xrpc::router`'s and `private_tier`'s tests.
     #[test]
     fn public_and_kept_methods_classify_every_served_method() {
         use crate::xrpc::rate_limit::SERVED;
 
-        assert_eq!((PUBLIC_METHODS.len(), KEPT_METHODS.len()), (56, 80));
+        assert_eq!((PUBLIC_METHODS.len(), KEPT_METHODS.len()), (56, 86));
         let public: BTreeSet<&str> = PUBLIC_METHODS.iter().map(|m| m.nsid).collect();
         let kept: BTreeSet<&str> = KEPT_METHODS.iter().copied().collect();
-        assert_eq!((public.len(), kept.len()), (56, 80), "no NSID twice");
+        assert_eq!((public.len(), kept.len()), (56, 86), "no NSID twice");
         assert!(public.is_disjoint(&kept));
         let served: BTreeSet<&str> = SERVED.iter().map(|s| s.nsid).collect();
-        assert_eq!(served.len(), 136);
+        assert_eq!(served.len(), 142);
         // Private posting's methods are kept, in the `private` family.
         for &(nsid, _) in PRIVATE_POSTING_METHODS {
             assert!(kept.contains(nsid), "{nsid}");

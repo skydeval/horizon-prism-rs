@@ -2588,6 +2588,9 @@ pub struct RateLimitsConfig {
     /// The moderation methods (`tools.cairn.appview.*`), per caller DID
     /// after its token verifies. File-only.
     pub moderation: RateClassConfig,
+    /// The `app.nearhorizon.aster.*` reads (Cairn Mod Reveal), per caller
+    /// DID.
+    pub aster: RateClassConfig,
     /// NSID to family name: moves one served endpoint to another family.
     pub endpoint_class: BTreeMap<String, String>,
     /// What an account on the raised list (`rate_limits_raised`) has its
@@ -2615,6 +2618,7 @@ impl Default for RateLimitsConfig {
             plural_auth: RateClassConfig::new(5.0, 30),
             system_accounts: RateClassConfig::new(1.0, 20),
             moderation: RateClassConfig::new(20.0, 100),
+            aster: RateClassConfig::new(2.0, 10),
             endpoint_class: BTreeMap::new(),
             raised_factor: 10,
         }
@@ -2624,7 +2628,7 @@ impl Default for RateLimitsConfig {
 impl RateLimitsConfig {
     /// Every class with its config key, in §10's order.
     #[must_use]
-    pub fn classes(&self) -> [(&'static str, RateClassConfig); 17] {
+    pub fn classes(&self) -> [(&'static str, RateClassConfig); 18] {
         [
             ("anon_read", self.anon_read),
             ("auth_read", self.auth_read),
@@ -2643,6 +2647,7 @@ impl RateLimitsConfig {
             ("plural_auth", self.plural_auth),
             ("system_accounts", self.system_accounts),
             ("moderation", self.moderation),
+            ("aster", self.aster),
         ]
     }
 }

@@ -1,0 +1,47 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.aster.getAuthorFeed",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Get an account's posts and reposts as a signed-out reader of this AppView would see them, as app.bsky.feed.getAuthorFeed does: no viewer state, whatever blocks there are between the caller and the account or the accounts its posts quote. Never BlockedActor or BlockedByActor. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["actor"],
+          "properties": {
+            "actor": { "type": "string", "format": "at-identifier", "description": "Handle or DID of the account." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+            "cursor": { "type": "string" },
+            "filter": {
+              "type": "string",
+              "description": "As app.bsky.feed.getAuthorFeed's: posts_with_replies is the replies tab.",
+              "knownValues": ["posts_with_replies", "posts_no_replies", "posts_with_media", "posts_and_author_threads", "posts_with_video"],
+              "default": "posts_with_replies"
+            },
+            "includePins": { "type": "boolean", "default": false }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["feed"],
+          "properties": {
+            "cursor": { "type": "string" },
+            "feed": { "type": "array", "items": { "type": "ref", "ref": "app.bsky.feed.defs#feedViewPost" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "Malformed request body, an actor that is neither a DID nor a handle, an unknown filter, or no such profile ('Profile not found')." },
+        { "name": "AccountTakedown", "description": "The account is taken down or suspended." },
+        { "name": "AccountDeactivated", "description": "The account is deactivated." },
+        { "name": "NotPermitted", "description": "The caller does not hold Cairn Mod's Reveal permission." },
+        { "name": "Unavailable", "description": "The call could not be completed now; try again." }
+      ]
+    }
+  }
+}
