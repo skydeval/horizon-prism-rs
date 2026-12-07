@@ -28,6 +28,7 @@ The menu groups the pages by task. Appearance sits under your name at the top of
 | Moderation | Blocks · Farsight | Farsight's status (when configured); the fallback and the memory of blocks. |
 | Moderation | Bans · Refract | Refract (when used): the communities and visitors' own likes, an Accounts tab with each account, and a Pending ends tab. |
 | Moderation | Thread Lens | Who may use Thread Lens, and its request limit. |
+| Modules | Reveal (Moderation) · Cairn | Cairn Mod Reveal: the moderators holding cairn's Reveal permission (read only, by handle), and its request limit. |
 | Modules | Music · Horizon Amp | Who gets Horizon Amp (`music.access`) and the Amp list (add by handle, remove per row); the Music lists sync and Shared songs switches; remove one shared song, or turn one member's sharing off or on; the marks in force. |
 | Modules | Verification | The Verification switch; the badges, edited in a designer with a live preview (an image badge's PNG is uploaded here); the trusted verifiers. |
 | Modules | Communities · umbrae | The Umbrae communities switches (communities, everyone with Umbrae, private accounts and their takedowns); the managing-app ref and client ID to copy; the "Everyone-space labelers" list; each community kept here, added and edited, with its key, joining mode, default role, moderators, labeler and counts, and members added, changed or removed by hand. Counts only, never a member list. |

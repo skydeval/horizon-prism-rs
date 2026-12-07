@@ -40,8 +40,9 @@ async fn settings_pages_and_their_forms() {
         .collect();
     // Labels holds the moderation services; Hidden posts the `[umbrae]`
     // settings; Music its two modules; Verification the trusted verifiers
-    // and badges; Communities its two switches.
-    assert_eq!(homes.len(), 19);
+    // and badges; Communities its two switches; Reveal (Moderation) its
+    // request limit.
+    assert_eq!(homes.len(), 20);
     for (path, title) in homes {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let page = alice.get(&url(&path)).await;

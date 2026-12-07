@@ -46,6 +46,7 @@ const LOOKUP: &[(&str, Kind)] =
     &[("lookup-account", Refreshed), ("lookup-labels", Both), ("lookup-label-add", Section), ("lookup-bluesky", Refreshed), ("lookup-jobs", Refreshed), ("lookup-actions", Both), SETTINGS];
 const LABELS: &[(&str, Kind)] = &[("label-add", Section), ("labels-services", Both), ("labels-waiting", Refreshed), ("labels-list", Both), SETTINGS];
 const BLOCKS: &[(&str, Kind)] = &[("blocks-status", Refreshed), SETTINGS];
+const ASTER: &[(&str, Kind)] = &[("aster-moderators", Refreshed), SETTINGS];
 const MUSIC: &[(&str, Kind)] = &[SETTINGS, ("amp-list", Section), ("music-actions", Section), ("music-marks", Refreshed)];
 const COMMUNITIES: &[(&str, Kind)] = &[("tabs", Refreshed), ("refract-files", Both), ("refract-switch", Both), ("refract-list", Section), ("refract-pending", Refreshed), SETTINGS];
 const ACCOUNTS: &[(&str, Kind)] = &[("tabs", Refreshed), ("account-add", Section), ("accounts-list", Refreshed)];
@@ -88,6 +89,7 @@ pub fn of(path: &str) -> &'static [(&'static str, Kind)] {
         Some(PageId::LookUp) => LOOKUP,
         Some(PageId::Labels) => LABELS,
         Some(PageId::Blocks) => BLOCKS,
+        Some(PageId::Aster) => ASTER,
         Some(PageId::Music) => MUSIC,
         Some(PageId::UmbraeCommunities) => UMBRAE_COMMUNITIES,
         Some(PageId::Umbrae) => UMBRAE,

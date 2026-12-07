@@ -60,11 +60,11 @@ async fn every_menu_item_renders() {
     }
     // The whole menu: nine headings, twenty-seven pages, seven product tags.
     assert_eq!(MENU.len(), 9);
-    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 29);
+    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 30);
     let labels: Vec<&str> = MENU.iter().filter_map(|(_, ids)| ids.first().and_then(|id| id.section_label())).collect();
     assert_eq!(labels, ["Overview", "People", "Moderation", "Modules", "Data", "Kryphocron and Umbrae", "Apps", "Network", "System"]);
     let tags: Vec<&str> = MENU.iter().flat_map(|(_, ids)| ids.iter().filter_map(|id| id.page().tag)).collect();
-    assert_eq!(tags, ["Cairn/Ozone", "Farsight", "Refract", "Horizon Amp", "umbrae", "kryphocron", "umbrae", "lodestar"]);
+    assert_eq!(tags, ["Cairn/Ozone", "Farsight", "Refract", "Cairn", "Horizon Amp", "umbrae", "kryphocron", "umbrae", "lodestar"]);
     // A tag makes the title differ from the h1.
     let blocks = get(&alice, &format!("{}/admin/blocks", h.base)).await;
     assert!(blocks.body.contains("<title>Blocks · Farsight · Horizon-Prism admin</title>") && blocks.body.contains("<h1>Blocks</h1>"), "{}", blocks.body);
@@ -113,7 +113,7 @@ async fn the_sidebar_markup_is_the_mocks() {
                 ("/admin/thread-lens", "Thread Lens", None),
             ],
         ),
-        ("modules", "Modules", &[("/admin/modules/music", "Music", Some("Horizon Amp")), ("/admin/modules/verification", "Verification", None), ("/admin/modules/communities", "Communities", Some("umbrae"))]),
+        ("modules", "Modules", &[("/admin/modules/aster", "Reveal (Moderation)", Some("Cairn")), ("/admin/modules/music", "Music", Some("Horizon Amp")), ("/admin/modules/verification", "Verification", None), ("/admin/modules/communities", "Communities", Some("umbrae"))]),
         (
             "data",
             "Data",
@@ -708,6 +708,7 @@ const TABLES: &[Expected] = &[
     ("/admin/stats", &[("Request", &["name", "num", "num", "num", "num", "num", "num", "when"]), ("Request", &["name"])]),
     ("/admin/about", &[("Method", &["name", "text"])]),
     ("/admin/audit", &[("When", &["when", "name", "text", "text"]), ("When", &["when", "name", "text", "name"]), ("When", &["when", "name", "text", "text"])]),
+    ("/admin/modules/aster", &[]),
     ("/admin/modules/music", &[("Member", &["name", "text", "name", "when"])]),
     ("/admin/modules/verification", &[]),
     ("/admin/modules/communities", &[]),

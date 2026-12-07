@@ -529,7 +529,7 @@ pub fn reveal_holders_check(h: Option<&crate::aster::holders::RevealHolders>, no
 }
 
 /// Where the Reveal (Moderation) check links, and the link's words.
-const REVEAL_LINK: (&str, &str) = ("/admin/labels", "Labels");
+const REVEAL_LINK: (&str, &str) = ("/admin/modules/aster", "Reveal (Moderation)");
 
 /// What the Label requests check reads.
 #[derive(Debug, Clone, Default)]

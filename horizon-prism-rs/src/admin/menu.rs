@@ -19,6 +19,7 @@ pub enum PageId {
     Blocks,
     Communities,
     ThreadLens,
+    Aster,
     Music,
     Verification,
     UmbraeCommunities,
@@ -95,6 +96,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::Blocks, "/admin/blocks", "Blocks", Some("Farsight"), Some(SectionKey::Moderation)),
     page(PageId::Communities, "/admin/communities", "Bans", Some("Refract"), Some(SectionKey::Moderation)),
     page(PageId::ThreadLens, "/admin/thread-lens", "Thread Lens", None, Some(SectionKey::Moderation)),
+    page(PageId::Aster, "/admin/modules/aster", "Reveal (Moderation)", Some("Cairn"), Some(SectionKey::Modules)),
     page(PageId::Music, "/admin/modules/music", "Music", Some("Horizon Amp"), Some(SectionKey::Modules)),
     page(PageId::Verification, "/admin/modules/verification", "Verification", None, Some(SectionKey::Modules)),
     page(PageId::UmbraeCommunities, "/admin/modules/communities", "Communities", Some("umbrae"), Some(SectionKey::Modules)),
@@ -125,7 +127,7 @@ pub const MENU: &[(SectionKey, &[PageId])] = &[
     (SectionKey::Overview, &[PageId::Home]),
     (SectionKey::People, &[PageId::Members, PageId::Operators, PageId::LookUp]),
     (SectionKey::Moderation, &[PageId::Labels, PageId::Blocks, PageId::Communities, PageId::ThreadLens]),
-    (SectionKey::Modules, &[PageId::Music, PageId::Verification, PageId::UmbraeCommunities]),
+    (SectionKey::Modules, &[PageId::Aster, PageId::Music, PageId::Verification, PageId::UmbraeCommunities]),
     (SectionKey::Data, &[PageId::Indexing, PageId::Storage, PageId::Jobs, PageId::Problems]),
     (SectionKey::Private, &[PageId::Private, PageId::Umbrae]),
     (SectionKey::Apps, &[PageId::Apps, PageId::Services, PageId::PublicPage]),
@@ -532,7 +534,7 @@ pub fn location(to: &str, query: Option<&str>, fragment: &str) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [PageId; 30] = [
+    const ALL: [PageId; 31] = [
         PageId::Home,
         PageId::Members,
         PageId::Operators,
@@ -541,6 +543,7 @@ mod tests {
         PageId::Blocks,
         PageId::Communities,
         PageId::ThreadLens,
+        PageId::Aster,
         PageId::Music,
         PageId::Verification,
         PageId::UmbraeCommunities,
@@ -594,7 +597,7 @@ mod tests {
                 assert_eq!(id.page().section, Some(*key), "{id:?}");
             }
         }
-        assert_eq!(menu.len(), 29);
+        assert_eq!(menu.len(), 30);
         // Every page is built.
         assert!(PAGES.iter().all(|p| p.id.built()));
     }
@@ -614,6 +617,8 @@ mod tests {
         assert_eq!(PageId::AccountLookups.eyebrow(), "Network · lodestar");
         assert_eq!(PageId::Private.title(), "Kryphocron posts · kryphocron");
         assert!(Tab::Accounts.built() && Tab::Pending.built() && PageId::ThreadLens.built());
+        assert_eq!((PageId::Aster.title(), PageId::Aster.eyebrow()), ("Reveal (Moderation) · Cairn".to_string(), "Modules · Cairn".to_string()));
+        assert!(PageId::Aster.built());
         assert_eq!(Tab::Pending.title(), "Pending ends · Bans · Refract");
     }
 

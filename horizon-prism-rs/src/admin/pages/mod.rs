@@ -4,6 +4,7 @@
 
 pub mod appearance;
 pub mod apps;
+pub mod aster;
 pub mod umbrae;
 pub mod umbrae_communities;
 pub mod audit;

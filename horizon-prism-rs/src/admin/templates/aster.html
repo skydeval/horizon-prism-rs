@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="muted">Cairn Mod Reveal lets moderators holding cairn's Reveal permission see past blocks in Horizon apps, as
+someone signed out would: posts, threads, profiles, feeds and follows. It needs a cairn label service, set on
+<a href="/admin/labels">Labels</a>. Each read is checked; none is logged.</p>
+
+<h2>Moderators</h2>
+{% call m::refreshed(nav, "aster-moderators", false) %}{% endcall %}<div class="card">
+<h3>Reveal permission on cairn</h3>
+{% if let Some(s) = source %}<p class="muted">{{ s }}</p>{% endif %}
+{% if let Some(p) = read_problem %}<div class="banner bad">{{ p }}</div>{% endif %}
+<details class="people" id="{{ cairn.id }}-fold"{% if cairn.open() %} open{% endif %}>
+<summary>{{ cairn.title }} · {{ cairn.count() }}</summary>
+{% if !cairn.help.is_empty() %}<p class="muted">{{ cairn.help }}</p>{% endif %}
+{% if !cairn.rows.is_empty() %}<p class="filter"><label for="{{ cairn.id }}-filter">Filter by handle</label> <input type="search" id="{{ cairn.id }}-filter" data-filter="{{ cairn.id }}-rows" spellcheck="false" autocomplete="off"></p>{% endif %}
+<ul class="people" id="{{ cairn.id }}-rows">
+{% for p in cairn.rows %}<li data-name="{{ p.filter_text() }}"><span class="who">{% if let Some(h) = p.handle %}@{{ h }}{% else %}<span class="muted">handle not found</span> · <small class="tech">{{ p.did }}</small>{% endif %}</span></li>
+{% else %}<li class="muted">{{ cairn.empty }}</li>
+{% endfor %}</ul>
+</details>
+</div>{% call m::end_refreshed("aster-moderators") %}{% endcall %}
+
+<h2>Settings</h2>
+{% include "settings_block.html" %}
+{% endblock %}

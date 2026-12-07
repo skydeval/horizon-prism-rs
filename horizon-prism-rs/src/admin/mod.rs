@@ -602,6 +602,7 @@ pub fn router(state: AdminState) -> Router {
         .route("/communities/keep", route(post(pages::communities::keep)))
         .route("/communities/pending", route(get(pages::communities::pending_page)))
         .route("/thread-lens", route(get(pages::thread_lens::page)))
+        .route("/modules/aster", route(get(pages::aster::page)))
         .route("/modules/music", route(get(pages::music::page)))
         .route("/modules/music/remove-song", route(post(pages::music::remove_song)))
         .route("/modules/music/sharing", route(post(pages::music::sharing)))

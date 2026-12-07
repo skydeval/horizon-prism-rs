@@ -194,7 +194,7 @@ const FLOORS: [(&str, &str); 12] = [
 ];
 
 /// The rate classes, with what each limits.
-const RATE_CLASSES: [(&str, &str, &str); 13] = [
+const RATE_CLASSES: [(&str, &str, &str); 14] = [
     ("anon_read", "Visitors not signed in", "Requests per second one visitor who is not signed in may make, and how many at once."),
     ("auth_read", "Signed-in accounts", "Requests per second one signed-in account may make to read, and how many at once."),
     ("search_anon", "Searches by visitors not signed in", "Searches per second one visitor who is not signed in may make, and how many at once."),
@@ -208,6 +208,7 @@ const RATE_CLASSES: [(&str, &str, &str); 13] = [
     ("service_proxy_member", "Extra services, members", "Requests per second one member may pass on to an extra service, and how many at once."),
     ("service_proxy_ip", "Extra services, others", "Requests per second one address may pass on to an extra service, and how many at once."),
     ("refract", "Accounts kept from other communities", "Requests per second one signed-in account may make for accounts other communities still host, and how many at once."),
+    ("aster", "Reveal (Moderation)", "Reads per second one moderator may make past blocks, and how many at once."),
 ];
 
 /// Every editable setting, in page order. `networks` are the routing
@@ -589,11 +590,12 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
     ];
     // Request limits.
     for (class, title, help) in RATE_CLASSES {
-        // Thread Lens's and Refract's rates sit on their own pages,
-        // folded.
+        // Thread Lens's, Refract's and Reveal (Moderation)'s rates sit on
+        // their own pages, folded.
         let home = match class {
             "thread_lens" => Some(PageId::ThreadLens),
             "refract" => Some(PageId::Communities),
+            "aster" => Some(PageId::Aster),
             _ => None,
         };
         let s = many(
@@ -1259,6 +1261,7 @@ mod tests {
         add(PageId::Members, true, &["community.reindex_retry_secs", "community.never_ready_expiry_days"]);
         add(PageId::ThreadLens, false, &["threadlens.access"]);
         add(PageId::ThreadLens, true, &["rate_limits.thread_lens.per_sec", "rate_limits.thread_lens.burst"]);
+        add(PageId::Aster, true, &["rate_limits.aster.per_sec", "rate_limits.aster.burst"]);
         add(
             PageId::Blocks,
             false,
@@ -1378,7 +1381,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 153);
+        assert_eq!(want.len(), 155);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);
