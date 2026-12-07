@@ -81,6 +81,8 @@ released.
   the delegation time limit.
 - A space credential from a slow host is no longer refused as issued in
   the future.
+- A profile's follows and posts counts come from the upstream view where
+  this Prism doesn't store the account's public records, instead of 0.
 
 ## [0.3.0] (2026-12-01)
 

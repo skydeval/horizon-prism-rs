@@ -486,7 +486,20 @@ impl Hydrator {
             });
         }
         self.profile_details(viewer, req, &mut ctx, started).await?;
-        Ok(Ok(Self::emit(ctx.view(&did, ProfileKind::Detailed))))
+        let mut view = ctx.view(&did, ProfileKind::Detailed);
+        // Follows and posts are counted here only where this Prism stores
+        // the account's public records; elsewhere they come from the
+        // upstream view, when it answers.
+        if !self.stores_public_of(&did).await
+            && let Some(upstream) = self.upstream().profile(req, &did).await
+        {
+            for field in ["followsCount", "postsCount"] {
+                if let (Some(n), Some(m)) = (upstream.get(field).and_then(Value::as_u64), view.as_object_mut()) {
+                    m.insert(field.into(), json!(n));
+                }
+            }
+        }
+        Ok(Ok(Self::emit(view)))
     }
 
     /// `app.bsky.actor.getProfiles` (≤ 25): unknown or hidden actors are
@@ -1085,6 +1098,39 @@ mod tests {
         let many = h.get_profiles(&anon, &req, &[private_owner.into(), ALICE.into()]).await.expect("db").expect("view");
         assert_eq!(many.inner()["profiles"][0]["displayName"], "Upstream");
         assert_eq!(many.inner()["profiles"][1]["handle"], "alice.test");
+        db.drop_db().await;
+    }
+
+    /// Where this Prism doesn't store an account's public records, its
+    /// profile's follows and posts counts come from the upstream view;
+    /// followers stay this Prism's. Where it does, all three are its own.
+    #[tokio::test]
+    async fn profile_counts_come_upstream_where_public_records_are_not_stored() {
+        use std::sync::Arc;
+
+        use crate::hydration::testing::{FixedUpstream, hydrator_with};
+
+        let Some(db) = fresh_db("hydration_profile_upstream_counts").await else {
+            return;
+        };
+        let p = &db.pool;
+        actor(p, ALICE, "alice.test", "Alice").await;
+        crate::test_support::interactions::set_actor_counts(p, ALICE, (3, 0, 0)).await;
+        let mut up = FixedUpstream::default();
+        up.profiles.insert(ALICE.into(), json!({"did": ALICE, "handle": "alice.test", "followersCount": 900, "followsCount": 40, "postsCount": 7}));
+        let up = Arc::new(up);
+        let req = Requester::test();
+        let counts = |v: &Value| (v["followersCount"].clone(), v["followsCount"].clone(), v["postsCount"].clone());
+
+        let mut off = sets();
+        off.public.mode = crate::indexing::public_mode::PublicMode::Off;
+        let h = hydrator_with(p, off, up.clone());
+        let v = h.get_profile(&Viewer::anonymous(), &req, ALICE).await.expect("db").expect("view");
+        assert_eq!(counts(v.inner()), (json!(3), json!(40), json!(7)), "follows and posts upstream, followers local");
+
+        let h = hydrator_with(p, sets(), up);
+        let v = h.get_profile(&Viewer::anonymous(), &req, ALICE).await.expect("db").expect("view");
+        assert_eq!(counts(v.inner()), (json!(3), json!(0), json!(0)), "stored here: all local");
         db.drop_db().await;
     }
 
