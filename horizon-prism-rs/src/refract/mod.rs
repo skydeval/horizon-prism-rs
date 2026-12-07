@@ -115,8 +115,10 @@ impl Refract {
 
     /// Insert `did`, whose PDS is on `host`, as a candidate due now, or
     /// make a `rejected` row a candidate again (§4.4). Refused (`false`)
-    /// when no enabled community hosts it or a purge of it runs; any other
-    /// existing row is left alone (`true`: it is known).
+    /// when no enabled community hosts it, a purge of it runs, or an
+    /// operator removed it and `source` is not `admin`; any other existing
+    /// row is left alone (`true`: it is known). An operator's insert
+    /// (`admin`) forgets the removal.
     ///
     /// # Errors
     ///
@@ -133,6 +135,15 @@ impl Refract {
             tx.rollback().await?;
             return Ok(false);
         }
+        if source == "admin" {
+            sqlx::query("DELETE FROM refract_removed WHERE did = $1").bind(did).execute(&mut *tx).await?;
+        } else {
+            let removed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM refract_removed WHERE did = $1)").bind(did).fetch_one(&mut *tx).await?;
+            if removed {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+        }
         let from: Option<Option<String>> = sqlx::query_scalar(
             "WITH old AS (SELECT state FROM refract_dids WHERE did = $1)              INSERT INTO refract_dids (did, community, pds_host, state, source, candidate_since, next_check_at)              VALUES ($1, $2, $3, 'candidate', $4, now(), now())              ON CONFLICT (did) DO UPDATE SET state = 'candidate', community = EXCLUDED.community, pds_host = EXCLUDED.pds_host,                source = EXCLUDED.source, candidate_since = now(), next_check_at = now(), attempts = 0,                version = refract_dids.version + 1, updated_at = now()              WHERE refract_dids.state = 'rejected'              RETURNING (SELECT state FROM old)",
         )
@@ -143,7 +154,8 @@ impl Refract {
         .fetch_optional(&mut *tx)
         .await?;
         let Some(from) = from else {
-            tx.rollback().await?;
+            // Known: nothing written but an operator's removal forgotten.
+            tx.commit().await?;
             return Ok(true);
         };
         sqlx::query("INSERT INTO refract_events (did, from_state, to_state, reason) VALUES ($1, $2, 'candidate', $3)")
@@ -265,6 +277,71 @@ impl Refract {
         state::refresh(&self.inner.pool, &mut sets, Some(&[did.to_string()]), &communities).await?;
         Ok(true)
     }
+
+    /// An operator's removal (`admin refract end`): a restored account, or
+    /// one in grace, ends as [`Self::end`] does; a candidate or a rejected
+    /// one is dropped with its labels. Either way it is remembered in
+    /// `refract_removed`, so discovery never adds it again; only an
+    /// operator adding it does.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn remove(&self, did: &str, reason: &str, by: &str) -> Result<Removed, sqlx::Error> {
+        if self.end(did, reason).await? {
+            let mut conn = self.inner.pool.acquire().await?;
+            let community: Option<String> = sqlx::query_scalar("SELECT community FROM refract_dids WHERE did = $1").bind(did).fetch_optional(&mut *conn).await?;
+            mark_removed(&mut conn, did, community.as_deref(), by).await?;
+            return Ok(Removed::Ending);
+        }
+        let communities = self.communities();
+        let mut sets = self.inner.scope.write_guard().await;
+        let mut tx = self.inner.pool.begin().await?;
+        let gone: Option<(String, String)> = sqlx::query_as("DELETE FROM refract_dids WHERE did = $1 AND state IN ('candidate', 'rejected') RETURNING state, community")
+            .bind(did)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some((from, community)) = gone else {
+            let now: Option<String> = sqlx::query_scalar("SELECT state FROM refract_dids WHERE did = $1").bind(did).fetch_optional(&mut *tx).await?;
+            tx.rollback().await?;
+            return Ok(if now.is_some() { Removed::AlreadyEnding } else { Removed::Unknown });
+        };
+        labels::forget(&mut tx, &[did.to_string()]).await?;
+        mark_removed(&mut tx, did, Some(&community), by).await?;
+        tx.commit().await?;
+        tracing::info!(event = "refract_removed", did, from = from.as_str(), "Refract account removed");
+        state::refresh(&self.inner.pool, &mut sets, Some(&[did.to_string()]), &communities).await?;
+        Ok(Removed::Dropped)
+    }
+}
+
+/// Remember an operator's removal of `did`, with its stored handle.
+async fn mark_removed(conn: &mut PgConnection, did: &str, community: Option<&str>, by: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO refract_removed (did, community, handle, removed_by) \
+         VALUES ($1, $2, (SELECT a.handle FROM dids d JOIN actors a ON a.id = d.id WHERE d.did = $1), $3) \
+         ON CONFLICT (did) DO UPDATE SET community = EXCLUDED.community, handle = coalesce(EXCLUDED.handle, refract_removed.handle), \
+           removed_at = now(), removed_by = EXCLUDED.removed_by",
+    )
+    .bind(did)
+    .bind(community)
+    .bind(by)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// What [`Refract::remove`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removed {
+    /// It was restored or in grace, and is ending now.
+    Ending,
+    /// A candidate or a rejected one, dropped.
+    Dropped,
+    /// It was ending already; nothing changed.
+    AlreadyEnding,
+    /// No row: nothing to remove.
+    Unknown,
 }
 
 /// The restored marker of a community (refract design §7.3).

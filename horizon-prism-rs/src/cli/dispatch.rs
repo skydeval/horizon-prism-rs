@@ -139,7 +139,8 @@ pub enum RefractAction {
     Show { did: String },
     /// Check an account now: due now if known, else a candidate.
     Check { did: String },
-    /// End an account that is restored or in grace.
+    /// Remove an account from the list (not one already being removed); it
+    /// stays removed until added back with `refract check`.
     End {
         did: String,
         #[arg(long)]

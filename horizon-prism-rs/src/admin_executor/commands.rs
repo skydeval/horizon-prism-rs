@@ -739,7 +739,7 @@ impl Handlers {
             }
             AdminCommand::OperatorHostRemove { pattern } => settled(operators::host_remove(&self.pool, pattern).await),
             AdminCommand::RefractCheck { did } => self.refract_check(did).await,
-            AdminCommand::RefractEnd { did, reason } => self.refract_end(did, reason.as_deref()).await,
+            AdminCommand::RefractEnd { did, reason } => self.refract_end(did, reason.as_deref(), actor).await,
             AdminCommand::RefractKeep { scope, keep } => self.refract_keep(scope, *keep).await,
         };
         result.unwrap_or_else(Outcome::Failed)
@@ -1233,15 +1233,18 @@ impl Handlers {
         Ok(Outcome::Done(json!({ "did": did, "state": state })))
     }
 
-    /// `refract end <did> [--reason]` (refract design §9).
-    async fn refract_end(&self, did: &str, reason: Option<&str>) -> Result<Outcome, String> {
+    /// `refract end <did> [--reason]` (refract design §9): the operator's
+    /// removal. A restored account ends; a candidate or a rejected one is
+    /// dropped. Either is remembered, so only an operator adds it again.
+    async fn refract_end(&self, did: &str, reason: Option<&str>, actor: &Actor) -> Result<Outcome, String> {
         let Some(r) = &self.refract else {
             return Ok(Outcome::Failed("Refract is not running".to_string()));
         };
-        if r.end(did, reason.unwrap_or("admin")).await.map_err(|e| e.to_string())? {
-            Ok(Outcome::Done(json!({ "did": did, "state": "ending" })))
-        } else {
-            Ok(Outcome::Failed(format!("{did} is not restored or in grace")))
+        match r.remove(did, reason.unwrap_or("admin"), actor.label()).await.map_err(|e| e.to_string())? {
+            crate::refract::Removed::Ending => Ok(Outcome::Done(json!({ "did": did, "state": "ending" }))),
+            crate::refract::Removed::Dropped => Ok(Outcome::Done(json!({ "did": did, "state": "removed" }))),
+            crate::refract::Removed::AlreadyEnding => Ok(Outcome::Failed(format!("{did} is already being removed"))),
+            crate::refract::Removed::Unknown => Ok(Outcome::Failed(format!("{did} is not known to Refract"))),
         }
     }
 

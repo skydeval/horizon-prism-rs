@@ -6,9 +6,10 @@
 {% include "tabs.html" %}
 <p class="muted">Accounts Bluesky took down that a listed community still hosts. A candidate is being checked; a restored
 account is kept and served, marked with its community; one in grace failed a check and is still served for a while;
-an ending one's data here is being deleted. The communities themselves are on <a href="/admin/communities">the Bans tab</a>.</p>
+an ending one's data here is being deleted. A removed account is not added again unless you add it back. The communities
+themselves are on <a href="/admin/communities" data-page>the Communities tab</a>.</p>
 {% if !enabled %}
-<div class="banner">Refract is off: nothing is checked and no account is kept. Turn it on on <a href="/admin/communities">the Bans tab</a>.</div>
+<div class="banner">Refract is off: nothing is checked and no account is kept. Turn it on on <a href="/admin/communities" data-page>the Communities tab</a>.</div>
 {% endif %}
 
 <div class="grid">
@@ -29,7 +30,8 @@ an ending one's data here is being deleted. The communities themselves are on <a
 </div>
 
 <h2>Accounts</h2>
-<form class="filters card" method="get" action="/admin/communities/accounts">
+{% call m::section(nav, "accounts-filter") %}{% endcall %}
+<form class="filters card" method="get" action="/admin/communities/accounts" data-get="accounts-list" data-push>
 <label for="state">State</label>
 <select id="state" name="state">
 <option value="">any</option>
@@ -44,11 +46,12 @@ an ending one's data here is being deleted. The communities themselves are on <a
 </select>
 <button type="submit">Show</button>
 </form>
-{% call m::refreshed(nav, "accounts-list", false) %}{% endcall %}
-<p class="muted">{{ total }} account{% if total != 1 %}s{% endif %}.</p>
+{% call m::end_section("accounts-filter") %}{% endcall %}
+{% call m::refreshed_step(nav, "accounts-list", asking) %}{% endcall %}
+<p class="muted">{{ total }} account{% if total != 1 %}s{% endif %}{% if state == "removed" %} removed: Prism does not add them again unless you add one back{% endif %}.{% if removed > 0 && state != "removed" %} {{ removed }} removed: <a href="{{ removed_href }}" data-get data-push>show them</a>.{% endif %}</p>
 <div class="scroll">
 <table class="dense">
-<thead><tr><th class="name">Account</th><th class="name">Community</th><th class="state">State</th><th class="when">Since</th><th class="when">Last checked</th><th class="when">Next check</th><th class="text">History</th><th class="actions"></th></tr></thead>
+<thead><tr><th class="name">Account</th><th class="name">Community</th><th class="state">State</th><th class="when">{% if state == "removed" %}Removed{% else %}Since{% endif %}</th><th class="when">Last checked</th><th class="when">Next check</th><th class="text">{% if state == "removed" %}By{% else %}History{% endif %}</th><th class="actions"></th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
@@ -59,7 +62,18 @@ an ending one's data here is being deleted. The communities themselves are on <a
 <td class="when">{{ r.checked }}</td>
 <td class="when">{{ r.next }}</td>
 <td class="text"><div class="cell-text">{{ r.history }}</div></td>
-<td class="actions"><a class="button secondary" href="{{ r.href }}">Details</a></td>
+<td class="actions">
+{% if r.asking %}<span class="muted">{{ r.ask_words }}</span>
+{% if r.removed %}<form class="inline" method="post" action="/admin/communities/accounts/add">{% call m::meta(nav, "accounts-list") %}{% endcall %}<input type="hidden" name="input" value="{{ r.did }}"><button type="submit">Confirm</button></form>
+{% else %}<form class="inline" method="post" action="/admin/communities/accounts/end">{% call m::meta(nav, "accounts-list") %}{% endcall %}<input type="hidden" name="did" value="{{ r.did }}"><input type="hidden" name="confirm" value="yes"><button class="danger" type="submit">Confirm</button></form>
+{% endif %}<a class="button secondary" href="{{ here }}" data-get>No</a>
+{% else %}
+{% if r.check %}<form class="inline" method="post" action="/admin/communities/accounts/check">{% call m::meta(nav, "accounts-list") %}{% endcall %}<input type="hidden" name="did" value="{{ r.did }}"><button class="secondary" type="submit">Check</button></form>
+{% endif %}{% if r.removed %}{% if enabled %}<a class="button secondary" href="{{ r.ask_href }}" data-get>Add back</a>{% endif %}
+{% else if r.ending %}<span class="muted">Being removed</span>
+{% else %}<a class="button secondary" href="{{ r.ask_href }}" data-get>Remove</a>
+{% endif %}{% endif %}{% if !r.removed %}<a class="button secondary" href="{{ r.href }}">Details</a>{% endif %}
+</td>
 </tr>
 {% else %}
 <tr><td colspan="8" class="muted">No accounts{% if !state.is_empty() || !community.is_empty() %} match{% endif %}.</td></tr>
@@ -69,11 +83,11 @@ an ending one's data here is being deleted. The communities themselves are on <a
 </div>
 <div class="row">
 {% if prev.is_some() || next.is_some() %}<span class="muted">Page {{ page + 1 }}</span>{% endif %}
-{% if let Some(p) = prev %}<a class="button secondary" href="{{ p }}">Previous</a>{% endif %}
-{% if let Some(n) = next %}<a class="button secondary" href="{{ n }}">Next</a>{% endif %}
+{% if let Some(p) = prev %}<a class="button secondary" href="{{ p }}" data-get data-push>Previous</a>{% endif %}
+{% if let Some(n) = next %}<a class="button secondary" href="{{ n }}" data-get data-push>Next</a>{% endif %}
 </div>
 {% call m::end_refreshed("accounts-list") %}{% endcall %}
 
 <p class="muted">The same from the command line: <code>admin refract list</code>, <code>admin refract check &lt;did&gt;</code>
-and <code>admin refract end &lt;did&gt;</code>.</p>
+(adds an account, or one removed back) and <code>admin refract end &lt;did&gt;</code> (removes one).</p>
 {% endblock %}

@@ -684,10 +684,12 @@ impl RefractState {
                 metrics::counter!(METRIC_CANDIDATES, "source" => "fill", "outcome" => "not_hosted_cached").increment(1);
                 continue;
             }
-            // The free checks: no local takedown, not pending removal.
+            // The free checks: no local takedown, not pending removal, not
+            // removed by an operator (only an operator adds it again).
             let blocked: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM enforced_labels WHERE subject = $1 AND val = '!takedown') \
-                 OR EXISTS (SELECT 1 FROM refract_pending_dids WHERE did = $1)",
+                 OR EXISTS (SELECT 1 FROM refract_pending_dids WHERE did = $1) \
+                 OR EXISTS (SELECT 1 FROM refract_removed WHERE did = $1)",
             )
             .bind(did)
             .fetch_one(pool)

@@ -334,8 +334,9 @@ pub fn here_of(headers: &HeaderMap) -> String {
     super::menu::without_params(raw, RETURN_PARAMS)
 }
 
-/// The query pairs a return adds: the command, the section, the draft.
-pub const RETURN_PARAMS: &[&str] = &["done", "at", "draft"];
+/// The query pairs a return adds: the command, the section, the draft, and
+/// the account whose inline confirmation is open.
+pub const RETURN_PARAMS: &[&str] = &["done", "at", "draft", "ask"];
 
 /// What a request is about to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

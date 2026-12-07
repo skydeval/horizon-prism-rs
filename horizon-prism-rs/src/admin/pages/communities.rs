@@ -1,4 +1,4 @@
-//! Bans · Refract, its Bans tab (`/admin/communities`): the
+//! Bans · Refract, its Communities tab (`/admin/communities`): the
 //! accounts
 //! Prism keeps serving because a listed community still hosts them after
 //! Bluesky took them down.

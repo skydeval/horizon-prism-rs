@@ -6,7 +6,7 @@
 <p><code>{{ did }}</code> · <a href="/admin/communities/accounts">All accounts</a> · <a href="{{ lookup }}">Look up</a></p>
 {% call m::refreshed(nav, "account-state", false) %}{% endcall %}
 {% if !enabled %}
-<div class="banner">Refract is off: nothing is checked and no account is kept. Turn it on on <a href="/admin/communities">the Bans tab</a>.</div>
+<div class="banner">Refract is off: nothing is checked and no account is kept. Turn it on on <a href="/admin/communities">the Communities tab</a>.</div>
 {% endif %}
 {% if !pending.is_empty() %}
 <div class="banner">Hidden while a pending end runs: {% for p in pending %}<code>{{ p }}</code>{% if !loop.last %}, {% endif %}{% endfor %}. See <a href="/admin/communities/pending">Pending ends</a>.</div>
@@ -37,17 +37,21 @@
 {% if can_check && enabled %}
 <form class="inline" method="post" action="/admin/communities/accounts/check">{% call m::meta(nav, "account-actions") %}{% endcall %}<input type="hidden" name="did" value="{{ did }}"><button class="secondary" type="submit">Check again</button></form>
 {% endif %}
-{% if can_end %}
+{% if !can_check %}
+<p class="muted">Being removed: its data here is being deleted.</p>
+{% else if asking %}
 <form class="stack" method="post" action="/admin/communities/accounts/end">
 {% call m::meta(nav, "account-actions") %}{% endcall %}
 <input type="hidden" name="did" value="{{ did }}">
+<input type="hidden" name="confirm" value="yes">
+<p>{{ ask_words }} It is not added again unless you add it back.</p>
 <label for="end-reason">Your note (optional)</label>
 <input type="text" id="end-reason" name="reason">
-<p class="hint">Removing stops keeping the account: Prism deletes what it stored for it, and keeps members' own records that point at it.</p>
-<div class="row"><button class="secondary" type="submit">Remove…</button></div>
+<div class="row"><button class="danger" type="submit">Confirm</button><a class="button secondary" href="{{ here }}" data-get>No</a></div>
 </form>
 {% else %}
-<p class="muted">Only a restored account, or one in grace, can be removed.</p>
+<div class="row"><a class="button secondary" href="{{ ask_href }}" data-get>Remove</a></div>
+<p class="hint">Removing takes it off Refract's list: a kept account's data here is deleted (members' own records that point at it are kept), and Prism does not add it again unless you add it back.</p>
 {% endif %}
 </div>{% call m::end_section("account-actions") %}{% endcall %}
 

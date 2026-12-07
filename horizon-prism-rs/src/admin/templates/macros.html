@@ -5,6 +5,9 @@
 {% macro section(nav, id) %}<!--s:{{ id }}--><div id="{{ id }}" data-section>{% include "notice.html" %}{% endmacro %}
 {% macro end_section(id) %}</div><!--/s:{{ id }}-->{% endmacro %}
 {% macro refreshed(nav, id, target) %}<!--r:{{ id }}--><div id="{{ id }}"{% if target %} data-section{% endif %}>{% include "notice.html" %}{% endmacro %}
+{#- A refreshed target that may hold an open inline confirmation: marked
+    `data-step` then, so the script says no "Saved." over it. -#}
+{% macro refreshed_step(nav, id, step) %}<!--r:{{ id }}--><div id="{{ id }}" data-section{% if step %} data-step{% endif %}>{% include "notice.html" %}{% endmacro %}
 {% macro end_refreshed(id) %}</div><!--/r:{{ id }}-->{% endmacro %}
 {% macro typed(nav, at, name, stored) %}{% if let Some(nav) = nav %}{{ nav.typed(at, name, stored) }}{% else %}{{ stored }}{% endif %}{% endmacro %}
 {% macro typed_for(nav, at, key, key_value, name, stored) %}{% if let Some(nav) = nav %}{{ nav.typed_for(at, key, key_value, name, stored) }}{% else %}{{ stored }}{% endif %}{% endmacro %}

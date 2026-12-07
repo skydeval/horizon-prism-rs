@@ -3,9 +3,11 @@
 //! Refract knows, with its community, state, checks and, once restored, how
 //! far the fetch of its history has got. Add an account (a handle or a
 //! DID: `refract check`, so it becomes a candidate checked now), check one
-//! again, and remove a restored one (`refract end`, typed: its handle).
-//! One account's page shows what `admin refract show` does. Handles come
-//! from stored `actors` rows, so a page makes no outbound call.
+//! again, and remove any but an ending one (`refract end`), each confirmed
+//! in its row. A removed account stays removed until an operator adds it
+//! back; the Removed filter lists them. One account's page shows what
+//! `admin refract show` does. Handles come from stored `actors` rows, so a
+//! page makes no outbound call.
 
 use std::net::SocketAddr;
 
@@ -20,16 +22,19 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::communities::PendingView;
-use super::{ConfirmPage, Hidden, Nav, Return, back_to, confirmed, css, enqueue_back, enqueue_wait, message, render, see_other, typed_word, when, when_opt};
+use super::{Nav, Return, css, enqueue_back, message, render, see_other, when, when_opt};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
-use crate::admin::menu::{PageId, Tab, account_href, lookup_href};
+use crate::admin::menu::{PageId, Tab, account_href, lookup_href, with_params};
 use crate::admin_executor::AdminCommand;
 
 /// Accounts per page.
 pub const PAGE: i64 = 100;
-/// The states, in the order the filter offers them.
-const STATES: [&str; 5] = ["candidate", "restored", "grace", "ending", "rejected"];
+/// The states, in the order the filter offers them; `removed` lists the
+/// accounts an operator removed.
+const STATES: [&str; 6] = ["candidate", "restored", "grace", "ending", "rejected", REMOVED];
+/// The filter of removed accounts.
+const REMOVED: &str = "removed";
 /// The Accounts tab.
 const ACCOUNTS: &str = "/admin/communities/accounts";
 
@@ -45,6 +50,18 @@ pub struct AccountRow {
     pub checked: String,
     pub next: String,
     pub history: String,
+    /// Removed by an operator: offered Add back, no page of its own.
+    pub removed: bool,
+    /// Being removed already: no Remove.
+    pub ending: bool,
+    /// Check again is offered.
+    pub check: bool,
+    /// Its inline confirmation is open.
+    pub asking: bool,
+    /// The list with its inline confirmation open.
+    pub ask_href: String,
+    /// What its confirmation asks.
+    pub ask_words: &'static str,
 }
 
 #[derive(Template)]
@@ -63,6 +80,14 @@ struct RefractPage {
     page: i64,
     prev: Option<String>,
     next: Option<String>,
+    /// A row's inline confirmation is open.
+    asking: bool,
+    /// The list as it is, every confirmation closed: where No goes.
+    here: String,
+    /// Removed accounts, of the community filtered or of all, and their
+    /// list.
+    removed: i64,
+    removed_href: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -70,6 +95,8 @@ pub struct ListQuery {
     pub state: Option<String>,
     pub community: Option<String>,
     pub page: Option<i64>,
+    /// The account whose inline confirmation is open.
+    pub ask: Option<String>,
 }
 
 /// A state in words, for the list and the account's page.
@@ -81,6 +108,7 @@ pub fn state_words(state: &str) -> &'static str {
         "grace" => "grace: a check failed, still served for now",
         "ending" => "ending: its data here is being deleted",
         "rejected" => "rejected: not kept",
+        "removed" => "removed: not added again unless an operator adds it",
         _ => "unknown",
     }
 }
@@ -172,6 +200,18 @@ pub async fn moved(did: Result<Path<String>, PathRejection>, RawQuery(query): Ra
     }
 }
 
+/// The removed accounts' row: DID, handle as kept, community, when, by.
+type RemovedTuple = (String, Option<String>, Option<String>, DateTime<Utc>, Option<String>);
+
+/// What a row's inline confirmation asks, by its state.
+fn ask_words(state: &str) -> &'static str {
+    match state {
+        "restored" | "grace" => "Stop keeping it and delete what Refract stored for it?",
+        REMOVED => "Add it back and check it now?",
+        _ => "Stop checking it and take it off the list?",
+    }
+}
+
 /// `GET /admin/communities/accounts`.
 pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Response {
     let op = match require(&state, &headers, peer, Need::Page, None).await {
@@ -181,9 +221,54 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     let filter = q.state.as_deref().map(str::trim).filter(|s| STATES.contains(s)).unwrap_or("").to_string();
     let community = q.community.as_deref().map(str::trim).unwrap_or("").to_string();
     let page = q.page.unwrap_or(0).max(0);
+    let ask = q.ask.as_deref().map(str::trim).unwrap_or("");
     let state_arg = (!filter.is_empty()).then_some(filter.as_str());
     let community_arg = (!community.is_empty()).then_some(community.as_str());
+    let here = link(&filter, &community, page);
     let read = async {
+        let removed: i64 = sqlx::query_scalar("SELECT count(*) FROM refract_removed WHERE ($1::text IS NULL OR community = $1)")
+            .bind(community_arg)
+            .fetch_one(&state.pool)
+            .await?;
+        let communities: Vec<String> = sqlx::query_scalar("SELECT DISTINCT community FROM refract_dids UNION SELECT DISTINCT community FROM refract_removed WHERE community IS NOT NULL")
+            .fetch_all(&state.pool)
+            .await?;
+        if filter == REMOVED {
+            let rows: Vec<RemovedTuple> = sqlx::query_as(
+                "SELECT did, handle, community, removed_at, removed_by FROM refract_removed WHERE ($1::text IS NULL OR community = $1) \
+                 ORDER BY removed_at DESC, did LIMIT $2 OFFSET $3",
+            )
+            .bind(community_arg)
+            .bind(PAGE + 1)
+            .bind(page * PAGE)
+            .fetch_all(&state.pool)
+            .await?;
+            let rows = rows
+                .into_iter()
+                .map(|(did, handle, c, at, by)| AccountRow {
+                    href: String::new(),
+                    asking: did == ask,
+                    ask_href: with_params(&here, &[("ask", &did)]),
+                    ask_words: ask_words(REMOVED),
+                    handle: handle.unwrap_or_default(),
+                    community: c.unwrap_or_default(),
+                    state: REMOVED.to_string(),
+                    since: when(at),
+                    checked: "—".to_string(),
+                    next: "—".to_string(),
+                    history: match by.as_deref() {
+                        None => "—".to_string(),
+                        Some("cli") => "removed from the command line".to_string(),
+                        Some(b) => format!("removed by {b}"),
+                    },
+                    removed: true,
+                    ending: false,
+                    check: false,
+                    did,
+                })
+                .collect::<Vec<_>>();
+            return Ok::<_, sqlx::Error>((rows, removed, removed, communities));
+        }
         let rows: Vec<ListTuple> = sqlx::query_as(&format!(
             "SELECT d.did, a.handle, d.community, d.state, coalesce(d.since, d.candidate_since, d.created_at), d.checked_at, d.next_check_at, \
                     j.state, j.refract_cursor, j.last_error \
@@ -202,10 +287,33 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             .bind(community_arg)
             .fetch_one(&state.pool)
             .await?;
-        let communities: Vec<String> = sqlx::query_scalar("SELECT DISTINCT community FROM refract_dids").fetch_all(&state.pool).await?;
-        Ok::<_, sqlx::Error>((rows, total, communities))
+        let rows = rows
+            .into_iter()
+            .map(|(did, handle, community, st, since, checked, next, job, cursor, error)| AccountRow {
+                history: if matches!(st.as_str(), "restored" | "grace") || job.is_some() {
+                    history(job.as_deref(), cursor.as_ref(), error.as_deref())
+                } else {
+                    "—".to_string()
+                },
+                href: account_href(&did),
+                asking: did == ask,
+                ask_href: with_params(&here, &[("ask", &did)]),
+                ask_words: ask_words(&st),
+                handle: handle.unwrap_or_default(),
+                community,
+                since: when_opt(since),
+                checked: when_opt(checked),
+                next: if matches!(st.as_str(), "candidate" | "restored" | "grace") { when(next) } else { "—".to_string() },
+                removed: false,
+                ending: st == "ending",
+                check: st != "ending",
+                state: st,
+                did,
+            })
+            .collect::<Vec<_>>();
+        Ok::<_, sqlx::Error>((rows, total, removed, communities))
     };
-    let (mut rows, total, mut communities) = match read.await {
+    let (mut rows, total, removed, mut communities) = match read.await {
         Ok(r) => r,
         Err(e) => return super::internal_error(&state, &e),
     };
@@ -220,27 +328,17 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         }
     }
     communities.sort();
+    communities.dedup();
     let has_next = rows.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
-    let mut rows: Vec<AccountRow> = rows
-        .into_iter()
-        .map(|(did, handle, community, st, since, checked, next, job, cursor, error)| AccountRow {
-            history: if matches!(st.as_str(), "restored" | "grace") || job.is_some() {
-                history(job.as_deref(), cursor.as_ref(), error.as_deref())
-            } else {
-                "—".to_string()
-            },
-            href: account_href(&did),
-            did,
-            handle: handle.unwrap_or_default(),
-            community,
-            since: when_opt(since),
-            checked: when_opt(checked),
-            next: if matches!(st.as_str(), "candidate" | "restored" | "grace") { when(next) } else { "—".to_string() },
-            state: st,
-        })
-        .collect();
+    for r in &mut rows {
+        r.check &= live.refract_enabled;
+    }
     if let Err(e) = crate::admin::people::fill(&state, rows.iter_mut().map(|r| (r.did.as_str(), &mut r.handle)).collect()).await {
+        return super::internal_error(&state, &e);
+    }
+    // Who removed one, by handle.
+    if let Err(e) = crate::admin::people::swap_dids(&state, rows.iter_mut().filter(|r| r.removed).map(|r| &mut r.history).collect()).await {
         return super::internal_error(&state, &e);
     }
     render(
@@ -254,6 +352,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
             communities,
             prev: (page > 0).then(|| link(&filter, &community, page - 1)),
             next: has_next.then(|| link(&filter, &community, page + 1)),
+            asking: rows.iter().any(|r| r.asking),
+            removed_href: link(REMOVED, &community, 0),
+            here,
+            removed,
             state: filter,
             community,
             rows,
@@ -312,10 +414,22 @@ struct AccountPage {
     pending: Vec<String>,
     /// Look up's page for the account.
     lookup: String,
-    /// `refract end` is allowed: restored or in grace.
-    can_end: bool,
-    /// `refract check` makes sense: anything but ending.
+    /// `refract check` makes sense, and Remove is offered: anything but
+    /// ending.
     can_check: bool,
+    /// Its inline confirmation of Remove is open.
+    asking: bool,
+    /// The page with it open, and as it is: where No goes.
+    ask_href: String,
+    here: String,
+    ask_words: &'static str,
+}
+
+/// The account page's query.
+#[derive(Debug, Default, Deserialize)]
+pub struct AccountQuery {
+    /// Remove's inline confirmation is open.
+    pub ask: Option<String>,
 }
 
 /// A rule's number in words (refract design §4.1).
@@ -365,6 +479,7 @@ pub async fn account(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     did: Result<Path<String>, PathRejection>,
+    Query(q): Query<AccountQuery>,
 ) -> Response {
     let Ok(Path(did)) = did else {
         return super::not_found().await;
@@ -477,8 +592,11 @@ pub async fn account(
             lookup: lookup_href(&did),
             enabled: state.settings.live.load().refract_enabled,
             state_words: state_words(&row.state),
-            can_end: in_r,
             can_check: row.state != "ending",
+            asking: row.state != "ending" && q.ask.as_deref() == Some(did.as_str()),
+            ask_href: with_params(&account_href(&did), &[("ask", &did)]),
+            here: account_href(&did),
+            ask_words: ask_words(&row.state),
             state: row.state,
             facts,
             verdict_at,
@@ -501,7 +619,7 @@ pub async fn account(
 /// The refusal of a check while Refract is off: the command would fail.
 fn off(state: &AdminState, op: &Operator, ret: &Return) -> Option<Response> {
     (!state.settings.live.load().refract_enabled).then(|| {
-        super::draft_back(state, op, ret, Vec::new(), super::problem("Refract is off, so nothing is checked. Turn it on on the Bans tab first."))
+        super::draft_back(state, op, ret, Vec::new(), super::problem("Refract is off, so nothing is checked. Turn it on on the Communities tab first."))
     })
 }
 
@@ -517,8 +635,9 @@ pub struct AddForm {
 }
 
 /// `POST /admin/communities/accounts/add` (and the old `/admin/refract/add`):
-/// a handle or DID → `refract check` (a
-/// candidate checked now, or due now if known).
+/// a handle or DID → `refract check` (a candidate checked now, or due now
+/// if known); a removed account's Add back too. It returns to the list it
+/// was on, the outcome in the form's section.
 pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(form): Form<AddForm>) -> Response {
     let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
         Ok(op) => op,
@@ -529,16 +648,7 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         return r;
     }
     match super::members::account(&state, &form.input).await {
-        Ok(did) => {
-            // The new account's page once its check has run; until then
-            // that page knows nothing of it, so the form's section says it
-            // is still running.
-            match enqueue_wait(&state, &op, &AdminCommand::RefractCheck { did: did.clone() }).await {
-                Ok((id, Some(last))) if last == "done" => see_other(&account_href(&did), &[("done", &id.to_string())], None),
-                Ok((id, _)) => see_other(&ret.to, &[("done", &id.to_string())], ret.at.as_deref()),
-                Err(response) => response,
-            }
-        }
+        Ok(did) => enqueue_back(&state, &op, &AdminCommand::RefractCheck { did }, ret).await,
         Err(text) => super::draft_back(&state, &op, &ret, super::fields(&[("input", &form.input)]), super::problem_with("input", &text)),
     }
 }
@@ -550,7 +660,6 @@ pub struct DidForm {
     #[serde(default)]
     pub did: String,
     pub confirm: Option<String>,
-    pub typed: Option<String>,
     pub reason: Option<String>,
     /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
@@ -583,64 +692,35 @@ pub async fn check(State(state): State<AdminState>, ConnectInfo(peer): ConnectIn
 }
 
 /// `POST /admin/communities/accounts/end` (and the old
-/// `/admin/refract/end`; typed: the account's handle): stop keeping a
-/// restored account; `refract end`.
+/// `/admin/refract/end`): remove an account, any but an ending one;
+/// `refract end`. Without `confirm` it returns to its page with the row's
+/// inline confirmation open; nothing is typed.
 pub async fn end(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(form): Form<DidForm>) -> Response {
     let op = match require(&state, &headers, peer, Need::Change, Some(&form.csrf)).await {
         Ok(op) => op,
         Err(response) => return response,
     };
-    if let Some(r) = invalid_did(&state, &op, &ret(&state, &headers, &form), &form.did) {
+    let ret = ret(&state, &headers, &form);
+    if let Some(r) = invalid_did(&state, &op, &ret, &form.did) {
         return r;
+    }
+    if form.confirm.as_deref() != Some("yes") {
+        return see_other(&ret.to, &[("ask", &form.did)], ret.at.as_deref());
     }
     let current: Option<String> = match sqlx::query_scalar("SELECT state FROM refract_dids WHERE did = $1").bind(&form.did).fetch_optional(&state.pool).await {
         Ok(s) => s,
         Err(e) => return super::internal_error(&state, &e),
     };
-    if !matches!(current.as_deref(), Some("restored" | "grace")) {
-        return super::draft_back(&state, &op, &ret(&state, &headers, &form), Vec::new(), super::problem("Only a restored account, or one in grace, can be removed."));
+    match current.as_deref() {
+        None => return super::draft_back(&state, &op, &ret, Vec::new(), super::problem("Refract does not know that account, so there is nothing to remove.")),
+        Some("ending") => return super::draft_back(&state, &op, &ret, Vec::new(), super::problem("That account is already being removed.")),
+        Some(_) => {}
     }
-    let word = match typed_word(&state, &form.did).await {
-        Ok(w) => w,
-        Err(e) => return super::internal_error(&state, &e),
-    };
     let reason = form.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
-    let mut hidden = vec![Hidden { name: "did".to_string(), value: form.did.clone() }];
-    if let Some(r) = &reason {
-        hidden.push(Hidden { name: "reason".to_string(), value: r.clone() });
-    }
-    let back = back_to(&state, &headers, form.back.as_deref(), &account_href(&form.did));
-    let mut page = ConfirmPage {
-        css: css(),
-        nav: Some(Nav::at(&op, &back)),
-        back,
-        title: "Remove a restored account".to_string(),
-        what: format!(
-            "Prism stops keeping {} and hides it at once, then deletes what it stored for that account only because Refract kept it: its posts, its history and its Refract records. Members' own records that point at it (their likes, follows, replies and quotes) are kept.",
-            form.did
-        ),
-        undo: "This cannot be undone. Adding the account again later checks it from the start and fetches its history again.".to_string(),
-        action: "/admin/communities/accounts/end".to_string(),
-        csrf: op.csrf.clone(),
-        hidden,
-        typed: Some(word),
-        button: "Remove".to_string(),
-        error: None,
-        at: crate::admin::menu::checked_at(form.at.as_deref()),
-    };
-    // The account by handle in the words.
-    if let Err(e) = crate::admin::people::swap_dids(&state, vec![&mut page.what]).await {
-        return super::internal_error(&state, &e);
-    }
-    if let Some(response) = confirmed(page, form.confirm.as_deref(), form.typed.as_deref()) {
-        return response;
-    }
-    // The account's page is gone with it: back to the list it was on, the
-    // notice at the top.
-    match enqueue_wait(&state, &op, &AdminCommand::RefractEnd { did: form.did.clone(), reason }).await {
-        Ok((id, _)) => see_other(ACCOUNTS, &[("done", &id.to_string())], None),
-        Err(response) => response,
-    }
+    // From the account's page, which a dropped account no longer has: the
+    // list, the notice at the top. Anywhere else: where it was.
+    let to = if ret.to.starts_with(&format!("{ACCOUNTS}/")) { Return { to: ACCOUNTS.to_string(), at: None } } else { ret };
+    enqueue_back(&state, &op, &AdminCommand::RefractEnd { did: form.did.clone(), reason }, to).await
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //! block is `<!--r:{id}--><div id="{id}">…</div><!--/r:{id}-->` and holds only
 //! text, links, hidden inputs and buttons; one that also holds forms is a
 //! section too (`data-section` on its element). Every signed-in page has
-//! the refreshed block `banners`; the Communities tabs also have `tabs`.
+//! the refreshed block `banners`; the Bans tabs also have `tabs`.
 
 use super::menu::{PageId, Tab};
 
@@ -49,7 +49,7 @@ const BLOCKS: &[(&str, Kind)] = &[("blocks-status", Refreshed), SETTINGS];
 const ASTER: &[(&str, Kind)] = &[("aster-moderators", Refreshed), SETTINGS];
 const MUSIC: &[(&str, Kind)] = &[SETTINGS, ("amp-list", Section), ("music-actions", Section), ("music-marks", Refreshed)];
 const COMMUNITIES: &[(&str, Kind)] = &[("tabs", Refreshed), ("refract-files", Both), ("refract-switch", Both), ("refract-list", Section), ("refract-pending", Refreshed), SETTINGS];
-const ACCOUNTS: &[(&str, Kind)] = &[("tabs", Refreshed), ("account-add", Section), ("accounts-list", Refreshed)];
+const ACCOUNTS: &[(&str, Kind)] = &[("tabs", Refreshed), ("account-add", Section), ("accounts-filter", Section), ("accounts-list", Both)];
 const PENDING: &[(&str, Kind)] = &[("tabs", Refreshed), ("pending-list", Both)];
 const ACCOUNT: &[(&str, Kind)] = &[("account-state", Refreshed), ("account-actions", Section), ("account-labels", Refreshed), ("account-events", Refreshed)];
 const ONLY_SETTINGS: &[(&str, Kind)] = &[SETTINGS];

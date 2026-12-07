@@ -275,6 +275,8 @@ mod tests {
             "0119_umbrae_record_sort",
             // Umbrae private listRecords by sortAt.
             "0120_umbrae_private_record_sort",
+            // Refract: the accounts an operator removed.
+            "0124_refract_removed",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

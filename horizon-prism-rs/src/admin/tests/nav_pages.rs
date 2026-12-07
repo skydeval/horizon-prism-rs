@@ -63,7 +63,7 @@ pub(super) fn post_forms(body: &str) -> Vec<(String, Option<String>, String)> {
 }
 
 /// Each nested screen has its trail and a back link to its parent; no
-/// menu page, Appearance or the Bans tab has one. Every form a page
+/// menu page, Appearance or the Communities tab has one. Every form a page
 /// posts names the page as its way back.
 #[tokio::test]
 async fn nested_screens_have_trails() {
@@ -122,18 +122,19 @@ async fn nested_screens_have_trails() {
             assert_eq!(back.as_deref(), Some(path.as_str()), "{path}: {action}");
         }
     }
-    // A confirmation with no page of its own: the trail of where it came
-    // from, then that page.
+    // A removal's confirmation is inline, on the page it came from: its
+    // trail is that page's.
     let asked = post(&alice, &format!("{}/admin/communities/accounts/end", h.base), &[("csrf", &csrf_of(&get(&alice, &format!("{}{account}", h.base)).await)), ("did", BOB), ("back", &account)]).await;
-    assert_eq!(asked.status, 200, "{}", asked.body);
-    let (links, cur) = crumbs(&asked.body).expect("trail");
-    assert_eq!(links, [pair("/admin/communities", "Bans"), pair("/admin/communities/accounts", "Accounts"), pair(&account, "Account")]);
-    assert_eq!(cur, "Remove a restored account");
-    assert_eq!(back_link(&asked.body), Some((account.clone(), "← Account".to_string())));
-    // The tabs keep their mark.
+    let (to, _) = split_location(&asked);
+    assert_eq!((asked.status, to.as_str()), (303, menu::with_params(&account, &[("ask", BOB)]).as_str()));
+    let open = get(&alice, &format!("{}{to}", h.base)).await;
+    let (links, _) = crumbs(&open.body).expect("trail");
+    assert_eq!(links, [pair("/admin/communities", "Bans"), pair("/admin/communities/accounts", "Accounts")]);
+    // The tabs keep their mark, Communities first.
+    assert_eq!(TABS.first(), Some(&Tab::Communities));
     for t in TABS {
         let page = get(&alice, &format!("{}{}", h.base, t.href())).await;
-        assert!(page.body.contains(&format!("<a href=\"{}\" aria-current=\"page\">", t.href())), "{}", text_of(&page.body));
+        assert!(page.body.contains(&format!("<a href=\"{}\" data-page aria-current=\"page\">", t.href())), "{}", text_of(&page.body));
     }
     h.db.drop_db().await;
 }
@@ -328,10 +329,13 @@ async fn every_action_returns_to_its_section() {
         case("/admin/communities/pending", "/admin/communities/keep", "pending-list", &[("scope", "feature"), ("keep", "true")]),
         case("/admin/communities/accounts", "/admin/communities/accounts/add", "account-add", &[("input", CAROL)]),
         case(&account, "/admin/communities/accounts/check", "account-actions", &[("did", BOB)]),
+        // The list's own rows: checked and removed in place.
+        case("/admin/communities/accounts", "/admin/communities/accounts/check", "accounts-list", &[("did", BOB)]),
+        case("/admin/communities/accounts?state=restored", "/admin/communities/accounts/end", "accounts-list", &[("did", BOB), yes]),
     ];
-    // Removing a kept account lands on the list it was on, the notice at
-    // the top.
-    cases.push(Case { lands: "/admin/communities/accounts".to_string(), at: Some("account-actions"), ..case(&account, "/admin/communities/accounts/end", "account-actions", &[("did", BOB), yes, ("typed", "bob.example.com")]) });
+    // Removing from an account's page lands on the list, the notice at the
+    // top.
+    cases.push(Case { lands: "/admin/communities/accounts".to_string(), at: Some("account-actions"), ..case(&account, "/admin/communities/accounts/end", "account-actions", &[("did", BOB), yes]) });
     for c in &cases {
         returns(&h, &alice, &csrf, c).await;
     }
@@ -417,9 +421,10 @@ async fn restart_links_back() {
     h.db.drop_db().await;
 }
 
-/// Adding an account lands on its page once its check has run.
+/// Adding an account stays on the list, its outcome in the Add box, even
+/// once its check has run: only Details leaves the page.
 #[tokio::test]
-async fn an_added_account_lands_on_its_page() {
+async fn an_added_account_stays_on_the_list() {
     let Some(h) = returns_harness_waiting("admin_nav_created").await else {
         return;
     };
@@ -446,12 +451,12 @@ async fn an_added_account_lands_on_its_page() {
     runner.await.expect("runner");
     assert_eq!(added.status, 303, "{}", added.body);
     let id = newest_id(h.pool()).await;
-    let account = menu::account_href(BOB);
-    assert_eq!(split_location(&added), (format!("{account}?done={id}"), None));
-    let page = get(&alice, &format!("{}{account}?done={id}", h.base)).await;
+    let (to, at) = split_location(&added);
+    assert_eq!((to.as_str(), at.as_deref()), (format!("/admin/communities/accounts?done={id}&at=account-add").as_str(), Some("account-add")));
+    let page = get(&alice, &format!("{}{to}", h.base)).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    let top = &page.body[page.body.find("<p class=\"eyebrow\">").expect("eyebrow")..page.body.find("<h1>").expect("h1")];
-    assert!(top.contains("<p class=\"notice\" role=\"status\">"), "{top}");
+    assert!(block(&page.body, "account-add").expect("add").contains("<p class=\"notice\" role=\"status\">"), "{}", page.body);
+    assert!(block(&page.body, "accounts-list").expect("list").contains(&menu::account_href(BOB)), "{}", page.body);
     h.db.drop_db().await;
 }
 
@@ -855,9 +860,11 @@ async fn signed_in_pages_carry_the_script() {
         let sri = format!("sha384-{}", base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(js.body.as_bytes())));
         assert_eq!(sri, *ADMIN_JS_SRI);
     }
-    // It never touches the history, parses no one's text as anything but
-    // its own answer, and sets no style.
-    for gone in ["pushState", "replaceState", ".style", "eval(", "innerHTML = "] {
+    // It parses no one's text as anything but its own answer and sets no
+    // style. The history it writes is the address of a page swapped in
+    // place (a tab, a filter, a page of a list), so Back and reload work.
+    assert!(ADMIN_JS.contains("history.pushState({ prism: true }") && ADMIN_JS.contains("addEventListener('popstate'"));
+    for gone in [".style", "eval(", "innerHTML = "] {
         let allowed = gone == "innerHTML = " && ADMIN_JS.matches("innerHTML = ").count() == 1 && ADMIN_JS.contains("tpl.innerHTML = html");
         assert!(!ADMIN_JS.contains(gone) || allowed, "{gone}");
     }

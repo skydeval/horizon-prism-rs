@@ -6,7 +6,7 @@
 {% include "tabs.html" %}
 <p class="muted">Accounts Bluesky took down that a community listed here still hosts and has not banned stay visible
 through this Prism, marked with their community. Each change below saves the whole list at once and applies
-without a restart. The accounts themselves, one by one, are on <a href="/admin/communities/accounts">the Accounts tab</a>.</p>
+without a restart. The accounts themselves, one by one, are on <a href="/admin/communities/accounts" data-page>the Accounts tab</a>.</p>
 
 {% call m::refreshed(nav, "refract-files", true) %}{% endcall %}
 {% for c in file_changes %}
@@ -39,7 +39,7 @@ To use app.toml's instead, change it below.
 <td class="list"><div class="chips">{% for p in c.pattern_list %}<code class="chip">{{ p }}</code>{% endfor %}</div></td>
 <td class="name">{% if !c.appview.is_empty() %}<div class="nowrap">AppView <code class="chip">{{ c.appview }}</code></div>{% endif %}{% if !c.labeler.is_empty() %}<div class="nowrap">labeler <code class="chip" title="{{ c.labeler }}">{{ c.labeler_short }}</code> ({{ c.source }})</div>{% endif %}</td>
 <td class="list"><div class="chips">{% for g in c.gone_list %}<code class="chip">{{ g }}</code>{% endfor %}</div></td>
-<td class="list"><div class="counts">{% for n in c.counts %}<a href="{{ n.href }}"{% if n.n == 0 %} class="zero"{% endif %}>{{ n.n }} {{ n.state }}</a>{% endfor %}</div></td>
+<td class="list"><div class="counts">{% for n in c.counts %}<a href="{{ n.href }}" data-page{% if n.n == 0 %} class="zero"{% endif %}>{{ n.n }} {{ n.state }}</a>{% endfor %}</div></td>
 <td class="actions">
 <form class="inline" method="post" action="/admin/communities/toggle">{% call m::meta(nav, "refract-list") %}{% endcall %}<input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">{% if c.enabled %}Disable…{% else %}Enable{% endif %}</button></form>
 <form class="inline" method="post" action="/admin/communities/remove">{% call m::meta(nav, "refract-list") %}{% endcall %}<input type="hidden" name="name" value="{{ c.name }}"><button class="secondary" type="submit">Remove…</button></form>
@@ -94,7 +94,7 @@ To use app.toml's instead, change it below.
 </div>
 {% call m::end_section("refract-list") %}{% endcall %}
 {% call m::refreshed(nav, "refract-pending", false) %}{% endcall %}{% if pending > 0 %}
-<p>{{ pending }} pending end{% if pending != 1 %}s{% endif %}, hidden now and ended unless kept — <a href="/admin/communities/pending">Pending ends</a></p>
+<p>{{ pending }} pending end{% if pending != 1 %}s{% endif %}, hidden now and ended unless kept — <a href="/admin/communities/pending" data-page>Pending ends</a></p>
 {% endif %}{% call m::end_refreshed("refract-pending") %}{% endcall %}
 <h2>Settings</h2>
 {% include "settings_block.html" %}

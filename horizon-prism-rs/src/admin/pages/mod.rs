@@ -769,7 +769,7 @@ pub fn describe(command: &str, args: &Value) -> String {
         }
         "restart" => "Restart Prism".to_string(),
         "refract check" => format!("Check {} for its community now", arg(args, "did")),
-        "refract end" => format!("Stop keeping {}", arg(args, "did")),
+        "refract end" => format!("Remove {} from Refract", arg(args, "did")),
         "refract keep" if args.get("keep") == Some(&Value::Bool(false)) => format!("Release the pending end {}", arg(args, "scope")),
         "refract keep" => format!("Keep the pending end {}", arg(args, "scope")),
         other => other.to_string(),
@@ -845,7 +845,10 @@ pub fn outcome(command: &str, state: &str, result: Option<&Value>) -> String {
         ("restart", _) => "Prism is restarting.".to_string(),
         ("refract check", _) if r.get("due") == Some(&Value::Bool(true)) => "It is checked now.".to_string(),
         ("refract check", _) => "It is a candidate now and is checked at once.".to_string(),
-        ("refract end", _) => "It is ending; its data here is deleted in the background.".to_string(),
+        ("refract end", _) if r.get("state").and_then(Value::as_str) == Some("removed") => {
+            "Removed: it is no longer checked, and only adding it again brings it back.".to_string()
+        }
+        ("refract end", _) => "It is ending; its data here is deleted in the background. Only adding it again brings it back.".to_string(),
         ("refract keep", _) if r.get("keep") == Some(&Value::Bool(false)) => "Released; its time starts again.".to_string(),
         ("refract keep", _) => "Kept: these accounts stay hidden but are not ended.".to_string(),
         ("scope rebuild", _) if r.get("dry_run") == Some(&Value::Bool(true)) => {

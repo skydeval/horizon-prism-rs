@@ -159,7 +159,7 @@ impl Tab {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Self::Communities => "Bans",
+            Self::Communities => "Communities",
             Self::Accounts => "Accounts",
             Self::Pending => "Pending ends",
         }
@@ -412,7 +412,8 @@ fn crumb(href: &str, name: &str) -> Crumb {
 #[must_use]
 pub fn trail(path: &str) -> Vec<Crumb> {
     let path = path.split_once('?').map_or(path, |(p, _)| p);
-    let communities = || crumb(Tab::Communities.href(), Tab::Communities.name());
+    // The page's own name: its first tab is named for what it lists.
+    let communities = || crumb(Tab::Communities.href(), PageId::Communities.page().name);
     if TABS.iter().any(|t| *t != Tab::Communities && t.href() == path) {
         return vec![communities()];
     }
@@ -438,11 +439,11 @@ pub fn trail(path: &str) -> Vec<Crumb> {
 #[must_use]
 pub fn name_of(path: &str) -> Option<String> {
     let path = path.split_once('?').map_or(path, |(p, _)| p);
-    if let Some(tab) = TABS.iter().find(|t| t.href() == path) {
-        return Some(tab.name().to_string());
-    }
     if let Some(id) = PageId::at(path) {
         return Some(id.page().name.to_string());
+    }
+    if let Some(tab) = TABS.iter().find(|t| t.href() == path) {
+        return Some(tab.name().to_string());
     }
     if path.strip_prefix("/admin/communities/accounts/").is_some_and(|d| !d.is_empty()) {
         return Some("Account".to_string());
@@ -620,6 +621,9 @@ mod tests {
         assert_eq!((PageId::Aster.title(), PageId::Aster.eyebrow()), ("Reveal (Moderation) · Cairn".to_string(), "Modules · Cairn".to_string()));
         assert!(PageId::Aster.built());
         assert_eq!(Tab::Pending.title(), "Pending ends · Bans · Refract");
+        // Communities first, where the menu's Bans lands.
+        assert_eq!(TABS.iter().map(|t| t.name()).collect::<Vec<_>>(), ["Communities", "Accounts", "Pending ends"]);
+        assert_eq!(TABS[0].href(), PageId::Communities.page().href);
     }
 
     #[test]

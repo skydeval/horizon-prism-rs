@@ -68,9 +68,10 @@ async fn every_menu_item_renders() {
     // A tag makes the title differ from the h1.
     let blocks = get(&alice, &format!("{}/admin/blocks", h.base)).await;
     assert!(blocks.body.contains("<title>Blocks · Farsight · Horizon-Prism admin</title>") && blocks.body.contains("<h1>Blocks</h1>"), "{}", blocks.body);
-    // The tabs: each h1 "Bans", their own titles, one tab marked.
+    // The tabs, Communities first: each h1 "Bans", their own titles, one
+    // tab marked.
     for (path, title, current) in [
-        ("/admin/communities", "Bans · Refract", "Bans"),
+        ("/admin/communities", "Bans · Refract", "Communities"),
         ("/admin/communities/accounts", "Accounts · Bans · Refract", "Accounts"),
         ("/admin/communities/pending", "Pending ends · Bans · Refract", "Pending ends"),
     ] {
@@ -989,8 +990,14 @@ async fn only_built_pages_and_no_stale_links() {
     let refused = post(&alice, &url("/admin/communities/accounts/add"), &[("csrf", &csrf), ("input", "not a handle")]).await;
     let refused = refused_page(&alice, &h.base, &refused).await;
     pages.push(("a refusal".to_string(), refused));
+    // A removal unconfirmed: its account's page with the inline
+    // confirmation open.
     let ended = post(&alice, &url("/admin/communities/accounts/end"), &[("csrf", &csrf), ("did", BOB)]).await;
-    assert_eq!(ended.status, 200, "{}", ended.body);
+    assert_eq!(ended.status, 303, "{}", ended.body);
+    let open = ended.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default().split('#').next().unwrap_or_default().to_string();
+    assert!(open.contains("ask="), "{open}");
+    let ended = get(&alice, &url(&open)).await;
+    assert!(ended.status == 200 && ended.body.contains(">Confirm</button>"), "{}", ended.body);
     pages.push(("the end confirmation".to_string(), ended));
     let not_saved = post(&alice, &url("/admin/appearance"), &[("csrf", &csrf), ("mode", "dark"), ("scheme", "teal"), ("font", "comic")]).await;
     let not_saved = refused_page(&alice, &h.base, &not_saved).await;

@@ -37,6 +37,10 @@ released.
   profiles, feeds and follows past blocks, as a signed-out reader sees them
   (`app.nearhorizon.aster.*`, request class `rate_limits.aster`). Requires
   a cairn label service (`moderation.label_service`).
+- Any Refract account not already being removed can be removed from the
+  Bans page, after an inline Confirm, or with `admin refract end`. A
+  removed account is not added again by discovery; adding it back (Add
+  back, or `admin refract check`) clears that. **Upgrade:** migration 0124.
 
 ### Changed
 
@@ -73,6 +77,8 @@ released.
   accounts by handle.
 - Cairn Mod Reveal reads set aside blocks between any accounts, not only
   those involving the moderator; audiences, mutes and takedowns still apply.
+- The Bans · Refract page works in place: tabs, filters, paging and every
+  form update without leaving it. Its first tab is Communities.
 
 ### Fixed
 

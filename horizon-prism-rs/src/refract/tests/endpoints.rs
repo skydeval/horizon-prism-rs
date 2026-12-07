@@ -337,6 +337,54 @@ async fn restored_after_the_snapshot_is_pending() {
     db.drop_db().await;
 }
 
+/// An operator's removal (`refract end`) is remembered: a candidate is
+/// dropped, a restored account ends, and neither `fill`'s discovery nor any
+/// source but an operator's makes it a candidate again, even after the
+/// purge; an operator's add brings it back and forgets the removal.
+#[tokio::test]
+async fn a_removed_account_stays_removed() {
+    use crate::refract::Removed;
+    const NOBODY: &str = "did:plc:nobodyaaaaaaaaaaaaaaaaaa";
+    let Some(db) = fresh_db("refract_endpoint_removed").await else {
+        return;
+    };
+    let h = Harness::new(&db.pool, ScopeSets::default(), vec![tier1()]).await;
+    let s = refract_state(&h, None);
+    // A candidate: dropped, and remembered with who removed it.
+    h.row(THIRD, "sky", "candidate").await;
+    assert_eq!(h.refract.remove(THIRD, "admin", "cli").await.expect("remove"), Removed::Dropped);
+    assert_eq!(h.state(THIRD).await, None);
+    assert_eq!(h.count("SELECT count(*) FROM refract_removed WHERE community = 'sky' AND removed_by = 'cli'").await, 1);
+    // Discovery passes it over and starts no resolve.
+    let found = s.discover(&direct_visitor(), &[THIRD.to_string()], &crate::refract::RefractSnapshot::default()).await.expect("discover");
+    assert!(found.pending.is_empty() && found.withheld.is_empty(), "{found:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.state(THIRD).await, None);
+    // No source but an operator's inserts it.
+    assert!(!h.refract.insert_candidate(THIRD, "127.0.0.1", "fill").await.expect("fill"));
+    assert_eq!(h.state(THIRD).await, None);
+    // A restored one ends, remembered too; once ending, a second removal
+    // changes nothing; the purge's last step keeps the memory.
+    h.row(FOURTH, "sky", "restored").await;
+    assert_eq!(h.refract.remove(FOURTH, "admin", "cli").await.expect("remove"), Removed::Ending);
+    assert_eq!(h.state(FOURTH).await.as_deref(), Some("ending"));
+    assert_eq!(h.refract.remove(FOURTH, "admin", "cli").await.expect("again"), Removed::AlreadyEnding);
+    {
+        let mut conn = h.pool.acquire().await.expect("conn");
+        crate::refract::forget_account(&mut conn, FOURTH).await.expect("forget");
+    }
+    assert_eq!(h.state(FOURTH).await, None);
+    assert_eq!(h.count("SELECT count(*) FROM refract_removed").await, 2);
+    assert!(!h.refract.insert_candidate(FOURTH, "127.0.0.1", "fill").await.expect("fill"));
+    assert_eq!(h.refract.remove(NOBODY, "admin", "cli").await.expect("unknown"), Removed::Unknown);
+    // An operator's add brings it back and forgets the removal.
+    assert!(h.refract.insert_candidate(THIRD, "127.0.0.1", "admin").await.expect("admin"));
+    assert_eq!(h.state(THIRD).await.as_deref(), Some("candidate"));
+    assert_eq!(h.count(&format!("SELECT count(*) FROM refract_removed WHERE did = '{THIRD}'")).await, 0);
+    assert_eq!(h.count(&format!("SELECT count(*) FROM refract_removed WHERE did = '{FOURTH}'")).await, 1);
+    db.drop_db().await;
+}
+
 fn direct_visitor() -> crate::refract::handlers::Caller {
     crate::refract::handlers::Caller {
         did: VISITOR.to_string(),

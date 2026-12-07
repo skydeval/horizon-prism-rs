@@ -190,13 +190,13 @@ async fn communities_page() {
     assert_eq!(current_item(&page.body), Some(("Bans".to_string(), "page".to_string())), "{}", page.body);
     for text in [
         "<strong>community-a</strong>",
-        "1 pending end, hidden now and ended unless kept — <a href=\"/admin/communities/pending\">Pending ends</a>",
+        "1 pending end, hidden now and ended unless kept — <a href=\"/admin/communities/pending\" data-page>Pending ends</a>",
         "Add a community",
         "<title>Bans · Refract · Horizon-Prism admin</title>",
         "<p class=\"eyebrow\">Moderation · Refract</p>",
         "<h1>Bans</h1>",
-        "<nav class=\"tabs\" aria-label=\"Bans · Refract\"><a href=\"/admin/communities\" aria-current=\"page\">Bans</a><a href=\"/admin/communities/accounts\">Accounts</a><a href=\"/admin/communities/pending\">Pending ends<span class=\"pill\">1</span></a></nav>",
-        "on <a href=\"/admin/communities/accounts\">the Accounts tab</a>",
+        "<nav class=\"tabs\" aria-label=\"Bans · Refract\"><a href=\"/admin/communities\" data-page aria-current=\"page\">Communities</a><a href=\"/admin/communities/accounts\" data-page>Accounts</a><a href=\"/admin/communities/pending\" data-page>Pending ends<span class=\"pill\">1</span></a></nav>",
+        "on <a href=\"/admin/communities/accounts\" data-page>the Accounts tab</a>",
     ] {
         assert!(page.body.contains(text), "{text}: {}", page.body);
     }
@@ -210,7 +210,7 @@ async fn communities_page() {
         "<title>Pending ends · Bans · Refract · Horizon-Prism admin</title>",
         "<p class=\"eyebrow\">Moderation · Refract</p>",
         "<h1>Bans</h1>",
-        "<a href=\"/admin/communities/pending\" aria-current=\"page\">Pending ends<span class=\"pill\">1</span></a>",
+        "<a href=\"/admin/communities/pending\" data-page aria-current=\"page\">Pending ends<span class=\"pill\">1</span></a>",
         "<code class=\"chip\">feature</code>",
         "action=\"/admin/communities/keep\"",
         ">Keep</button>",
@@ -240,9 +240,10 @@ async fn communities_page() {
 
 /// The Accounts tab of Bans · Refract: the list with its state
 /// filter and history progress; adding by handle and by DID (refused while
-/// Refract is off); an account's page; check again; a removal typed with
-/// the handle and offered only for restored accounts; the command's page
-/// linking back; pending ends released from here.
+/// Refract is off); an account's page; check again; Remove on every row
+/// but an ending one, confirmed inline with nothing typed; the removed
+/// accounts with Add back; the command's page linking back; pending ends
+/// released from here.
 #[tokio::test]
 async fn refract_accounts_page() {
     const DAN: &str = "did:plc:dddddddddddddddddddddddd";
@@ -283,7 +284,7 @@ async fn refract_accounts_page() {
     for text in [
         "<title>Accounts · Bans · Refract · Horizon-Prism admin</title>",
         "<h1>Bans</h1>",
-        "<a href=\"/admin/communities/accounts\" aria-current=\"page\">Accounts</a>",
+        "<a href=\"/admin/communities/accounts\" data-page aria-current=\"page\">Accounts</a>",
         "action=\"/admin/communities/accounts\"",
         "Refract is off",
         BOB_HANDLE,
@@ -322,6 +323,10 @@ async fn refract_accounts_page() {
     assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before);
 
     // The account's page: what `admin refract show` gives.
+    let account = crate::admin::menu::account_href(BOB);
+    let ask = |did: &str, on: &str| crate::admin::menu::with_params(on, &[("ask", did)]);
+    let remove_link = format!("href=\"{}\" data-get>Remove</a>", ask(BOB, &account));
+    let no_link = format!("href=\"{account}\" data-get>No</a>");
     let detail = get(&alice, &url(BOB)).await;
     assert_eq!(detail.status, 200, "{}", detail.body);
     assert_eq!(current_item(&detail.body), Some(("Bans".to_string(), "true".to_string())), "{}", detail.body);
@@ -330,7 +335,7 @@ async fn refract_accounts_page() {
         "<a href=\"/admin/communities/accounts\">All accounts</a>",
         "See <a href=\"/admin/communities/pending\">Pending ends</a>",
         "action=\"/admin/communities/accounts/check\"",
-        "action=\"/admin/communities/accounts/end\"",
+        remove_link.as_str(),
         "restored: kept and served",
         "1. Bluesky withholds it",
         "AccountTakedown",
@@ -338,12 +343,17 @@ async fn refract_accounts_page() {
         "fetching, 1 collection fetched",
         "rules",
         "Check again",
-        "Remove…",
     ] {
         assert!(detail.body.contains(text), "{text}: {}", detail.body);
     }
+    // Its Remove opens Confirm and No in place, with an optional note.
+    let open = get(&alice, &format!("{}{}", h.base, ask(BOB, &account))).await;
+    for text in ["action=\"/admin/communities/accounts/end\"", "name=\"confirm\" value=\"yes\"", "name=\"reason\"", ">Confirm</button>", no_link.as_str()] {
+        assert!(open.body.contains(text), "{text}: {}", open.body);
+    }
+    // A rejected one is removable too.
     let rejected = get(&alice, &url(CAROL)).await;
-    assert!(rejected.body.contains("Only a restored account") && !rejected.body.contains("Remove…"), "{}", rejected.body);
+    assert!(rejected.body.contains("rejected: not kept") && rejected.body.contains(">Remove</a>"), "{}", rejected.body);
     assert_eq!(get(&alice, &url("did:plc:nobodynobodynobodynobody")).await.status, 404);
 
     // Check again.
@@ -351,35 +361,80 @@ async fn refract_accounts_page() {
     assert_eq!(checked.status, 303, "{}", checked.body);
     assert_eq!(newest(p).await.0, "refract check");
 
-    // Remove: the confirmation, the typed handle, then `refract end`.
+    // Remove on the list: each row's link opens its inline Confirm and No;
+    // nothing is typed.
+    let listed = get(&alice, &list).await;
+    let opens = ask(BOB, "/admin/communities/accounts");
+    for did in [BOB, CAROL] {
+        assert!(listed.body.contains(&format!("href=\"{}\" data-get>Remove</a>", ask(did, "/admin/communities/accounts"))), "{did}: {}", listed.body);
+    }
     let before = count(p, "SELECT count(*) FROM admin_commands").await;
-    let ask = post(&alice, &url("end"), &[("csrf", &csrf), ("did", BOB), ("reason", "spam")]).await;
-    assert_eq!(ask.status, 200, "{}", ask.body);
-    assert!(ask.body.contains(&format!("type <code>{BOB_HANDLE}</code>")) && ask.body.contains("that point at it (their likes, follows, replies and quotes) are kept"), "{}", ask.body);
-    // It posts to the tab's own path; with no page to go back to, Cancel
-    // goes to the account's page.
-    let account = crate::admin::menu::account_href(BOB);
-    assert!(ask.body.contains("action=\"/admin/communities/accounts/end\"") && ask.body.contains(&format!("href=\"{account}\">Cancel</a>")), "{}", ask.body);
-    let wrong = post(&alice, &url("end"), &[("csrf", &csrf), ("did", BOB), ("reason", "spam"), ("confirm", "yes"), ("typed", "bbbbbbbb")]).await;
-    assert_eq!(wrong.status, 400, "{}", wrong.body);
-    let missing = post(&alice, &old("end"), &[("csrf", &csrf), ("did", BOB), ("confirm", "yes")]).await;
-    assert_eq!(missing.status, 400, "{}", missing.body);
-    let not_restored = post(&alice, &url("end"), &[("csrf", &csrf), ("did", CAROL), ("confirm", "yes"), ("typed", "cccccccc")]).await;
-    assert!(refused_page(&alice, &h.base, &not_restored).await.body.contains("Only a restored account"));
+    let open = get(&alice, &format!("{}{opens}", h.base)).await;
+    for text in [
+        "<!--r:accounts-list--><div id=\"accounts-list\" data-section data-step>",
+        "Stop keeping it and delete what Refract stored for it?",
+        "name=\"confirm\" value=\"yes\"",
+        "href=\"/admin/communities/accounts\" data-get>No</a>",
+    ] {
+        assert!(open.body.contains(text), "{text}: {}", open.body);
+    }
+    assert!(!open.body.contains("type <code>"), "nothing typed: {}", open.body);
+    // Aimed at the list, the answer is the list with it open, and the
+    // tabs with their counts.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let aimed = alice.send(alice.http.get(format!("{}{opens}", h.base)).header("x-prism-target", "accounts-list")).await;
+    assert_eq!(aimed.headers.get("x-prism-section").and_then(|v| v.to_str().ok()), Some("accounts-list"));
+    assert!(aimed.body.starts_with("<!--r:accounts-list--><div id=\"accounts-list\" data-section data-step>") && aimed.body.contains("<!--r:tabs-->"), "{}", aimed.body);
+    // A post without `confirm` opens it as well, and queues nothing.
+    let unconfirmed = post(&alice, &url("end"), &[("csrf", &csrf), ("did", BOB), ("back", "/admin/communities/accounts"), ("at", "accounts-list")]).await;
+    assert_eq!(unconfirmed.status, 303, "{}", unconfirmed.body);
+    let location = |page: &Page| page.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert_eq!(location(&unconfirmed), format!("{}#accounts-list", crate::admin::menu::with_params(&opens, &[("at", "accounts-list")])));
     assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before, "nothing queued unconfirmed");
-    let done = post(&alice, &url("end"), &[("csrf", &csrf), ("did", BOB), ("reason", "spam"), ("confirm", "yes"), ("typed", "@Bob.Example.com")]).await;
+    // Confirmed: `refract end`, back on the list, the outcome in its place.
+    let done = post(&alice, &url("end"), &[("csrf", &csrf), ("did", BOB), ("reason", "spam"), ("confirm", "yes"), ("back", "/admin/communities/accounts"), ("at", "accounts-list")]).await;
     assert_eq!(done.status, 303, "{}", done.body);
     let (command, args, by) = newest(p).await;
     assert_eq!((command.as_str(), args, by.as_deref()), ("refract end", json!({"did": BOB, "reason": "spam"}), Some(ALICE)));
+    let id: i64 = sqlx::query_scalar("SELECT max(id) FROM admin_commands").fetch_one(p).await.expect("id");
+    assert_eq!(location(&done), format!("/admin/communities/accounts?done={id}&at=accounts-list#accounts-list"));
 
     // Once run, the command's page links to the account.
-    let id: i64 = sqlx::query_scalar("SELECT max(id) FROM admin_commands").fetch_one(p).await.expect("id");
     let waiting = get(&alice, &format!("{}/admin/commands/{id}", h.base)).await;
     assert!(!waiting.body.contains("See the account"), "{}", waiting.body);
     sqlx::query("UPDATE admin_commands SET state = 'done', result = '{}' WHERE id = $1").bind(id).execute(p).await.expect("done");
     let ran = get(&alice, &format!("{}/admin/commands/{id}", h.base)).await;
     assert!(ran.body.contains(&format!("href=\"{account}\"")), "{}", ran.body);
     assert_eq!(current_item(&ran.body), Some(("Audit log".to_string(), "true".to_string())), "{}", ran.body);
+
+    // A rejected one, through the old path, from its page: back to the
+    // list, which it leaves.
+    let done = post(&alice, &old("end"), &[("csrf", &csrf), ("did", CAROL), ("confirm", "yes"), ("back", &crate::admin::menu::account_href(CAROL))]).await;
+    assert_eq!(done.status, 303, "{}", done.body);
+    assert_eq!(newest(p).await.1, json!({"did": CAROL, "reason": null}));
+    assert!(location(&done).starts_with("/admin/communities/accounts?done="), "{}", location(&done));
+    // An ending one has no Remove, and its removal is refused on the page.
+    sqlx::query("UPDATE refract_dids SET state = 'ending' WHERE did = $1").bind(BOB).execute(p).await.expect("ending");
+    let ending = get(&alice, &format!("{list}?state=ending")).await;
+    assert!(ending.body.contains("Being removed") && !ending.body.contains(">Remove</a>"), "{}", ending.body);
+    let refused = post(&alice, &url("end"), &[("csrf", &csrf), ("did", BOB), ("confirm", "yes"), ("back", "/admin/communities/accounts?state=ending"), ("at", "accounts-list")]).await;
+    let refused = refused_page(&alice, &h.base, &refused).await;
+    assert!(refused.body.contains("That account is already being removed."), "{}", refused.body);
+
+    // The removed accounts, by handle, each with Add back confirmed in
+    // place; the list counts them.
+    sqlx::query("INSERT INTO refract_removed (did, community, handle, removed_by) VALUES ($1, 'community-a', 'dan.example.com', $2)").bind(DAN).bind(ALICE).execute(p).await.expect("removed");
+    let any = get(&alice, &list).await;
+    assert!(any.body.contains("1 removed: <a href=\"/admin/communities/accounts?state=removed\" data-get data-push>show them</a>"), "{}", any.body);
+    let removed = get(&alice, &format!("{list}?state=removed")).await;
+    assert!(removed.body.contains("<strong>dan.example.com</strong>") && removed.body.contains(">Add back</a>") && !removed.body.contains(&crate::admin::menu::account_href(DAN)), "{}", removed.body);
+    let open = get(&alice, &format!("{}{}", h.base, ask(DAN, "/admin/communities/accounts?state=removed"))).await;
+    let confirm = format!("action=\"/admin/communities/accounts/add\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"back\" value=\"/admin/communities/accounts?state=removed\"><input type=\"hidden\" name=\"at\" value=\"accounts-list\"><input type=\"hidden\" name=\"input\" value=\"{DAN}\">");
+    assert!(open.body.contains(&confirm) && open.body.contains("Add it back and check it now?"), "{}", open.body);
+    let back = post(&alice, &url("add"), &[("csrf", &csrf), ("input", DAN), ("back", "/admin/communities/accounts?state=removed"), ("at", "accounts-list")]).await;
+    assert_eq!(back.status, 303, "{}", back.body);
+    assert_eq!(newest(p).await.0, "refract check");
+    assert!(location(&back).starts_with("/admin/communities/accounts?state=removed&done="), "{}", location(&back));
 
     // Pending ends: released from their tab.
     let pending = get(&alice, &format!("{}/admin/communities/pending", h.base)).await;
