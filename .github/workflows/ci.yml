@@ -70,6 +70,16 @@ jobs:
       - name: Free runner disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
+      # The release build of the library and its test binaries together
+      # outgrows the runner's memory; extra swap keeps it from being killed.
+      - name: Extra swap for the test build
+        run: |
+          sudo fallocate -l 12G /mnt/swap-tests
+          sudo chmod 600 /mnt/swap-tests
+          sudo mkswap /mnt/swap-tests
+          sudo swapon /mnt/swap-tests
+          free -h
+
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@1.90.0
