@@ -196,29 +196,22 @@ pub(super) async fn snapshot(pool: &PgPool, rauth: &RecordAuthz) -> Result<Optio
 /// that apply ([`list_blocks`]; private-blocks design §2.2). Used only negated or as a deny, so a list block missing or not
 /// yet synced leaves the rule as it was without list blocks (§2.4).
 ///
-/// A test between the reader (`$1`) and another account carries the
-/// [`UNBLOCKED_OPEN`] marker naming that account: a comment, so the
-/// statement is unchanged until [`Chain::apply`] sets a block aside.
+/// Every test carries the [`BLOCK_MARK`] marker: a comment, so the
+/// statement is unchanged until [`Chain::apply`] sets every block aside.
 fn blocked(x: &str, y: &str) -> String {
-    let test = format!(
-        "({bxy} OR {byx} OR {xy} OR {yx})",
+    format!(
+        "({BLOCK_MARK}({bxy} OR {byx} OR {xy} OR {yx}))",
         bxy = block_edge(x, y),
         byx = block_edge(y, x),
         xy = list_blocks(x, y),
         yx = list_blocks(y, x),
-    );
-    match (x, y) {
-        ("$1", other) | (other, "$1") if other != "$1" => format!("({UNBLOCKED_OPEN}{other}{UNBLOCKED_CLOSE}{test})"),
-        _ => test,
-    }
+    )
 }
 
-/// The marker around a block test between the reader and `other`:
-/// `/*unblocked:other:*/`. [`Chain::apply`] with [`Chain::unblocked`] set
-/// turns it into `other IS DISTINCT FROM '<did>' AND`, so a block between
-/// the reader and that one account is set aside.
-const UNBLOCKED_OPEN: &str = "/*unblocked:";
-const UNBLOCKED_CLOSE: &str = ":*/";
+/// The marker before every block test. [`Chain::apply`] with
+/// [`Chain::no_blocks`] set turns it into `FALSE AND`, so no block between
+/// any two accounts applies.
+const BLOCK_MARK: &str = "/*block*/";
 
 /// [`blocked`] for the private-blocks unit checks.
 #[cfg(test)]
@@ -326,34 +319,33 @@ pub(crate) struct Chain {
     /// The takedown relays whose suspensions hide an account (empty outside
     /// full and under `suspended_accounts = "all"`).
     pub relays: std::sync::Arc<Vec<String>>,
-    /// The one account whose blocks with the reader, either way and by
-    /// list, the read sets aside (a Cairn Mod Reveal read); none for every other read.
-    pub unblocked: Option<String>,
+    /// Every block between any two accounts, either way and by list, is
+    /// set aside (a Cairn Mod Reveal read); false for every other read.
+    pub no_blocks: bool,
 }
 
 impl Chain {
     #[must_use]
     pub(crate) fn new(hops: u32, relays: Vec<String>) -> Self {
-        Self { hops, relays: std::sync::Arc::new(relays), unblocked: None }
+        Self { hops, relays: std::sync::Arc::new(relays), no_blocks: false }
     }
 
-    /// This chain with the blocks between the reader and `did` set aside.
+    /// This chain with every block set aside when `on`.
     #[must_use]
-    pub(crate) fn unblocking(mut self, did: Option<String>) -> Self {
-        self.unblocked = did;
+    pub(crate) fn without_blocks(mut self, on: bool) -> Self {
+        self.no_blocks = on;
         self
     }
 
-    /// Whether `did` is the account whose blocks with the reader are set
-    /// aside.
+    /// Whether every block is set aside.
     #[must_use]
-    pub(crate) fn sets_aside(&self, did: &str) -> bool {
-        self.unblocked.as_deref() == Some(did)
+    pub(crate) fn sets_blocks_aside(&self) -> bool {
+        self.no_blocks
     }
 
     /// `sql` with [`HIDDEN_RELAYS`] replaced by these relays, quoted as
-    /// SQL string literals, and with [`Self::unblocked`] the reader's block
-    /// tests against that account set aside.
+    /// SQL string literals, and with [`Self::no_blocks`] every block test
+    /// set aside.
     #[must_use]
     pub(crate) fn apply(&self, sql: String) -> String {
         let sql = if self.relays.is_empty() {
@@ -362,19 +354,13 @@ impl Chain {
             let list: Vec<String> = self.relays.iter().map(|r| format!("'{}'", r.replace('\'', "''"))).collect();
             sql.replace(HIDDEN_RELAYS, &format!("/*hidden relays*/ARRAY[{}]::text[]", list.join(", ")))
         };
-        match &self.unblocked {
-            None => sql,
-            Some(did) => {
-                let unless = format!(" IS DISTINCT FROM '{}' AND ", did.replace('\'', "''"));
-                sql.replace(UNBLOCKED_OPEN, "").replace(UNBLOCKED_CLOSE, &unless)
-            }
-        }
+        if self.no_blocks { sql.replace(BLOCK_MARK, "FALSE AND ") } else { sql }
     }
 }
 
 impl From<u32> for Chain {
     fn from(hops: u32) -> Self {
-        Self { hops, relays: std::sync::Arc::default(), unblocked: None }
+        Self { hops, relays: std::sync::Arc::default(), no_blocks: false }
     }
 }
 
@@ -2292,7 +2278,7 @@ pub(super) async fn reply_candidates(
     relays: &std::sync::Arc<Vec<String>>,
 ) -> Result<Vec<String>, sqlx::Error> {
     let first = i64::try_from(limit).unwrap_or(i64::MAX);
-    let chain = Chain { hops: bounds.max_chain, relays: relays.clone(), unblocked: None };
+    let chain = Chain { hops: bounds.max_chain, relays: relays.clone(), no_blocks: false };
     let rows = passing(limit, first, bounds.batch_max, None, |(u, at): &(String, DateTime<Utc>)| (*at, u.clone()), move |after, n| {
         reply_candidates_batch(pool, requester, parent, after, n, chain.clone())
     })
@@ -4227,20 +4213,22 @@ mod relay_tests {
         assert_eq!(applied.matches("ARRAY['bsky', 'o''neil']::text[]").count(), sql.matches(HIDDEN_RELAYS).count());
     }
 
-    /// Every block test between the reader and another account carries the
-    /// marker, a comment; set aside, each becomes a test of that account,
-    /// and nothing else in the statement changes.
+    /// Every block test carries the marker, a comment, whoever the two
+    /// accounts are; set aside, each is `FALSE AND` the test, and nothing
+    /// else in the statement changes.
     #[test]
-    fn a_chain_sets_aside_the_blocks_with_one_account() {
+    fn a_chain_sets_every_block_aside() {
         let sql = author_statement(super::AuthorFilter::Replies, 16);
-        let marked = sql.matches(UNBLOCKED_OPEN).count();
+        let marked = sql.matches(BLOCK_MARK).count();
         assert!(marked > 0, "{sql}");
-        assert_eq!(sql.matches(UNBLOCKED_CLOSE).count(), marked);
-        let applied = Chain::from(16).unblocking(Some("did:plc:o'neil".into())).apply(sql.clone());
-        assert!(!applied.contains(UNBLOCKED_OPEN) && !applied.contains(UNBLOCKED_CLOSE), "{applied}");
-        assert_eq!(applied.matches(" IS DISTINCT FROM 'did:plc:o''neil' AND ").count(), marked);
-        assert!(!blocked("a.x", "b.y").contains(UNBLOCKED_OPEN), "only the reader's tests are marked");
-        assert!(Chain::from(16).unblocking(Some("did:plc:x".into())).sets_aside("did:plc:x"));
-        assert!(!Chain::from(16).sets_aside("did:plc:x"));
+        assert_eq!(Chain::from(16).apply(sql.clone()), sql, "unchanged unless set aside");
+        let applied = Chain::from(16).without_blocks(true).apply(sql.clone());
+        assert!(!applied.contains(BLOCK_MARK), "{applied}");
+        assert_eq!(applied.matches("(FALSE AND (").count(), marked);
+        for (x, y) in [("$1", "s.author_did"), ("s.author_did", "$1"), ("a.x", "b.y")] {
+            assert!(blocked(x, y).starts_with(&format!("({BLOCK_MARK}(")), "{x} {y}: every pair is marked");
+        }
+        assert!(Chain::from(16).without_blocks(true).sets_blocks_aside());
+        assert!(!Chain::from(16).sets_blocks_aside());
     }
 }

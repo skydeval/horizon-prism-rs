@@ -674,7 +674,10 @@ impl Hydrator {
         if let Some((error, message)) = self.gate(req, &did).await?.profile_error() {
             return Ok(Err(ViewError::new(error, message)));
         }
-        let rel = self.actor_viewer(viewer, std::slice::from_ref(&did)).await?;
+        let mut rel = self.actor_viewer(viewer, std::slice::from_ref(&did)).await?;
+        if req.blocks_set_aside() {
+            rel.set_blocks_aside();
+        }
         if rel.blocking.contains_key(&did) {
             return Ok(Err(ViewError::new("BlockedActor", "Requester has blocked actor")));
         }

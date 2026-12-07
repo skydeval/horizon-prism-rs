@@ -414,7 +414,7 @@ impl Hydrator {
 }
 
 /// An `embed.record#viewRecord` from a fetched `postView`.
-fn view_record(post: &Value) -> Value {
+pub(super) fn view_record(post: &Value) -> Value {
     let mut v = json!({"$type": "app.bsky.embed.record#viewRecord"});
     for (from, to) in [("uri", "uri"), ("cid", "cid"), ("author", "author"), ("record", "value"), ("labels", "labels"), ("likeCount", "likeCount"), ("repostCount", "repostCount"), ("replyCount", "replyCount"), ("quoteCount", "quoteCount"), ("indexedAt", "indexedAt"), ("restored", "restored")] {
         if let Some(x) = post.get(from) {

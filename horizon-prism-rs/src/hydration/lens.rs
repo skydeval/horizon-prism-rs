@@ -323,7 +323,7 @@ pub fn lens_items(nodes: &[LensNode], bridging: Bridging, member: bool) -> Publi
 }
 
 /// `aster.getPostThread` output: `getThread`'s, without `bridging` and
-/// `servedAs` (always off, and a signed-out reader's).
+/// `servedAs` (always a signed-out reader's, with every block set aside).
 #[must_use]
 pub fn aster_thread(anchor: &str, nodes: &[LensNode]) -> PublicEmit<Value> {
     let truncated = nodes.iter().any(|n| n.walkable() && n.markers().any());
@@ -332,6 +332,86 @@ pub fn aster_thread(anchor: &str, nodes: &[LensNode]) -> PublicEmit<Value> {
         "nodes": nodes.iter().map(LensNode::to_json).collect::<Vec<_>>(),
         "truncated": truncated,
     }))
+}
+
+const BLOCKED_POST: &str = "app.bsky.feed.defs#blockedPost";
+const VIEW_BLOCKED: &str = "app.bsky.embed.record#viewBlocked";
+
+/// Whether `m` is a post an upstream AppView sent as blocked: a
+/// `#blockedPost` (a thread node or a reply ref) or a `#viewBlocked` quote.
+fn blocked_kind(m: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    match m.get("$type").and_then(Value::as_str) {
+        Some(BLOCKED_POST) => Some(BLOCKED_POST),
+        Some(VIEW_BLOCKED) => Some(VIEW_BLOCKED),
+        _ => None,
+    }
+}
+
+/// The URIs of every post `view` shows as blocked (`#blockedPost`,
+/// `#viewBlocked`), once each, in the order met. For a request that sets
+/// every block aside (the Reveal reads), which reads each again.
+#[must_use]
+pub fn blocked_refs(view: &Value) -> Vec<String> {
+    fn go(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Array(items) => items.iter().for_each(|item| go(item, out)),
+            Value::Object(m) => {
+                if blocked_kind(m).is_some() {
+                    if let Some(uri) = m.get("uri").and_then(Value::as_str)
+                        && !out.iter().any(|u| u == uri)
+                    {
+                        out.push(uri.to_string());
+                    }
+                    return;
+                }
+                m.values().for_each(|child| go(child, out));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    go(view, &mut out);
+    out
+}
+
+/// Replace, anywhere in `view`, each post shown as blocked whose URI
+/// `found` holds: with its `postView` (a `#blockedPost`) or its
+/// `#viewRecord` (a `#viewBlocked` quote) when `found` has one, else with
+/// the not-found form. `found`'s views were built by hydration for the same
+/// request.
+pub fn replace_blocked(view: &mut Value, found: &HashMap<String, Option<Value>>) {
+    match view {
+        Value::Array(items) => items.iter_mut().for_each(|item| replace_blocked(item, found)),
+        Value::Object(m) => {
+            if let Some(kind) = blocked_kind(m) {
+                let uri = m.get("uri").and_then(Value::as_str).unwrap_or_default().to_string();
+                let Some(post) = found.get(&uri) else {
+                    return;
+                };
+                *view = match (kind, post) {
+                    (BLOCKED_POST, Some(post)) => {
+                        let mut post = post.clone();
+                        post["$type"] = json!("app.bsky.feed.defs#postView");
+                        post
+                    }
+                    (BLOCKED_POST, None) => json!({"$type": "app.bsky.feed.defs#notFoundPost", "uri": uri, "notFound": true}),
+                    (_, Some(post)) => super::refract::view_record(post),
+                    (_, None) => json!({"$type": "app.bsky.embed.record#viewNotFound", "uri": uri, "notFound": true}),
+                };
+                return;
+            }
+            m.values_mut().for_each(|child| replace_blocked(child, found));
+        }
+        _ => {}
+    }
+}
+
+/// [`replace_blocked`] over a response body.
+#[must_use]
+pub fn unblocked(emit: PublicEmit<Value>, found: &HashMap<String, Option<Value>>) -> PublicEmit<Value> {
+    let mut view = emit.inner().clone();
+    replace_blocked(&mut view, found);
+    PublicEmit::new(view)
 }
 
 /// Every account a view names: authors, creators and the authorities of

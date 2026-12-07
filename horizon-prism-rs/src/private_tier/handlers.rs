@@ -200,7 +200,7 @@ impl PrivateState {
                 retry_max_secs: cfg.degraded_retry_max_secs,
                 scope: Some(scope),
                 farsight,
-                unblocked: None,
+                no_blocks: false,
             },
             floors: Floors {
                 get_posts: Duration::from_millis(cfg.floor_ms.get_posts),
@@ -343,6 +343,8 @@ async fn read_post(
 async fn private_hydration(s: &PrivateState, caller: &VerifiedCaller, ip: IpAddr) -> Result<HydrationContext, XrpcError> {
     let viewer = s.app.hydrator.viewer(Some(&caller.did)).await?;
     let req = request_handle(viewer.state_did(), ip);
+    // A Cairn Mod Reveal read: the views it builds show no block either.
+    let req = if s.env.no_blocks { req.without_blocks() } else { req };
     Ok(HydrationContext::private(&s.app.hydrator, viewer, &req))
 }
 
@@ -1480,11 +1482,13 @@ async fn author_page(s: &PrivateState, caller: &VerifiedCaller, ip: IpAddr, page
 
 /// `app.nearhorizon.aster.getPrivateAuthorFeed`'s page, for a caller the
 /// Cairn Mod Reveal module has admitted: `getAuthorFeed`'s page of `page.actor` for
-/// `caller`, with every block between the two set aside, either way and by
-/// list. Everything else applies as for `getAuthorFeed`: the audiences, as
-/// for the caller; the moderation gate; the takedowns; the kryphocron
-/// moderation labels; blocks with any other account. The caller must be a
-/// ready member, as for `getAuthorFeed`.
+/// `caller`, with every block set aside, either way and by list, between
+/// any two accounts: the caller and the account, a post's author and its
+/// audience's owner, the authors up a reply chain, a quoted post's. Nothing
+/// is hidden and no view shows a block. Everything else applies as for
+/// `getAuthorFeed`: the audiences, as for the caller; the mutes; the
+/// moderation gate; the takedowns; the kryphocron moderation labels. The
+/// caller must be a ready member, as for `getAuthorFeed`.
 ///
 /// # Errors
 ///
@@ -1495,7 +1499,7 @@ pub(crate) async fn unblocked_author_feed(s: &PrivateState, caller: &VerifiedCal
     crate::xrpc::auth::private_ready(&s.app, &caller.did).await?;
     let gate = start.elapsed();
     let mut s = s.clone();
-    s.env.unblocked = Some(page.actor.to_string());
+    s.env.no_blocks = true;
     author_page(&s, caller, ip, page, start, gate).await
 }
 

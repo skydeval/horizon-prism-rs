@@ -1,28 +1,34 @@
 //! `app.nearhorizon.aster.getPostThread`, `.getProfile` and
 //! `.getAuthorFeed`: a thread, a profile and an account's posts, as a
-//! signed-out reader of this AppView sees them. Admission, the gate, the
-//! labelers and the counting (never a log) are the module above's.
+//! signed-out reader of this AppView would see them if no account had
+//! blocked any other. Admission, the gate, the labelers and the counting
+//! (never a log) are the module above's.
 //!
 //! - `getPostThread` takes `getPostThread`'s `uri` (DID form), `depth` and
-//!   `parentHeight`, and answers as Thread Lens's `getThread` would with
-//!   no blocks to judge: the ordinary view's nodes, never bridged. A post
-//!   the moderation gate refuses is a `not-found` gap, or left out among the
-//!   replies, as in the ordinary view.
+//!   `parentHeight`, and answers as Thread Lens's `getThread` does with
+//!   every author `Clear`: a post the ordinary view gave as blocked, for a
+//!   block between any two accounts, goes through the ladder and is shown,
+//!   and the walks go on past it, up the parents and down the replies. A
+//!   quote sent as blocked is read again ([`super::unblock`]). A post the
+//!   moderation gate refuses is a `not-found` gap, or left out among the
+//!   replies, as in the ordinary view; threadgates and hidden replies stay.
 //! - `getProfile` and `getAuthorFeed` take `actor` (a DID or a handle) and
 //!   answer as `app.bsky.actor.getProfile` and `app.bsky.feed.getAuthorFeed`
 //!   do for a signed-out caller: no viewer state, never `BlockedActor` or
-//!   `BlockedByActor`. `getAuthorFeed` also takes `limit`, `cursor`,
+//!   `BlockedByActor`, and a reply's parent or root or a quote sent as
+//!   blocked read again. `getAuthorFeed` also takes `limit`, `cursor`,
 //!   `filter` (the replies, media and video tabs) and `includePins`.
 //! - `getFollowers` and `getFollows` take `actor`, `limit` and `cursor`
 //!   and answer as `app.bsky.graph.getFollowers` and `getFollows` do for a
 //!   signed-out caller: no viewer state, no account left out for a block.
+//!   The follows of an account not stored here are its PDS's listing.
 //! - `getPrivateAuthorFeed` is the one read made as the caller: the
 //!   account's kryphocron posts as `app.nearhorizon.private.getAuthorFeed`
-//!   answers the caller (a ready member), with every block between the two
-//!   set aside, either way and by list. The audiences apply as for the
-//!   caller; so do the moderation gate, the takedowns, the kryphocron
-//!   moderation labels and blocks with anyone else. Its input is that
-//!   method's parameters as JSON (`actor`, a DID or a handle).
+//!   answers the caller (a ready member), with every block between any two
+//!   accounts set aside, either way and by list. The audiences apply as for
+//!   the caller; so do the mutes, the moderation gate, the takedowns and the
+//!   kryphocron moderation labels. Its input is that method's parameters as
+//!   JSON (`actor`, a DID or a handle).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -37,13 +43,13 @@ use serde_json::Value;
 
 use super::{
     Admitted, AsterState, GET_AUTHOR_FEED, GET_FOLLOWERS, GET_FOLLOWS, GET_POST_THREAD, GET_PRIVATE_AUTHOR_FEED, GET_PROFILE, Outcome, admit, count,
-    labeler_scope, post_uri, refuse_uri,
+    labeler_scope, post_uri, refuse_uri, unblock,
 };
 use crate::private_tier::handlers::{AuthorPage, feed_limit_of, unblocked_author_feed};
 use crate::appview_clients::accept_labelers::{LabelerScope, with_labelers};
 use crate::hydration::feed::clamp_limit;
 use crate::hydration::lens::{LensNode, aster_thread};
-use crate::hydration::{PublicEmit, ViewError, Viewer};
+use crate::hydration::{HydrationError, PublicEmit, ViewError, Viewer};
 use crate::moderation::Gate;
 use crate::threadlens::Gap;
 use crate::threadlens::handlers::{DEFAULT_DEPTH, DEFAULT_PARENT_HEIGHT, MAX_DEPTH, content_labelers};
@@ -142,13 +148,18 @@ pub async fn get_post_thread(State(s): State<AsterState>, ConnectInfo(peer): Con
     let (nodes, outcome) = if gates.get(uri).copied().unwrap_or(Gate::Visible) == Gate::Visible {
         let viewer = Viewer::anonymous();
         let request = Request { viewer: &viewer, req: &a.req, anchor: uri, depth, parent_height };
-        let thread = with_labelers(scope.clone(), get_thread(&s.ladder, &s.thread, &s.cursor_key, request, None)).await?;
-        let outcome = match thread.nodes.iter().find(|n| n.uri() == uri) {
+        let nodes = with_labelers(scope.clone(), async {
+            let mut thread = get_thread(&s.ladder, &s.thread, &s.cursor_key, request, None).await?;
+            unblock::nodes(&s.ladder, &a.req, &mut thread.nodes).await?;
+            Ok::<_, HydrationError>(thread.nodes)
+        })
+        .await?;
+        let outcome = match nodes.iter().find(|n| n.uri() == uri) {
             Some(LensNode::Post { .. }) => Outcome::Shown,
             Some(LensNode::Gap { gap, .. }) => Outcome::of_gap(*gap),
             None => Outcome::NotFound,
         };
-        (thread.nodes, outcome)
+        (nodes, outcome)
     } else {
         (vec![LensNode::gap(uri, None, Gap::NotFound)], Outcome::Withheld)
     };
@@ -179,7 +190,15 @@ pub async fn get_author_feed(State(s): State<AsterState>, ConnectInfo(peer): Con
     let cursor = input.as_ref().and_then(|i| i.cursor.as_deref());
     let pins = input.as_ref().and_then(|i| i.include_pins).unwrap_or(false);
     let scope = labeler_scope(&s, &headers);
-    let result = with_labelers(scope.clone(), s.app.hydrator.get_author_feed(&Viewer::anonymous(), &a.req, &did, limit, cursor, filter, pins)).await?;
+    let result = with_labelers(scope.clone(), async {
+        // Every post the page shows as blocked (a reply's parent or root, a
+        // quote), read again.
+        match s.app.hydrator.get_author_feed(&Viewer::anonymous(), &a.req, &did, limit, cursor, filter, pins).await? {
+            Ok(page) => Ok::<_, HydrationError>(Ok(unblock::body(&s.ladder, &a.req, page).await?)),
+            Err(e) => Ok(Err(e)),
+        }
+    })
+    .await?;
     account_answer(&a, GET_AUTHOR_FEED, result, scope)
 }
 
@@ -193,7 +212,7 @@ struct PrivateFeedInput {
 
 /// `getPrivateAuthorFeed`: the account's kryphocron posts as
 /// `app.nearhorizon.private.getAuthorFeed` answers the caller, with every
-/// block between the caller and the account set aside
+/// block between any two accounts set aside
 /// ([`crate::private_tier::handlers::unblocked_author_feed`]).
 pub async fn get_private_author_feed(State(s): State<AsterState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, bytes: Bytes) -> Result<Response, XrpcError> {
     let a = admit(&s, &headers, peer, GET_PRIVATE_AUTHOR_FEED).await?;

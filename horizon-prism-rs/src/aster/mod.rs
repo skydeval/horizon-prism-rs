@@ -1,8 +1,9 @@
 //! Cairn Mod Reveal: the `app.nearhorizon.aster.*` reads, served to the
 //! moderators holding cairn's Reveal permission only ([`holders`]), and
 //! never logged. Each read is what a signed-out reader of this AppView
-//! sees, whatever blocks there are between the moderator and the accounts
-//! in it:
+//! would see if no account had blocked any other: blocks between the
+//! moderator and the accounts in it, and between any two other accounts,
+//! are set aside:
 //! - `getPostThread` ([`reads`]): the thread around a post;
 //! - `getProfile` ([`reads`]): an account's profile;
 //! - `getAuthorFeed` ([`reads`]): an account's posts, by
@@ -11,8 +12,8 @@
 //!   and the accounts it follows.
 //!
 //! `getPrivateAuthorFeed` ([`reads`]) is read as the moderator instead: an
-//! account's kryphocron posts as the moderator would see them if neither
-//! had blocked the other. The audiences stay the private tier's.
+//! account's kryphocron posts as the moderator would see them if no account
+//! had blocked any other. The audiences stay the private tier's.
 //!
 //! For every one of them:
 //! - A procedure (POST, JSON input), so the subject stays out of query
@@ -28,14 +29,19 @@
 //!   `not-found` gap, an account it refuses getProfile's error.
 //! - Everything is fetched for a signed-out reader: no viewer state, no
 //!   block lookup of any kind, and every source asked without a user
-//!   identity. Embedded records (quotes) are resolved the same way. The
-//!   request's `atproto-accept-labelers` applies as on Thread Lens.
+//!   identity. The request's handle sets every block aside
+//!   (`Requester::without_blocks`): a post or quote an upstream answer
+//!   sent as blocked is read again ([`unblock`]), and the follows of an
+//!   account not stored here come from its PDS. Embedded records (quotes)
+//!   are resolved the same way. The request's `atproto-accept-labelers`
+//!   applies as on Thread Lens.
 //! - Reads are not logged: no row, no line naming the caller or the
 //!   subject. Only [`METRIC_REVEALS`] counts them, by method, outcome and
 //!   granting source.
 
 pub mod holders;
 pub mod reads;
+pub mod unblock;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -126,8 +132,7 @@ pub struct AsterState {
     pub ladder: Ladder,
     /// Thread Lens's bounds, for `getPostThread`.
     pub thread: ThreadLensConfig,
-    /// Thread Lens's cursor key. A signed-out thread issues no cursor; the
-    /// assembly takes one all the same.
+    /// Thread Lens's cursor key, for the reply markers the assembly seals.
     pub cursor_key: CursorKey,
     /// The private tier's state, for `getPrivateAuthorFeed`; none: that
     /// method is not served.
@@ -167,7 +172,7 @@ fn count(method: &'static str, outcome: Outcome, granted_by: holders::Grant) {
 }
 
 /// A caller let through: the source that granted it, and the request's
-/// handle, which carries no user identity.
+/// handle, which carries no user identity and sets every block aside.
 struct Admitted {
     granted_by: holders::Grant,
     req: Requester,
@@ -185,7 +190,7 @@ async fn admit(s: &AsterState, headers: &HeaderMap, peer: SocketAddr, method: &s
     let caller = authenticate(&s.app, authorization, method).await?;
     let ip = request_ip(&s.app, headers, peer);
     s.app.limits.charge(method, Family::Aster, Some(&caller.did), ip)?;
-    let req = request_handle(None, ip);
+    let req = request_handle(None, ip).without_blocks();
     let Some(granted_by) = s.app.membership.aster_holders.granted_by(&caller.did) else {
         metrics::counter!(METRIC_REFUSED, "reason" => "not_moderator").increment(1);
         return Err(XrpcError::new(StatusCode::FORBIDDEN, "NotPermitted", "This account may not use this method"));

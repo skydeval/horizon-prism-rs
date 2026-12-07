@@ -212,10 +212,11 @@ pub(super) struct PipelineEnv {
     /// on pairs with a non-member side (`farsight_gate`). None: the rule
     /// reads this AppView's rows only.
     pub farsight: Option<crate::farsight::BlocksCheck>,
-    /// The one account whose blocks with the reader the reads set aside,
-    /// either way and by list (a Cairn Mod Reveal read, [`schema::Chain::unblocked`]);
-    /// none for every member's read.
-    pub unblocked: Option<String>,
+    /// Every block between any two accounts, either way and by list, is set
+    /// aside (a Cairn Mod Reveal read, [`schema::Chain::no_blocks`]): the
+    /// statements, the oracle's facts and the Farsight check alike. False
+    /// for every member's read.
+    pub no_blocks: bool,
 }
 
 /// `retryAfter` (degraded-mode design §3.7): a quarter of the private
@@ -248,13 +249,7 @@ impl PipelineEnv {
             Some(scope) => scope.hidden_relays().await,
             None => Vec::new(),
         };
-        super::schema::Chain::new(self.max_chain, relays).unblocking(self.unblocked.clone())
-    }
-
-    /// Whether the pair `(x, y)` is the reader `reader` and the account
-    /// whose blocks with the reader are set aside, either way round.
-    pub(super) fn set_aside(&self, reader: &str, x: &str, y: &str) -> bool {
-        self.unblocked.as_deref().is_some_and(|u| (x == reader && y == u) || (x == u && y == reader))
+        super::schema::Chain::new(self.max_chain, relays).without_blocks(self.no_blocks)
     }
 
     /// Step 5's test (§6.3): the private watermark is within
@@ -542,7 +537,8 @@ pub(super) async fn prefill_climbs(env: &PipelineEnv, rs: &RequestState, uris: &
 /// that each read finds its answers in the request's memo. Best effort: a
 /// database error leaves each read to ask its own.
 pub(super) async fn prefill_farsight(env: &PipelineEnv, rs: &RequestState, caller: &str, uris: &[String]) {
-    let Some(checks) = &env.farsight else {
+    // Every block set aside: no pair is asked.
+    let Some(checks) = env.farsight.as_ref().filter(|_| !env.no_blocks) else {
         return;
     };
     let rows: Vec<(String, String, Option<String>)> =
@@ -563,7 +559,7 @@ pub(super) async fn prefill_farsight(env: &PipelineEnv, rs: &RequestState, calle
             let owner = audience.as_deref().and_then(uri_author).unwrap_or(author);
             let steps = climbs.by_uri.get(uri).filter(|c| c.walked).map(|c| c.authors.clone()).unwrap_or_default();
             for p in super::farsight_gate::pairs(caller, author, owner, &steps) {
-                if !pairs.contains(&p) && !env.set_aside(caller, &p.0, &p.1) {
+                if !pairs.contains(&p) {
                     pairs.push(p);
                 }
             }
@@ -801,17 +797,17 @@ async fn read_inner(
     // AppView's rows cannot see (a non-member's subscribed list naming a
     // member). Fail closed: a pair Farsight does not show clear denies the
     // read in the oracle, so the bind refuses it. Never on the author's own
-    // read (rule 1).
+    // read (rule 1), and never with every block set aside.
     if let Some(checks) = &env.farsight
         && caller.did != owner_s
+        && !env.no_blocks
     {
         let o = snap.fact8_owner().unwrap_or(owner_s).to_string();
         let steps = match climb_of(env, rs, uri).await? {
             Some(c) if c.walked => c.authors,
             _ => Vec::new(),
         };
-        let mut pairs = super::farsight_gate::pairs(&caller.did, owner_s, &o, &steps);
-        pairs.retain(|(x, y)| !env.set_aside(&caller.did, x, y));
+        let pairs = super::farsight_gate::pairs(&caller.did, owner_s, &o, &steps);
         let denied = super::farsight_gate::not_clear(&env.pool, checks, &rs.gate, &pairs).await?;
         if !denied.is_empty() {
             let requester_owner = denied.iter().any(|(x, y)| (*x == caller.did && y == owner_s) || (x == owner_s && *y == caller.did));

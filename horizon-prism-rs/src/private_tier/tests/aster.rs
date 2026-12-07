@@ -1,6 +1,6 @@
 //! `app.nearhorizon.aster.getPrivateAuthorFeed` (Cairn Mod Reveal): an
-//! account's kryphocron posts as a moderator would read them if neither had
-//! blocked the other.
+//! account's kryphocron posts as a moderator would read them if no account
+//! had blocked any other.
 //! The audiences apply as for the moderator; the takedowns stay.
 
 use super::*;
@@ -114,6 +114,63 @@ async fn a_blocked_moderator_reads_the_posts_of_audiences_it_is_in() {
     // No read is logged.
     let logged: i64 = sqlx::query_scalar("SELECT count(*) FROM aster_views").fetch_one(&f.pool).await.expect("count");
     assert_eq!(logged, 0);
+    db.drop_db().await;
+}
+
+/// A block between two other accounts hides nothing from the Reveal method:
+/// Bob's reply under Alice's audience, which Alice's block of Bob hides from
+/// every reader but Bob, and Bob's post quoting it, are read by Carol
+/// (listed in both audiences) as posts, the quote a `#viewRecord`. The
+/// audiences still apply: Bob's post for Dave alone is not shown. The
+/// member method still hides the reply and the quote.
+#[tokio::test]
+async fn a_moderator_reads_past_blocks_between_other_accounts() {
+    let Some(db) = fresh_db("aster_private_third_party").await else {
+        return;
+    };
+    let f = fixture(&db.pool, "aster-private-third-party").await;
+    let alices = f.audience(ALICE, "3kaudalice22", Some("list"), &[BOB, CAROL]).await;
+    let bobs = f.audience(BOB, "3kaudbob2222", Some("list"), &[CAROL]).await;
+    let for_dave = f.audience(BOB, "3kauddave222", Some("list"), &[DAVE]).await;
+    let root = f.private_post(ALICE, "3kroot222222", &alices, None).await;
+    let reply = f.private_post(BOB, "3kreply22222", &alices, Some((&root, &root))).await;
+    let quote = json!({"embed": {"$type": format!("{KLEX}#embedRecord"), "record": {"uri": reply, "cid": "bafyany"}}});
+    let quoting = f.post_with(BOB, "3kquoting222", &bobs, quote).await;
+    let daves = f.private_post(BOB, "3kfordave222", &for_dave, None).await;
+    f.ready_all().await;
+    exec(&f.pool, &block_sql(ALICE, BOB)).await;
+
+    let private = f.state_bounded(&PrivateReadConfig::default());
+    let members = serve(private.clone()).await;
+    let url = serve_aster(aster_state(&f, private)).await;
+    let uris = |v: &Value| -> Vec<String> {
+        let mut u = feed_uris(v);
+        u.sort();
+        u
+    };
+    let card = |v: &Value| -> Value {
+        let item = v["feed"].as_array().expect("feed").iter().find(|i| i["uri"] == json!(quoting)).cloned().unwrap_or(Value::Null);
+        item["embed"]["record"].clone()
+    };
+
+    // The member method: the quoting post, its quote not found; no reply.
+    let (status, body, _) = get(&members, FEED, &format!("actor={BOB}"), CAROL, CAROL_KEY).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(uris(&v), vec![quoting.clone()], "{body}");
+    assert_eq!(card(&v)["$type"], json!("app.bsky.embed.record#viewNotFound"), "{body}");
+
+    // The Reveal method: the reply too, and the quote read.
+    let (status, body) = call_to(&url, GET_PRIVATE_AUTHOR_FEED, CAROL, CAROL_KEY, &json!({"actor": BOB})).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let mut want = vec![reply.clone(), quoting.clone()];
+    want.sort();
+    assert_eq!(uris(&v), want, "{body}");
+    assert!(!uris(&v).contains(&daves), "the audiences still apply: {body}");
+    let c = card(&v);
+    assert_eq!((c["$type"].as_str(), c["uri"].as_str()), (Some("app.bsky.embed.record#viewRecord"), Some(reply.as_str())), "{body}");
+    assert_eq!(c["value"]["text"], json!("3kreply22222"), "{body}");
     db.drop_db().await;
 }
 

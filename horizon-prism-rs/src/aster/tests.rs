@@ -468,6 +468,186 @@ async fn the_reads_log_nothing_and_keep_the_moderation_gate() {
     db.drop_db().await;
 }
 
+/// Accounts this AppView does not store, read through upstreams: the
+/// anchor's author, the parent's (who blocks the anchor's author) and the
+/// quoted post's (who blocks the parent's author). Neither block involves
+/// the moderator.
+const THIRD: &str = "did:plc:examplethirdaaaaaaaaaaaa";
+const FOURTH: &str = "did:plc:examplefourthaaaaaaaaaaa";
+const FIFTH: &str = "did:plc:examplefifthaaaaaaaaaaaa";
+
+fn upstream_uri(did: &str, rkey: &str) -> String {
+    format!("at://{did}/app.bsky.feed.post/{rkey}")
+}
+
+/// An upstream `postView` by `did`, replying to `parent` and quoting
+/// `quote` when given, its quote card `card`.
+fn upstream_view(did: &str, handle: &str, rkey: &str, parent: Option<&str>, quote: Option<(&str, Value)>) -> Value {
+    let mut record = json!({"$type": "app.bsky.feed.post", "text": format!("{rkey} text"), "createdAt": "2026-09-26T12:00:00.000Z"});
+    if let Some(parent) = parent {
+        record["reply"] = json!({"root": {"uri": parent, "cid": "bafyparent"}, "parent": {"uri": parent, "cid": "bafyparent"}});
+    }
+    let mut view = json!({"$type": "app.bsky.feed.defs#postView", "uri": upstream_uri(did, rkey), "cid": format!("bafy{rkey}"),
+                          "author": {"did": did, "handle": handle, "viewer": {}, "labels": []},
+                          "indexedAt": "2026-09-26T12:00:00.000Z", "viewer": {}, "labels": [],
+                          "replyCount": 0, "repostCount": 0, "likeCount": 0, "quoteCount": 0});
+    if let Some((quoted, card)) = quote {
+        record["embed"] = json!({"$type": "app.bsky.embed.record", "record": {"uri": quoted, "cid": "bafyquoted"}});
+        view["embed"] = json!({"$type": "app.bsky.embed.record#view", "record": card});
+    }
+    view["record"] = record;
+    view
+}
+
+/// What an AppView sends for a post it shows as blocked, for a block
+/// between other accounts: a `#blockedPost`, or a quote's `#viewBlocked`.
+fn blocked_post(uri: &str, did: &str) -> Value {
+    json!({"$type": "app.bsky.feed.defs#blockedPost", "uri": uri, "blocked": true, "author": {"did": did, "viewer": {"blockedBy": false}}})
+}
+
+fn view_blocked(uri: &str, did: &str) -> Value {
+    json!({"$type": "app.bsky.embed.record#viewBlocked", "uri": uri, "blocked": true, "author": {"did": did, "viewer": {"blockedBy": false}}})
+}
+
+/// The upstreams' answers for accounts not stored here, each with a block
+/// between two of them applied as an AppView applies it: the anchor's
+/// thread with its parent a `#blockedPost`; the anchor's author's posts
+/// with the same parent in the reply ref; its follows without the parent's
+/// author, unless the request sets every block aside (the PDS's listing).
+struct BlockingUpstream {
+    anchor: Value,
+    parent: String,
+}
+
+#[async_trait::async_trait]
+impl crate::hydration::upstream::UpstreamSource for BlockingUpstream {
+    async fn profile(&self, _req: &crate::xrpc::pools::Requester, _actor: &str) -> Option<Value> {
+        None
+    }
+    async fn posts(&self, _req: &crate::xrpc::pools::Requester, _uris: &[String]) -> Vec<Value> {
+        Vec::new()
+    }
+    async fn post_thread(&self, _req: &crate::xrpc::pools::Requester, uri: &str, _depth: u32, _parent_height: u32) -> Option<(Value, crate::hydration::upstream::ViewSource)> {
+        (self.anchor["uri"] == json!(uri)).then(|| {
+            let thread = json!({"$type": "app.bsky.feed.defs#threadViewPost", "post": self.anchor, "parent": blocked_post(&self.parent, FOURTH), "replies": []});
+            (json!({"thread": thread}), crate::hydration::upstream::ViewSource::Cascade)
+        })
+    }
+    async fn author_feed(&self, _req: &crate::xrpc::pools::Requester, actor: &str, _limit: u32, _cursor: Option<&str>, _filter: &str) -> Option<Value> {
+        (actor == THIRD).then(|| json!({"feed": [{"post": self.anchor, "reply": {"root": blocked_post(&self.parent, FOURTH), "parent": blocked_post(&self.parent, FOURTH)}}]}))
+    }
+    async fn follows(&self, req: &crate::xrpc::pools::Requester, actor: &str, _limit: u32, _cursor: Option<&str>) -> Option<Value> {
+        if actor != THIRD {
+            return None;
+        }
+        let follows: Vec<Value> = if req.blocks_set_aside() { vec![json!({"did": FOURTH}), json!({"did": FIFTH})] } else { vec![json!({"did": FIFTH})] };
+        Some(json!({"subject": {"did": THIRD, "handle": "third.test"}, "follows": follows, "cursor": "P:next"}))
+    }
+}
+
+/// A block between two other accounts, neither of them the moderator,
+/// hides nothing from a Reveal read: the thread's parent is a post node,
+/// not a `blocked` gap, and its quote a `#viewRecord`; the posts' reply
+/// refs and quotes are posts; the follows the AppView left out are listed;
+/// a follower with a block is listed. The same thread through the ordinary
+/// Thread Lens assembly, and the same follows through the ordinary read,
+/// still show the block.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_holder_reads_past_blocks_between_other_accounts() {
+    use crate::threadlens::thread::{Request, get_thread};
+
+    let Some(db) = fresh_db("aster_reads_third_party").await else {
+        return;
+    };
+    let p = &db.pool;
+    world(p).await;
+    let quoted = upstream_uri(FIFTH, "3kquoted2222");
+    let parent = upstream_uri(FOURTH, "3kparent2222");
+    let anchor = upstream_view(THIRD, "third.test", "3kanchor2222", Some(&parent), None);
+    let anchor_uri = upstream_uri(THIRD, "3kanchor2222");
+    // The AppView behind the ladder: the parent, its quote a `#viewBlocked`
+    // (the quoted author blocks the parent's), and the quoted post.
+    let fake = Arc::new(Upstream::default());
+    fake.posts.lock().expect("posts").extend([
+        (parent.clone(), upstream_view(FOURTH, "fourth.test", "3kparent2222", None, Some((&quoted, view_blocked(&quoted, FIFTH))))),
+        (quoted.clone(), upstream_view(FIFTH, "fifth.test", "3kquoted2222", None, None)),
+    ]);
+    let base = fake_upstream(Arc::clone(&fake)).await;
+    let (farsight, fake_farsight) = crate::farsight::lookup::tests::engine("").await;
+    let upstream = Arc::new(BlockingUpstream { anchor, parent: parent.clone() });
+    let h = crate::hydration::testing::hydrator_with_upstream_and_farsight(p, read_sets(), upstream, farsight);
+    let l = ladder(h.clone(), &base);
+    let url = serve(state(h.clone(), l.clone(), holders_with(&[MODERATOR]), roomy())).await;
+    let post_node = "app.nearhorizon.threadLens.defs#postNode";
+    let blocked_forms = ["\"blocked\"", "#blockedPost", "#viewBlocked"];
+
+    // The thread: the parent a post, its quote a `#viewRecord`.
+    let (status, body) = call_to(&url, GET_POST_THREAD, MODERATOR, 3, &json!({"uri": anchor_uri})).await;
+    assert_eq!(status, 200, "{body}");
+    for form in blocked_forms {
+        assert!(!body.contains(form), "{form} in {body}");
+    }
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let nodes: Vec<(&str, &str)> =
+        v["nodes"].as_array().expect("nodes").iter().map(|n| (n["$type"].as_str().unwrap_or_default(), n["uri"].as_str().unwrap_or_default())).collect();
+    assert_eq!(nodes, [(post_node, parent.as_str()), (post_node, anchor_uri.as_str())], "{body}");
+    let card = &v["nodes"][0]["post"]["embed"]["record"];
+    assert_eq!((card["$type"].as_str(), card["uri"].as_str()), (Some("app.bsky.embed.record#viewRecord"), Some(quoted.as_str())), "{body}");
+    assert_eq!(card["value"]["text"], json!("3kquoted2222 text"), "{body}");
+
+    // The ordinary assembly, for a signed-out reader: still the block.
+    let (viewer, req) = (crate::hydration::Viewer::anonymous(), crate::xrpc::pools::Requester::test());
+    let request = Request { viewer: &viewer, req: &req, anchor: &anchor_uri, depth: 6, parent_height: 80 };
+    let thread = get_thread(&l, &crate::config::ThreadLensConfig::default(), &crate::threadlens::cursor::CursorKey::generated(), request, None).await.expect("thread");
+    assert!(
+        matches!(thread.nodes.first(), Some(crate::hydration::lens::LensNode::Gap { uri, gap: crate::threadlens::Gap::Blocked, .. }) if *uri == parent),
+        "{:?}",
+        thread.nodes
+    );
+
+    // The anchor's author's posts: the reply ref's parent and root are
+    // posts, and the parent's quote a `#viewRecord`.
+    let (status, body) = call_to(&url, GET_AUTHOR_FEED, MODERATOR, 3, &json!({"actor": THIRD})).await;
+    assert_eq!(status, 200, "{body}");
+    for form in blocked_forms {
+        assert!(!body.contains(form), "{form} in {body}");
+    }
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let item = &v["feed"][0];
+    assert_eq!(item["post"]["uri"], json!(anchor_uri), "{body}");
+    for at in ["parent", "root"] {
+        let r = &item["reply"][at];
+        assert_eq!((r["$type"].as_str(), r["uri"].as_str()), (Some("app.bsky.feed.defs#postView"), Some(parent.as_str())), "{at}: {body}");
+        assert_eq!(r["embed"]["record"]["$type"], json!("app.bsky.embed.record#viewRecord"), "{at}: {body}");
+    }
+
+    // The follows: the AppView's answer leaves the parent's author out; the
+    // PDS's listing has it.
+    let (status, body) = call_to(&url, GET_FOLLOWS, MODERATOR, 3, &json!({"actor": THIRD})).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let dids: Vec<&str> = v["follows"].as_array().expect("follows").iter().filter_map(|a| a["did"].as_str()).collect();
+    assert_eq!((dids, v["cursor"].as_str()), (vec![FOURTH, FIFTH], Some("P:next")), "{body}");
+    let ordinary = h.get_follows(&viewer, &req, THIRD, 50, None).await.expect("db").expect("follows");
+    let dids: Vec<&str> = ordinary.inner()["follows"].as_array().expect("follows").iter().filter_map(|a| a["did"].as_str()).collect();
+    assert_eq!(dids, [FIFTH], "the ordinary read is the AppView's");
+
+    // The followers: one with a block either way with the account is
+    // listed.
+    crate::test_support::graph::follow(p, BLOCKER, OTHER, "3kf1").await;
+    crate::test_support::graph::block(p, OTHER, BLOCKER, "3kb2").await;
+    let (status, body) = call_to(&url, GET_FOLLOWERS, MODERATOR, 3, &json!({"actor": OTHER})).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let dids: Vec<&str> = v["followers"].as_array().expect("followers").iter().filter_map(|a| a["did"].as_str()).collect();
+    assert_eq!(dids, [BLOCKER], "{body}");
+
+    assert_eq!(fake_farsight.calls.load(Ordering::SeqCst), 0, "Farsight is never asked");
+    assert_eq!(count(p).await, 0, "reveals are not logged");
+    db.drop_db().await;
+}
+
 /// The `aster` rate class is charged by the caller for every read, before
 /// the list is read: one bucket across the methods.
 #[tokio::test]

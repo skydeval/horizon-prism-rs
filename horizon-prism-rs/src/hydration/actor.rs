@@ -246,6 +246,9 @@ impl Hydrator {
         let mut remote = self.tier_profiles(req, dids, &readable, tiers).await;
         remote.extend(self.refract_profiles(req, dids, &rows).await);
         let mut actor_viewer = self.actor_viewer(viewer, dids).await?;
+        if req.blocks_set_aside() {
+            actor_viewer.set_blocks_aside();
+        }
         self.fill_list_views(viewer, req, &mut actor_viewer).await?;
         let labels = self.load_labels(dids).await?;
         let followers = match followers {

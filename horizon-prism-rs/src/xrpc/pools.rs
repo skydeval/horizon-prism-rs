@@ -696,6 +696,9 @@ pub struct Requester {
     /// The request's Refract serve-time label check (§4.5), shared by every
     /// clone like the snapshot.
     refract_check: Arc<Mutex<crate::refract::RefractCheck>>,
+    /// Every block between any two accounts is set aside
+    /// ([`Requester::without_blocks`]).
+    no_blocks: bool,
 }
 
 /// `origin` of an outbound call made while serving an XRPC request
@@ -729,7 +732,24 @@ impl Requester {
             profile_budget: ProfileBudget::fresh(),
             refract: Arc::default(),
             refract_check: Arc::default(),
+            no_blocks: false,
         }
+    }
+
+    /// This request, read as though no account had blocked any other: the
+    /// Reveal reads. Every layer that applies a block reads the mode from
+    /// here (Thread Lens, hydration, the upstream follows, the private
+    /// tier), and every clone keeps it.
+    #[must_use]
+    pub fn without_blocks(mut self) -> Self {
+        self.no_blocks = true;
+        self
+    }
+
+    /// Whether every block is set aside ([`Requester::without_blocks`]).
+    #[must_use]
+    pub fn blocks_set_aside(&self) -> bool {
+        self.no_blocks
     }
 
     /// The Refract snapshot, if one was built for this request.

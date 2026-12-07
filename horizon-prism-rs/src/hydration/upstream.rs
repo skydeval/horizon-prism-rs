@@ -824,7 +824,10 @@ impl UpstreamSource for RealUpstreamSource {
     }
 
     async fn follows(&self, req: &Requester, actor: &str, limit: u32, cursor: Option<&str>) -> Option<Value> {
-        if !cursor.is_some_and(|c| c.starts_with("P:"))
+        // An AppView leaves out a follow where the two accounts have a
+        // block: a request setting every block aside lists the PDS.
+        if !req.blocks_set_aside()
+            && !cursor.is_some_and(|c| c.starts_with("P:"))
             && let Some(v) = self.cascade(req, actor, Call::Follows { actor, limit, cursor }).await
         {
             return Some(v);

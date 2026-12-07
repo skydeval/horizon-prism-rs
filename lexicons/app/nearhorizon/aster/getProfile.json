@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Get an account's profile as a signed-out reader of this AppView would see it, as app.bsky.actor.getProfile does: no viewer state, whatever blocks there are between the caller and the account. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "description": "Get an account's profile as a signed-out reader of this AppView would see it, as app.bsky.actor.getProfile does: no viewer state, and blocks between any accounts, the caller's included, set aside. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
       "input": {
         "encoding": "application/json",
         "schema": {

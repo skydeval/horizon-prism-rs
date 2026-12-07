@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Get the thread around a post as a signed-out reader of this AppView would see it: no viewer state, whatever blocks there are between the caller and its authors. Nodes are as threadLens.getThread gives them, never bridged; a post the AppView's moderation hides is a not-found gap, or left out among the replies. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "description": "Get the thread around a post as a signed-out reader of this AppView would see it if no account had blocked another: no viewer state, and blocks between any accounts, the caller's included, set aside. Nodes are as threadLens.getThread gives them; no post or quote is shown as blocked. A post the AppView's moderation hides is a not-found gap, or left out among the replies; threadgates and hidden replies apply. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
       "input": {
         "encoding": "application/json",
         "schema": {

@@ -476,6 +476,16 @@ pub struct ActorViewer {
 }
 
 impl ActorViewer {
+    /// Set every block aside: none applies and none is shown. For a
+    /// request that reads as though no account had blocked any other
+    /// (`Requester::without_blocks`). Mutes and follows stay.
+    pub fn set_blocks_aside(&mut self) {
+        self.blocking.clear();
+        self.blocked_by.clear();
+        self.blocking_unrecorded.clear();
+        self.blocking_by_list.clear();
+    }
+
     /// The lexicon `viewerState` for one actor. `muted` is the full mute;
     /// the scoped flags are emitted only when it is false (design-v3 §5.3,
     /// "Viewer mute flags"). A list mute that applies sets `muted` too,
@@ -1369,6 +1379,9 @@ impl Hydrator {
         let dids: Vec<String> = dids.into_iter().collect();
         let uris: Vec<String> = uris.into_iter().collect();
         let mut actors = self.actor_viewer(viewer, &dids).await?;
+        if req.blocks_set_aside() {
+            actors.set_blocks_aside();
+        }
         self.fill_list_views(viewer, req, &mut actors).await?;
         let post_viewers = self.post_viewer(viewer, &uris).await?;
         // An upstream reply is not stored, so its root comes from its record.

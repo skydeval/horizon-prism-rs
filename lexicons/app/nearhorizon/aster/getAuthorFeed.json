@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Get an account's posts and reposts as a signed-out reader of this AppView would see them, as app.bsky.feed.getAuthorFeed does: no viewer state, whatever blocks there are between the caller and the account or the accounts its posts quote. Never BlockedActor or BlockedByActor. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "description": "Get an account's posts and reposts as a signed-out reader of this AppView would see them, as app.bsky.feed.getAuthorFeed does: no viewer state, and blocks between any accounts, the caller's included, set aside: no post, reply parent or quote is left out or shown as blocked. Never BlockedActor or BlockedByActor. Requires auth. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
       "input": {
         "encoding": "application/json",
         "schema": {

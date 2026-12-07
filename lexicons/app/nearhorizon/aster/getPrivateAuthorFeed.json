@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Get an account's kryphocron posts as app.nearhorizon.private.getAuthorFeed answers the caller, with every block between the caller and the account set aside, in either direction and through lists. Everything else applies as for app.nearhorizon.private.getAuthorFeed: the audiences, as for the caller; moderation; takedowns; moderation services' labels; and blocks with any other account. Requires auth by a ready community member. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
+      "description": "Get an account's kryphocron posts as app.nearhorizon.private.getAuthorFeed answers the caller, with every block between any accounts set aside, the caller's included, in either direction and through lists: no post or quote is hidden for a block. Everything else applies as for app.nearhorizon.private.getAuthorFeed: the audiences, as for the caller; mutes; moderation; takedowns; moderation services' labels. Requires auth by a ready community member. Served only to moderators holding Cairn Mod's Reveal permission; any other caller is refused NotPermitted.",
       "input": {
         "encoding": "application/json",
         "schema": {

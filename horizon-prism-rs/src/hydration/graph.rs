@@ -105,6 +105,18 @@ impl Hydrator {
             Err(e) => return Ok(Err(e)),
         };
         if !self.stores_group_of(&did, &[crate::config::FullGroup::Follows]).await {
+            if req.blocks_set_aside() {
+                // Every block set aside: the PDS's listing of the follows
+                // (the upstream skips the AppViews, which leave out a
+                // follow where the two have a block), each account's
+                // profile then hydrated as the local list's are.
+                let Some(v) = self.upstream().follows(req, &did, limit, cursor).await else {
+                    return Ok(Err(not_found()));
+                };
+                let dids: Vec<String> = v.get("follows").and_then(Value::as_array).into_iter().flatten().filter_map(|p| p.get("did").and_then(Value::as_str).map(str::to_string)).collect();
+                let next = v.get("cursor").and_then(Value::as_str).map(str::to_string);
+                return self.actor_list(viewer, req, &did, dids, "follows", next).await;
+            }
             return Ok(match self.upstream().follows(req, &did, limit, cursor).await {
                 Some(v) => {
                     // As the local list drops them (refract design §7.2):

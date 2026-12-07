@@ -71,6 +71,8 @@ released.
 - The Refract admin page (Moderation) is called Bans.
 - `unspecced.live_now` takes a handle or a DID on each line and shows its
   accounts by handle.
+- Cairn Mod Reveal reads set aside blocks between any accounts, not only
+  those involving the moderator; audiences, mutes and takedowns still apply.
 
 ### Fixed
 

@@ -112,6 +112,8 @@ pub struct Judge {
     unsure: HashSet<String>,
     /// The rounds read stored blocks and lists instead of Farsight.
     local_blocks: bool,
+    /// Every block is set aside ([`Self::without_blocks`]).
+    no_blocks: bool,
 }
 
 impl Judge {
@@ -134,7 +136,28 @@ impl Judge {
             judged: HashSet::new(),
             unsure: HashSet::new(),
             local_blocks: false,
+            no_blocks: false,
         }
+    }
+
+    /// A judge for a request that sets every block aside
+    /// (`Requester::without_blocks`, the Reveal reads): every author is
+    /// `Clear` and bridging is on, so Thread Lens shows every post as
+    /// though no account had blocked any other. No round reads a table or
+    /// asks Farsight, and no allowance is spent.
+    #[must_use]
+    pub fn without_blocks(pool: PgPool, viewer: &str, cfg: &ThreadLensConfig) -> Self {
+        let mut judge = Self::new(pool, viewer, None, cfg);
+        judge.no_blocks = true;
+        judge.bridging = true;
+        judge.baseline_done = true;
+        judge
+    }
+
+    /// Whether every block is set aside ([`Self::without_blocks`]).
+    #[must_use]
+    pub fn sets_blocks_aside(&self) -> bool {
+        self.no_blocks
     }
 
     /// The rounds answer from stored blocks and lists, each author answered
@@ -189,7 +212,7 @@ impl Judge {
     /// The verdict for `did`, or `None` for an author no round has judged.
     #[must_use]
     pub fn verdict(&self, did: &str) -> Option<Verdict> {
-        if did == self.viewer {
+        if did == self.viewer || self.no_blocks {
             return Some(Verdict::Clear);
         }
         self.judged
@@ -353,6 +376,9 @@ impl Judge {
     ///
     /// Database errors.
     pub async fn baseline(&mut self, authors: &[String]) -> Result<(), sqlx::Error> {
+        if self.no_blocks {
+            return Ok(());
+        }
         let authors = self.fresh(authors);
         let hidden_read = self.local(&authors).await?;
         let mut got = self.ask(&authors, u32::MAX, None).await;
@@ -408,7 +434,7 @@ impl Judge {
     pub async fn round(&mut self, authors: &[String]) -> Result<bool, sqlx::Error> {
         debug_assert!(self.baseline_done, "the baseline round runs first");
         let authors = self.fresh(authors);
-        if authors.is_empty() {
+        if authors.is_empty() || self.no_blocks {
             return Ok(true);
         }
         if authors.len() > self.dids_left {
@@ -441,6 +467,9 @@ impl Judge {
     /// Database errors.
     pub async fn round_prefix(&mut self, posts: &[String], reserve: usize) -> Result<usize, sqlx::Error> {
         debug_assert!(self.baseline_done, "the baseline round runs first");
+        if self.no_blocks {
+            return Ok(posts.len());
+        }
         let floor = *self.reserve_floor.get_or_insert(reserve.min(self.dids_left / 2));
         let allowance = self.dids_left.saturating_sub(floor);
         let mut fresh: Vec<String> = Vec::new();
