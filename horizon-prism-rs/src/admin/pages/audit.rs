@@ -213,8 +213,9 @@ pub async fn page(
     let author = f.author.as_deref().map(str::trim).filter(|v| !v.is_empty());
     let read = async {
         let commands: Vec<CommandTuple> = sqlx::query_as(&format!(
-            "SELECT {COMMAND_COLUMNS} FROM admin_commands c LEFT JOIN dids ad ON ad.did = c.requested_by LEFT JOIN actors a ON a.id = ad.id \
-             WHERE ($1::text IS NULL OR ($1 = 'cli' AND c.requested_by IS NULL) OR c.requested_by = $1 OR a.handle = $1) \
+            "SELECT {COMMAND_COLUMNS} FROM admin_commands c LEFT JOIN dids ad ON ad.did = c.requested_by AND c.requested_by NOT LIKE 'system:%' \
+             LEFT JOIN actors a ON a.id = ad.id \
+             WHERE ($1::text IS NULL OR ($1 = 'cli' AND c.requested_by IS NULL) OR (c.requested_by = $1 AND c.requested_by NOT LIKE 'system:%') OR a.handle = $1) \
                AND ($2::text IS NULL OR c.command = $2) AND ($3::text IS NULL OR c.state = $3) \
              ORDER BY c.id DESC LIMIT $4 OFFSET $5"
         ))

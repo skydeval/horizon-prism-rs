@@ -370,7 +370,13 @@ pub enum FarsightAction {
 #[derive(Debug, Subcommand)]
 pub enum MemberAction {
     Add { did: String },
-    Remove { did: String },
+    Remove {
+        did: String,
+        /// Not a sanction (the member asked to leave): it counts against
+        /// nobody who invited them.
+        #[arg(long)]
+        not_sanction: bool,
+    },
     /// Exclude a DID: never auto-enrolled, refused by `add` until `allow`,
     /// and removed if a member.
     Deny {
@@ -520,7 +526,7 @@ impl AdminCmd {
                 AdminCommand::OperatorHostRemove { pattern: pattern.trim().to_ascii_lowercase() }
             }
             Self::Member { action: MemberAction::Add { did } } => AdminCommand::MemberAdd { did: did.clone() },
-            Self::Member { action: MemberAction::Remove { did } } => AdminCommand::MemberRemove { did: did.clone() },
+            Self::Member { action: MemberAction::Remove { did, not_sanction } } => AdminCommand::MemberRemove { did: did.clone(), not_sanction: *not_sanction },
             Self::Member { action: MemberAction::Deny { did, reason } } => AdminCommand::MemberDeny {
                 did: did.clone(),
                 reason: reason.clone(),

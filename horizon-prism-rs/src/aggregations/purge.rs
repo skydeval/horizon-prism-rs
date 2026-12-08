@@ -25,6 +25,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
 use super::membership::{Denial, upsert_denial};
+pub use crate::invites::events::RemovalContext;
 use super::scope_state::{PurgeKind, ScopeState};
 use crate::db::ids::rev_value;
 use crate::db::locks::{lock_did_exclusive, lock_dids_shared};
@@ -139,12 +140,37 @@ pub struct Purger {
     /// The system-accounts state: an `account_deleted` purge forgets the DID
     /// as an owner always and, on, as a listed account; locked, it keeps it.
     system_accounts: crate::system_accounts::State,
+    /// The live settings: `invites.auto_disable_after`, read in a removal's
+    /// marker.
+    live: crate::admin::settings::LiveSettings,
 }
 
 impl Purger {
     #[must_use]
     pub fn new(pool: PgPool, scope: ScopeState, private: Arc<dyn PrivateTier>) -> Self {
-        Self { pool, scope, private, sync_min_interval_secs: 600, applier: None, hook: Arc::default(), system_accounts: crate::system_accounts::State::Off }
+        Self {
+            pool,
+            scope,
+            private,
+            sync_min_interval_secs: 600,
+            applier: None,
+            hook: Arc::default(),
+            system_accounts: crate::system_accounts::State::Off,
+            live: crate::admin::settings::LiveSettings::default(),
+        }
+    }
+
+    /// Read the invite settings from `live`, the values the admin UI swaps.
+    #[must_use]
+    pub fn with_live(mut self, live: crate::admin::settings::LiveSettings) -> Self {
+        self.live = live;
+        self
+    }
+
+    /// The live settings it reads.
+    #[must_use]
+    pub fn live(&self) -> &crate::admin::settings::LiveSettings {
+        &self.live
     }
 
     /// Set the applier to tell when a purge removes a member's list
@@ -302,6 +328,21 @@ impl Purger {
     ///
     /// [`PurgeError::Busy`] when a purge of the DID is running; database errors.
     pub async fn marker_guarded(&self, did: &str, kind: PurgeKind, guard: &MarkerGuard) -> Result<MarkerOutcome, PurgeError> {
+        let ctx = match (guard, kind) {
+            (MarkerGuard::Deny(d), _) => RemovalContext::denied(Some(&d.denied_by)),
+            (MarkerGuard::None, PurgeKind::MemberRemoved) => RemovalContext::removed(None),
+            _ => RemovalContext::default(),
+        };
+        self.marker_with(did, kind, guard, &ctx).await
+    }
+
+    /// [`Self::marker_guarded`] with the removal's context: whether a
+    /// member's leaving is a sanction for their inviter, and who did it.
+    ///
+    /// # Errors
+    ///
+    /// [`PurgeError::Busy`] when a purge of the DID is running; database errors.
+    pub async fn marker_with(&self, did: &str, kind: PurgeKind, guard: &MarkerGuard, ctx: &RemovalContext) -> Result<MarkerOutcome, PurgeError> {
         debug_assert!(
             match guard {
                 MarkerGuard::None => true,
@@ -337,6 +378,12 @@ impl Purger {
             let running = PurgeKind::parse(&running).map_or("unknown", PurgeKind::as_str);
             return Err(PurgeError::Busy(running));
         }
+        // The membership that may end here, read under the exclusive lock
+        // and the write guard, so it cannot change before the delete.
+        let added_at: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT added_at FROM members WHERE did = $1")
+            .bind(did)
+            .fetch_optional(&mut *tx)
+            .await?;
         // Whether this step deleted a `members` row: the hook's question.
         let mut member_removed = false;
         match guard {
@@ -365,6 +412,7 @@ impl Purger {
                 upsert_denial(&mut tx, denial).await?;
                 let gone = sqlx::query("DELETE FROM members WHERE did = $1").bind(did).execute(&mut *tx).await?;
                 if gone.rows_affected() == 0 {
+                    crate::invites::events::denied_after_leaving(&mut tx, did, ctx.by.as_deref()).await?;
                     tx.commit().await?;
                     return Ok(MarkerOutcome::Skipped);
                 }
@@ -419,6 +467,17 @@ impl Purger {
         // A deleted account's verification records, issued or received.
         if kind == PurgeKind::AccountDeleted {
             crate::verification::forget(&mut tx, did).await?;
+        }
+        // Invites: a member who leaves loses its unused codes and ends its
+        // lineage row, its inviter charged for a sanction; a deleted
+        // account's handle leaves its lineage rows.
+        if let Some(added_at) = added_at.filter(|_| member_removed) {
+            let auto = self.live.load().invites.auto_disable_after;
+            let ctx = if kind == PurgeKind::AccountDeleted { RemovalContext::default() } else { ctx.clone() };
+            crate::invites::events::on_left(&mut tx, did, added_at, &ctx, auto).await?;
+        }
+        if kind == PurgeKind::AccountDeleted {
+            crate::invites::events::scrub_deleted(&mut tx, did).await?;
         }
         // A removed member's own settings kept for it, in the transaction
         // that deleted its `members` row, so no caller sees the row gone
@@ -521,6 +580,7 @@ impl Purger {
                 .await?;
             crate::refract::forget_account(&mut tx, did).await?;
             crate::system_accounts::forget_account(&mut tx, did, &self.system_accounts).await?;
+            crate::invites::events::scrub_deleted(&mut tx, did).await?;
             sqlx::query(
                 "UPDATE backfill_jobs SET state = 'cancelled', generation = generation + 1, updated_at = now() \
                  WHERE did = $1 AND state IN ('queued', 'running')",

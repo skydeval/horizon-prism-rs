@@ -957,6 +957,8 @@ impl CommandRow {
     pub fn from_tuple((id, command, args, state, result, created, requested_by, handle): CommandTuple) -> Self {
         let who = match (requested_by, handle) {
             (None, _) => "command line".to_string(),
+            (Some(s), _) if s == crate::invites::SYSTEM_AUTO => "automatic (invites)".to_string(),
+            (Some(s), _) if s.starts_with("system:") => "automatic".to_string(),
             (Some(_), Some(h)) => h,
             (Some(did), None) => did,
         };

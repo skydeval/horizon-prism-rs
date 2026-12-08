@@ -10,7 +10,10 @@
 //!    `community` network's `pds_patterns`) **and** that PDS answers
 //!    `getRepoStatus` with `active: true`;
 //! 2. `members` count < `community.max_members`;
-//! 3. enrollments in the past hour < `community.max_auto_enroll_per_hour`.
+//! 3. joins by auto-join or invite in the past hour <
+//!    `community.max_auto_enroll_per_hour`.
+//!
+//! 2 and 3 are counted in the insert's transaction, under the write guard.
 //!
 //! Refusals are cached in-process for `community.enroll_refusal_cache_secs`
 //! and counted in `auto_enroll_refused_total{reason}`. No network call runs
@@ -25,7 +28,7 @@ use sqlx::PgPool;
 
 use super::ScopeState;
 use crate::admin::settings::LiveSettings;
-use super::membership::{AddOutcome, add_member, is_denied};
+use super::membership::{AddOutcome, AdmissionRefusal, Bounds, add_member_with, is_denied};
 use crate::config::AppConfig;
 use crate::identity::refresher::RepoStatus;
 use crate::identity::{IdentityResolver, ResolveIntent};
@@ -210,23 +213,12 @@ impl AutoEnroller {
     }
 
     /// Steps 2 and 3, then the insert, for a DID whose PDS passed step 1.
+    /// The bounds are counted inside the insert's transaction, under the
+    /// write guard, as joins by invite count them, so the cap is exact.
     async fn admit(&self, did: &str) -> Result<Enrollment, sqlx::Error> {
-        // 2 and 3. Bounds.
-        let (members, recent): (i64, i64) = sqlx::query_as(
-            "SELECT count(*), count(*) FILTER (WHERE source = 'auto_enroll' AND added_at > now() - interval '1 hour') FROM members",
-        )
-        .fetch_one(&self.pool)
-        .await?;
         let live = self.live.load();
-        if members >= i64::from(live.max_members) {
-            return Ok(self.refuse(did, "max_members").await);
-        }
-        if recent >= i64::from(live.max_auto_enroll_per_hour) {
-            // Transient: do not cache the refusal for an hour.
-            metrics::counter!(METRIC_REFUSED, "reason" => REFUSED_RATE).increment(1);
-            return Ok(Enrollment::Refused(REFUSED_RATE));
-        }
-        Ok(match add_member(&self.pool, &self.scope, &self.private, did, "auto_enroll", self.list_budget).await? {
+        let mut hook = Bounds { max_members: live.max_members, per_hour: live.max_auto_enroll_per_hour };
+        Ok(match add_member_with(&self.pool, &self.scope, &self.private, did, "auto_enroll", self.list_budget, Some(&mut hook)).await? {
             AddOutcome::Added { .. } => {
                 tracing::info!(event = "auto_enrolled", did, "member auto-enrolled");
                 Enrollment::Enrolled
@@ -235,7 +227,46 @@ impl AutoEnroller {
             AddOutcome::Purging => Enrollment::Purging,
             // Denied between the check and the insert.
             AddOutcome::Denied => self.refuse_denied(),
+            AddOutcome::Refused(AdmissionRefusal::RateLimited) => {
+                // Transient: do not cache the refusal for an hour.
+                metrics::counter!(METRIC_REFUSED, "reason" => REFUSED_RATE).increment(1);
+                Enrollment::Refused(REFUSED_RATE)
+            }
+            AddOutcome::Refused(_) => self.refuse(did, "max_members").await,
         })
+    }
+
+    /// Redeem an invite code for `did` (stages 2 and 3; stage 1 ran in the
+    /// caller): the DID resolves and its PDS, any PDS, answers it active;
+    /// then the join under the write guard, with the code's admission.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn redeem(&self, did: &str, code: &str) -> Result<crate::invites::Redeemed, sqlx::Error> {
+        use crate::invites::Redeemed;
+        // Stage 2: the network, the way auto-enrol checks it.
+        let Ok(info) = self.resolver.resolve_info(did, ResolveIntent::Lookup).await else {
+            return Ok(Redeemed::NotEligible);
+        };
+        let Some(host) = info.pds_endpoint.as_deref().and_then(pds_host) else {
+            return Ok(Redeemed::NotEligible);
+        };
+        let url = format!("https://{host}/xrpc/com.atproto.sync.getRepoStatus?did={did}");
+        let active = matches!(self.net.get_json::<RepoStatus>(&url, &RequestOptions::new(BodyCap::REPO_STATUS)).await, Ok(Ok(status)) if status.active);
+        if !active {
+            return Ok(Redeemed::NotEligible);
+        }
+        self.redeem_admit(did, code).await
+    }
+
+    /// Stage 3 of [`Self::redeem`]: the join with the code's admission.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn redeem_admit(&self, did: &str, code: &str) -> Result<crate::invites::Redeemed, sqlx::Error> {
+        crate::invites::admit_redeemer(&self.pool, &self.scope, &self.private, self.list_budget, &self.live.load(), did, code).await
     }
 
     /// Steps 2 and 3 and the insert, as if step 1's network checks had

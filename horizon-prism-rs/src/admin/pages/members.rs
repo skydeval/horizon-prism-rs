@@ -335,7 +335,7 @@ pub async fn remove(
     if let Err(r) = confirmed(&state, &form, page).await {
         return r;
     }
-    enqueue_back(&state, &op, &AdminCommand::MemberRemove { did: form.did.clone() }, ret(&state, &headers, &form)).await
+    enqueue_back(&state, &op, &AdminCommand::MemberRemove { did: form.did.clone(), not_sanction: false }, ret(&state, &headers, &form)).await
 }
 
 /// `POST /admin/members/deny` (typed: the account's handle).

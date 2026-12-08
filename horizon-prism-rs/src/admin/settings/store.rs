@@ -186,6 +186,9 @@ pub async fn at_startup(pool: &PgPool, cfg: AppConfig, table: &toml::Table) -> R
             }
         }
     }
+    // Invites on as Prism starts (from a saved value or the file): members
+    // earn from the first time it is on.
+    crate::invites::note_switch_on(&mut *pool.acquire().await?, effective.invites.enabled).await?;
     metrics::gauge!(METRIC_SET_ASIDE).set(f64::from(u32::try_from(set_aside.len()).unwrap_or(u32::MAX)));
     if !applied.is_empty() {
         tracing::info!(event = "operator_settings_applied", settings = applied.len(), "settings saved in the admin UI are in use");
@@ -335,6 +338,8 @@ pub async fn set(
     for r in saved.iter().filter(|r| r.set_aside.is_some() && touched.contains(&registry::unit_of(&r.key))) {
         sqlx::query("UPDATE operator_settings SET set_aside = NULL WHERE key = $1").bind(&r.key).execute(&mut *tx).await?;
     }
+    // Invites saved on: the first time counts as when members start earning.
+    crate::invites::note_switch_on(&mut tx, candidate.invites.enabled).await?;
     tx.commit().await?;
     for c in &changed {
         tracing::info!(event = "operator_setting_changed", key = %c["key"], by, "a setting was changed");

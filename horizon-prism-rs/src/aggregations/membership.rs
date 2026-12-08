@@ -16,6 +16,8 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
 use super::ScopeState;
@@ -34,6 +36,108 @@ pub enum AddOutcome {
     Purging,
     /// The DID is denied: nothing is inserted until `admin member allow`.
     Denied,
+    /// The admission hook refused it; nothing was written.
+    Refused(AdmissionRefusal),
+}
+
+/// Why an admission hook refused an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionRefusal {
+    /// Umbrae-banned, or taken down on this Prism.
+    NotEligible,
+    /// `community.max_members` is reached.
+    Full,
+    /// An hourly limit is reached.
+    RateLimited,
+    /// The invite code was used already.
+    CodeUsed,
+    /// The invite code expired.
+    CodeExpired,
+    /// The invite code is unknown or was invalidated.
+    InvalidCode,
+    /// The code's owner is taken down, Umbrae-banned or no longer a member.
+    InviterUnavailable,
+}
+
+/// What [`add_member_with`] asks before and after the `members` insert,
+/// inside its transaction, under the scope write guard and the DID's lock.
+/// Any refusal rolls the whole transaction back.
+#[async_trait]
+pub trait Admission: Send {
+    /// Before the insert. `Ok(None)` admits; `Ok(Some(AlreadyMember))` is
+    /// not a refusal but [`AddOutcome::AlreadyMember`].
+    async fn admit(&mut self, tx: &mut PgConnection, did: &str) -> Result<Admit, sqlx::Error>;
+
+    /// After the insert, with the new membership's `added_at`.
+    async fn after_insert(&mut self, tx: &mut PgConnection, did: &str, added_at: DateTime<Utc>) -> Result<(), sqlx::Error>;
+}
+
+/// An admission hook's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admit {
+    Yes,
+    AlreadyMember,
+    No(AdmissionRefusal),
+}
+
+/// The two bounds every join by itself or by invite counts under the write
+/// guard: `max_members`, and the hourly limit over `auto_enroll` and
+/// `invite` joins; with `invite_per_hour`, the hourly limit of joins by
+/// invite alone too (0: none). One statement.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn bounds(tx: &mut PgConnection, max_members: u32, per_hour: u32, invite_per_hour: Option<u32>) -> Result<Option<AdmissionRefusal>, sqlx::Error> {
+    let (members, recent, invited): (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), \
+                count(*) FILTER (WHERE source IN ('auto_enroll', 'invite') AND added_at > now() - interval '1 hour'), \
+                count(*) FILTER (WHERE source = 'invite' AND added_at > now() - interval '1 hour') \
+         FROM members",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if members >= i64::from(max_members) {
+        return Ok(Some(AdmissionRefusal::Full));
+    }
+    if recent >= i64::from(per_hour) {
+        return Ok(Some(AdmissionRefusal::RateLimited));
+    }
+    if let Some(cap) = invite_per_hour.filter(|c| *c > 0)
+        && invited >= i64::from(cap)
+    {
+        return Ok(Some(AdmissionRefusal::RateLimited));
+    }
+    Ok(None)
+}
+
+/// Whether `did` has a `members` row, read in the caller's transaction.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn is_member(conn: &mut PgConnection, did: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE did = $1)").bind(did).fetch_one(conn).await
+}
+
+/// Auto-enrol's hook: the two bounds, nothing after.
+pub struct Bounds {
+    pub max_members: u32,
+    pub per_hour: u32,
+}
+
+#[async_trait]
+impl Admission for Bounds {
+    async fn admit(&mut self, tx: &mut PgConnection, did: &str) -> Result<Admit, sqlx::Error> {
+        if is_member(tx, did).await? {
+            return Ok(Admit::AlreadyMember);
+        }
+        Ok(bounds(tx, self.max_members, self.per_hour, None).await?.map_or(Admit::Yes, Admit::No))
+    }
+
+    async fn after_insert(&mut self, _tx: &mut PgConnection, _did: &str, _added_at: DateTime<Utc>) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
 }
 
 /// A denial to write (membership design §2.2).
@@ -106,6 +210,25 @@ pub async fn add_member(
     source: &str,
     list_budget: Budget,
 ) -> Result<AddOutcome, sqlx::Error> {
+    add_member_with(pool, scope, private, did, source, list_budget, None).await
+}
+
+/// [`add_member`] with an admission hook, run inside the transaction:
+/// `admit` after the purge and denial checks and the DID's lock, before
+/// the insert; `after_insert` with the new row's `added_at`.
+///
+/// # Errors
+///
+/// Database errors (nothing is changed).
+pub async fn add_member_with(
+    pool: &PgPool,
+    scope: &ScopeState,
+    private: &Arc<dyn PrivateTier>,
+    did: &str,
+    source: &str,
+    list_budget: Budget,
+    mut hook: Option<&mut (dyn Admission + '_)>,
+) -> Result<AddOutcome, sqlx::Error> {
     let mut sets = scope.write_guard().await;
     if sets.purge_kind(did).is_some() {
         return Ok(AddOutcome::Purging);
@@ -124,15 +247,24 @@ pub async fn add_member(
         return Ok(AddOutcome::Denied);
     }
     lock_dids_shared(&mut tx, &[did.to_string()]).await?;
-    let inserted = sqlx::query("INSERT INTO members (did, source) VALUES ($1, $2) ON CONFLICT (did) DO NOTHING")
-        .bind(did)
-        .bind(source)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-        > 0;
-    if !inserted {
+    if let Some(h) = hook.as_deref_mut() {
+        match h.admit(&mut tx, did).await? {
+            Admit::Yes => {}
+            Admit::AlreadyMember => return Ok(AddOutcome::AlreadyMember),
+            Admit::No(refusal) => return Ok(AddOutcome::Refused(refusal)),
+        }
+    }
+    let inserted: Option<DateTime<Utc>> =
+        sqlx::query_scalar("INSERT INTO members (did, source) VALUES ($1, $2) ON CONFLICT (did) DO NOTHING RETURNING added_at")
+            .bind(did)
+            .bind(source)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(added_at) = inserted else {
         return Ok(AddOutcome::AlreadyMember);
+    };
+    if let Some(h) = hook {
+        h.after_insert(&mut tx, did, added_at).await?;
     }
     // Rule 4 (design-v3 §4.3): the list mutes and list blocks the new
     // member already has stored become its references. The list phase

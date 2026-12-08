@@ -102,22 +102,29 @@ pub async fn is_operator(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> 
 pub enum Actor {
     Cli,
     Operator(String),
+    /// Prism itself, as `system:<what>` (the automatic invite pull).
+    System(String),
 }
 
 impl Actor {
-    /// The value written to `*_by` columns: `cli` or the operator's DID.
+    /// The value written to `*_by` columns: `cli`, the operator's DID, or
+    /// `system:<what>`.
     #[must_use]
     pub fn label(&self) -> &str {
         match self {
             Self::Cli => "cli",
-            Self::Operator(did) => did,
+            Self::Operator(did) | Self::System(did) => did,
         }
     }
 
     /// From `admin_commands.requested_by`.
     #[must_use]
     pub fn from_requested_by(requested_by: Option<String>) -> Self {
-        requested_by.map_or(Self::Cli, Self::Operator)
+        match requested_by {
+            None => Self::Cli,
+            Some(s) if s.starts_with("system:") => Self::System(s),
+            Some(did) => Self::Operator(did),
+        }
     }
 }
 

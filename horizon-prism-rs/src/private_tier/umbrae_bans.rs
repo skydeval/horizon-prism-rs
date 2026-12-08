@@ -78,14 +78,14 @@ impl Bans {
     }
 }
 
-/// Ban `did`, recorded as by `by`: whether it was not banned already (a
-/// second ban changes nothing).
+/// Ban `did`, recorded as by `by`, in the caller's transaction: whether it
+/// was not banned already (a second ban changes nothing).
 ///
 /// # Errors
 ///
 /// Database errors.
-pub async fn ban(pool: &PgPool, did: &str, by: &str) -> Result<bool, sqlx::Error> {
-    let done = sqlx::query("INSERT INTO umbrae_bans (did, banned_by) VALUES ($1, $2) ON CONFLICT (did) DO NOTHING").bind(did).bind(by).execute(pool).await?;
+pub async fn ban(conn: &mut sqlx::PgConnection, did: &str, by: &str) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query("INSERT INTO umbrae_bans (did, banned_by) VALUES ($1, $2) ON CONFLICT (did) DO NOTHING").bind(did).bind(by).execute(conn).await?;
     Ok(done.rows_affected() == 1)
 }
 

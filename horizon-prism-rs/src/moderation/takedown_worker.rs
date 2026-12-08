@@ -461,17 +461,27 @@ impl TakedownWorker {
         Ok(())
     }
 
+    /// `removing` → `active`. When this turned an account's takedown active
+    /// (exactly one row, a DID subject), the sanction for the account's
+    /// inviter goes in the same transaction.
     async fn finish_active(&self, row: &Row) -> Result<(), String> {
-        sqlx::query(
-            "UPDATE takedowns SET state = 'active', attempts = 0, last_error = NULL, last_answer = NULL, changed_at = now(), updated_at = now() \
-             WHERE subject = $1 AND turn = $2 AND state = 'removing'",
-        )
-        .bind(&row.subject)
-        .bind(row.turn)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(())
+        let run = async {
+            let mut tx = self.pool.begin().await?;
+            let done = sqlx::query(
+                "UPDATE takedowns SET state = 'active', attempts = 0, last_error = NULL, last_answer = NULL, changed_at = now(), updated_at = now() \
+                 WHERE subject = $1 AND turn = $2 AND state = 'removing'",
+            )
+            .bind(&row.subject)
+            .bind(row.turn)
+            .execute(&mut *tx)
+            .await?;
+            if done.rows_affected() == 1 && row.subject.starts_with("did:") {
+                let auto = self.purger.live().load().invites.auto_disable_after;
+                crate::invites::events::sanction(&mut tx, &row.subject, "taken_down", None, auto).await?;
+            }
+            tx.commit().await
+        };
+        run.await.map_err(|e| e.to_string())
     }
 
     /// Finish a restore as `outcome`; for a post finished as deleted, its

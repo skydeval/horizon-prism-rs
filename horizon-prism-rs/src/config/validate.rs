@@ -859,6 +859,12 @@ fn numbers(cfg: &FileConfig, out: &mut Vec<String>) {
     if !(1..=3600).contains(&cfg.community.reindex_retry_secs) {
         out.push("community.reindex_retry_secs must be 1 to 3600".to_string());
     }
+    if cfg.invites.every_days == 0 {
+        out.push("invites.every_days must be at least 1".to_string());
+    }
+    if cfg.invites.code_days == 0 {
+        out.push("invites.code_days must be at least 1".to_string());
+    }
     // Degraded-mode design §3.7, §7: retryAfter's bounds.
     if !(1..=3600).contains(&read.degraded_retry_min_secs) {
         out.push("private_read.degraded_retry_min_secs must be 1 to 3600".to_string());

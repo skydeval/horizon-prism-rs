@@ -394,7 +394,7 @@ pub(crate) mod tests {
         assert_eq!(r, json!({ "did": member, "status": "not_denied" }));
         let r = done(run(&exec, p, AdminCommand::MemberAdd { did: member.into() }).await);
         assert_eq!((&r["status"], &r["jobs"][1]["depth"]), (&json!("added"), &json!("private")), "an owner again: {r}");
-        let r = done(run(&exec, p, AdminCommand::MemberRemove { did: member.into() }).await);
+        let r = done(run(&exec, p, AdminCommand::MemberRemove { did: member.into(), not_sanction: false }).await);
         assert_eq!(r, json!({ "did": member, "status": "removed", "purge": "member_removed" }));
         until_purged(p, member).await;
 

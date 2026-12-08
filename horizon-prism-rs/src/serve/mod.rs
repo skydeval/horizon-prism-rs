@@ -487,7 +487,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     let purger = Purger::new(pool.clone(), scope.clone(), Arc::clone(&private))
         .with_sync_min_interval_secs(cfg.file.lists.sync_min_interval_secs)
         .with_applier(applier.clone())
-        .with_system_accounts(system_accounts.clone());
+        .with_system_accounts(system_accounts.clone())
+        .with_live(live.clone());
     // Constellation for background work: backfill, the count refresher and
     // the starter-pack counts.
     let constellation = ConstellationClient::new(nets.internal().client().clone(), &cfg.file.microcosm.constellation_url);

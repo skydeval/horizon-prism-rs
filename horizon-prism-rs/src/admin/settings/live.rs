@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use arc_swap::ArcSwap;
 use tokio::sync::{Notify, watch};
 
-use crate::config::{FileConfig, MusicAccess, RefractCommunity, SuggestedTopic, ThreadLensAccess, UnspeccedConfig};
+use crate::config::{FileConfig, InvitesConfig, MusicAccess, RefractCommunity, SuggestedTopic, ThreadLensAccess, UnspeccedConfig};
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
@@ -80,6 +80,8 @@ pub struct LiveValues {
     pub max_members: u32,
     pub max_auto_enroll_per_hour: u32,
     pub never_ready_expiry_days: u32,
+    /// `[invites]`, every key of it.
+    pub invites: InvitesConfig,
     pub threadlens_access: ThreadLensAccess,
     /// `getConfig`'s answers and the actor view's live badge.
     pub unspecced: UnspeccedConfig,
@@ -144,6 +146,7 @@ impl LiveValues {
             max_members: f.community.max_members,
             max_auto_enroll_per_hour: f.community.max_auto_enroll_per_hour,
             never_ready_expiry_days: f.community.never_ready_expiry_days,
+            invites: f.invites,
             threadlens_access: f.threadlens.access,
             unspecced: f.unspecced.clone(),
             trend_descriptions: f.trends.descriptions.clone(),

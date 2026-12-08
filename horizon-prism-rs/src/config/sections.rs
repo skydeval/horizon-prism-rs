@@ -507,6 +507,36 @@ impl Default for CommunityConfig {
     }
 }
 
+/// `[invites]`: members earn invite codes and hand them out. Every key is
+/// a live setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InvitesConfig {
+    /// The instance switch. Members start earning from the first time it is
+    /// turned on.
+    pub enabled: bool,
+    /// A member's first invite comes this many days after they first became
+    /// ready.
+    pub first_after_days: u32,
+    /// Then one every this many days (at least 1).
+    pub every_days: u32,
+    /// The most unspent invites a member holds.
+    pub max_unused: u32,
+    /// A code expires unused after this many days (at least 1).
+    pub code_days: u32,
+    /// The most joins by invite in one hour; 0 sets no limit of its own.
+    pub max_per_hour: u32,
+    /// Inviting turns off by itself for a member once this many of their
+    /// invitees were sanctioned; 0 never.
+    pub auto_disable_after: u32,
+}
+
+impl Default for InvitesConfig {
+    fn default() -> Self {
+        Self { enabled: false, first_after_days: 14, every_days: 7, max_unused: 5, code_days: 30, max_per_hour: 0, auto_disable_after: 0 }
+    }
+}
+
 /// `[firehose]` (§5.3, §5.11).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -3296,6 +3326,7 @@ pub struct FileConfig {
     pub full_trial: FullTrialConfig,
     pub scope: ScopeConfig,
     pub community: CommunityConfig,
+    pub invites: InvitesConfig,
     pub firehose: FirehoseConfig,
     pub identity: IdentityConfig,
     pub kryphocron: KryphocronConfig,

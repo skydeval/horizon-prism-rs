@@ -121,7 +121,7 @@ async fn non_member(pool: &sqlx::PgPool, did: &str) {
 }
 
 async fn ban(u: &Umbrae, did: &str) {
-    assert!(crate::private_tier::umbrae_bans::ban(&u.pool, did, "did:plc:operator").await.expect("ban"));
+    assert!(crate::private_tier::umbrae_bans::ban(&mut u.pool.acquire().await.expect("conn"), did, "did:plc:operator").await.expect("ban"));
     u.bans().reload(&u.pool).await.expect("reload");
 }
 

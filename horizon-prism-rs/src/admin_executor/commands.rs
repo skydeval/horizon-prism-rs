@@ -20,7 +20,7 @@ use crate::admin::settings::{LiveSettings, LiveValues, RestartHandle, store};
 use crate::config::{EnvConfig, Float};
 
 use crate::aggregations::membership::{self, AddOutcome, Denial, add_member, is_denied};
-use crate::aggregations::purge::PurgeError;
+use crate::aggregations::purge::{PurgeError, RemovalContext};
 use crate::aggregations::{MarkerGuard, MarkerOutcome, PurgeKind, Purger, Rebuild, ScopeState};
 use crate::db::locks::{lock_did_exclusive, uri_author};
 use crate::farsight::Farsight;
@@ -42,7 +42,10 @@ pub const LABEL_VALUES: [&str; 6] = ["!takedown", "!hide", "porn", "sexual", "nu
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminCommand {
     MemberAdd { did: String },
-    MemberRemove { did: String },
+    /// `member remove <did> [--not-sanction]`: `not_sanction` records the
+    /// removal as no sanction against the member's inviter. Rows queued
+    /// before it existed parse as `false`.
+    MemberRemove { did: String, not_sanction: bool },
     /// `member deny <did> [--reason]` (membership design §5.2).
     MemberDeny { did: String, reason: Option<String> },
     /// `member allow <did>` (membership design §5.3).
@@ -170,7 +173,7 @@ impl AdminCommand {
     pub fn to_row(&self) -> (&'static str, Value) {
         match self {
             Self::MemberAdd { did } => ("member add", json!({ "did": did })),
-            Self::MemberRemove { did } => ("member remove", json!({ "did": did })),
+            Self::MemberRemove { did, not_sanction } => ("member remove", json!({ "did": did, "not_sanction": not_sanction })),
             Self::MemberDeny { did, reason } => ("member deny", json!({ "did": did, "reason": reason })),
             Self::MemberAllow { did } => ("member allow", json!({ "did": did })),
             Self::LabelAdd { subject, val } => ("label add", json!({ "subject": subject, "val": val })),
@@ -277,7 +280,7 @@ impl AdminCommand {
         };
         Ok(match command {
             "member add" => Self::MemberAdd { did: did()? },
-            "member remove" => Self::MemberRemove { did: did()? },
+            "member remove" => Self::MemberRemove { did: did()?, not_sanction: args.get("not_sanction").and_then(Value::as_bool).unwrap_or(false) },
             "member deny" => Self::MemberDeny {
                 did: did()?,
                 reason: match args.get("reason") {
@@ -461,7 +464,7 @@ impl AdminCommand {
     pub fn did(&self) -> Option<&str> {
         match self {
             Self::MemberAdd { did }
-            | Self::MemberRemove { did }
+            | Self::MemberRemove { did, .. }
             | Self::MemberDeny { did, .. }
             | Self::MemberAllow { did }
             | Self::Backfill { did, .. }
@@ -659,7 +662,7 @@ impl Handlers {
             AdminCommand::SettingsSet { changes } => self.settings_set(changes, actor, id).await,
             AdminCommand::Restart => Ok(self.restart(actor)),
             AdminCommand::MemberAdd { did } => self.member_add(did).await,
-            AdminCommand::MemberRemove { did } => self.member_remove(did).await,
+            AdminCommand::MemberRemove { did, not_sanction } => self.member_remove(did, *not_sanction, actor).await,
             AdminCommand::MemberDeny { did, reason } => self.member_deny(did, reason.as_deref(), actor).await,
             AdminCommand::MemberAllow { did } => self.member_allow(did).await,
             AdminCommand::LabelAdd { subject, val } => self.label_add(id, subject, val, actor).await,
@@ -788,7 +791,19 @@ impl Handlers {
     async fn umbrae_ban(&self, did: &str, by: Option<&str>) -> Result<Outcome, String> {
         use crate::private_tier::umbrae_bans::{ban, unban};
         let result = match by {
-            Some(by) => ban(&self.pool, did, by).await.map(|n| json!({ "did": did, "banned": n })),
+            // The ban and, only when it is new, its sanction for the
+            // account's inviter, in one transaction.
+            Some(by) => async {
+                let mut tx = self.pool.begin().await?;
+                let banned = ban(&mut tx, did, by).await?;
+                if banned {
+                    let auto = self.purger.live().load().invites.auto_disable_after;
+                    crate::invites::events::sanction(&mut tx, did, "umbrae_banned", Some(by), auto).await?;
+                }
+                tx.commit().await?;
+                Ok::<_, sqlx::Error>(json!({ "did": did, "banned": banned }))
+            }
+            .await,
             None => unban(&self.pool, did).await.map(|n| json!({ "did": did, "lifted": n })),
         }
         .map_err(|e| e.to_string())?;
@@ -988,6 +1003,7 @@ impl Handlers {
         {
             AddOutcome::Purging => Ok(Outcome::Defer),
             AddOutcome::Denied => Ok(Outcome::Failed("denied; `admin member allow` first".to_string())),
+            AddOutcome::Refused(_) => Ok(Outcome::Failed("not admitted".to_string())),
             AddOutcome::AlreadyMember => Ok(Outcome::Done(json!({ "did": did, "status": "already_member" }))),
             AddOutcome::Added { became_owner } => {
                 let mut jobs = vec![json!({ "did": did, "depth": "member" })];
@@ -1003,7 +1019,7 @@ impl Handlers {
     /// guard); the batched deletion and purge end run in the background.
     /// Membership is the only private-owner eligibility (membership design
     /// §2.3), so the DID stops being an owner at the purge end.
-    async fn member_remove(&self, did: &str) -> Result<Outcome, String> {
+    async fn member_remove(&self, did: &str, not_sanction: bool, actor: &Actor) -> Result<Outcome, String> {
         let is_member: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE did = $1)")
             .bind(did)
             .fetch_one(&self.pool)
@@ -1012,13 +1028,14 @@ impl Handlers {
         if !is_member {
             return Ok(Outcome::Failed(format!("{did} is not a member")));
         }
-        match self.purger.marker(did, PurgeKind::MemberRemoved).await {
-            Ok(()) => {}
+        let ctx = if not_sanction { RemovalContext::not_sanction(Some(actor.label())) } else { RemovalContext::removed(Some(actor.label())) };
+        match self.purger.marker_with(did, PurgeKind::MemberRemoved, &MarkerGuard::None, &ctx).await {
+            Ok(_) => {}
             Err(PurgeError::Busy(_)) => return Ok(Outcome::Defer),
             Err(e) => return Err(e.to_string()),
         }
         self.finish_member_removed(did);
-        Ok(Outcome::Done(json!({ "did": did, "status": "removed", "purge": "member_removed" })))
+        Ok(Outcome::Done(json!({ "did": did, "status": "removed", "purge": "member_removed", "not_sanction": not_sanction })))
     }
 
     /// `member deny` (membership design §5.2): the denial and, for a member,
@@ -1448,7 +1465,8 @@ mod tests {
             AdminCommand::DeadletterSweep { dry_run: true },
             AdminCommand::DeadletterSweep { dry_run: false },
             AdminCommand::MemberAdd { did: DID.into() },
-            AdminCommand::MemberRemove { did: DID.into() },
+            AdminCommand::MemberRemove { did: DID.into(), not_sanction: false },
+            AdminCommand::MemberRemove { did: DID.into(), not_sanction: true },
             AdminCommand::MemberDeny { did: DID.into(), reason: Some("spam".into()) },
             AdminCommand::MemberDeny { did: DID.into(), reason: None },
             AdminCommand::MemberAllow { did: DID.into() },
