@@ -696,6 +696,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         "aster_views" => Class::ModeIndependent,
         // A member's client settings: its own, whatever the breadth.
         "client_settings" => Class::ModeIndependent,
+        // Member invites: codes and the switch-on time, whatever the breadth.
+        "invite_codes" | "invite_instance" => Class::ModeIndependent,
         // Trusted verifiers' records: a small set, whatever the breadth.
         "verifications" => Class::ModeIndependent,
         // Badge designs' images and the icons fetched for them.
