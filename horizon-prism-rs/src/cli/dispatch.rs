@@ -122,6 +122,69 @@ pub enum AdminCmd {
         #[command(subcommand)]
         action: RefractAction,
     },
+    /// Member invites, for one account (a handle Prism knows, or a DID).
+    Invites {
+        #[command(subcommand)]
+        action: InvitesAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InvitesAction {
+    /// Inviting, invites held, codes, who invited them, and how many of
+    /// their invitees were sanctioned (read-only).
+    Status { account: String },
+    /// Everyone below them, by who invited whom (read-only).
+    Tree { account: String },
+    /// Turn their inviting off; it holds if they leave and rejoin.
+    Disable { account: String },
+    /// Turn their inviting back on.
+    Enable { account: String },
+    /// Turn inviting off for them and everyone below them now.
+    DisableBranch {
+        account: String,
+        /// Invalidate the branch's unused codes too.
+        #[arg(long)]
+        codes: bool,
+    },
+    /// Invalidate one unused code, or all of them.
+    Invalidate {
+        account: String,
+        #[arg(long)]
+        code: Option<String>,
+    },
+    /// Give bonus invites.
+    Grant { account: String, count: u32 },
+}
+
+impl InvitesAction {
+    /// The account it names.
+    #[must_use]
+    pub fn account(&self) -> &str {
+        match self {
+            Self::Status { account }
+            | Self::Tree { account }
+            | Self::Disable { account }
+            | Self::Enable { account }
+            | Self::DisableBranch { account, .. }
+            | Self::Invalidate { account, .. }
+            | Self::Grant { account, .. } => account,
+        }
+    }
+
+    /// The command for `did`, the account resolved; `None` for a
+    /// read-only one.
+    #[must_use]
+    pub fn command(&self, did: String) -> Option<AdminCommand> {
+        Some(match self {
+            Self::Status { .. } | Self::Tree { .. } => return None,
+            Self::Disable { .. } => AdminCommand::InvitesSet { did, off: true },
+            Self::Enable { .. } => AdminCommand::InvitesSet { did, off: false },
+            Self::DisableBranch { codes, .. } => AdminCommand::InvitesDisableBranch { did, codes: *codes },
+            Self::Invalidate { code, .. } => AdminCommand::InvitesInvalidate { did, code: code.clone() },
+            Self::Grant { count, .. } => AdminCommand::InvitesGrant { did, count: *count },
+        })
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -508,6 +571,12 @@ impl AdminCmd {
             | Self::Refract { action: RefractAction::Status | RefractAction::List { .. } | RefractAction::Show { .. } }
             | Self::Indexing { action: IndexingAction::FullCheck { .. } }
             | Self::Keygen => return Err("read-only commands run in the CLI".to_string()),
+            // The account by DID as typed; a handle is read from the
+            // database first (`run`).
+            Self::Invites { action } => match action.command(action.account().trim().to_string()) {
+                Some(c) => c,
+                None => return Err("read-only commands run in the CLI".to_string()),
+            },
             // They read the saved row's version first: see `settings_change`.
             Self::Settings { action: SettingsAction::Set { .. } | SettingsAction::Reset { .. } } => {
                 return Err("settings set and reset read the database first".to_string());
@@ -805,6 +874,7 @@ async fn read_only(cmd: &AdminCmd) -> Option<Result<String, String>> {
             | AdminCmd::Settings { action: SettingsAction::List | SettingsAction::Get { .. } }
             | AdminCmd::Refract { action: RefractAction::Status | RefractAction::List { .. } | RefractAction::Show { .. } }
             | AdminCmd::Indexing { action: IndexingAction::FullCheck { .. } }
+            | AdminCmd::Invites { action: InvitesAction::Status { .. } | InvitesAction::Tree { .. } }
     );
     if !is_read_only {
         return None;
@@ -852,6 +922,14 @@ async fn read_only(cmd: &AdminCmd) -> Option<Result<String, String>> {
                     commands::refract::render_list(&commands::pool(&cfg).await?, state.as_deref()).await
                 }
                 AdminCmd::Refract { action: RefractAction::Show { did } } => commands::refract::render_show(&commands::pool(&cfg).await?, did).await,
+                AdminCmd::Invites { action } => {
+                    let pool = commands::pool(&cfg).await?;
+                    let did = commands::invites::resolve(&pool, action.account()).await?;
+                    match action {
+                        InvitesAction::Tree { .. } => commands::invites::render_tree(&pool, &did).await,
+                        _ => commands::invites::render_status(&pool, &did).await,
+                    }
+                }
                 AdminCmd::Indexing { action: IndexingAction::FullCheck { accounts, posts, likes, follows, commits, lanes, lane_batch, no_bulk_arm, keep } } => {
                     let params = crate::indexing::full_check::Params {
                         accounts: *accounts,
@@ -888,6 +966,18 @@ async fn settings_change(cmd: &AdminCmd, cfg: &AppConfig, pool: &PgPool) -> Resu
     AdminCommand::parse(command, &args).map_err(|e| e.to_string())
 }
 
+/// An `invites` change as a command: its account by DID, a handle read from
+/// the accounts Prism stores.
+async fn invites_change(cmd: &AdminCmd, pool: &PgPool) -> Result<AdminCommand, String> {
+    let AdminCmd::Invites { action } = cmd else {
+        return Err("not an invites command".to_string());
+    };
+    let did = commands::invites::resolve(pool, action.account()).await?;
+    let cmd = action.command(did).ok_or_else(|| "read-only commands run in the CLI".to_string())?;
+    let (command, args) = cmd.to_row();
+    AdminCommand::parse(command, &args).map_err(|e| e.to_string())
+}
+
 /// `migrate status` (read-only). Returns the process exit code.
 pub async fn run_migrate(args: &MigrateArgs) -> u8 {
     match args.command {
@@ -911,7 +1001,7 @@ pub async fn run(args: &AdminArgs) -> u8 {
     }
     // `settings set` and `reset` are built once the database is open.
     let early = match &args.command {
-        AdminCmd::Settings { action: SettingsAction::Set { .. } | SettingsAction::Reset { .. } } => None,
+        AdminCmd::Settings { action: SettingsAction::Set { .. } | SettingsAction::Reset { .. } } | AdminCmd::Invites { .. } => None,
         other => match other.to_command() {
             Ok(c) => Some(c),
             Err(e) => {
@@ -949,6 +1039,13 @@ pub async fn run(args: &AdminArgs) -> u8 {
     }
     let cmd = match early {
         Some(c) => c,
+        None if matches!(args.command, AdminCmd::Invites { .. }) => match invites_change(&args.command, &pool).await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        },
         None => match settings_change(&args.command, &cfg, &pool).await {
             Ok(c) => c,
             Err(e) => {
