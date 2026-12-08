@@ -266,6 +266,14 @@ impl StorageSampler {
         {
             tracing::warn!(event = "full_trial_check_failed", %error, "the storage sampler could not test the trial's bounds");
         }
+        // Member invites: the codes outstanding.
+        match crate::invites::outstanding(&self.pool).await {
+            Ok(n) => metrics::gauge!(crate::invites::METRIC_OUTSTANDING).set(n as f64),
+            Err(error) => {
+                metrics::counter!(METRIC_SAMPLE_ERRORS, "source" => "invite_codes").increment(1);
+                tracing::warn!(event = "storage_sample_failed", source = "invite_codes", %error, "invite codes sample failed");
+            }
+        }
         // Rule 4's row counts (design-v3 §14.2).
         match gauges::sample(&self.pool).await {
             Ok(sample) => gauges::record(&sample),

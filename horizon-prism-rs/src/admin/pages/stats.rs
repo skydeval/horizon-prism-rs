@@ -173,6 +173,15 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         ],
         note: "Exact counts.".to_string(),
     }];
+    // Joins by how they came: auto-join, an invite, an operator.
+    let mut joins = Vec::new();
+    for (source, words) in [("auto_enroll", "by auto-join"), ("invite", "with an invite"), ("admin", "added by an operator")] {
+        for (span, label) in [("1 day", "last day"), ("7 days", "last week")] {
+            let n = timed_count(&state.pool, &format!("SELECT count(*) FROM members WHERE source = '{source}' AND added_at > now() - interval '{span}'")).await;
+            joins.push(fig(&format!("Joined {words}, {label}"), exact(n)));
+        }
+    }
+    groups.push(FigureGroup { title: "Joins", figures: joins, note: "Members who joined lately and are still members, by how they came.".to_string() });
 
     let mut scope = vec![fig("Accounts Prism follows", count_usize(sizes.scope))];
     scope.extend(holds(&s));
