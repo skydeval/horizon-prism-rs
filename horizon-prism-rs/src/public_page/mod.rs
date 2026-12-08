@@ -15,6 +15,7 @@
 //! ([`viewers`]).
 
 pub mod decode;
+pub mod invite;
 pub mod live;
 pub mod page;
 pub mod reader;
@@ -264,12 +265,12 @@ async fn method_not_allowed() -> Response {
 
 /// A route's methods, with a fallback of its own, so the XRPC router's
 /// wrong-verb answer never reaches a public path.
-fn route<S: Clone + Send + Sync + 'static>(m: MethodRouter<S>) -> MethodRouter<S> {
+pub(crate) fn route<S: Clone + Send + Sync + 'static>(m: MethodRouter<S>) -> MethodRouter<S> {
     m.fallback(method_not_allowed)
 }
 
 /// The headers of every public response (§5).
-async fn headers(request: Request, next: Next) -> Response {
+pub(crate) async fn headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     // `/`'s `200` with the live feed on loads its one script.
     let live = response.extensions().get::<LivePage>().is_some();

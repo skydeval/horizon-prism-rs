@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>An invite to {{ host }}</title>
+<link rel="stylesheet" href="{{ css }}">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top">
+<span class="brand">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 15.5h20"/><path d="M8 15.5 12 6l4 9.5"/><path d="M5 19.5h14" opacity=".55"/></svg>
+<span>{{ host }}</span>
+</span>
+</header>
+<main>
+<h1>An invite to {{ host }}</h1>
+<p>Someone invited you to join {{ host }}, an AppView for Horizon apps. This code works only here.</p>
+<p class="invite-code"><code>{{ code }}</code></p>
+{% if clients.is_empty() %}
+<p>Open a Horizon app, choose {{ host }} as its AppView, and enter the code.</p>
+{% else %}
+<p>Open it in one of these apps:</p>
+<ul>
+{% for c in clients %}<li><a href="{{ c.href }}" rel="noreferrer">{{ c.name }}</a></li>
+{% endfor %}</ul>
+<p>Or open any Horizon app, choose {{ host }} as its AppView, and enter the code.</p>
+{% endif %}
+</main>
+</body>
+</html>

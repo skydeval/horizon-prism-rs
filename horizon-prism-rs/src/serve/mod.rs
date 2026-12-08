@@ -1629,6 +1629,20 @@ pub async fn run() -> Result<Stopped, StartupError> {
             crate::public_page::gated(crate::public_page::router(p, live), page_switch)
         }))
         .merge(crate::public_page::favicon_router())
+        // An invite code's share page, while invites are on, whatever the
+        // public page's own switch says.
+        .merge(crate::public_page::invite::router(
+            crate::public_page::invite::InviteState {
+                limits: app.limits.clone(),
+                trusted_proxy: app.trusted_proxy,
+                host: cfg.env.public_hostname.clone(),
+                clients: Arc::new(cfg.file.public_page.clients.iter().map(|c| (c.name.trim().to_string(), c.url.clone())).collect()),
+            },
+            {
+                let l = live.clone();
+                Arc::new(move || l.load().invites.enabled)
+            },
+        ))
         .merge(crate::honest_501::router(&app, &cfg.file))
         .merge(proxied)
         .merge(crate::private_tier::handlers::router(private_state))
