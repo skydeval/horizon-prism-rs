@@ -114,6 +114,8 @@ pub struct Found {
     pub refract: Option<RefractCard>,
     /// The check of Bluesky's view.
     pub bluesky: BlueskyCard,
+    /// Its view on the Invites page.
+    pub invites: String,
 }
 
 /// The "Bluesky's view" card.
@@ -374,6 +376,12 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         let note = reason.as_deref().map(|r| format!(" Your note: {r}")).unwrap_or_default();
         membership.push(fact("Denied", format!("yes, by {by} on {}.{note}", when(*at))));
     }
+    // Invites: who invited them now, how many they invited, and how many
+    // of those were sanctioned.
+    match super::invites::lookup_facts(&state, &did).await {
+        Ok(facts) => membership.extend(facts.into_iter().map(|(label, value)| fact(label, value))),
+        Err(e) => return super::internal_error(&state, &e),
+    }
     // Who invited them and who denied them, by handle.
     if let Err(e) = crate::admin::people::swap_dids(&state, membership.iter_mut().map(|f| &mut f.value).collect()).await {
         return super::internal_error(&state, &e);
@@ -478,6 +486,7 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         href: account_href(&did),
     });
     page.found = Some(Found {
+        invites: super::invites::member_href(&did),
         refract,
         bluesky,
         label_subject: subject.key().to_string(),

@@ -6,7 +6,8 @@
 // `data-push` the address follows it. A link marked `data-page` (a tab)
 // swaps the whole page in place and the address follows; Back and Forward
 // swap it back. Everything else, and every page without this script, works
-// as plain links and forms.
+// as plain links and forms. A box of the invites chart (`data-load`)
+// fetches its invitees the first time it opens.
 //
 // It never parses anyone else's text: what it inserts is Prism's own
 // markup, escaped by its templates. It sets no style attribute. The
@@ -118,10 +119,15 @@
 
   // The answer cut to `id`: the section (or a bare notice for it) first,
   // then the page's refreshed blocks, each replacing its element.
-  function swap(html, id, wasPost, ok, submitter) {
+  // Prism's own markup, as nodes.
+  function parsed(html) {
     var tpl = document.createElement('template');
     tpl.innerHTML = html;
-    var tops = Array.prototype.slice.call(tpl.content.children);
+    return tpl.content;
+  }
+
+  function swap(html, id, wasPost, ok, submitter) {
+    var tops = Array.prototype.slice.call(parsed(html).children);
     var current = document.getElementById(id);
     var section = current;
     var first = tops[0];
@@ -270,6 +276,27 @@
     event.preventDefault();
     send(section, link.href, { method: 'GET' }, false, null, link.hasAttribute('data-push') ? link.href : null);
   });
+
+  // A box of the invites chart (a `details` with `data-load`): the first
+  // time it opens, its invitees are fetched, Prism's own markup, into its
+  // `data-children` element.
+  document.addEventListener('toggle', function (event) {
+    var box = event.target;
+    if (!box || !box.hasAttribute || !box.open || !box.hasAttribute('data-load') || box.hasAttribute('data-loaded')) return;
+    var into = box.querySelector('[data-children]');
+    if (!into) return;
+    box.setAttribute('data-loaded', '');
+    fetch(box.getAttribute('data-load'), { credentials: 'same-origin' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('status');
+        return res.text();
+      })
+      .then(function (html) { into.replaceChildren(parsed(html)); })
+      .catch(function () {
+        box.removeAttribute('data-loaded');
+        into.replaceChildren(notice(FAILED, 'alert', true));
+      });
+  }, true);
 
   // Back and Forward over addresses this script wrote: the page they name,
   // in place.

@@ -41,6 +41,8 @@ mod raised_limits_pages;
 mod umbrae_bans_pages;
 // Accounts by handle on every page.
 mod handles_pages;
+// Member invites.
+mod invites_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -935,23 +937,17 @@ async fn t_a7_csrf_and_confirmation() {
         assert_eq!(page.status, 403, "{form:?} {origin:?}");
     }
     assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, 0);
-    // Removal: confirmation, then the typed word (no handle stored: the
-    // DID's last eight characters).
+    // Removal: an inline confirmation first (nothing typed), then Confirm.
     sqlx::query("INSERT INTO members (did, source) VALUES ($1, 'admin')").bind(CAROL).execute(p).await.expect("member");
     let remove = format!("{}/admin/members/remove", h.base);
     let confirm = alice.post(&remove, &[("csrf", &alice_csrf), ("did", CAROL)]).await;
-    assert_eq!(confirm.status, 200);
-    assert!(confirm.body.contains("cccccccc"), "{}", confirm.body);
+    assert_eq!(confirm.status, 303);
+    let asked = confirm.headers.get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert!(asked.contains("act=remove"), "{asked}");
+    assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, 0);
     // Changes are limited to one a second per session.
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let wrong = alice.post(&remove, &[("csrf", &alice_csrf), ("did", CAROL), ("confirm", "yes"), ("typed", "nope")]).await;
-    assert_eq!(wrong.status, 400);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let missing = alice.post(&remove, &[("csrf", &alice_csrf), ("did", CAROL), ("confirm", "yes")]).await;
-    assert_eq!(missing.status, 400);
-    assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, 0);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let done = alice.post(&remove, &[("csrf", &alice_csrf), ("did", CAROL), ("confirm", "yes"), ("typed", "CCCCCCCC")]).await;
+    let done = alice.post(&remove, &[("csrf", &alice_csrf), ("did", CAROL), ("confirm", "yes")]).await;
     assert_eq!(done.status, 303, "{}", done.body);
     let (command, by): (String, Option<String>) =
         sqlx::query_as("SELECT command, requested_by FROM admin_commands").fetch_one(p).await.expect("row");

@@ -20,12 +20,20 @@ use crate::config::{FileConfig, InvitesConfig, MusicAccess, RefractCommunity, Su
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
-pub const LIVE_KEYS: [&str; 32] = [
+pub const LIVE_KEYS: [&str; 39] = [
     "community.auto_enroll",
     "community.enroll_pds_patterns",
     "community.max_members",
     "community.max_auto_enroll_per_hour",
     "community.never_ready_expiry_days",
+    // Member invites.
+    "invites.enabled",
+    "invites.first_after_days",
+    "invites.every_days",
+    "invites.max_unused",
+    "invites.code_days",
+    "invites.max_per_hour",
+    "invites.auto_disable_after",
     "threadlens.access",
     "unspecced.check_email_confirmed",
     "unspecced.live_now",

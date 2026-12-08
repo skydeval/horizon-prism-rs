@@ -148,7 +148,21 @@ pub enum AdminCommand {
     /// `refract keep <scope>` / `unkeep <scope>` (§4.6): hold a pending end,
     /// or restart its clock.
     RefractKeep { scope: String, keep: bool },
+    /// `invites disable <did>` / `enable <did>`: a member's inviting off,
+    /// or on again (member or not).
+    InvitesSet { did: String, off: bool },
+    /// `invites invalidate <did> [--code]`: one unused code, or all.
+    InvitesInvalidate { did: String, code: Option<String> },
+    /// `invites grant <did> <count>`: bonus invites.
+    InvitesGrant { did: String, count: u32 },
+    /// `invites disable-branch <did> [--codes]`: inviting off for the
+    /// member and everyone below them now; with `codes`, their unused codes
+    /// invalidated too.
+    InvitesDisableBranch { did: String, codes: bool },
 }
+
+/// The most bonus invites one grant gives.
+pub const MAX_GRANT: u32 = 1000;
 
 /// The longest operator note accepted.
 pub const MAX_NOTE: usize = 300;
@@ -238,6 +252,11 @@ impl AdminCommand {
             Self::RefractCheck { did } => ("refract check", json!({ "did": did })),
             Self::RefractEnd { did, reason } => ("refract end", json!({ "did": did, "reason": reason })),
             Self::RefractKeep { scope, keep } => ("refract keep", json!({ "scope": scope, "keep": keep })),
+            Self::InvitesSet { did, off: true } => ("invites disable", json!({ "did": did })),
+            Self::InvitesSet { did, off: false } => ("invites enable", json!({ "did": did })),
+            Self::InvitesInvalidate { did, code } => ("invites invalidate", json!({ "did": did, "code": code })),
+            Self::InvitesGrant { did, count } => ("invites grant", json!({ "did": did, "count": count })),
+            Self::InvitesDisableBranch { did, codes } => ("invites disable-branch", json!({ "did": did, "codes": codes })),
         }
     }
 
@@ -455,6 +474,29 @@ impl AdminCommand {
                 }
                 Self::RefractKeep { scope, keep: args.get("keep").and_then(Value::as_bool).unwrap_or(true) }
             }
+            // An automatic pull is written finished; it parses as a disable.
+            "invites disable" => Self::InvitesSet { did: did()?, off: true },
+            "invites enable" => Self::InvitesSet { did: did()?, off: false },
+            "invites invalidate" => Self::InvitesInvalidate {
+                did: did()?,
+                code: match args.get("code") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(c)) => Some(
+                        crate::invites::code::normalize(c).ok_or_else(|| InvalidCommand(format!("{command}: {c:?} is not an invite code")))?,
+                    ),
+                    Some(_) => return Err(InvalidCommand(format!("{command}: code must be a string"))),
+                },
+            },
+            "invites grant" => Self::InvitesGrant {
+                did: did()?,
+                count: args
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| (1..=MAX_GRANT).contains(n))
+                    .ok_or_else(|| InvalidCommand(format!("{command}: count must be 1 to {MAX_GRANT}")))?,
+            },
+            "invites disable-branch" => Self::InvitesDisableBranch { did: did()?, codes: args.get("codes").and_then(Value::as_bool).unwrap_or(false) },
             other => return Err(InvalidCommand(format!("unknown command {other:?}"))),
         })
     }
@@ -476,7 +518,11 @@ impl AdminCommand {
             | Self::MusicRevoke { did }
             | Self::UmbraeBan { did }
             | Self::UmbraeUnban { did }
-            | Self::ListsPurge { did } => Some(did),
+            | Self::ListsPurge { did }
+            | Self::InvitesSet { did, .. }
+            | Self::InvitesInvalidate { did, .. }
+            | Self::InvitesGrant { did, .. }
+            | Self::InvitesDisableBranch { did, .. } => Some(did),
             Self::LabelAdd { subject, .. } | Self::LabelRemove { subject, .. } => {
                 if is_did(subject) { Some(subject) } else { uri_author(subject) }
             }
@@ -744,6 +790,24 @@ impl Handlers {
             AdminCommand::RefractCheck { did } => self.refract_check(did).await,
             AdminCommand::RefractEnd { did, reason } => self.refract_end(did, reason.as_deref(), actor).await,
             AdminCommand::RefractKeep { scope, keep } => self.refract_keep(scope, *keep).await,
+            AdminCommand::InvitesSet { did, off } => crate::invites::bank::set_disabled(&self.pool, did, *off, actor.label())
+                .await
+                .map(|changed| Outcome::Done(json!({ "did": did, "status": if *off { "disabled" } else { "enabled" }, "changed": changed })))
+                .map_err(|e| e.to_string()),
+            AdminCommand::InvitesInvalidate { did, code } => match crate::invites::bank::invalidate(&self.pool, did, code.as_deref(), actor.label()).await {
+                Ok(Ok(codes)) => Ok(Outcome::Done(json!({ "did": did, "invalidated": codes.len() }))),
+                Ok(Err(refusal)) => Ok(Outcome::Failed(refusal.to_string())),
+                Err(e) => Err(e.to_string()),
+            },
+            AdminCommand::InvitesGrant { did, count } => match crate::invites::bank::grant(&self.pool, did, *count, actor.label()).await {
+                Ok(Ok(bank)) => Ok(Outcome::Done(json!({ "did": did, "granted": count, "available": bank }))),
+                Ok(Err(refusal)) => Ok(Outcome::Failed(refusal.to_string())),
+                Err(e) => Err(e.to_string()),
+            },
+            AdminCommand::InvitesDisableBranch { did, codes } => crate::invites::bank::disable_branch(&self.pool, did, *codes, actor.label())
+                .await
+                .map(|b| Outcome::Done(json!({ "did": did, "accounts": b.accounts, "codes": b.codes, "cut": b.cut })))
+                .map_err(|e| e.to_string()),
         };
         result.unwrap_or_else(Outcome::Failed)
     }
@@ -1035,7 +1099,7 @@ impl Handlers {
             Err(e) => return Err(e.to_string()),
         }
         self.finish_member_removed(did);
-        Ok(Outcome::Done(json!({ "did": did, "status": "removed", "purge": "member_removed", "not_sanction": not_sanction })))
+        Ok(Outcome::Done(json!({ "did": did, "status": "removed", "purge": "member_removed" })))
     }
 
     /// `member deny` (membership design §5.2): the denial and, for a member,
@@ -1467,6 +1531,12 @@ mod tests {
             AdminCommand::MemberAdd { did: DID.into() },
             AdminCommand::MemberRemove { did: DID.into(), not_sanction: false },
             AdminCommand::MemberRemove { did: DID.into(), not_sanction: true },
+            AdminCommand::InvitesSet { did: DID.into(), off: true },
+            AdminCommand::InvitesSet { did: DID.into(), off: false },
+            AdminCommand::InvitesInvalidate { did: DID.into(), code: None },
+            AdminCommand::InvitesInvalidate { did: DID.into(), code: Some("ABCD2345WXYZ".into()) },
+            AdminCommand::InvitesGrant { did: DID.into(), count: 3 },
+            AdminCommand::InvitesDisableBranch { did: DID.into(), codes: true },
             AdminCommand::MemberDeny { did: DID.into(), reason: Some("spam".into()) },
             AdminCommand::MemberDeny { did: DID.into(), reason: None },
             AdminCommand::MemberAllow { did: DID.into() },

@@ -392,10 +392,23 @@ async fn t17_t19_an_account_is_removed_and_listed_again() {
         .execute(p)
         .await
         .expect("notification");
+    // Alice joined with an invite: her takedown reaching active is a
+    // sanction counted against her inviter.
+    sqlx::query("INSERT INTO invite_codes (code, owner_did, expires_at, used_by) VALUES ('ABCD2345WXYZ', $1, now() + interval '1 day', $2)").bind(DAVE).bind(ALICE).execute(p).await.expect("code");
+    sqlx::query("INSERT INTO member_invites (code, did, invited_by, redeemed_at, member_added_at) VALUES ('ABCD2345WXYZ', $1, $2, now() - interval '1 hour', now() - interval '1 hour')")
+        .bind(ALICE)
+        .bind(DAVE)
+        .execute(p)
+        .await
+        .expect("lineage");
     label(p, ALICE, "!takedown").await;
     e.settle().await;
 
     assert_eq!(row(p, ALICE).await.map(|r| r.0), Some("active".to_string()));
+    assert_eq!(e.count("SELECT count(*) FROM member_invite_events WHERE kind = 'taken_down' AND did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'").await, 1);
+    let mut conn = p.acquire().await.expect("conn");
+    assert_eq!(crate::invites::lineage::direct_count(&mut conn, DAVE).await.expect("count"), 1);
+    drop(conn);
     let alice = "(SELECT id FROM dids WHERE did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa')";
     for (what, sql, n) in [
         ("posts", format!("SELECT count(*) FROM posts WHERE author = {alice}"), 0),

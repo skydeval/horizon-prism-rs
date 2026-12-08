@@ -857,14 +857,27 @@ pub(crate) mod tests {
             return;
         };
         let p = &db.pool;
+        // An invited account: its ban is a sanction, recorded once.
+        sqlx::query("INSERT INTO invite_codes (code, owner_did, expires_at, used_by) VALUES ('ABCD2345WXYZ', 'did:plc:inviterinviterinviterinv', now() + interval '1 day', $1)")
+            .bind(OTHER)
+            .execute(p)
+            .await
+            .expect("code");
+        sqlx::query("INSERT INTO member_invites (code, did, invited_by, redeemed_at, member_added_at) VALUES ('ABCD2345WXYZ', $1, 'did:plc:inviterinviterinviterinv', now() - interval '1 hour', now() - interval '1 hour')")
+            .bind(OTHER)
+            .execute(p)
+            .await
+            .expect("lineage");
         let r = done(run(&exec, p, AdminCommand::UmbraeBan { did: OTHER.into() }).await);
         assert_eq!(r, json!({ "did": OTHER, "banned": true }));
+        assert_eq!(count(p, "SELECT count(*) FROM member_invite_events WHERE kind = 'umbrae_banned'").await, 1);
         assert!(bans.contains(OTHER), "banned at once");
         let (by, purged): (String, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT banned_by, purged_at FROM umbrae_bans WHERE did = $1").bind(OTHER).fetch_one(p).await.expect("row");
         assert_eq!((by.as_str(), purged), ("cli", None));
         let r = done(run(&exec, p, AdminCommand::UmbraeBan { did: OTHER.into() }).await);
         assert_eq!(r["banned"], false, "a second ban is a no-op");
         assert_eq!(count(p, "SELECT count(*) FROM umbrae_bans").await, 1);
+        assert_eq!(count(p, "SELECT count(*) FROM member_invite_events").await, 1, "a repeat ban writes no second event");
         let r = done(run(&exec, p, AdminCommand::UmbraeUnban { did: OTHER.into() }).await);
         assert_eq!(r["lifted"], true);
         assert!(!bans.contains(OTHER), "lifted at once");

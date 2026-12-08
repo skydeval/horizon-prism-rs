@@ -44,6 +44,8 @@ const MEMBERS: &[(&str, Kind)] = &[("member-stats", Refreshed), ("member-add", S
 const OPERATORS: &[(&str, Kind)] = &[("operator-list", Both), ("operator-add", Section), ("host-list", Both), ("host-add", Section)];
 const LOOKUP: &[(&str, Kind)] =
     &[("lookup-account", Refreshed), ("lookup-labels", Both), ("lookup-label-add", Section), ("lookup-bluesky", Refreshed), ("lookup-jobs", Refreshed), ("lookup-actions", Both), SETTINGS];
+const INVITES: &[(&str, Kind)] =
+    &[("invites-status", Refreshed), ("invites-search", Section), ("invites-member", Section), ("invites-disabled", Both), ("invites-flagged", Refreshed), SETTINGS];
 const LABELS: &[(&str, Kind)] = &[("label-add", Section), ("labels-services", Both), ("labels-waiting", Refreshed), ("labels-list", Both), SETTINGS];
 const BLOCKS: &[(&str, Kind)] = &[("blocks-status", Refreshed), SETTINGS];
 const ASTER: &[(&str, Kind)] = &[("aster-moderators", Refreshed), SETTINGS];
@@ -87,6 +89,7 @@ pub fn of(path: &str) -> &'static [(&'static str, Kind)] {
         Some(PageId::Members) => MEMBERS,
         Some(PageId::Operators) => OPERATORS,
         Some(PageId::LookUp) => LOOKUP,
+        Some(PageId::Invites) => INVITES,
         Some(PageId::Labels) => LABELS,
         Some(PageId::Blocks) => BLOCKS,
         Some(PageId::Aster) => ASTER,

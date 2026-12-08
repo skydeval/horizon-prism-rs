@@ -60,7 +60,7 @@ async fn every_menu_item_renders() {
     }
     // The whole menu: nine headings, twenty-seven pages, seven product tags.
     assert_eq!(MENU.len(), 9);
-    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 30);
+    assert_eq!(MENU.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 31);
     let labels: Vec<&str> = MENU.iter().filter_map(|(_, ids)| ids.first().and_then(|id| id.section_label())).collect();
     assert_eq!(labels, ["Overview", "People", "Moderation", "Modules", "Data", "Kryphocron and Umbrae", "Apps", "Network", "System"]);
     let tags: Vec<&str> = MENU.iter().flat_map(|(_, ids)| ids.iter().filter_map(|id| id.page().tag)).collect();
@@ -103,7 +103,7 @@ async fn the_sidebar_markup_is_the_mocks() {
     let csrf = csrf_of(&home);
     let sections: &[Section] = &[
         ("overview", "Overview", &[("/admin", "Home", None)]),
-        ("people", "People", &[("/admin/members", "Members", None), ("/admin/operators", "Operators", None), ("/admin/lookup", "Look up", None)]),
+        ("people", "People", &[("/admin/members", "Members", None), ("/admin/operators", "Operators", None), ("/admin/lookup", "Look up", None), ("/admin/invites", "Invites", None)]),
         (
             "moderation",
             "Moderation",
@@ -1174,7 +1174,7 @@ async fn cancel_goes_back() {
     let alice = complete_setup(&h, ALICE).await;
     sqlx::query("INSERT INTO members (did, source) VALUES ($1, 'admin')").bind(CAROL).execute(p).await.expect("member");
     let csrf = csrf_of(&get(&alice, &format!("{}/admin/members", h.base)).await);
-    let remove = format!("{}/admin/members/remove", h.base);
+    let remove = format!("{}/admin/members/lists-purge", h.base);
     let cancel = |body: &str| {
         let at = body.find("\">Cancel</a>").expect("cancel");
         let start = body[..at].rfind("href=\"").expect("href") + "href=\"".len();

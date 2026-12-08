@@ -331,6 +331,36 @@ async fn redeem_races() {
     db.drop_db().await;
 }
 
+/// A redeem and an auto-join at `max_members - 1`, together: exactly one
+/// new member, both counted under the write guard.
+#[tokio::test]
+async fn redeem_and_auto_join_at_the_cap() {
+    let Some(db) = fresh_db("invites_cap_race").await else {
+        return;
+    };
+    let t = T::new(&db.pool);
+    t.member(A, 1).await;
+    let code = t.code(A).await;
+    let mut live = (*t.live.load()).clone();
+    live.max_members = 2;
+    let mut hook = crate::aggregations::membership::Bounds { max_members: 2, per_hour: 50 };
+    let (redeemed, joined) = tokio::join!(
+        admit_redeemer(&t.pool, &t.scope, &t.private, BUDGET, &live, B, &code),
+        crate::aggregations::membership::add_member_with(&t.pool, &t.scope, &t.private, C, "auto_enroll", BUDGET, Some(&mut hook)),
+    );
+    let (redeemed, joined) = (redeemed.expect("redeem"), joined.expect("join"));
+    let added = matches!(joined, crate::aggregations::membership::AddOutcome::Added { .. });
+    assert!((redeemed == Redeemed::Joined) != added, "{redeemed:?} {joined:?}");
+    assert_eq!(t.count("SELECT count(*) FROM members").await, 2);
+    if !added {
+        assert_eq!(joined, crate::aggregations::membership::AddOutcome::Refused(crate::aggregations::membership::AdmissionRefusal::Full));
+    } else {
+        assert_eq!(redeemed, Redeemed::Full);
+        assert_eq!(t.code_state(&code).await, (None, false, false), "the code stays unused");
+    }
+    db.drop_db().await;
+}
+
 /// A redeem waiting on the code while a credit commits ends refused: the
 /// code is credited, not used, never both.
 #[tokio::test]

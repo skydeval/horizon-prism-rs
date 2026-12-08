@@ -888,24 +888,36 @@ async fn confirmations_take_their_sections_place() {
         let req = alice.http.request(method, format!("{}{path}", h.base)).header("x-prism-target", target).form(&form);
         alice.send(req)
     };
-    // A confirmation, cut to the section it takes the place of.
+    // Remove and Deny ask inline, in the row: Confirm (Remove's with its
+    // "not a sanction" box) and No; nothing is typed or queued.
+    let before = count(p, "SELECT count(*) FROM admin_commands").await;
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let ask = aimed(reqwest::Method::POST, "/admin/members/remove".into(), "member-list", vec![("csrf", csrf.clone()), ("back", "/admin/members".into()), ("at", "member-list".into()), ("did", BOB.into())]).await;
-    assert_eq!(ask.status, 200, "{}", ask.body);
-    assert_eq!(ask.headers.get("x-prism-section").and_then(|v| v.to_str().ok()), Some("member-list"));
-    assert!(ask.body.starts_with("<!--s:member-list--><div id=\"member-list\" data-section data-step>"), "{}", ask.body);
-    assert!(ask.body.contains("href=\"/admin/members#member-list\" data-get>Cancel</a>"), "{}", ask.body);
-    // A wrong typed word: the confirmation again, its status kept.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let wrong = aimed(reqwest::Method::POST, "/admin/members/remove".into(), "member-list", vec![("csrf", csrf.clone()), ("back", "/admin/members".into()), ("at", "member-list".into()), ("did", BOB.into()), ("confirm", "yes".into()), ("typed", "no".into())]).await;
-    assert_eq!((wrong.status, wrong.headers.get("x-prism-section").and_then(|v| v.to_str().ok())), (400, Some("member-list")));
-    // Cancel brings the section back as it is now.
+    assert_eq!(ask.status, 303, "{}", ask.body);
+    let opens = menu::with_params("/admin/members", &[("ask", BOB), ("act", "remove")]);
+    let open = aimed(reqwest::Method::GET, opens, "member-list", Vec::new()).await;
+    assert!(open.body.starts_with("<!--r:member-list--><div id=\"member-list\" data-section data-step>"), "{}", open.body);
+    for text in ["name=\"not_sanction\" value=\"1\"", "name=\"confirm\" value=\"yes\"", ">Confirm</button>", "href=\"/admin/members\" data-get>No</a>"] {
+        assert!(open.body.contains(text), "{text}: {}", open.body);
+    }
+    assert!(!open.body.contains("name=\"typed\""), "nothing typed");
+    let deny = aimed(reqwest::Method::GET, menu::with_params("/admin/members", &[("ask", BOB), ("act", "deny")]), "member-list", Vec::new()).await;
+    assert!(deny.body.contains("action=\"/admin/members/deny\"") && deny.body.contains(">Confirm</button>"), "{}", deny.body);
+    assert_eq!(count(p, "SELECT count(*) FROM admin_commands").await, before, "nothing queued");
+    // No brings the section back as it is now.
     let cancel = aimed(reqwest::Method::GET, "/admin/members".into(), "member-list", Vec::new()).await;
     assert!(cancel.body.starts_with("<!--r:member-list--><div id=\"member-list\" data-section>"), "{}", cancel.body);
-    // Without a section: the confirmation as a page, for the whole body.
+    // Confirmed, not a sanction: queued with it.
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let old = aimed(reqwest::Method::POST, "/admin/members/remove".into(), "member-list", vec![("csrf", csrf.clone()), ("did", BOB.into())]).await;
-    assert!(old.status == 200 && old.body.starts_with("<!doctype html>") && old.headers.get("x-prism-section").is_none(), "{}", old.body);
+    let done = aimed(reqwest::Method::POST, "/admin/members/remove".into(), "member-list", vec![("csrf", csrf.clone()), ("back", "/admin/members?ask=x&act=remove".into()), ("at", "member-list".into()), ("did", BOB.into()), ("confirm", "yes".into()), ("not_sanction", "1".into())]).await;
+    assert_eq!(done.status, 303, "{}", done.body);
+    let args: Value = sqlx::query_scalar("SELECT args FROM admin_commands ORDER BY id DESC LIMIT 1").fetch_one(p).await.expect("args");
+    assert_eq!(args, json!({"did": BOB, "not_sanction": true}));
+    // The Deny form: its confirmation in its own section, as typed.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let asked = alice.post(&format!("{}/admin/members/deny", h.base), &[("csrf", &csrf), ("back", "/admin/members"), ("at", "member-deny"), ("did", CAROL), ("reason", "spam")]).await;
+    let shown = refused_page(&alice, &h.base, &asked).await;
+    assert!(shown.body.contains("Deny handle not found") && shown.body.contains("name=\"reason\" value=\"spam\"") && shown.body.contains(">Confirm</button>"), "{}", shown.body);
     // Removing a community asks first even with no account restored.
     let before = count(p, "SELECT count(*) FROM admin_commands").await;
     let ask = post(&alice, &format!("{}/admin/communities/remove", h.base), &[("csrf", &csrf), ("back", "/admin/communities"), ("at", "refract-list"), ("name", "community-a")]).await;

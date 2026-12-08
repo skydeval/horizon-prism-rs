@@ -1,7 +1,7 @@
 //! Members (`/admin/members`, admin-ui design §6.2; membership design §8,
 //! #735): the members with their readiness, the count against the limit,
-//! auto-join and its hosts, and the denials. Add; remove and deny (typed);
-//! allow. Per member (slice S5): sync again, ask Farsight to read again,
+//! auto-join and its hosts, and the denials. Add; remove and deny (confirmed
+//! inline, Remove with "not a sanction"); allow. Per member (slice S5): sync again, ask Farsight to read again,
 //! forget remembered blocks (typed) and clean up lists (typed). Handles
 //! come from stored `actors` rows, so a page makes no outbound call.
 
@@ -15,10 +15,10 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{ConfirmPage, Hidden, Nav, Return, back_to, css, draft_back, enqueue_back, fields, problem, problem_with, render, typed_matches, typed_word, when, when_opt};
+use super::{ConfirmPage, Hidden, Nav, Return, back_to, css, draft_back, enqueue_back, fields, problem, problem_with, render, see_other, typed_matches, typed_word, when, when_opt};
 use crate::admin::AdminState;
 use crate::admin::auth::{Need, Operator, require};
-use crate::admin::menu::{PageId, lookup_href};
+use crate::admin::menu::{PageId, lookup_href, with_params, without_params};
 use crate::admin::settings::view::{self, SettingsBlock};
 use crate::admin_executor::AdminCommand;
 
@@ -36,6 +36,11 @@ pub struct MemberRow {
     pub first_ready: String,
     pub owner: bool,
     pub diverged: String,
+    /// Its open inline confirmation: `remove` or `deny`; empty for none.
+    pub asking: &'static str,
+    /// The list with its Remove or Deny confirmation open.
+    pub ask_remove: String,
+    pub ask_deny: String,
 }
 
 pub struct DenialRow {
@@ -68,6 +73,20 @@ struct MembersPage {
     memory: bool,
     /// Auto-join and the member limit.
     settings: SettingsBlock,
+    /// A row's inline confirmation is open.
+    asking: bool,
+    /// The list with every confirmation closed: where No goes.
+    here: String,
+    /// The Deny form's confirmation: the account (by handle) and what was
+    /// typed.
+    deny_ask: Option<DenyAsk>,
+}
+
+/// The Deny form, sent once: its inline confirmation, with what was typed.
+pub struct DenyAsk {
+    pub did: String,
+    pub who: String,
+    pub reason: String,
 }
 
 /// Whether Farsight is set up, and whether its memory of blocks is on.
@@ -85,6 +104,10 @@ pub struct PageQuery {
     pub page: Option<i64>,
     /// `advanced` opens the settings' Advanced fold.
     pub open: Option<String>,
+    /// The account whose inline confirmation is open, and which one
+    /// (`remove` or `deny`).
+    pub ask: Option<String>,
+    pub act: Option<String>,
 }
 
 type MemberTuple = (String, Option<String>, String, DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<String>);
@@ -130,10 +153,20 @@ pub async fn page(
     };
     let has_next = members.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     members.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
+    let here = with_params("/admin/members", &[("page", &page.to_string())]);
+    let here = if page == 0 { "/admin/members".to_string() } else { here };
+    let (ask, act) = (q.ask.as_deref().unwrap_or_default(), q.act.as_deref().unwrap_or_default());
     let snapshot = state.scope.read_guard().await;
     let mut rows: Vec<MemberRow> = members
         .into_iter()
         .map(|(did, handle, source, added, ready_at, first_ready, diverged, inviter)| MemberRow {
+            asking: match act {
+                "remove" if did == ask => "remove",
+                "deny" if did == ask => "deny",
+                _ => "",
+            },
+            ask_remove: with_params(&here, &[("ask", &did), ("act", "remove")]),
+            ask_deny: with_params(&here, &[("ask", &did), ("act", "deny")]),
             owner: snapshot.is_owner(&did),
             handle: handle.unwrap_or_default(),
             source: crate::invites::source_words(&source, inviter.as_deref()),
@@ -178,6 +211,18 @@ pub async fn page(
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
+    // The Deny form sent once: its confirmation, the account by handle.
+    let deny_ask = match op.draft.as_ref().filter(|d| d.at.as_deref() == Some(DENY) && d.problems.is_empty() && d.value("ask") == Some("deny")) {
+        Some(d) => {
+            let did = d.value("did").unwrap_or_default().to_string();
+            let mut who = String::new();
+            if let Err(e) = crate::admin::people::fill(&state, vec![(did.as_str(), &mut who)]).await {
+                return super::internal_error(&state, &e);
+            }
+            Some(DenyAsk { who: crate::admin::people::shown(&did, Some(&who)), reason: d.value("reason").unwrap_or_default().to_string(), did })
+        }
+        None => None,
+    };
     render(
         StatusCode::OK,
         &MembersPage {
@@ -197,9 +242,15 @@ pub async fn page(
             farsight,
             memory,
             settings,
+            asking: !act.is_empty() && !ask.is_empty(),
+            here,
+            deny_ask,
         },
     )
 }
+
+/// The Deny form's section.
+const DENY: &str = "member-deny";
 
 #[derive(Debug, Deserialize)]
 pub struct AddForm {
@@ -259,6 +310,8 @@ pub struct DidForm {
     pub confirm: Option<String>,
     pub typed: Option<String>,
     pub reason: Option<String>,
+    /// Remove's "not a sanction" checkbox.
+    pub not_sanction: Option<String>,
     /// The page the form was on, for Cancel and the return.
     pub back: Option<String>,
     /// The form's section.
@@ -302,7 +355,15 @@ async fn confirmed(state: &AdminState, form: &DidForm, page: ConfirmPage) -> Res
     Ok(())
 }
 
-/// `POST /admin/members/remove` (typed: the member's handle).
+/// The list's return with no confirmation open.
+fn closed(ret: Return) -> Return {
+    Return { to: without_params(&ret.to, &["ask", "act"]), ..ret }
+}
+
+/// `POST /admin/members/remove`: without `confirm=yes`, back to the list
+/// with the row's inline confirmation open (nothing is typed); with it,
+/// `member remove`. `not_sanction` (the confirmation's checkbox) records
+/// the removal as no sanction against whoever invited them.
 pub async fn remove(
     State(state): State<AdminState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -316,29 +377,17 @@ pub async fn remove(
     if let Some(r) = invalid_did(&state, &headers, &op, &form) {
         return r;
     }
-    let back = back(&state, &headers, &form);
-    let page = ConfirmPage {
-        css: css(),
-        nav: Some(Nav::at(&op, &back)),
-        back,
-        title: "Remove a member".to_string(),
-        what: format!("{} stops being a member. Prism deletes what it holds for them as a member: their private reading, their bookmarks and mutes here, and the data only their membership kept.", form.did),
-        undo: "This cannot be undone. Adding them again starts their sync from the beginning.".to_string(),
-        action: "/admin/members/remove".to_string(),
-        csrf: op.csrf.clone(),
-        hidden: vec![Hidden { name: "did".to_string(), value: form.did.clone() }],
-        typed: None,
-        button: "Remove member".to_string(),
-        error: None,
-        at: crate::admin::menu::checked_at(form.at.as_deref()),
-    };
-    if let Err(r) = confirmed(&state, &form, page).await {
-        return r;
+    let ret = closed(ret(&state, &headers, &form));
+    if form.confirm.as_deref() != Some("yes") {
+        return see_other(&ret.to, &[("ask", &form.did), ("act", "remove")], ret.at.as_deref());
     }
-    enqueue_back(&state, &op, &AdminCommand::MemberRemove { did: form.did.clone(), not_sanction: false }, ret(&state, &headers, &form)).await
+    let not_sanction = form.not_sanction.as_deref().is_some_and(|v| matches!(v, "1" | "on" | "yes"));
+    enqueue_back(&state, &op, &AdminCommand::MemberRemove { did: form.did.clone(), not_sanction }, ret).await
 }
 
-/// `POST /admin/members/deny` (typed: the account's handle).
+/// `POST /admin/members/deny`: confirmed inline, as Remove is. From the
+/// Deny form, the confirmation opens in its own section with what was
+/// typed; from a row, in the row.
 pub async fn deny(
     State(state): State<AdminState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -353,30 +402,15 @@ pub async fn deny(
         return r;
     }
     let reason = form.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
-    let mut hidden = vec![Hidden { name: "did".to_string(), value: form.did.clone() }];
-    if let Some(r) = &reason {
-        hidden.push(Hidden { name: "reason".to_string(), value: r.clone() });
+    let ret = closed(ret(&state, &headers, &form));
+    if form.confirm.as_deref() != Some("yes") {
+        if ret.at.as_deref() == Some(DENY) {
+            let typed = fields(&[("did", &form.did), ("reason", reason.as_deref().unwrap_or_default()), ("ask", "deny")]);
+            return draft_back(&state, &op, &ret, typed, Vec::new());
+        }
+        return see_other(&ret.to, &[("ask", &form.did), ("act", "deny")], ret.at.as_deref());
     }
-    let back = back(&state, &headers, &form);
-    let page = ConfirmPage {
-        css: css(),
-        nav: Some(Nav::at(&op, &back)),
-        back,
-        title: "Deny an account".to_string(),
-        what: format!("{} can never join by itself, and cannot be added until the denial is lifted. If they are a member now, they are removed and what Prism holds for them as a member is deleted.", form.did),
-        undo: "Lifting the denial later does not make them a member again; they must be added.".to_string(),
-        action: "/admin/members/deny".to_string(),
-        csrf: op.csrf.clone(),
-        hidden,
-        typed: None,
-        button: "Deny".to_string(),
-        error: None,
-        at: crate::admin::menu::checked_at(form.at.as_deref()),
-    };
-    if let Err(r) = confirmed(&state, &form, page).await {
-        return r;
-    }
-    enqueue_back(&state, &op, &AdminCommand::MemberDeny { did: form.did.clone(), reason }, ret(&state, &headers, &form)).await
+    enqueue_back(&state, &op, &AdminCommand::MemberDeny { did: form.did.clone(), reason }, ret).await
 }
 
 /// `POST /admin/members/resync`: sync the account again from its server (a

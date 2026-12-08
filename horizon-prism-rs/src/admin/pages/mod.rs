@@ -15,6 +15,7 @@ pub mod health;
 pub mod home;
 pub mod indexing;
 pub mod instance;
+pub mod invites;
 pub mod jobs;
 pub mod labels;
 pub mod login;
@@ -699,7 +700,20 @@ fn sent_to(result: Option<&Value>) -> String {
 pub fn describe(command: &str, args: &Value) -> String {
     match command {
         "member add" => format!("Add member {}", arg(args, "did")),
+        "member remove" if args.get("not_sanction") == Some(&Value::Bool(true)) => format!("Remove member {} (not a sanction)", arg(args, "did")),
         "member remove" => format!("Remove member {}", arg(args, "did")),
+        "invites disable" if args.get("auto") == Some(&Value::Bool(true)) => format!("Turn off inviting for {} (enough of their invitees were sanctioned)", arg(args, "did")),
+        "invites disable" => format!("Turn off inviting for {}", arg(args, "did")),
+        "invites enable" => format!("Turn inviting back on for {}", arg(args, "did")),
+        "invites invalidate" => match args.get("code").and_then(Value::as_str) {
+            Some(c) => format!("Invalidate invite code {} of {}", crate::invites::code::shown(c), arg(args, "did")),
+            None => format!("Invalidate the unused invite codes of {}", arg(args, "did")),
+        },
+        "invites grant" => format!("Give {} {} bonus invites", arg(args, "did"), args.get("count").and_then(Value::as_u64).unwrap_or(0)),
+        "invites disable-branch" if args.get("codes") == Some(&Value::Bool(true)) => {
+            format!("Turn off inviting for {} and everyone they brought in, and invalidate their unused codes", arg(args, "did"))
+        }
+        "invites disable-branch" => format!("Turn off inviting for {} and everyone they brought in", arg(args, "did")),
         "member deny" => format!("Deny {}", arg(args, "did")),
         "member allow" => format!("Lift the denial of {}", arg(args, "did")),
         "operator add" => format!("Add operator {}", arg(args, "input")),
@@ -808,6 +822,19 @@ pub fn outcome(command: &str, state: &str, result: Option<&Value>) -> String {
         ("member add", "added") => "Added. Their first sync is queued.".to_string(),
         ("member add", "already_member") => "Already a member; nothing changed.".to_string(),
         ("member remove", _) => "Removed. Their data here is being deleted in the background.".to_string(),
+        ("invites disable" | "invites enable", _) if r.get("changed") == Some(&Value::Bool(false)) => "Nothing changed.".to_string(),
+        ("invites disable", _) => "Inviting is off for them. Their unused codes still work unless you invalidate them.".to_string(),
+        ("invites enable", _) => "Inviting is on again for them.".to_string(),
+        ("invites invalidate", _) => {
+            let n = r.get("invalidated").and_then(Value::as_u64).unwrap_or(0);
+            format!("{n} code{} invalidated.", if n == 1 { "" } else { "s" })
+        }
+        ("invites grant", _) => format!("Given. They hold {} now.", r.get("available").and_then(Value::as_i64).unwrap_or(0)),
+        ("invites disable-branch", _) => {
+            let n = |k: &str| r.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let codes = if n("codes") > 0 { format!(", and {} unused codes invalidated", n("codes")) } else { String::new() };
+            format!("Inviting is off for {} account{}{codes}.", n("accounts"), if n("accounts") == 1 { "" } else { "s" })
+        }
         ("member deny", "denied") if r.get("removed") == Some(&Value::Bool(true)) => {
             "Denied, and removed as a member. Their data here is being deleted in the background.".to_string()
         }

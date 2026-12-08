@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block main_class %} class="wide"{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="muted">Members earn invite codes over time and hand them to people outside the membership. A code used in a
+Horizon app makes its user a member, and Prism keeps who invited whom.</p>
+{% call m::refreshed(nav, "invites-status", false) %}{% endcall %}<div class="card">
+<div class="stat"><span class="l">Codes outstanding</span><span class="n">{{ outstanding }}</span></div>
+<div class="stat"><span class="l">Redeemed this week</span><span class="n">{{ redeemed_week }}</span></div>
+<div class="stat"><span class="l">Members invited</span><span class="n">{{ invited_members }}</span></div>
+{% if enabled %}<p class="muted">Invites are on.</p>{% else %}<p class="muted">Invites are off: members still see their codes, but none can be made or used.</p>{% endif %}
+{% if first_on.is_empty() %}<p class="muted">Invites have never been on here. Members start earning from the moment they are first turned on; nobody earns for the time before.</p>
+{% else %}<p class="muted">First turned on {{ first_on }}. Members earn from then, or from when they first became ready if that was later.</p>
+{% endif %}<p class="muted">The member limit and the auto-joins per hour on <a href="/admin/members">the Members page</a> limit invites too: setting the hourly limit to 0 also stops invites.</p>
+</div>{% call m::end_refreshed("invites-status") %}{% endcall %}
+
+{% call m::section(nav, "invites-search") %}{% endcall %}
+<form class="filters card" method="get" action="/admin/invites" data-get="invites-member" data-push>
+<label for="invites-q">Member</label>
+<input type="text" id="invites-q" name="q" value="{{ q }}" spellcheck="false" placeholder="A handle or a DID" required>
+<button type="submit">Show</button>
+</form>
+{% call m::end_section("invites-search") %}{% endcall %}
+
+{% call m::section_step(nav, "invites-member", asking) %}{% endcall %}
+{% if let Some(p) = problem %}<div class="banner bad" role="alert">{{ p }}</div>{% endif %}
+{% if let Some(v) = member %}
+<div class="card">
+<h2>{% if v.name.is_empty() %}<span class="muted">handle not found</span>{% else %}{{ v.name }}{% endif %} <small class="tech">{{ v.did }}</small></h2>
+<div class="fact"><span class="l">Invited by</span><span class="v">{% if v.inviter.is_empty() %}—{% else %}{{ v.inviter }}{% endif %}</span></div>
+<div class="fact"><span class="l">Invites</span><span class="v">{{ v.allowance }}</span></div>
+{% if !v.reason.is_empty() %}<p class="muted">{{ v.reason }}</p>{% endif %}
+{% if !v.disabled.is_empty() %}<p>{{ v.disabled }}</p>{% endif %}
+<div class="fact"><span class="l">People they invited</span><span class="v">{{ v.invited }}</span></div>
+<div class="fact"><span class="l">Sanctioned, their direct invitees</span><span class="v">{{ v.direct }}</span></div>
+<div class="fact"><span class="l">Sanctioned, their whole branch</span><span class="v">{{ v.branch }}</span></div>
+<p class="muted">Sanctioned: removed, denied, taken down here or banned from Umbrae while a member by their invite. A lifted
+sanction still counts. <a href="{{ v.lookup }}">Look up</a> this account.</p>
+</div>
+{% if let Some(a) = v.ask %}
+<div class="card">
+<p>{{ a.words }}</p>
+<div class="row">
+<form class="inline" method="post" action="/admin/invites/act">{% call m::meta(nav, "invites-member") %}{% endcall %}<input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="action" value="{{ a.action }}"><input type="hidden" name="code" value="{{ a.code }}"><input type="hidden" name="n" value="{{ a.n }}">{% if a.not_sanction %}<input type="hidden" name="not_sanction" value="1">{% endif %}<input type="hidden" name="confirm" value="yes"><button{% if a.danger %} class="danger"{% endif %} type="submit">Confirm</button></form>
+<a class="button secondary" href="{{ v.here }}" data-get>No</a>
+</div>
+</div>
+{% endif %}
+<div class="card">
+<h3>Actions</h3>
+<div class="row">
+{% if v.is_disabled %}<a class="button secondary" href="{{ v.ask_enable }}" data-get>Turn inviting back on</a>{% else %}<a class="button secondary" href="{{ v.ask_disable }}" data-get>Turn off inviting</a>{% endif %}
+{% if v.member %}<a class="button secondary" href="{{ v.ask_branch }}" data-get>Turn off for their whole branch</a>
+<a class="button secondary" href="{{ v.ask_branch_codes }}" data-get>Turn off for their branch and invalidate its codes</a>
+<a class="button secondary" href="{{ v.ask_all }}" data-get>Invalidate all their unused codes</a>
+{% endif %}</div>
+{% if v.member %}
+<form class="inline" method="post" action="/admin/invites/act">{% call m::meta(nav, "invites-member") %}{% endcall %}<input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="action" value="grant">
+<label for="grant-n">Bonus invites</label> <input type="number" id="grant-n" name="n" min="1" max="1000" value="{% call m::typed(nav, "invites-member", "n", "1") %}{% endcall %}"{% call m::invalid(nav, "invites-member", "n") %}{% endcall %}>
+<button class="secondary" type="submit">Give…</button></form>
+<form class="inline" method="post" action="/admin/invites/act">{% call m::meta(nav, "invites-member") %}{% endcall %}<input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="action" value="remove">
+<label><input type="checkbox" name="not_sanction" value="1"> Not a sanction (they asked to leave, for example)</label>
+<button class="secondary" type="submit">Remove…</button></form>
+<a class="button secondary" href="{{ v.ask_deny }}" data-get>Remove and deny</a>
+<p class="muted">A plain removal lets them rejoin with another code; Remove and deny keeps them out until the denial is lifted.</p>
+{% else %}
+<p class="muted">Not a member: only turning their inviting off or on applies. It holds if they rejoin.</p>
+{% endif %}
+</div>
+
+<h3>Codes</h3>
+<div class="scroll">
+<table class="dense">
+<thead><tr><th class="name">Code</th><th class="state">State</th><th class="when">Made</th><th class="when">Expires</th><th class="name">Used by</th><th class="actions"></th></tr></thead>
+<tbody>
+{% for c in v.codes %}
+<tr><td class="name"><code>{{ c.code }}</code></td><td class="state">{{ c.state }}</td><td class="when">{{ c.created }}</td><td class="when">{{ c.expires }}</td><td class="name">{% if c.used_by.is_empty() %}—{% else %}{{ c.used_by }}{% endif %}</td>
+<td class="actions">{% if c.open && v.member %}<form class="inline" method="post" action="/admin/invites/act">{% call m::meta(nav, "invites-member") %}{% endcall %}<input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="action" value="invalidate"><input type="hidden" name="code" value="{{ c.stored }}"><button class="secondary" type="submit">Invalidate…</button></form>{% endif %}</td></tr>
+{% else %}
+<tr><td colspan="6" class="muted">No codes.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+
+<h3>People they invited</h3>
+<p class="muted">Everyone who ever joined with their codes, and whom those people invited, removed and deleted accounts
+included.{% if v.cut %} The tree is cut at depth 64.{% endif %}
+Show as {% if v.chart %}<a href="{{ v.list_href }}" data-get>a list</a> or <strong>a chart</strong>{% else %}<strong>a list</strong> or <a href="{{ v.chart_href }}" data-get>a chart</a>{% endif %}.</p>
+{% if v.chart %}
+{% if v.boxes.is_empty() %}<p class="muted">Nobody joined with their codes.</p>{% else %}{% call m::invite_boxes(v.boxes) %}{% endcall %}{% endif %}
+{% else %}
+{% if v.lines.is_empty() %}<p class="muted">Nobody joined with their codes.</p>{% endif %}
+{% for l in v.lines %}{% match l %}{% when Line::Open %}<ul class="tree">{% when Line::Item with (n) %}<li><a href="{{ n.href }}" data-get data-push>{{ n.name }}</a>{% if n.deleted %} <small class="tech">{{ n.did }}</small>{% endif %} <span class="pill">{{ n.state }}</span> <span class="muted">joined {{ n.joined }}</span>{% when Line::EndItem %}</li>
+{% when Line::Close %}</ul>{% endmatch %}{% endfor %}
+{% endif %}
+
+<h3>Invite actions</h3>
+<div class="scroll">
+<table class="dense">
+<thead><tr><th class="when">When</th><th class="text">What</th><th class="name">By</th><th class="text">Detail</th></tr></thead>
+<tbody>
+{% for a in v.actions %}
+<tr><td class="when">{{ a.at }}</td><td class="text">{{ a.what }}</td><td class="name">{{ a.by }}</td><td class="text"><div class="cell-text">{{ a.detail }}</div></td></tr>
+{% else %}
+<tr><td colspan="4" class="muted">None yet.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+{% call m::end_section("invites-member") %}{% endcall %}
+
+{% call m::refreshed(nav, "invites-disabled", true) %}{% endcall %}<div class="card">
+{% call m::people_view(disabled) %}{% endcall %}
+</div>{% call m::end_refreshed("invites-disabled") %}{% endcall %}
+
+{% call m::refreshed(nav, "invites-flagged", false) %}{% endcall %}<div class="card">
+<h2>Members whose invitees were sanctioned</h2>
+<p class="muted">With how many of the people they invited directly were removed, denied, taken down or banned from Umbrae while
+members by their invite.</p>
+<ul class="people">
+{% for f in flagged %}<li><span class="who"><a href="{{ f.2 }}" data-get="invites-member" data-push>{% if let Some(h) = f.0.handle %}@{{ h }}{% else %}handle not found{% endif %}</a> · <small class="tech">{{ f.0.did }}</small></span> <span class="pill">{{ f.1 }}</span></li>
+{% else %}<li class="muted">None.</li>
+{% endfor %}</ul>
+</div>{% call m::end_refreshed("invites-flagged") %}{% endcall %}
+
+<h2>Settings</h2>
+{% include "settings_block.html" %}
+
+<p class="muted">The same from the command line: <code>admin invites status|tree|disable|enable|disable-branch|invalidate|grant &lt;handle or DID&gt;</code>;
+<code>admin member remove --not-sanction</code> and <code>admin member deny</code>.</p>
+{% endblock %}

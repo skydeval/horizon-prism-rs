@@ -405,6 +405,15 @@ td.actions button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 .layout ul.people .who { min-width: 0; }
 .layout ul.people button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 
+/* Invites: a member's invitees as nested lists, or as boxes that open. */
+.layout ul.tree { list-style: none; margin: 0.25rem 0; padding-left: 1.25rem; border-left: 1px solid var(--line); }
+.layout ul.tree li { margin: 0.3rem 0; overflow-wrap: anywhere; }
+.layout ul.chart { list-style: none; margin: 0.4rem 0; padding-left: 1.25rem; border-left: 1px solid var(--line); }
+.layout ul.chart > li { margin: 0.4rem 0; }
+.layout .chart .box { display: inline-block; max-width: 100%; padding: 0.45rem 0.75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); overflow-wrap: anywhere; }
+.layout .chart details.box { display: block; }
+.layout .chart details.box > summary { cursor: pointer; }
+
 /* Home's live feed (admin-ui-live-feed design §5). The script sets classes
    and the hidden attribute only, never a style. */
 [hidden] { display: none !important; }

@@ -32,7 +32,7 @@ account says "not receiving updates", the account's server is not reaching Prism
 {% if farsight %}<strong>Ask Farsight to read again</strong> is for when blocks made through their lists seem out of date.
 {% endif %}{% if memory %}<strong>Forget remembered blocks</strong> deletes the blocks Prism kept from Farsight for them.
 {% endif %}<strong>Clean up lists</strong> deletes their lists and list mutes here; lists still on their server come back at the next sync.</p>
-{% call m::refreshed(nav, "member-list", true) %}{% endcall %}
+{% call m::refreshed_step(nav, "member-list", asking) %}{% endcall %}
 <div class="scroll">
 <table>
 <thead><tr><th class="name">Account</th><th class="state">How</th><th class="when">Added</th><th class="when">Ready</th><th class="when">First ready</th><th class="state">Kryphocron posts</th><th class="actions"></th></tr></thead>
@@ -46,9 +46,17 @@ account says "not receiving updates", the account's server is not reaching Prism
 <td class="when">{{ m.first_ready }}</td>
 <td class="state">{% if m.owner %}has kryphocron posts{% else %}—{% endif %}</td>
 <td class="actions">
+{% if m.asking == "remove" %}<span class="muted">Remove them as a member?</span>
+<form class="inline" method="post" action="/admin/members/remove">{% call m::meta(nav, "member-list") %}{% endcall %}<input type="hidden" name="did" value="{{ m.did }}"><input type="hidden" name="confirm" value="yes"><label><input type="checkbox" name="not_sanction" value="1"> Not a sanction</label> <button class="danger" type="submit">Confirm</button></form>
+<a class="button secondary" href="{{ here }}" data-get>No</a>
+{% else if m.asking == "deny" %}<span class="muted">Deny them, and remove them as a member?</span>
+<form class="inline" method="post" action="/admin/members/deny">{% call m::meta(nav, "member-list") %}{% endcall %}<input type="hidden" name="did" value="{{ m.did }}"><input type="hidden" name="confirm" value="yes"><button class="danger" type="submit">Confirm</button></form>
+<a class="button secondary" href="{{ here }}" data-get>No</a>
+{% else %}
 <a class="button secondary" href="{{ m.lookup }}">Look up</a>
-<form class="inline" method="post" action="/admin/members/remove">{% call m::meta(nav, "member-list") %}{% endcall %}<input type="hidden" name="did" value="{{ m.did }}"><button class="secondary" type="submit">Remove</button></form>
-<form class="inline" method="post" action="/admin/members/deny">{% call m::meta(nav, "member-list") %}{% endcall %}<input type="hidden" name="did" value="{{ m.did }}"><button class="secondary" type="submit">Deny</button></form>
+<a class="button secondary" href="{{ m.ask_remove }}" data-get>Remove</a>
+<a class="button secondary" href="{{ m.ask_deny }}" data-get>Deny</a>
+{% endif %}
 <details class="more"><summary>More</summary>
 <div class="menu">
 <form class="inline" method="post" action="/admin/members/resync">{% call m::meta(nav, "member-list") %}{% endcall %}<input type="hidden" name="did" value="{{ m.did }}"><button class="secondary" type="submit">Sync again</button></form>
@@ -77,6 +85,14 @@ account says "not receiving updates", the account's server is not reaching Prism
 not add them.</p>
 {% call m::section(nav, "member-deny") %}{% endcall %}<div class="card">
 <h3>Deny an account</h3>
+{% if let Some(d) = deny_ask %}
+<p>Deny {{ d.who }}? They can never join by themselves, and cannot be added until the denial is lifted. If they are a
+member now, they are removed and what Prism holds for them as a member is deleted.</p>
+<div class="row">
+<form class="inline" method="post" action="/admin/members/deny">{% call m::meta(nav, "member-deny") %}{% endcall %}<input type="hidden" name="did" value="{{ d.did }}"><input type="hidden" name="reason" value="{{ d.reason }}"><input type="hidden" name="confirm" value="yes"><button class="danger" type="submit">Confirm</button></form>
+<a class="button secondary" href="{{ here }}" data-get="member-deny">No</a>
+</div>
+{% else %}
 <form class="stack" method="post" action="/admin/members/deny">
 {% call m::meta(nav, "member-deny") %}{% endcall %}
 <label for="deny-did">DID</label>
@@ -85,6 +101,7 @@ not add them.</p>
 <input type="text" id="deny-reason" name="reason" value="{% call m::typed(nav, "member-deny", "reason", "") %}{% endcall %}">
 <div class="row"><button class="secondary" type="submit">Deny…</button></div>
 </form>
+{% endif %}
 </div>{% call m::end_section("member-deny") %}{% endcall %}
 {% call m::refreshed(nav, "member-denials", true) %}{% endcall %}
 <div class="scroll">

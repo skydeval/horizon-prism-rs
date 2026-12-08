@@ -8,8 +8,31 @@
 {#- A refreshed target that may hold an open inline confirmation: marked
     `data-step` then, so the script says no "Saved." over it. -#}
 {% macro refreshed_step(nav, id, step) %}<!--r:{{ id }}--><div id="{{ id }}" data-section{% if step %} data-step{% endif %}>{% include "notice.html" %}{% endmacro %}
+{#- A section that may hold an open inline confirmation: marked `data-step`
+    then, as `refreshed_step` is. -#}
+{% macro section_step(nav, id, step) %}<!--s:{{ id }}--><div id="{{ id }}" data-section{% if step %} data-step{% endif %}>{% include "notice.html" %}{% endmacro %}
 {% macro end_refreshed(id) %}</div><!--/r:{{ id }}-->{% endmacro %}
 {% macro typed(nav, at, name, stored) %}{% if let Some(nav) = nav %}{{ nav.typed(at, name, stored) }}{% else %}{{ stored }}{% endif %}{% endmacro %}
 {% macro typed_for(nav, at, key, key_value, name, stored) %}{% if let Some(nav) = nav %}{{ nav.typed_for(at, key, key_value, name, stored) }}{% else %}{{ stored }}{% endif %}{% endmacro %}
 {% macro invalid(nav, at, name) %}{% if let Some(nav) = nav %}{% if nav.invalid(at, name) %} aria-invalid="true"{% endif %}{% endif %}{% endmacro %}
 {% macro invalid_for(nav, at, key, key_value, name) %}{% if let Some(nav) = nav %}{% if nav.invalid_for(at, key, key_value, name) %} aria-invalid="true"{% endif %}{% endif %}{% endmacro %}
+{#- A people list to read (`admin::people::PeopleList`), as `people_list.html`
+    folds one: the count in the summary, a filter, one row per person by
+    handle with the DID beside it; no add or remove. -#}
+{% macro people_view(people) %}<details class="people" id="{{ people.id }}-fold"{% if people.open() %} open{% endif %}>
+<summary>{{ people.title }} · {{ people.count() }}</summary>
+{% if !people.help.is_empty() %}<p class="muted">{{ people.help }}</p>{% endif %}
+{% if !people.rows.is_empty() %}<p class="filter"><label for="{{ people.id }}-filter">Filter by handle</label> <input type="search" id="{{ people.id }}-filter" data-filter="{{ people.id }}-rows" spellcheck="false" autocomplete="off"></p>{% endif %}
+<ul class="people" id="{{ people.id }}-rows">
+{% for p in people.rows %}<li data-name="{{ p.filter_text() }}"><span class="who">{% if let Some(h) = p.handle %}@{{ h }}{% else %}<span class="muted">handle not found</span>{% endif %} · <small class="tech">{{ p.did }}</small>{% if !p.note.is_empty() %} <span class="pill">{{ p.note }}</span>{% endif %}</span></li>
+{% else %}<li class="muted">{{ people.empty }}</li>
+{% endfor %}</ul>
+</details>{% endmacro %}
+{#- An invites chart's boxes (`admin::pages::invites::NodeView`): each account by
+    handle, when it joined and its state; one with invitees opens to fetch
+    them (`data-load`, the admin script), and links to its own view. -#}
+{% macro invite_boxes(boxes) %}<ul class="chart">
+{% for b in boxes.iter() %}<li>{% if b.has_invitees %}<details class="box" data-load="{{ b.load }}"><summary><strong>{{ b.name }}</strong>{% if b.deleted %} <small class="tech">{{ b.did }}</small>{% endif %} <span class="pill">{{ b.state }}</span> <span class="muted">joined {{ b.joined }}</span></summary>
+<p><a href="{{ b.href }}" data-get="invites-member" data-push>Their view</a></p><div data-children></div></details>
+{% else %}<div class="box"><strong>{{ b.name }}</strong>{% if b.deleted %} <small class="tech">{{ b.did }}</small>{% endif %} <span class="pill">{{ b.state }}</span> <span class="muted">joined {{ b.joined }}</span> · <a href="{{ b.href }}" data-get="invites-member" data-push>their view</a></div>{% endif %}</li>
+{% endfor %}</ul>{% endmacro %}

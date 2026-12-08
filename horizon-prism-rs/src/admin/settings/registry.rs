@@ -220,10 +220,25 @@ pub fn sections(networks: &[String]) -> Vec<Section> {
         // Members and Thread Lens.
         one(PageId::Members, "community.auto_enroll", "Auto-join", "Auto-join. When on, an account on one of the servers below becomes a member the first time it opens a Horizon app. When off, only the people you add are members.", Kind::Switch),
         one(PageId::Members, "community.enroll_pds_patterns", "Servers whose accounts may auto-join", "Servers whose accounts may auto-join. Empty means the servers of your own network. One per line: a server's name, or *. and a name for every server under it.", Kind::Hosts),
-        one(PageId::Members, "community.max_members", "Member limit", "Auto-join stops once Prism has this many members. Members you add yourself are always accepted and count toward it.", whole(0, U32, "members")),
-        one(PageId::Members, "community.max_auto_enroll_per_hour", "Auto-joins per hour", "The most accounts that may auto-join in one hour.", whole(0, U32, "accounts")),
+        one(PageId::Members, "community.max_members", "Member limit", "Auto-join and invites stop once Prism has this many members. Members you add yourself are always accepted and count toward it.", whole(0, U32, "members")),
+        one(PageId::Members, "community.max_auto_enroll_per_hour", "Auto-joins per hour", "The most accounts that may join by auto-join or invite in one hour.", whole(0, U32, "accounts")),
         one(PageId::Members, "community.reindex_retry_secs", "When re-indexing members should try again", "When a member's indexing is interrupted after it was first finished (for example after Prism missed part of the network's stream), their app is told to try again after this many seconds. They stay members meanwhile.", whole(1, 3600, "seconds")).advanced(),
         one(PageId::Members, "community.never_ready_expiry_days", "Remove unfinished auto-joins after", "Auto-joined accounts that never finish their first sync are removed after this many days. 0 never removes them.", whole(0, 3650, "days")).advanced(),
+        // Member invites.
+        one(PageId::Invites, "invites.enabled", "Member invites", "Member invites. When on, members earn invite codes over time and hand them to people outside the membership; a code used in a Horizon app makes its user a member. Members start earning from the first time this is turned on.", Kind::Switch),
+        many(
+            PageId::Invites,
+            "How members earn invites",
+            "A member's first invite comes this many days after they first finished their first sync, then one every so many days, up to the most they may hold unspent. A code expires unused after its days and gives its invite back. Changes count from each member's last invite on.",
+            vec![
+                field("invites.first_after_days", "First invite after", whole(0, 3650, "days")),
+                field("invites.every_days", "Then one every", whole(1, 3650, "days")),
+                field("invites.max_unused", "Most held unspent", whole(0, 1000, "invites")),
+                field("invites.code_days", "A code lasts", whole(1, 3650, "days")),
+            ],
+        ),
+        one(PageId::Invites, "invites.max_per_hour", "Joins by invite per hour", "The most accounts that may join by invite in one hour, inside the hourly limit auto-join shares. 0 sets no limit of its own.", whole(0, U32, "accounts")),
+        one(PageId::Invites, "invites.auto_disable_after", "Turn inviting off by itself after", "A member's inviting turns off by itself once this many of the people they invited were removed, denied, taken down or banned from Umbrae while members. 0 never turns it off.", whole(0, 1000, "people")),
         one(PageId::ThreadLens, "threadlens.access", "Who may use Thread Lens", "Who may use Thread Lens. 'Members' is only your members. 'Anyone signed in' also lets any account signed in to a Horizon app use it; their lookups use the part of Farsight's rate set aside for non-members.", Kind::Choice(ACCESS)),
         // Indexing and Storage (`indexing.public_scope` has its own form and command).
         one(PageId::Indexing, "indexing.fill_max_wait_hours", "Longest wait for a refill", "When public data is turned back on, how long Prism waits for the last accounts to refill before answering public requests anyway.", whole(0, 8760, "hours")),
@@ -1259,6 +1274,19 @@ mod tests {
         let mut add = |page: PageId, advanced: bool, keys: &[&str]| out.extend(keys.iter().map(|k| ((*k).to_string(), page, advanced)));
         add(PageId::Members, false, &["community.auto_enroll", "community.enroll_pds_patterns", "community.max_members", "community.max_auto_enroll_per_hour"]);
         add(PageId::Members, true, &["community.reindex_retry_secs", "community.never_ready_expiry_days"]);
+        add(
+            PageId::Invites,
+            false,
+            &[
+                "invites.enabled",
+                "invites.first_after_days",
+                "invites.every_days",
+                "invites.max_unused",
+                "invites.code_days",
+                "invites.max_per_hour",
+                "invites.auto_disable_after",
+            ],
+        );
         add(PageId::ThreadLens, false, &["threadlens.access"]);
         add(PageId::ThreadLens, true, &["rate_limits.thread_lens.per_sec", "rate_limits.thread_lens.burst"]);
         add(PageId::Aster, true, &["rate_limits.aster.per_sec", "rate_limits.aster.burst"]);
@@ -1381,7 +1409,7 @@ mod tests {
         let fixed = sections(&[]);
         let mut found: Vec<(String, PageId, bool)> = fixed.iter().flat_map(|s| s.fields.iter().map(|f| (f.key.clone(), s.home, s.advanced))).collect();
         let mut want = expected_homes();
-        assert_eq!(want.len(), 155);
+        assert_eq!(want.len(), 162);
         found.sort_by(|a, b| a.0.cmp(&b.0));
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, want);

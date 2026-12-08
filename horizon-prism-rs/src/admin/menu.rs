@@ -15,6 +15,7 @@ pub enum PageId {
     Members,
     Operators,
     LookUp,
+    Invites,
     Labels,
     Blocks,
     Communities,
@@ -92,6 +93,7 @@ pub const PAGES: &[Page] = &[
     page(PageId::Members, "/admin/members", "Members", None, Some(SectionKey::People)),
     page(PageId::Operators, "/admin/operators", "Operators", None, Some(SectionKey::People)),
     page(PageId::LookUp, "/admin/lookup", "Look up", None, Some(SectionKey::People)),
+    page(PageId::Invites, "/admin/invites", "Invites", None, Some(SectionKey::People)),
     page(PageId::Labels, "/admin/labels", "Labels", Some("Cairn/Ozone"), Some(SectionKey::Moderation)),
     page(PageId::Blocks, "/admin/blocks", "Blocks", Some("Farsight"), Some(SectionKey::Moderation)),
     page(PageId::Communities, "/admin/communities", "Bans", Some("Refract"), Some(SectionKey::Moderation)),
@@ -125,7 +127,7 @@ pub const PAGES: &[Page] = &[
 /// heading with no built page is not drawn.
 pub const MENU: &[(SectionKey, &[PageId])] = &[
     (SectionKey::Overview, &[PageId::Home]),
-    (SectionKey::People, &[PageId::Members, PageId::Operators, PageId::LookUp]),
+    (SectionKey::People, &[PageId::Members, PageId::Operators, PageId::LookUp, PageId::Invites]),
     (SectionKey::Moderation, &[PageId::Labels, PageId::Blocks, PageId::Communities, PageId::ThreadLens]),
     (SectionKey::Modules, &[PageId::Aster, PageId::Music, PageId::Verification, PageId::UmbraeCommunities]),
     (SectionKey::Data, &[PageId::Indexing, PageId::Storage, PageId::Jobs, PageId::Problems]),
@@ -535,11 +537,12 @@ pub fn location(to: &str, query: Option<&str>, fragment: &str) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [PageId; 31] = [
+    const ALL: [PageId; 32] = [
         PageId::Home,
         PageId::Members,
         PageId::Operators,
         PageId::LookUp,
+        PageId::Invites,
         PageId::Labels,
         PageId::Blocks,
         PageId::Communities,
@@ -598,7 +601,7 @@ mod tests {
                 assert_eq!(id.page().section, Some(*key), "{id:?}");
             }
         }
-        assert_eq!(menu.len(), 30);
+        assert_eq!(menu.len(), 31);
         // Every page is built.
         assert!(PAGES.iter().all(|p| p.id.built()));
     }

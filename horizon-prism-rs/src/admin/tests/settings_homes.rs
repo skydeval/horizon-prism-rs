@@ -122,7 +122,7 @@ async fn members_holds_its_settings() {
     let members = get(&alice, &url("/admin/members")).await;
     let body = &members.body;
     assert!(body.contains("<form id=\"settings-form\" class=\"stack\" method=\"post\" action=\"/admin/settings/save\">"), "{body}");
-    assert!(body.contains("<h2>Member limit</h2>") && body.contains("Auto-join stops once Prism has this many members."), "{body}");
+    assert!(body.contains("<h2>Member limit</h2>") && body.contains("Auto-join and invites stop once Prism has this many members."), "{body}");
     assert!(body.contains("<span class=\"l\">Member limit</span>"), "{body}");
     assert!(!body.contains("Most members") && !body.contains("Limit for auto-join"), "{body}");
     // The fold is closed until asked for.
