@@ -83,7 +83,7 @@ impl NeverReadyExpiry {
         }
         let cutoff = Utc::now() - chrono::Duration::days(i64::from(days));
         let candidates: Vec<String> = sqlx::query_scalar(
-            "SELECT did FROM members WHERE source = 'auto_enroll' AND first_ready_at IS NULL AND added_at < $1 \
+            "SELECT did FROM members WHERE source IN ('auto_enroll', 'invite') AND first_ready_at IS NULL AND added_at < $1 \
              ORDER BY added_at, did",
         )
         .bind(cutoff)

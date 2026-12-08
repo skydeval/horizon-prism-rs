@@ -100,7 +100,8 @@ pub enum MarkerGuard {
     /// names it, and no member's active activity subscription does.
     Unjustified { cutoff: DateTime<Utc> },
     /// The never-ready expiry: the member is deleted only while it is
-    /// still an `auto_enroll` member, never ready, added before `cutoff`.
+    /// still an `auto_enroll` or `invite` member, never ready, added before
+    /// `cutoff`.
     Expiry { cutoff: DateTime<Utc> },
     /// `member deny`: the denial is written first, then the member, if
     /// any, deleted. With no member the denial commits alone.
@@ -348,7 +349,7 @@ impl Purger {
             }
             MarkerGuard::Expiry { cutoff } => {
                 let gone = sqlx::query(
-                    "DELETE FROM members WHERE did = $1 AND source = 'auto_enroll' AND first_ready_at IS NULL AND added_at < $2",
+                    "DELETE FROM members WHERE did = $1 AND source IN ('auto_enroll', 'invite') AND first_ready_at IS NULL AND added_at < $2",
                 )
                 .bind(did)
                 .bind(cutoff)

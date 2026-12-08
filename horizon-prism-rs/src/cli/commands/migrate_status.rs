@@ -277,6 +277,8 @@ mod tests {
             "0120_umbrae_private_record_sort",
             // Refract: the accounts an operator removed.
             "0124_refract_removed",
+            // Member invites: codes, who invited whom, and the operator's actions.
+            "0125_member_invites",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

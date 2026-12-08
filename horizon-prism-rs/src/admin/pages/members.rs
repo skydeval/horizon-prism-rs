@@ -87,7 +87,7 @@ pub struct PageQuery {
     pub open: Option<String>,
 }
 
-type MemberTuple = (String, Option<String>, String, DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+type MemberTuple = (String, Option<String>, String, DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<String>);
 type DenialTuple = (String, Option<String>, Option<String>, String, DateTime<Utc>);
 
 /// `GET /admin/members`.
@@ -104,7 +104,8 @@ pub async fn page(
     let page = q.page.unwrap_or(0).max(0);
     let read = async {
         let members: Vec<MemberTuple> = sqlx::query_as(
-            "SELECT m.did, a.handle, m.source, m.added_at, m.ready_at, m.first_ready_at, s.diverged_since \
+            "SELECT m.did, a.handle, m.source, m.added_at, m.ready_at, m.first_ready_at, s.diverged_since, \
+                    (SELECT i.invited_by FROM member_invites i WHERE i.did = m.did AND i.member_added_at = m.added_at LIMIT 1) \
              FROM members m LEFT JOIN dids ad ON ad.did = m.did LEFT JOIN actors a ON a.id = ad.id LEFT JOIN sync_state s ON s.did = m.did \
              ORDER BY m.added_at, m.did LIMIT $1 OFFSET $2",
         )
@@ -132,10 +133,10 @@ pub async fn page(
     let snapshot = state.scope.read_guard().await;
     let mut rows: Vec<MemberRow> = members
         .into_iter()
-        .map(|(did, handle, source, added, ready_at, first_ready, diverged)| MemberRow {
+        .map(|(did, handle, source, added, ready_at, first_ready, diverged, inviter)| MemberRow {
             owner: snapshot.is_owner(&did),
             handle: handle.unwrap_or_default(),
-            source: if source == "admin" { "added by an operator".to_string() } else { "auto-join".to_string() },
+            source: crate::invites::source_words(&source, inviter.as_deref()),
             added: when(added),
             ready: when_opt(ready_at),
             first_ready: when_opt(first_ready),
@@ -160,7 +161,7 @@ pub async fn page(
     let shown = async {
         let pairs = rows.iter_mut().map(|r| (r.did.as_str(), &mut r.handle)).chain(denials.iter_mut().map(|d| (d.did.as_str(), &mut d.handle))).collect();
         crate::admin::people::fill(&state, pairs).await?;
-        crate::admin::people::swap_dids(&state, denials.iter_mut().map(|d| &mut d.by).collect()).await
+        crate::admin::people::swap_dids(&state, denials.iter_mut().map(|d| &mut d.by).chain(rows.iter_mut().map(|r| &mut r.source)).collect()).await
     };
     if let Err(e) = shown.await {
         return super::internal_error(&state, &e);

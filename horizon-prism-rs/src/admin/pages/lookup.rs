@@ -222,6 +222,8 @@ struct Rows {
     /// An enforced takedown of the account: the operator's own, and the
     /// services'.
     takedown: (bool, Vec<String>),
+    /// Its current inviter, when a code made it a member.
+    inviter: Option<String>,
 }
 
 async fn read_rows(state: &AdminState, did: &str) -> Result<Rows, sqlx::Error> {
@@ -238,7 +240,8 @@ async fn read_rows(state: &AdminState, did: &str) -> Result<Rows, sqlx::Error> {
     let remembered = sqlx::query_scalar("SELECT count(*) FROM learned_inbound_blocks WHERE viewer_did = $1").bind(did).fetch_one(pool).await?;
     let takedown = crate::moderation::sources::takedowns_of(pool, did).await?;
     let refract = sqlx::query_as("SELECT community, state, coalesce(since, candidate_since, created_at) FROM refract_dids WHERE did = $1").bind(did).fetch_optional(pool).await?;
-    Ok(Rows { actor, member, denial, scope, sync, jobs, remembered, refract, takedown })
+    let inviter = sqlx::query_scalar(crate::invites::CURRENT_INVITER_SQL).bind(did).fetch_optional(pool).await?;
+    Ok(Rows { actor, member, denial, scope, sync, jobs, remembered, refract, takedown, inviter })
 }
 
 /// The labelers of `[lookup] labelers` Look up asks live: a moderation
@@ -356,7 +359,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     let mut membership = Vec::new();
     match &rows.member {
         Some((source, added, ready, first_ready)) => {
-            let how = if source == "admin" { "added by an operator" } else { "joined by itself (auto-join)" };
+            let how = match source.as_str() {
+                "admin" | "invite" => crate::invites::source_words(source, rows.inviter.as_deref()),
+                _ => "joined by itself (auto-join)".to_string(),
+            };
             membership.push(fact("Member", format!("yes, {how}, on {}", when(*added))));
             membership.push(fact("Ready (first sync done)", ready.map_or_else(|| "not yet".to_string(), |t| format!("yes, since {}", when(t)))));
             membership.push(fact("First ready", when_opt(*first_ready)));
@@ -367,6 +373,10 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         let by = if by == "cli" { "the command line".to_string() } else { by.clone() };
         let note = reason.as_deref().map(|r| format!(" Your note: {r}")).unwrap_or_default();
         membership.push(fact("Denied", format!("yes, by {by} on {}.{note}", when(*at))));
+    }
+    // Who invited them and who denied them, by handle.
+    if let Err(e) = crate::admin::people::swap_dids(&state, membership.iter_mut().map(|f| &mut f.value).collect()).await {
+        return super::internal_error(&state, &e);
     }
     let snapshot = state.scope.read_guard().await;
     let (in_scope, tracked, owner) = (snapshot.in_scope(&did), snapshot.is_tracked(&did), snapshot.is_owner(&did));
