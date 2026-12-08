@@ -1,0 +1,48 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.invite.redeem",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Join this AppView with an invite code: the requester becomes a member, and its account is indexed as any member's. On success the answer is what app.nearhorizon.actor.getMembership answers, with Retry-After while the status is 'indexing'. Every error leaves the code as it was. Requires auth by an account that is not a member; one that is gets AlreadyMember. A client checks that it is using this AppView before redeeming.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["code"],
+          "properties": {
+            "code": { "type": "string", "maxLength": 64, "description": "The code, with or without its hyphens, in any case." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["status", "features"],
+          "properties": {
+            "status": { "type": "string", "description": "As app.nearhorizon.actor.getMembership's.", "knownValues": ["member", "indexing", "reindexing", "notEligible"] },
+            "features": { "type": "array", "items": { "type": "string" }, "description": "As app.nearhorizon.actor.getMembership's." },
+            "permissions": { "type": "ref", "ref": "app.nearhorizon.actor.getMembership#permissions" },
+            "validForSecs": { "type": "integer", "minimum": 0 },
+            "kryphocronLabelers": { "type": "array", "items": { "type": "string", "format": "did" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "The input has no code." },
+        { "name": "InvitesDisabled", "description": "Invites are off on this AppView." },
+        { "name": "InvalidCode", "description": "The code is not one that works here now." },
+        { "name": "CodeUsed", "description": "An account joined with this code already." },
+        { "name": "CodeExpired", "description": "The code has expired." },
+        { "name": "Full", "description": "This AppView has no room for more members." },
+        { "name": "RateLimitExceeded", "description": "Too many accounts joined this AppView in the last hour. The response carries Retry-After; ask again after it." },
+        { "name": "NotEligible", "description": "This account cannot join this AppView, or its PDS does not answer it as active." },
+        { "name": "AlreadyMember", "description": "The requester is a member already; the code was not used." },
+        { "name": "TryLater", "description": "This account cannot join just now; try again after Retry-After." },
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" }
+      ]
+    }
+  }
+}

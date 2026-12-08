@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.invite.defs",
+  "defs": {
+    "account": {
+      "type": "object",
+      "description": "Another account as a member sees it here: its DID and, when known, its handle. An account deleted since carries deleted alone, with no handle or DID.",
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "handle": { "type": "string", "format": "handle" },
+        "deleted": { "type": "boolean" }
+      }
+    },
+    "code": {
+      "type": "object",
+      "required": ["code", "link", "createdAt", "expiresAt", "state"],
+      "properties": {
+        "code": { "type": "string", "description": "The code as shown, XXXX-XXXX-XXXX. It is accepted with or without the hyphens, in any case." },
+        "link": { "type": "string", "format": "uri", "description": "A page on this AppView saying how to join it with this code." },
+        "createdAt": { "type": "string", "format": "datetime" },
+        "expiresAt": { "type": "string", "format": "datetime" },
+        "state": {
+          "type": "string",
+          "description": "'unused': it can still be redeemed. 'used': an account joined with it. 'expired': it expired unused; its invite came back to its owner unless they held the most they may. 'invalidated': this AppView's operator invalidated it, or its owner left.",
+          "knownValues": ["unused", "used", "expired", "invalidated"]
+        },
+        "usedBy": { "type": "ref", "ref": "#account", "description": "Who joined with it." },
+        "usedAt": { "type": "string", "format": "datetime" }
+      }
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.invite.getStatus",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The requester's invites on this AppView: how many they hold, when the next arrives, whether they may make codes now and why not, and who invited them. Members earn invites over time once they are ready, from the first time this AppView turned invites on. Answers while invites are off. Requires auth by a member of this AppView, ready or not.",
+      "parameters": {
+        "type": "params",
+        "properties": {}
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["available", "maxUnused", "canInvite"],
+          "properties": {
+            "available": { "type": "integer", "minimum": 0, "description": "Invites held now, each of which createCode can turn into a code. Bonus invites from the operator may take it above maxUnused." },
+            "nextAt": { "type": "string", "format": "datetime", "description": "When the next invite arrives. Absent while the requester holds the most they may, or earns none yet." },
+            "maxUnused": { "type": "integer", "minimum": 0, "description": "The most unspent invites a member earns." },
+            "canInvite": { "type": "boolean", "description": "createCode would make a code now, given an invite to spend." },
+            "reason": {
+              "type": "string",
+              "description": "Why canInvite is false: 'switch_off' (invites are off on this AppView), 'disabled' (inviting is turned off for the requester), 'not_ready' (the requester's account is not ready yet), 'taken_down' (the requester's account is taken down here), 'banned' (the requester is banned from Umbrae here).",
+              "knownValues": ["switch_off", "disabled", "not_ready", "taken_down", "banned"]
+            },
+            "invitedBy": { "type": "ref", "ref": "app.nearhorizon.invite.defs#account", "description": "Who invited the requester, when a code made them a member." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" },
+        { "name": "NotEnrolled", "description": "The requester is not a member of this AppView." },
+        { "name": "RateLimitExceeded" }
+      ]
+    }
+  }
+}

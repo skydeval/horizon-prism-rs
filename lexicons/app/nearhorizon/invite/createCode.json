@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.invite.createCode",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Turn one of the requester's invites into a code to share. A code works once, on this AppView only, and expires after this AppView's set number of days; one that expires unused gives its invite back. Requires auth by a member of this AppView, ready or not.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["code", "link", "expiresAt"],
+          "properties": {
+            "code": { "type": "string", "description": "The code, XXXX-XXXX-XXXX." },
+            "link": { "type": "string", "format": "uri", "description": "A page on this AppView saying how to join it with this code." },
+            "expiresAt": { "type": "string", "format": "datetime" }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvitesDisabled", "description": "Invites are off on this AppView." },
+        { "name": "CannotInvite", "description": "The requester may not make codes now. The message is the reason, as getStatus words it: 'disabled', 'not_ready', 'taken_down' or 'banned'." },
+        { "name": "NoInvitesLeft", "description": "The requester holds no invite to spend; getStatus says when the next arrives." },
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" },
+        { "name": "NotEnrolled", "description": "The requester is not a member of this AppView." },
+        { "name": "RateLimitExceeded" }
+      ]
+    }
+  }
+}

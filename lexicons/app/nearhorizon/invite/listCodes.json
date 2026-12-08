@@ -1,0 +1,30 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.invite.listCodes",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The requester's invite codes, newest first, at most 200, each with its state and who used it. Answers while invites are off. Requires auth by a member of this AppView, ready or not.",
+      "parameters": {
+        "type": "params",
+        "properties": {}
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["codes"],
+          "properties": {
+            "codes": { "type": "array", "items": { "type": "ref", "ref": "app.nearhorizon.invite.defs#code" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthRequired" },
+        { "name": "InvalidToken" },
+        { "name": "NotEnrolled", "description": "The requester is not a member of this AppView." },
+        { "name": "RateLimitExceeded" }
+      ]
+    }
+  }
+}

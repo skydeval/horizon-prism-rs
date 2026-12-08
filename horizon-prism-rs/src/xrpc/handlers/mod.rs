@@ -9,6 +9,7 @@ pub mod drafts;
 pub mod feed;
 pub mod graph;
 pub mod index;
+pub mod invite;
 pub mod labels;
 pub mod membership;
 pub mod moderation;

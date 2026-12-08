@@ -80,6 +80,10 @@ pub const FEATURE_UMBRAE_READ: &str = "umbrae.read";
 /// `[umbrae] enabled`). The same for every requester; listed by
 /// `getPublicFeatures` too.
 pub const FEATURE_UMBRAE_OPEN: &str = "umbrae.open";
+/// Members may invite others with codes, and an account that is not a
+/// member may join with one (`invites.enabled`). Listed by
+/// `getPublicFeatures` too.
+pub const FEATURE_INVITES: &str = "invites";
 /// `app.nearhorizon.blocks.check` is served (blocks-check plan); listed
 /// whenever the private tier is, last.
 pub const FEATURE_BLOCKS_CHECK: &str = "blocks.check";
@@ -159,9 +163,18 @@ pub struct MembershipSettings {
     /// Who may use Cairn Mod Reveal: the label service's Reveal holders
     /// and the Umbrae labeler groups' lists.
     pub aster_holders: crate::aster::holders::RevealHolders,
+    /// This Prism's public hostname, for invite codes' share links.
+    pub public_host: String,
 }
 
 impl MembershipSettings {
+    /// This Prism's public hostname.
+    #[must_use]
+    pub fn with_public_host(mut self, host: &str) -> Self {
+        self.public_host = host.to_string();
+        self
+    }
+
     /// With the live values of the default configuration; `serve` passes
     /// its own handle through [`Self::with_live`].
     #[must_use]
@@ -183,6 +196,7 @@ impl MembershipSettings {
             kryphocron_services: std::sync::Arc::from(Vec::new()),
             profiles: crate::moderation::profiles::Profiles::default(),
             aster_holders: crate::aster::holders::RevealHolders::default(),
+            public_host: String::new(),
         }
     }
 
@@ -240,6 +254,32 @@ impl MembershipSettings {
     #[must_use]
     pub fn umbrae_for(&self, did: &str, member: bool) -> bool {
         self.umbrae && !self.umbrae_bans.contains(did) && (member || self.umbrae_open())
+    }
+
+    /// `permissions.invites`: the requester may make invite codes now. Read
+    /// only for a member, with one query (inviting turned off for them, a
+    /// takedown here); readiness from `enrollment`, the ban from the
+    /// in-memory set. A non-member is `false` without a query.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn invites_for(&self, pool: &sqlx::PgPool, did: &str, enrollment: &Enrollment) -> Result<bool, sqlx::Error> {
+        let Enrollment::Member { ready, reindexing } = *enrollment else {
+            return Ok(false);
+        };
+        if !self.live.load().invites.enabled || !(ready || reindexing) || self.umbrae_bans.contains(did) {
+            return Ok(false);
+        }
+        let (disabled, taken_down): (bool, bool) = sqlx::query_as(&format!(
+            "SELECT EXISTS (SELECT 1 FROM member_invite_rights WHERE did = $1 AND disabled_at IS NOT NULL), \
+                    EXISTS (SELECT 1 FROM takedowns WHERE subject = $1 AND {})",
+            crate::invites::TAKEN_DOWN
+        ))
+        .bind(did)
+        .fetch_one(pool)
+        .await?;
+        Ok(!disabled && !taken_down)
     }
 
     /// Whether the plural read is listed.
@@ -385,6 +425,10 @@ impl MembershipSettings {
         if self.umbrae_open() {
             out.push(FEATURE_UMBRAE_OPEN);
         }
+        // Member invites, while the switch is on.
+        if live.invites.enabled {
+            out.push(FEATURE_INVITES);
+        }
         // Block state from Farsight (blocks-check plan): served with the
         // private tier, so listed with its values.
         if !self.private_features.is_empty() {
@@ -440,7 +484,17 @@ pub async fn get_membership(State(s): State<AppState>, ConnectInfo(peer): Connec
         Some(e) => e.check(&caller.did).await?,
         None => member_state(&s, &caller.did).await?,
     };
-    let status = match enrollment {
+    answer(&s, &caller.did, &enrollment).await
+}
+
+/// The answer for `did` in `enrollment`: the view `getMembership` and a
+/// joining `redeem` both send.
+///
+/// # Errors
+///
+/// The hourly enrolment cap's 429; database errors.
+pub async fn answer(s: &AppState, did: &str, enrollment: &Enrollment) -> MembershipResult {
+    let status = match *enrollment {
         Enrollment::Member { ready: true, .. } => MembershipStatus::Member,
         Enrollment::Member { ready: false, reindexing: true } => MembershipStatus::Reindexing,
         Enrollment::Member { ready: false, .. } | Enrollment::Enrolled | Enrollment::Purging => MembershipStatus::Indexing,
@@ -461,14 +515,16 @@ pub async fn get_membership(State(s): State<AppState>, ConnectInfo(peer): Connec
     // Amp: the music gate's own test, a `members` row (ready or not) for
     // a member.
     let member = matches!(enrollment, Enrollment::Member { .. } | Enrollment::Enrolled);
-    let amp = crate::xrpc::handlers::music::amp_allows(s.hydrator.pool(), s.membership.live.load().music_access, &caller.did, member).await?;
+    let amp = crate::xrpc::handlers::music::amp_allows(s.hydrator.pool(), s.membership.live.load().music_access, did, member).await?;
     let features = s.membership.features_for(amp);
     let permissions = s.membership.permissions(status, &features);
+    let invites = s.membership.invites_for(s.hydrator.pool(), did, enrollment).await?;
     let answer = json!({
         "privateRead": permissions.private_read,
         "privateIndexed": permissions.private_indexed,
         "threadLens": permissions.thread_lens,
-        "umbrae": s.membership.umbrae_for(&caller.did, member),
+        "umbrae": s.membership.umbrae_for(did, member),
+        "invites": invites,
     });
     let view = membership(
         status,
@@ -661,7 +717,7 @@ mod tests {
         let mut v = json!({
             "status": status,
             "features": features,
-            "permissions": {"privateRead": read, "privateIndexed": indexed, "threadLens": lens, "umbrae": false},
+            "permissions": {"privateRead": read, "privateIndexed": indexed, "threadLens": lens, "umbrae": false, "invites": false},
             "validForSecs": valid_for,
         });
         // A ready member is told the kryphocron moderation services: none
@@ -717,7 +773,7 @@ mod tests {
                 (cache, v["permissions"].clone(), v["validForSecs"].clone())
             }
         };
-        let perms = |read: bool, indexed: bool, lens: bool| json!({"privateRead": read, "privateIndexed": indexed, "threadLens": lens, "umbrae": false});
+        let perms = |read: bool, indexed: bool, lens: bool| json!({"privateRead": read, "privateIndexed": indexed, "threadLens": lens, "umbrae": false, "invites": false});
         let cache = Some(CACHE_CONTROL.to_string());
         for (access, lens_for_others) in [(ThreadLensAccess::SignedIn, true), (ThreadLensAccess::Members, false)] {
             live.update(|v| v.threadlens_access = access);

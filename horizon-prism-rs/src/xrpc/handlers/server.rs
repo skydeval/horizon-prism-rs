@@ -8,7 +8,8 @@
 //!   A client takes a missing entry in a `200` as no, and no answer at all
 //!   as an older Prism.
 //! - Entries: `amp`, while `music.access` is `everyone`; `umbrae.open`,
-//!   while open Umbrae is on (sign in to post with Umbrae here). Never
+//!   while open Umbrae is on (sign in to post with Umbrae here); `invites`,
+//!   while members may invite (a code may be entered at sign-up). Never
 //!   `music.*`: the music modules are members-only.
 //! - `Cache-Control: public, max-age=60`: a switch, so an operator turning
 //!   one off sees it take effect within a minute.
@@ -22,7 +23,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
 
-use super::membership::{FEATURE_AMP, FEATURE_UMBRAE_OPEN};
+use super::membership::{FEATURE_AMP, FEATURE_INVITES, FEATURE_UMBRAE_OPEN};
 use crate::admin::settings::LiveValues;
 use crate::config::MusicAccess;
 use crate::xrpc::AppState;
@@ -44,6 +45,9 @@ pub fn public_features(live: &LiveValues, umbrae: bool) -> Vec<&'static str> {
     }
     if umbrae && live.umbrae_open_access {
         out.push(FEATURE_UMBRAE_OPEN);
+    }
+    if live.invites.enabled {
+        out.push(FEATURE_INVITES);
     }
     out
 }
@@ -85,6 +89,8 @@ mod tests {
         live.umbrae_open_access = true;
         assert_eq!(public_features(&live, true), ["umbrae.open"]);
         assert!(public_features(&live, false).is_empty(), "Umbrae off");
+        live.invites.enabled = true;
+        assert_eq!(public_features(&live, false), ["invites"], "invites follow their switch");
     }
 
     /// The lexicon text lists what is served: `umbrae.open` in both

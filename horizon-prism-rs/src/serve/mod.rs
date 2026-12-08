@@ -1337,7 +1337,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
             .with_moderation_services(&cfg.file.moderation.services)
             .with_kryphocron_services(&cfg.file.moderation.kryphocron_services)
             .with_profiles(moderation_profiles.clone())
-            .with_aster_holders(aster_holders.clone()),
+            .with_aster_holders(aster_holders.clone())
+            .with_public_host(&cfg.env.public_hostname),
     };
     let private_state = PrivateState::new(
         app.clone(),
@@ -1663,6 +1664,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(crate::xrpc::handlers::music::router(app.clone()))
         // What a signed-out visitor may use (`app.nearhorizon.server.getPublicFeatures`).
         .merge(crate::xrpc::handlers::server::router(app.clone()))
+        // Member invites (`app.nearhorizon.invite.*`).
+        .merge(crate::xrpc::handlers::invite::router(app.clone()))
         .merge(health::router(state));
     // Umbrae's marker layer, inside the global limit: authenticated
     // answers uncacheable, a ready member's direct call marked.
