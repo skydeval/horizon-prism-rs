@@ -588,6 +588,25 @@ async fn removal_and_branch_disable_both_complete() {
     db.drop_db().await;
 }
 
+/// A branch disable from a removed account: its invitees who are still
+/// members are turned off, and it is too, though it holds no membership.
+#[tokio::test]
+async fn branch_disable_from_a_removed_account() {
+    let Some(db) = fresh_db("invites_branch_removed").await else {
+        return;
+    };
+    let t = T::new(&db.pool);
+    t.member(A, 1).await;
+    t.invited(A, B).await;
+    t.invited(B, C).await;
+    t.remove(A, &RemovalContext::removed(Some("cli"))).await;
+    let branch = bank::disable_branch(&t.pool, A, true, "cli").await.expect("branch");
+    assert_eq!(branch.accounts, 3, "A, B and C");
+    assert_eq!(t.count(&format!("SELECT count(*) FROM member_invite_rights WHERE did IN ('{A}','{B}','{C}') AND disabled_at IS NOT NULL")).await, 3);
+    assert_eq!(t.count(&format!("SELECT count(*) FROM members WHERE did = '{A}'")).await, 0, "A stays removed");
+    db.drop_db().await;
+}
+
 /// An account deleting itself: its handle leaves its rows, both sides are
 /// marked deleted, the edges stay; no sanction is recorded.
 #[tokio::test]

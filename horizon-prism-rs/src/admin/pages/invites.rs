@@ -109,6 +109,9 @@ pub struct MemberView {
     pub invited: i64,
     pub direct: i64,
     pub branch: i64,
+    /// Current members below them: a removed account's branch can still
+    /// be turned off while this is not 0.
+    pub below: usize,
     pub actions: Vec<ActionView>,
     /// The open confirmation's words, its action and its fields.
     pub ask: Option<Ask>,
@@ -410,7 +413,7 @@ async fn member_view(state: &AdminState, did: &str, q: &PageQuery, chart: bool) 
             "deny" => (format!("Remove {shown} and deny them? No code can bring them back until the denial is lifted."), true),
             _ => return None,
         };
-        let member_only = matches!(a, "grant" | "invalidate" | "invalidate-all" | "remove" | "deny" | "branch" | "branch-codes");
+        let member_only = matches!(a, "grant" | "invalidate" | "invalidate-all" | "remove" | "deny");
         (member || !member_only).then(|| Ask {
             words,
             action: a.to_string(),
@@ -439,6 +442,7 @@ async fn member_view(state: &AdminState, did: &str, q: &PageQuery, chart: bool) 
         invited,
         direct,
         branch,
+        below: current.iter().filter(|n| n.did != did).count(),
         actions,
         ask,
         list_href: with_params(&here, &[("view", "list")]),
@@ -656,8 +660,8 @@ pub async fn act(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
     let cmd = match form.action.as_str() {
         "disable" => AdminCommand::InvitesSet { did, off: true },
         "enable" => AdminCommand::InvitesSet { did, off: false },
-        "grant" | "invalidate" | "invalidate-all" | "remove" | "deny" | "branch" | "branch-codes" if !is_member => {
-            return draft_back(&state, &op, &ret, typed, problem("That account is not a member, so only turning its inviting off or on applies to it."));
+        "grant" | "invalidate" | "invalidate-all" | "remove" | "deny" if !is_member => {
+            return draft_back(&state, &op, &ret, typed, problem("That account is not a member, so only turning inviting off or on, for them or their branch, applies to it."));
         }
         "grant" => match count {
             Some(count) => AdminCommand::InvitesGrant { did, count },

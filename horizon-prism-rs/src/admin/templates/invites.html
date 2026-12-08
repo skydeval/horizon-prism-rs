@@ -51,9 +51,9 @@ sanction still counts. <a href="{{ v.lookup }}">Look up</a> this account.</p>
 <h3>Actions</h3>
 <div class="row">
 {% if v.is_disabled %}<a class="button secondary" href="{{ v.ask_enable }}" data-get>Turn inviting back on</a>{% else %}<a class="button secondary" href="{{ v.ask_disable }}" data-get>Turn off inviting</a>{% endif %}
-{% if v.member %}<a class="button secondary" href="{{ v.ask_branch }}" data-get>Turn off for their whole branch</a>
+{% if v.member || v.below > 0 %}<a class="button secondary" href="{{ v.ask_branch }}" data-get>Turn off for their whole branch</a>
 <a class="button secondary" href="{{ v.ask_branch_codes }}" data-get>Turn off for their branch and invalidate its codes</a>
-<a class="button secondary" href="{{ v.ask_all }}" data-get>Invalidate all their unused codes</a>
+{% endif %}{% if v.member %}<a class="button secondary" href="{{ v.ask_all }}" data-get>Invalidate all their unused codes</a>
 {% endif %}</div>
 {% if v.member %}
 <form class="inline" method="post" action="/admin/invites/act">{% call m::meta(nav, "invites-member") %}{% endcall %}<input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="action" value="grant">
@@ -65,7 +65,7 @@ sanction still counts. <a href="{{ v.lookup }}">Look up</a> this account.</p>
 <a class="button secondary" href="{{ v.ask_deny }}" data-get>Remove and deny</a>
 <p class="muted">A plain removal lets them rejoin with another code; Remove and deny keeps them out until the denial is lifted.</p>
 {% else %}
-<p class="muted">Not a member: only turning their inviting off or on applies. It holds if they rejoin.</p>
+<p class="muted">Not a member: only turning inviting off or on, for them{% if v.below > 0 %} or their branch{% endif %}, applies. It holds if they rejoin.</p>
 {% endif %}
 </div>
 
