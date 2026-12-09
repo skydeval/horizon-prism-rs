@@ -41,7 +41,9 @@ fn parse_cursor(c: Option<&str>) -> (Option<DateTime<Utc>>, i64) {
 //   is one, by collection, or its record is a like or repost of one. Such
 //   rows were written in On or Filling before the writer stopped writing
 //   them; they age out with retention.
-const EXCLUSIONS: &str = "NOT COALESCE(n.reason_subject LIKE 'at://%/tools.kryphocron.feed.postPrivate/%', false) \
+fn exclusions() -> String {
+    format!(
+        "NOT COALESCE(n.reason_subject LIKE 'at://%/tools.kryphocron.feed.postPrivate/%', false) \
      AND NOT (n.reason IN ('like', 'like-via-repost') AND EXISTS (SELECT 1 FROM likes l, ref_of(n.record_uri) k \
                      WHERE k.coll = 2 AND l.author = k.author AND l.rkey = k.rkey \
                        AND (l.subj_coll = 27 OR (l.subj_coll = 0 AND ref_text(l.subj_author, l.subj_coll, l.subj_rkey, 2::smallint, \
@@ -62,13 +64,16 @@ const EXCLUSIONS: &str = "NOT COALESCE(n.reason_subject LIKE 'at://%/tools.kryph
                      JOIN subscribed_lists l ON l.list_uri = r.list_uri \
                      JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
                      WHERE r.member_did = $1 AND i.subject_did = n.author_did \
-                       AND r.admitted AND r.effective AND l.state = 'active' AND l.purpose = 'app.bsky.graph.defs#modlist') \
+                       AND r.admitted AND r.effective AND l.state = 'active' AND l.purpose = 'app.bsky.graph.defs#modlist' AND NOT {follows}) \
      AND NOT EXISTS (SELECT 1 FROM thread_mutes t WHERE t.viewer_did = $1 AND t.root_uri IN ( \
                        n.record_uri, n.reason_subject, \
                        (SELECT ref_text(p.root_author, p.root_coll, p.root_rkey, 1::smallint, p.author, p.rkey, 1::smallint) \
                           FROM posts p, ref_of(n.record_uri) k WHERE k.coll = 1 AND p.author = k.author AND p.rkey = k.rkey), \
                        (SELECT ref_text(p.root_author, p.root_coll, p.root_rkey, 1::smallint, p.author, p.rkey, 1::smallint) \
-                          FROM posts p, ref_of(n.reason_subject) k WHERE k.coll = 1 AND p.author = k.author AND p.rkey = k.rkey)))";
+                          FROM posts p, ref_of(n.reason_subject) k WHERE k.coll = 1 AND p.author = k.author AND p.rkey = k.rkey)))",
+        follows = crate::private_tier::subscriber_follows("$1", "n.author_did"),
+    )
+}
 
 /// A row `n` with no enforced `!takedown` on its record or its author. The
 /// unread count applies it in SQL; the list drops the same rows after its
@@ -281,7 +286,7 @@ impl Hydrator {
                AND (cardinality($5::text[]) = 0 OR n.reason = ANY($5)) {} \
              ORDER BY n.indexed_at DESC, n.id DESC LIMIT $4",
             table.name(),
-            if in_scan { format!("AND {EXCLUSIONS} AND {}", preference_clause(6, 7)) } else { String::new() },
+            if in_scan { format!("AND {} AND {}", exclusions(), preference_clause(6, 7)) } else { String::new() },
         );
         let mut scan = sqlx::query_as(&sql).bind(me).bind(at).bind(id).bind(i64::from(limit)).bind(reasons);
         if in_scan {
@@ -368,7 +373,7 @@ impl Hydrator {
                 || muted_threads.contains(&r.record_uri)
                 || r.reason_subject.as_ref().is_some_and(|s| muted_threads.contains(s))
                 // A row naming a private post (#717; private posting §4.8),
-                // as `EXCLUSIONS` leaves it out of the count.
+                // as `exclusions` leaves it out of the count.
                 || r.reason_subject.as_deref().is_some_and(is_private_uri)
                 || records
                     .get(&r.record_uri)
@@ -439,10 +444,11 @@ impl Hydrator {
         };
         let prefs = self.reason_filter(me).await?;
         let count: i64 = sqlx::query_scalar(&format!(
-            "SELECT count(*) FROM notifications n WHERE n.recipient_did = $1 AND {EXCLUSIONS} AND {NOT_TAKEN_DOWN} AND {} \
+            "SELECT count(*) FROM notifications n WHERE n.recipient_did = $1 AND {exclusions} AND {NOT_TAKEN_DOWN} AND {} \
                AND n.indexed_at > COALESCE($2::timestamptz, \
                    (SELECT seen_at FROM notification_seen WHERE did = $1), '-infinity')",
-            preference_clause(3, 4)
+            preference_clause(3, 4),
+            exclusions = exclusions(),
         ))
         .bind(me)
         .bind(seen_at)
@@ -489,11 +495,12 @@ impl Hydrator {
             };
             if !blockers.is_empty() {
                 let hidden: i64 = sqlx::query_scalar(&format!(
-                    "SELECT count(*) FROM notifications n WHERE n.recipient_did = $1 AND {EXCLUSIONS} AND {NOT_TAKEN_DOWN} AND {} \
+                    "SELECT count(*) FROM notifications n WHERE n.recipient_did = $1 AND {exclusions} AND {NOT_TAKEN_DOWN} AND {} \
                        AND n.indexed_at > COALESCE($2::timestamptz, \
                            (SELECT seen_at FROM notification_seen WHERE did = $1), '-infinity') \
                        AND n.author_did = ANY($3)",
-                    preference_clause(4, 5)
+                    preference_clause(4, 5),
+                    exclusions = exclusions(),
                 ))
                 .bind(me)
                 .bind(seen_at)
@@ -547,7 +554,7 @@ impl Hydrator {
         let mut kept: Vec<String> = vec![crate::refract::snapshot::NSID_PROFILE.to_string(), crate::refract::snapshot::NSID_FOLLOW.to_string()];
         kept.extend(crate::firehose::backfill::OFF_SELF_RECORDS.iter().map(|c| (*c).to_string()));
         let sql = format!(
-            "SELECT count(*) FROM refract_notifications n WHERE n.recipient_did = $1 AND {EXCLUSIONS} AND {} \
+            "SELECT count(*) FROM refract_notifications n WHERE n.recipient_did = $1 AND {exclusions} AND {} \
                AND n.indexed_at > COALESCE($2::timestamptz, \
                    (SELECT seen_at FROM notification_seen WHERE did = $1), '-infinity') \
                AND n.author_did <> ALL($5) AND n.record_uri <> ALL($6) \
@@ -564,6 +571,7 @@ impl Hydrator {
                 "n.author_did",
                 "$11",
             ),
+            exclusions = exclusions(),
         );
         let relays = self.hidden_relays().await;
         let count = |only: Option<Vec<String>>| {

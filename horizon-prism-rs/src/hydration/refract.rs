@@ -484,9 +484,12 @@ impl SearchKey {
 
 /// The accounts a member's own tables drop from a Refract timeline, as
 /// `dids` ids, built once per statement (`$1` the member): a full mute, a
-/// block either way, and the list mutes and list blocks that apply. `rm`
+/// block either way, and the list mutes and list blocks that apply (never to
+/// an account the member follows). `rm`
 /// and `qm` hold the accounts whose reposts or quotes the member mutes.
-const TIMELINE_EXCLUDED: &str = "me AS MATERIALIZED (SELECT id FROM dids WHERE did = $1), \
+fn timeline_excluded() -> String {
+    format!(
+        "me AS MATERIALIZED (SELECT id FROM dids WHERE did = $1), \
      ex AS MATERIALIZED ( \
        SELECT d.id FROM mutes m JOIN dids d ON d.did = m.subject_did WHERE m.viewer_did = $1 AND m.scope = 'full' \
        UNION SELECT b.subject FROM blocks b WHERE b.author = (SELECT id FROM me) \
@@ -496,11 +499,14 @@ const TIMELINE_EXCLUDED: &str = "me AS MATERIALIZED (SELECT id FROM dids WHERE d
          JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
          JOIN dids d ON d.did = i.subject_did \
         WHERE r.member_did = $1 AND r.admitted AND r.effective AND l.state = 'active' \
-          AND l.purpose = 'app.bsky.graph.defs#modlist'), \
+          AND l.purpose = 'app.bsky.graph.defs#modlist' AND NOT {follows}), \
      rm AS MATERIALIZED (SELECT d.id FROM mutes m JOIN dids d ON d.did = m.subject_did \
        WHERE m.viewer_did = $1 AND m.scope IN ('reposts', 'reposts_and_quotes')), \
      qm AS MATERIALIZED (SELECT d.id FROM mutes m JOIN dids d ON d.did = m.subject_did \
-       WHERE m.viewer_did = $1 AND m.scope IN ('quotes', 'reposts_and_quotes'))";
+       WHERE m.viewer_did = $1 AND m.scope IN ('quotes', 'reposts_and_quotes'))",
+        follows = crate::private_tier::subscriber_follows("$1", "i.subject_did"),
+    )
+}
 
 /// The most replies `refract.getReplies` returns.
 pub const REPLIES_MAX: i64 = 200;
@@ -551,7 +557,7 @@ impl Hydrator {
             )
         };
         let sql = format!(
-            "WITH {TIMELINE_EXCLUDED}, \
+            "WITH {excluded}, \
                rs AS MATERIALIZED (SELECT id FROM dids WHERE did = ANY($2)), \
                fl AS MATERIALIZED (SELECT f.subject AS id FROM follows f WHERE f.author = (SELECT id FROM me)), \
                ck AS MATERIALIZED (SELECT k.author, k.coll, k.rkey FROM ref_of($4) k) \
@@ -585,6 +591,7 @@ impl Hydrator {
              ORDER BY z.sort_at DESC, z.author DESC, z.coll DESC, z.rkey DESC",
             after_key("p.created_at", "p.author", 1, "p.rkey"),
             after_key("r.created_at", "r.author", 3, "r.rkey"),
+            excluded = timeline_excluded(),
         );
         let items: Vec<FeedItem> = sqlx::query_as(&sql)
             .bind(me)

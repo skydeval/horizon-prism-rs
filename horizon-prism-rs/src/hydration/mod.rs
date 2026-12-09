@@ -1288,13 +1288,16 @@ impl Hydrator {
         // served by a sync, its list is active and is a moderation list.
         // The items come from the subscription copy, never from
         // `list_items`, so every reference is applied from one source.
+        // Neither kind applies to an account the viewer follows; a direct
+        // block or mute of it still does.
         let by_list: Vec<(String, String, String)> = sqlx::query_as(&format!(
             "SELECT DISTINCT ON (i.subject_did, r.source) i.subject_did, r.source, r.list_uri \
              FROM list_references r \
              JOIN subscribed_lists l ON l.list_uri = r.list_uri \
              JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
-             WHERE r.member_did = $1 AND {APPLIES} AND i.subject_did = ANY($2) \
-             ORDER BY i.subject_did, r.source, r.arrived_at, r.list_uri"
+             WHERE r.member_did = $1 AND {APPLIES} AND i.subject_did = ANY($2) AND NOT {follows} \
+             ORDER BY i.subject_did, r.source, r.arrived_at, r.list_uri",
+            follows = crate::private_tier::subscriber_follows("$1", "i.subject_did"),
         ))
         .bind(me)
         .bind(dids)

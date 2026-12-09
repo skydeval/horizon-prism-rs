@@ -44,6 +44,9 @@ released.
 
 ### Changed
 
+- A block list or mute list you subscribe to never applies to an account
+  you follow, as on Bluesky: in profiles, threads, feeds, Thread Lens,
+  search, notifications and Refract. A direct block or mute still applies.
 - Umbrae 0.11.0. `tools.umbrae.community.registerProfile` and
   `registerBlocks`, removed from Umbrae, are still served.
 - Umbrae 0.12.0.

@@ -280,7 +280,8 @@ impl Judge {
              UNION ALL SELECT i.subject_did, true, r.list_uri FROM list_references r \
                JOIN subscribed_lists l ON l.list_uri = r.list_uri \
                JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
-               WHERE r.member_did = $1 AND r.source = 'block' AND {APPLIES} AND i.subject_did = ANY($2)"
+               WHERE r.member_did = $1 AND r.source = 'block' AND {APPLIES} AND i.subject_did = ANY($2) AND NOT {follows}",
+            follows = crate::private_tier::subscriber_follows("$1", "i.subject_did"),
         ))
         .bind(&self.viewer)
         .bind(authors)

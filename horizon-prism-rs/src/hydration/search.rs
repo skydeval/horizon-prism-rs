@@ -299,7 +299,8 @@ pub(super) fn viewer_exclusions() -> String {
          AND NOT EXISTS (SELECT 1 FROM list_references r \
                          JOIN subscribed_lists l ON l.list_uri = r.list_uri \
                          JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
-                         WHERE r.member_did = $1 AND i.subject_did = n.author_did AND {APPLIES})"
+                         WHERE r.member_did = $1 AND i.subject_did = n.author_did AND {APPLIES} AND NOT {follows})",
+        follows = crate::private_tier::subscriber_follows("$1", "n.author_did"),
     )
 }
 

@@ -332,6 +332,77 @@ mod tests {
         db.drop_db().await;
     }
 
+    /// A list mute or list block never applies to an account the viewer
+    /// follows, in views, blocks and notifications; a direct block of that
+    /// account still does, and an unfollow applies the lists again.
+    #[tokio::test]
+    async fn lists_never_apply_to_an_account_the_viewer_follows() {
+        const CAROL: &str = "did:plc:cccccccccccccccccccccccc";
+        let Some(db) = fresh_db("hydration_list_follow_exempt").await else {
+            return;
+        };
+        let p = &db.pool;
+        for (did, handle) in [(ALICE, "alice.test"), (BOB, "bob.test"), (CAROL, "carol.test")] {
+            actor(p, did, handle, handle).await;
+        }
+        exec(p, &format!("INSERT INTO members (did, source, ready_at) VALUES ('{ALICE}', 'admin', now()), ('{BOB}', 'admin', now())")).await;
+        let local = list(p, "3kmods2222222", "3kmods", PURPOSE_MOD).await;
+        exec(p, &format!("INSERT INTO subscribed_lists (list_uri, owner_did, state, purpose) VALUES ('{local}', '{BOB}', 'active', '{PURPOSE_MOD}')")).await;
+        exec(
+            p,
+            &format!(
+                "INSERT INTO subscribed_list_items (uri, list_uri, owner_did, rkey, cid, rev, subject_did) VALUES \
+                 ('at://{BOB}/app.bsky.graph.listitem/3kc', '{local}', '{BOB}', '3kc', 'c', '3k', '{CAROL}')"
+            ),
+        )
+        .await;
+        for source in ["mute", "block"] {
+            exec(p, &format!("INSERT INTO list_references (member_did, list_uri, source, admitted, effective) VALUES ('{ALICE}', '{local}', '{source}', true, true)")).await;
+        }
+        exec(
+            p,
+            &format!(
+                "INSERT INTO notifications (recipient_did, author_did, reason, record_uri, record_cid) VALUES \
+                 ('{ALICE}', '{CAROL}', 'follow', 'at://{CAROL}/app.bsky.graph.follow/3k', 'bafy')"
+            ),
+        )
+        .await;
+        let h = hydrator(p, ScopeSets::default());
+        set_mode(h.scope(), PublicMode::On).await;
+        let me = Viewer { did: Some(ALICE.into()), hydrate: true };
+        let state = || {
+            let (h, me) = (&h, &me);
+            async move { h.actor_viewer(me, &[CAROL.to_string()]).await.expect("viewer") }
+        };
+        let unread = || {
+            let (h, me) = (&h, &me);
+            async move { h.unread_count(me).await.expect("db").expect("count").inner()["count"].clone() }
+        };
+
+        // Not followed: both lists apply.
+        let s = state().await;
+        assert!(s.muted.contains(CAROL) && s.blocked_either_way(CAROL));
+        assert_eq!(unread().await, json!(0));
+
+        // Followed: neither does.
+        crate::test_support::graph::follow(p, ALICE, CAROL, "3kfollow").await;
+        let s = state().await;
+        assert!(!s.muted.contains(CAROL) && !s.blocked_either_way(CAROL));
+        assert!(s.view(CAROL).get("mutedByList").is_none() && s.view(CAROL).get("blockingByList").is_none());
+        assert_eq!(unread().await, json!(1));
+
+        // A direct block of a followed account still applies.
+        crate::test_support::graph::block(p, ALICE, CAROL, "3kblock").await;
+        assert!(state().await.blocked_either_way(CAROL));
+        exec(p, "DELETE FROM blocks").await;
+
+        // Unfollowed: the lists apply again at once.
+        exec(p, "DELETE FROM follows").await;
+        let s = state().await;
+        assert!(s.muted.contains(CAROL) && s.blocked_either_way(CAROL));
+        db.drop_db().await;
+    }
+
     /// B-36: an out-of-scope subject on a list the viewer mutes, seen
     /// through an upstream view (its profile, or as a post's author), names
     /// the list in `mutedByList` as a local profile does.

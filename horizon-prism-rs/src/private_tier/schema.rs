@@ -244,8 +244,9 @@ fn list_blocks(x: &str, y: &str) -> String {
 /// by an Umbrae follow in the subscriber's own only-me space. Only the
 /// subscriber's follow counts; a block of one account is never lifted.
 /// Read with the block, so an unfollow applies the list again at once. The
-/// aliases are this builder's own.
-pub(super) fn subscriber_follows(subscriber: &str, subject: &str) -> String {
+/// aliases are this builder's own. The public reads apply the same rule
+/// (`hydration`, Thread Lens, search, notifications, Refract).
+pub(crate) fn subscriber_follows(subscriber: &str, subject: &str) -> String {
     format!(
         "({public} OR EXISTS (SELECT 1 FROM private_space_records xuf JOIN private_spaces xus ON xus.id = xuf.space_id \
            WHERE xuf.reply_parent = {subject} AND xuf.checked = 'follow' AND xuf.collection = '{coll}' AND xuf.repo = {subscriber} \
