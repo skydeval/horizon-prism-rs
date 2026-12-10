@@ -288,6 +288,7 @@ impl Bridging {
 /// a continuation marker.
 #[must_use]
 pub fn lens_thread(anchor: &str, nodes: &[LensNode], bridging: Bridging, member: bool) -> PublicEmit<Value> {
+    count_gaps("getThread", nodes);
     let truncated = nodes.iter().any(|n| n.walkable() && n.markers().any());
     PublicEmit::new(json!({
         "anchor": anchor,
@@ -308,6 +309,7 @@ fn served_as(member: bool) -> &'static str {
 /// `threadLens.resolve` output. Items carry no markers.
 #[must_use]
 pub fn lens_items(nodes: &[LensNode], bridging: Bridging, member: bool) -> PublicEmit<Value> {
+    count_gaps("resolve", nodes);
     let items: Vec<Value> = nodes
         .iter()
         .map(|n| {
@@ -326,12 +328,25 @@ pub fn lens_items(nodes: &[LensNode], bridging: Bridging, member: bool) -> Publi
 /// `servedAs` (always a signed-out reader's, with every block set aside).
 #[must_use]
 pub fn aster_thread(anchor: &str, nodes: &[LensNode]) -> PublicEmit<Value> {
+    count_gaps("aster.getPostThread", nodes);
     let truncated = nodes.iter().any(|n| n.walkable() && n.markers().any());
     PublicEmit::new(json!({
         "anchor": anchor,
         "nodes": nodes.iter().map(LensNode::to_json).collect::<Vec<_>>(),
         "truncated": truncated,
     }))
+}
+
+/// Gap nodes sent, by answer and gap kind.
+pub const METRIC_GAPS: &str = "threadlens_gaps_total";
+
+/// Count the gaps in an answer about to be sent.
+fn count_gaps(answer: &'static str, nodes: &[LensNode]) {
+    for node in nodes {
+        if let LensNode::Gap { gap, .. } = node {
+            metrics::counter!(METRIC_GAPS, "answer" => answer, "gap" => gap.label()).increment(1);
+        }
+    }
 }
 
 const BLOCKED_POST: &str = "app.bsky.feed.defs#blockedPost";
@@ -840,6 +855,28 @@ mod tests {
             assert!(list[1].get("embedWhole").is_none(), "{list}");
             assert!(list[2].get("embedWhole").is_none(), "{list}");
         }
+    }
+
+    #[test]
+    fn gaps_are_counted_by_answer_and_kind() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let post = LensNode::post(json!({"uri": "at://did:plc:a/app.bsky.feed.post/1", "cid": "c", "author": {"did": "did:plc:a", "handle": "a"}, "record": {"text": "1"}}));
+        let nodes = [
+            post,
+            LensNode::gap("at://did:plc:b/app.bsky.feed.post/2", None, Gap::UpstreamUnavailable),
+            LensNode::gap("at://did:plc:b/app.bsky.feed.post/3", None, Gap::UpstreamUnavailable),
+            LensNode::gap("at://did:plc:c/app.bsky.feed.post/4", None, Gap::Deleted),
+        ];
+        let _ = lens_thread("at://did:plc:a/app.bsky.feed.post/1", &nodes, Bridging::Full, true);
+        let _ = lens_items(&nodes[1..2], Bridging::Full, true);
+        let text = handle.render();
+        let of = |answer: &str, gap: &str| crate::test_support::series(&text, METRIC_GAPS, &[&format!("answer=\"{answer}\""), &format!("gap=\"{gap}\"")]);
+        assert_eq!(of("getThread", "upstream-unavailable"), Some(2.0), "{text}");
+        assert_eq!(of("getThread", "deleted"), Some(1.0), "{text}");
+        assert_eq!(of("resolve", "upstream-unavailable"), Some(1.0), "{text}");
+        assert_eq!(of("aster.getPostThread", "deleted"), None, "{text}");
     }
 
     #[test]
