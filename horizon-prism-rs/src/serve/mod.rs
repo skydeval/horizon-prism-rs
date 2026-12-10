@@ -1208,11 +1208,9 @@ pub async fn run() -> Result<Stopped, StartupError> {
     // once now, so both exist from the start, then every
     // `PROCESS_GAUGES_EVERY`.
     tasks.push(tokio::spawn(sample_process_gauges(read_cache.clone(), budgets.clone())));
-    let slingshot = SlingshotClient::new(nets.public().client().clone(), &microcosm.slingshot_url).metered(shares.bucket(
-        "slingshot",
-        microcosm.slingshot_rate_per_sec.0,
-        microcosm.slingshot_burst,
-    ));
+    let slingshot = SlingshotClient::new(nets.public().client().clone(), &microcosm.slingshot_url)
+        .metered(shares.bucket("slingshot", microcosm.slingshot_rate_per_sec.0, microcosm.slingshot_burst))
+        .cached();
     let upstream = RealUpstreamSource::new(
         did_router.clone(),
         cascade.clone(),

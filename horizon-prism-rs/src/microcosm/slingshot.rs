@@ -13,8 +13,10 @@
 //!   request bucket (design-v3 §II-8.3) and is not made once the request's
 //!   deadline has passed ([`SlingshotError::NoBudget`]).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -68,12 +70,18 @@ fn parts(uri: &str) -> Option<(&str, &str, &str)> {
     (!collection.is_empty() && !rkey.is_empty() && !rkey.contains('/')).then_some((did, collection, rkey))
 }
 
+/// How long a fetched record is kept ([`SlingshotClient::cached`]).
+pub const CACHE_TTL: Duration = Duration::from_secs(300);
+/// The most the record cache holds, in bytes of record JSON.
+pub const CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The client. Cheap to clone.
 #[derive(Clone)]
 pub struct SlingshotClient {
     net: NetClient,
     base: String,
     bucket: Option<SharedBucket>,
+    cache: Option<Cache<String, Arc<SlingshotRecord>>>,
 }
 
 impl SlingshotClient {
@@ -83,7 +91,29 @@ impl SlingshotClient {
             net,
             base: base_url.trim_end_matches('/').to_string(),
             bucket: None,
+            cache: None,
         }
+    }
+
+    /// Keep each record found for [`CACHE_TTL`]: a thread read again within
+    /// that time (a refresh, another column, a read-ahead) makes no call
+    /// for it and draws nothing. A `RecordNotFound` is not kept, so a reply
+    /// posted a moment ago is found on the next read. Records are public,
+    /// so one copy serves every requester; a viewer-private request neither
+    /// reads nor writes it (design-v4 §8.1).
+    #[must_use]
+    pub fn cached(mut self) -> Self {
+        self.cache = Some(
+            Cache::builder()
+                .max_capacity(CACHE_MAX_BYTES)
+                .weigher(|uri: &String, r: &Arc<SlingshotRecord>| {
+                    let size = r.value.to_string().len() + r.cid.as_ref().map_or(0, String::len);
+                    u32::try_from(uri.len() + size + 64).unwrap_or(u32::MAX)
+                })
+                .time_to_live(CACHE_TTL)
+                .build(),
+        );
+        self
     }
 
     /// Draw every call on `bucket`, the shared Slingshot request bucket
@@ -101,9 +131,28 @@ impl SlingshotClient {
     /// [`SlingshotError`].
     pub async fn get_record(&self, req: &Requester, uri: &str) -> Result<SlingshotRecord, SlingshotError> {
         let (repo, collection, rkey) = parts(uri).ok_or_else(|| SlingshotError::Invalid(format!("not a record URI: {uri}")))?;
-        if Instant::now() >= req.deadline() || self.bucket.as_ref().is_some_and(|b| !req.draw(b)) {
+        let cache = self.cache.as_ref().filter(|_| !req.is_viewer_private());
+        if let Some(kept) = cache.and_then(|c| c.get(uri)) {
+            return Ok((*kept).clone());
+        }
+        if Instant::now() >= req.deadline() {
             return Err(SlingshotError::NoBudget);
         }
+        // An empty share is waited out while the token comes back in time
+        // for the call ([`Requester::draw_waiting`]).
+        if let Some(bucket) = &self.bucket
+            && !req.draw_waiting(bucket).await
+        {
+            return Err(SlingshotError::NoBudget);
+        }
+        let answer = self.fetch(req, repo, collection, rkey).await;
+        if let (Some(c), Ok(r)) = (cache, &answer) {
+            c.insert(uri.to_string(), Arc::new(r.clone()));
+        }
+        answer
+    }
+
+    async fn fetch(&self, req: &Requester, repo: &str, collection: &str, rkey: &str) -> Result<SlingshotRecord, SlingshotError> {
         let url = Url::parse_with_params(
             &format!("{}/xrpc/com.atproto.repo.getRecord", self.base),
             &[("repo", repo), ("collection", collection), ("rkey", rkey)],
@@ -185,7 +234,8 @@ mod tests {
         let bucket = crate::xrpc::pools::Shares::for_tests().bucket("slingshot", 1.0, 2);
         let client = SlingshotClient::new(NetClient::loopback_for_tests(), &base).metered(bucket);
         let uri = format!("at://{DID}/app.bsky.feed.post/hit");
-        let req = Requester::test();
+        // Too little time left to wait the second token out.
+        let req = Requester::test().with_deadline(Instant::now() + Duration::from_millis(1200));
         client.get_record(&req, &uri).await.expect("the one token");
         assert_eq!(client.get_record(&req, &uri).await, Err(SlingshotError::NoBudget));
         assert!(req.spent());
@@ -216,6 +266,45 @@ mod tests {
         assert_eq!(client.get_record(&late, &uri).await, Err(SlingshotError::NoBudget));
         let labels = [r#"service="slingshot""#, r#"origin="request""#, r#"endpoint="app.bsky.graph.muteActorList""#];
         assert_eq!(series(&handle.render(), "microcosm_requests_total", &labels), Some(2.0));
+    }
+
+    /// An empty share is waited out while the token comes back in time,
+    /// and the request keeps no trace of it.
+    #[tokio::test]
+    async fn an_empty_share_is_waited_out_in_time() {
+        let base = serve_fake(Router::new().route("/xrpc/com.atproto.repo.getRecord", get(fake))).await;
+        // 4/s, burst 2: one token in the non-member pool, the next in 0.5 s.
+        let bucket = crate::xrpc::pools::Shares::for_tests().bucket("slingshot", 4.0, 2);
+        let client = SlingshotClient::new(NetClient::loopback_for_tests(), &base).metered(bucket);
+        let uri = format!("at://{DID}/app.bsky.feed.post/hit");
+        let req = Requester::test();
+        client.get_record(&req, &uri).await.expect("the one token");
+        let started = Instant::now();
+        client.get_record(&req, &uri).await.expect("waited for the next");
+        assert!(started.elapsed() >= Duration::from_millis(100), "{:?}", started.elapsed());
+        assert!(!req.spent());
+    }
+
+    /// A kept record answers with no call and no draw; a viewer-private
+    /// request reads past it, and a `RecordNotFound` is never kept.
+    #[tokio::test]
+    async fn found_records_are_kept() {
+        let base = serve_fake(Router::new().route("/xrpc/com.atproto.repo.getRecord", get(fake))).await;
+        // 1/s, burst 2: one token in the non-member pool.
+        let bucket = crate::xrpc::pools::Shares::for_tests().bucket("slingshot", 1.0, 2);
+        let client = SlingshotClient::new(NetClient::loopback_for_tests(), &base).metered(bucket).cached();
+        let uri = format!("at://{DID}/app.bsky.feed.post/hit");
+        let short = || Requester::test().with_deadline(Instant::now() + Duration::from_millis(1200));
+        let first = client.get_record(&short(), &uri).await.expect("the one token");
+        let req = short();
+        assert_eq!(client.get_record(&req, &uri).await, Ok(first), "kept");
+        assert!(!req.spent(), "a kept record draws nothing");
+        let private = short().viewer_private("did:plc:vvvvvvvvvvvvvvvvvvvvvvvv");
+        assert_eq!(client.get_record(&private, &uri).await, Err(SlingshotError::NoBudget), "not read for a viewer-private request");
+        let miss = format!("at://{DID}/app.bsky.feed.post/miss");
+        let unmetered = SlingshotClient::new(NetClient::loopback_for_tests(), &base).cached();
+        assert_eq!(unmetered.get_record(&short(), &miss).await, Err(SlingshotError::NotFound));
+        assert!(unmetered.cache.as_ref().is_some_and(|c| c.get(&miss).is_none()), "a miss is not kept");
     }
 
     #[test]

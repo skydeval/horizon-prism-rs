@@ -563,12 +563,17 @@ impl Cascade {
             // An empty share or pool is "no answer" and stops the plan: it
             // is no breaker record, and no later network's miss may turn it
             // into a not-found.
-            if state.bucket.as_ref().is_some_and(|b| !req.draw(b)) {
+            // An empty one is waited out while the token comes back in time
+            // for the call ([`Requester::draw_waiting`]).
+            if let Some(bucket) = state.bucket.as_ref()
+                && !req.draw_waiting(bucket).await
+            {
                 metrics::counter!(METRIC_SKIPPED, "network" => name, "reason" => "rate_limited").increment(1);
                 drop(admission);
                 return Fetched::NoAnswer(attempts);
             }
-            let Ok(result) = tokio::time::timeout(deadline - now, call.invoke_scoped(&state.client)).await else {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(result) = tokio::time::timeout(left, call.invoke_scoped(&state.client)).await else {
                 // The request's own deadline fired before the call's 3 s
                 // timeout could: a `budget` cut, not an upstream failure
                 // (design-v3 §II-8.3, R3-174). It is not recorded by the
@@ -856,8 +861,10 @@ pub(crate) mod tests {
         let client = AppViewClient::new("bluesky", &hit, AppViewAuth::Unauth, NetClient::loopback_for_tests());
         let cascade = Cascade::new(table, vec![client], &Shares::for_tests());
         // Burst 2 is one token in each pool. A ready member takes its own
-        // pool's, then the non-member pool's.
-        let member = Requester::new(crate::xrpc::pools::ChargeKey::member("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"));
+        // pool's, then the non-member pool's. The deadline leaves no time
+        // to wait a token out.
+        let short = || Instant::now() + Duration::from_millis(1200);
+        let member = Requester::new(crate::xrpc::pools::ChargeKey::member("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa")).with_deadline(short());
         let mut hits = 0;
         for _ in 0..5 {
             if cascade.fetch(&member, None, Call::Profile("x")).await.hit().is_some() {
@@ -868,7 +875,7 @@ pub(crate) mod tests {
         assert!(member.spent());
         // Anyone else finds the non-member pool empty: no answer, the plan
         // stops, and the request remembers it.
-        let req = Requester::test();
+        let req = Requester::test().with_deadline(short());
         assert!(!req.spent());
         let r = cascade.fetch(&req, None, Call::Profile("x")).await;
         assert_eq!(r, Fetched::NoAnswer(Vec::new()));

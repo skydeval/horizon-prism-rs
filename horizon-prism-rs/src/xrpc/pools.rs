@@ -602,6 +602,9 @@ impl HostBuckets {
 /// The time one XRPC request may spend on synchronous upstream work
 /// (§II-8.3 "Limits"): every cascade of the request shares it.
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(6);
+/// The least time a waited-for token must leave before the request's
+/// deadline, for the call it pays for ([`Requester::draw_waiting`]).
+pub const WAIT_MARGIN: Duration = Duration::from_millis(1500);
 /// DIDs one request and mode may fetch in the synchronous profile batch
 /// (design-v4 §8.1; profile refresh D-2).
 pub const PROFILE_BATCH_DIDS: usize = 25;
@@ -945,6 +948,28 @@ impl Requester {
     /// [`Exhausted`] when the share or pool is empty.
     pub fn try_draw(&self, bucket: &SharedBucket) -> Result<(), Exhausted> {
         bucket.draw(&self.key).map(|_| ()).inspect_err(|e| self.note(*e))
+    }
+
+    /// [`Requester::draw`], but an empty share or pool is waited out while
+    /// the token comes back in time to make the call: at least
+    /// [`WAIT_MARGIN`] before the request's deadline. Only the last miss is
+    /// counted and remembered, so a wait that ends in a token leaves no
+    /// trace of exhaustion on the request.
+    pub async fn draw_waiting(&self, bucket: &SharedBucket) -> bool {
+        loop {
+            match bucket.quiet_draw(&self.key) {
+                Ok(_) => return true,
+                Err(e)
+                    if e.retry_after
+                        .checked_add(WAIT_MARGIN)
+                        .and_then(|d| Instant::now().checked_add(d))
+                        .is_some_and(|ready| ready <= self.deadline) =>
+                {
+                    tokio::time::sleep(e.retry_after.max(Duration::from_millis(5))).await;
+                }
+                Err(_) => return self.draw(bucket),
+            }
+        }
     }
 
     /// Take one token of this requester's own `limit`. `false` is "no
