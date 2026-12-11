@@ -226,9 +226,12 @@ impl Filler {
             if take < missing.len() {
                 metrics::counter!(METRIC_FILLS, "outcome" => "capped").increment((missing.len() - take) as u64);
             }
+            // The lease: a fill started here that never records an outcome
+            // (a restart while it waits for the rate, a database error) is
+            // claimed by the background loop once it runs out.
             let inserted: Vec<String> = sqlx::query_scalar(
-                "INSERT INTO plural_repos (did, state) SELECT d, 'pending' FROM unnest($1::text[]) AS d \
-                 ON CONFLICT (did) DO NOTHING RETURNING did",
+                "INSERT INTO plural_repos (did, state, next_fill_at) SELECT d, 'pending', now() + interval '10 minutes' \
+                 FROM unnest($1::text[]) AS d ON CONFLICT (did) DO NOTHING RETURNING did",
             )
             .bind(&missing[..take])
             .fetch_all(&self.inner.pool)
@@ -558,10 +561,29 @@ impl Filler {
             .rows_affected())
     }
 
+    /// `pending` rows with no lease: their fills were lost before any
+    /// outcome (rows from before the lease, or a lease cleared by hand).
+    /// They are made due now. Returns the rows repaired.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn repair_orphans(&self) -> Result<u64, sqlx::Error> {
+        Ok(sqlx::query("UPDATE plural_repos SET next_fill_at = now(), updated_at = now() WHERE state = 'pending' AND next_fill_at IS NULL")
+            .execute(&self.inner.pool)
+            .await?
+            .rows_affected())
+    }
+
     /// The background loop.
     #[must_use]
     pub fn spawn(self) -> JoinHandle<()> {
         tokio::spawn(async move {
+            match self.repair_orphans().await {
+                Ok(0) => {}
+                Ok(rows) => tracing::info!(event = "plural_orphans_repaired", rows, "pending plural listings with no lease are due again"),
+                Err(error) => tracing::warn!(event = "plural_orphans_failed", %error, "pending plural listings with no lease not repaired"),
+            }
             let mut turns: u64 = 0;
             loop {
                 if turns.is_multiple_of(12)

@@ -190,6 +190,46 @@ async fn a_takedown_is_not_filled() {
     db.drop_db().await;
 }
 
+/// A pending row whose fill was lost is not orphaned: a new row carries a
+/// lease the background loop claims once it runs out, and rows from before
+/// the lease are made due at startup.
+#[tokio::test]
+async fn a_lost_fill_is_claimed_again() {
+    let Some(db) = fresh_db("plural_lost_fill").await else {
+        return;
+    };
+    let p = &db.pool;
+    let pds = Pds::default();
+    let url = serve_pds(pds.clone()).await;
+    let f = filler(p, &url, &PluralConfig::default());
+    // A PDS that accepts and never answers: the fill on_ask starts cannot
+    // record an outcome while the lease is read.
+    let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let hung = filler(p, &format!("http://{}", silent.local_addr().expect("addr")), &PluralConfig::default());
+    let _ = hung.on_ask(&[ALICE.to_string()], &HashMap::new()).await.expect("ask");
+    let lease: (Option<bool>,) = sqlx::query_as("SELECT next_fill_at > now() + interval '9 minutes' FROM plural_repos WHERE did = $1")
+        .bind(ALICE)
+        .fetch_one(p)
+        .await
+        .expect("row");
+    assert_eq!(lease.0, Some(true), "a new pending row carries a lease of about ten minutes");
+
+    // A row from before the lease: pending, never due.
+    exec(p, &format!("INSERT INTO plural_repos (did, state) VALUES ('{BOB}', 'pending')")).await;
+    assert_eq!(f.repair_orphans().await.expect("repair"), 1);
+    assert_eq!(f.repair_orphans().await.expect("repair"), 0, "a repaired row has a lease again");
+    pds.put(BOB, NSID_PRONOUNS, "self", json!({"n": 1}));
+    assert_eq!(f.claim_due().await.expect("claim"), 1, "the loop claims it");
+    for _ in 0..100 {
+        if repo_state(p, BOB).await.is_some_and(|(s, _)| s == "complete") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(repo_state(p, BOB).await.map(|(s, _)| s).as_deref(), Some("complete"));
+    db.drop_db().await;
+}
+
 /// T-P4 (§2.4, R1, R3, R4): the fill.
 #[tokio::test]
 async fn t_p4_the_fill() {
