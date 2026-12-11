@@ -361,7 +361,8 @@ pub const MEMBER_FOLLOWS: usize = 10_000;
 // listing only logs: they are not authorization facts. The gates are in
 // [`GATES`].
 const MEMBER_PUBLIC: [CollectionPlan; 10] = [
-    public(NSID_POST, Limit::Top(1000)),
+    // A member's whole post history, as Refract's member job lists it.
+    public(NSID_POST, Limit::All),
     public(NSID_REPOST, Limit::Top(1000)),
     public(NSID_FOLLOW, Limit::Top(MEMBER_FOLLOWS)),
     public(NSID_LIKE, Limit::Top(1000)),

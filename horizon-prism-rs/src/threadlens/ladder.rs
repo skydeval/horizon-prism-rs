@@ -190,15 +190,8 @@ impl Ladder {
             for uri in &left {
                 let author = uri_author(uri).unwrap_or_default();
                 let home = self.router.resolve_did(req, author).await;
-                // C4 (public-indexing design §11): unless the mode is On, a
-                // community author's posts are not stored, so the cascade is
-                // asked for them too. A restored author's post missing here
-                // takes the community path in every mode (refract design
-                // §7.5).
-                let restored = self.hydrator.refract_snapshot(req).await.is_restored(author);
-                if !(restored || !home.is_community() || !self.hydrator.scope().public_reads_local()) {
-                    continue;
-                }
+                // A post missing here is asked of the cascade in every mode:
+                // a local copy is never proof that a post is gone.
                 cascade.insert(uri.clone(), CascadeOutcome::Skipped);
                 // A record key an AppView may refuse goes alone, so it can
                 // fail only its own `getPosts`.

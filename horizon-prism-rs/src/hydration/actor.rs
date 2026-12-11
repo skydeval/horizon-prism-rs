@@ -491,9 +491,9 @@ impl Hydrator {
         self.profile_details(viewer, req, &mut ctx, started).await?;
         let mut view = ctx.view(&did, ProfileKind::Detailed);
         // Follows and posts are counted here only where this Prism stores
-        // the account's public records; elsewhere they come from the
-        // upstream view, when it answers.
-        if !self.stores_public_of(&did).await
+        // every one of the account's public records (breadth Full);
+        // elsewhere they come from the upstream view, when it answers.
+        if (!self.scope().public_reads_whole() || !self.stores_public_of(&did).await)
             && let Some(upstream) = self.upstream().profile(req, &did).await
         {
             for field in ["followsCount", "postsCount"] {
@@ -1106,7 +1106,8 @@ mod tests {
 
     /// Where this Prism doesn't store an account's public records, its
     /// profile's follows and posts counts come from the upstream view;
-    /// followers stay this Prism's. Where it does, all three are its own.
+    /// followers stay this Prism's. Community keeps only each account's
+    /// newest records, so it counts upstream too.
     #[tokio::test]
     async fn profile_counts_come_upstream_where_public_records_are_not_stored() {
         use std::sync::Arc;
@@ -1131,9 +1132,10 @@ mod tests {
         let v = h.get_profile(&Viewer::anonymous(), &req, ALICE).await.expect("db").expect("view");
         assert_eq!(counts(v.inner()), (json!(3), json!(40), json!(7)), "follows and posts upstream, followers local");
 
+        // Community On keeps the newest records only: still upstream.
         let h = hydrator_with(p, sets(), up);
         let v = h.get_profile(&Viewer::anonymous(), &req, ALICE).await.expect("db").expect("view");
-        assert_eq!(counts(v.inner()), (json!(3), json!(0), json!(0)), "stored here: all local");
+        assert_eq!(counts(v.inner()), (json!(3), json!(40), json!(7)), "community: follows and posts upstream");
         db.drop_db().await;
     }
 

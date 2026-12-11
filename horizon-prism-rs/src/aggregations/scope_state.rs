@@ -499,6 +499,15 @@ impl ScopeState {
         self.public_mode().is_on() && (self.public_breadth() != Breadth::Narrowing || self.trial_exit_mirror.load(Ordering::Acquire))
     }
 
+    /// Whether a public record missing from the local copy is gone rather
+    /// than not kept: the mode is On in breadth Full. Community keeps each
+    /// account's newest records only (the depth table), so a record not
+    /// stored here is read upstream.
+    #[must_use]
+    pub fn public_reads_whole(&self) -> bool {
+        self.public_mode().is_on() && self.public_breadth() == Breadth::Full
+    }
+
     /// The public-indexing breadth, read from the mirror without the guard.
     #[must_use]
     pub fn public_breadth(&self) -> Breadth {

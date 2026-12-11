@@ -999,7 +999,7 @@ async fn a_response_is_paged_by_a_sealed_cursor() {
 /// `bookmarked` and `activitySubscription` are left out. The chain above a
 /// blocked anchor is as the baseline names it.
 #[tokio::test]
-async fn an_s_authors_thread_takes_the_upstream_baseline_unless_the_mode_is_on() {
+async fn an_s_authors_thread_takes_the_upstream_baseline_in_every_mode() {
     use crate::hydration::testing::{FixedUpstream, hydrator_with_upstream_and_farsight, set_mode};
     use crate::indexing::PublicMode;
 
@@ -1044,9 +1044,9 @@ async fn an_s_authors_thread_takes_the_upstream_baseline_unless_the_mode_is_on()
     let l = ladder(h.clone(), &base, Arc::new(StubLookup::default()));
     let (req, viewer, key, cfg) = (Requester::test(), member(VIEWER_A), CursorKey::generated(), ThreadLensConfig::default());
 
-    // On: an S author's posts are all stored here, so a missing anchor has
-    // no baseline. The viewer fields are there.
-    assert_eq!(h.lens_baseline(&viewer, &req, &anchor, 0, 80, &Default::default()).await.expect("db"), None);
+    // On: a missing anchor still takes the upstream baseline (a local copy
+    // is never proof that a post is gone). The viewer fields are there.
+    assert!(h.lens_baseline(&viewer, &req, &anchor, 0, 80, &Default::default()).await.expect("db").is_some());
     assert_eq!(h.post_viewer(&viewer, std::slice::from_ref(&anchor)).await.expect("db")[&anchor]["bookmarked"], true);
     assert!(h.actor_viewer(&viewer, &[AUTHOR.to_string()]).await.expect("db").view(AUTHOR).get("activitySubscription").is_some());
 

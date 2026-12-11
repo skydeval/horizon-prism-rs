@@ -76,16 +76,11 @@ pub async fn add_reader_labels(ladder: &Ladder, req: &Requester, nodes: &mut [Le
         return;
     }
     // One `getPosts` per home network and 25 posts, as the ladder groups
-    // them, and with the ladder's rule for the community network (C4).
-    let public_on = h.scope().public_reads_local();
+    // them.
     let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
     for uri in wanted {
         let author = uri_author(&uri).unwrap_or_default();
         let home = ladder.router().resolve_did(req, author).await;
-        let restored = h.refract_snapshot(req).await.is_restored(author);
-        if !(restored || !home.is_community() || !public_on) {
-            continue;
-        }
         match groups.iter_mut().find(|(network, group)| *network == home.network_name && group.len() < GET_POSTS_MAX) {
             Some((_, group)) => group.push(uri),
             None => groups.push((home.network_name.clone(), vec![uri])),

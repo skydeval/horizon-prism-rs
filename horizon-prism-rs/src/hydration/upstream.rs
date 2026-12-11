@@ -494,16 +494,11 @@ impl RealUpstreamSource {
         (d.network_name, community)
     }
 
-    /// Cascade call for a subject DID, skipped for the community network
-    /// while the public-indexing mode is On. Unless it is On, a community
-    /// author's public records are not stored here, so the networks in
-    /// cascade order are asked (C4, public-indexing design §11).
+    /// Cascade call for a subject DID. Reached for what is not stored here,
+    /// so it is asked in every mode: a local copy is never proof that a
+    /// record is gone.
     async fn cascade(&self, req: &Requester, did: &str, call: Call<'_>) -> Option<Value> {
-        let (home, community) = self.home(req, did).await;
-        let on = self.scope.as_ref().is_none_or(ScopeState::public_reads_local);
-        if community && on {
-            return None;
-        }
+        let (home, _) = self.home(req, did).await;
         self.cascade.fetch(req, home.as_deref(), call).await.hit()
     }
 
@@ -1337,10 +1332,11 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    /// C4 (public-indexing design §11): a community DID's public reads skip
-    /// the cascade while the mode is On, and go to it otherwise.
+    /// A community DID's public reads that reach the upstream go to the
+    /// cascade in every mode: a local copy is never proof that a record is
+    /// gone.
     #[tokio::test]
-    async fn community_reads_go_to_the_cascade_unless_the_mode_is_on() {
+    async fn community_reads_go_to_the_cascade_in_every_mode() {
         use crate::aggregations::ScopeSets;
         use crate::config::ScopePolicy;
         use crate::indexing::{PublicMode, PublicState};
@@ -1369,18 +1365,15 @@ mod tests {
             let sets = ScopeSets { public: PublicState { mode, generation: 1, last_fill_since: None, ..PublicState::default() }, ..ScopeSets::default() };
             ScopeState::new(sets, ScopePolicy::MembersAndOneHop, 10_000)
         };
-        // Each read is its own request: building the clients is slow on a busy
-        // machine and must not use up the request's deadline.
-        // On, or no scope given: the record from Slingshot, no AppView call.
-        for up in [community(None), community(Some(scope_in(PublicMode::On)))] {
-            assert_eq!(up.profile(&Requester::test(), LOCAL).await.expect("profile")["displayName"], "Outsider");
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        // Any other mode: the cascade answers.
-        for (i, mode) in [PublicMode::Filling, PublicMode::Draining, PublicMode::Off, PublicMode::Held].into_iter().enumerate() {
+        // No scope given: the cascade answers. A fresh request each time,
+        // so no share runs dry.
+        assert_eq!(community(None).profile(&Requester::test(), LOCAL).await.expect("profile")["displayName"], "From AppView");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Every mode, On included: the cascade answers.
+        for (i, mode) in [PublicMode::On, PublicMode::Filling, PublicMode::Draining, PublicMode::Off, PublicMode::Held].into_iter().enumerate() {
             let up = community(Some(scope_in(mode)));
             assert_eq!(up.profile(&Requester::test(), LOCAL).await.expect("profile")["displayName"], "From AppView", "{mode:?}");
-            assert_eq!(calls.load(Ordering::SeqCst), i + 1, "{mode:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), i + 2, "{mode:?}");
         }
     }
 

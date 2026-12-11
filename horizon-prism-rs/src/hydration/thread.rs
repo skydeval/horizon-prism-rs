@@ -496,9 +496,9 @@ impl Hydrator {
         let parent_height = parent_height.min(1000);
         let anchor = self.load_posts(&[uri.to_string()]).await?;
         let Some(anchor_row) = anchor.get(uri) else {
-            let author = uri_author(uri).unwrap_or_default().to_string();
-            if !self.stores_public_of(&author).await
-                && self.gate(req, uri).await?.listable()
+            // Not stored here: asked upstream in every mode, as a local copy
+            // is never proof that a post is gone.
+            if self.gate(req, uri).await?.listable()
                 && let Some((v, source)) = match memo {
                     Some(cell) => cell.get_or_init(|| self.upstream().post_thread(req, uri, depth, parent_height)).await.clone(),
                     None => self.upstream().post_thread(req, uri, depth, parent_height).await,
@@ -544,12 +544,6 @@ impl Hydrator {
                 next = row.reply_parent_uri.clone();
                 uris.push(p);
                 continue;
-            }
-            // An in-scope author's posts are all stored while the mode is
-            // On: this one is gone.
-            if self.stores_public_of(uri_author(&p).unwrap_or_default()).await {
-                uris.push(p);
-                break;
             }
             if fetches_left == 0 {
                 remote.cut = Some(p);
@@ -631,9 +625,7 @@ impl Hydrator {
                     if wanted.len() >= room {
                         break;
                     }
-                    // A reply by an in-scope author would be a local row
-                    // while the mode is On.
-                    if uris.contains(&kid) || wanted.iter().any(|(_, k)| *k == kid) || self.stores_public_of(uri_author(&kid).unwrap_or_default()).await {
+                    if uris.contains(&kid) || wanted.iter().any(|(_, k)| *k == kid) {
                         continue;
                     }
                     wanted.push((parent.clone(), kid));
@@ -869,11 +861,11 @@ mod tests {
         db.drop_db().await;
     }
 
-    /// T-16 (public-indexing design §9.1): while the mode is On, an S
-    /// author's missing parent is gone; in Filling it is fetched, since
-    /// the fill may not have stored it yet.
+    /// An S author's missing parent is fetched in every mode: community
+    /// keeps each account's newest posts only, and a local copy is never
+    /// proof that a post is gone.
     #[tokio::test]
-    async fn a_missing_s_author_parent_is_fetched_unless_the_mode_is_on() {
+    async fn a_missing_s_author_parent_is_fetched_in_every_mode() {
         use std::sync::Arc;
 
         use crate::hydration::testing::{FixedUpstream, hydrator_with, set_mode};
@@ -902,8 +894,7 @@ mod tests {
         let (anon, req) = (Viewer::anonymous(), Requester::test());
 
         let t = h.get_post_thread(&anon, &req, &anchor, 0, 80).await.expect("db").expect("view");
-        assert_eq!(t.inner()["thread"]["parent"]["$type"], "app.bsky.feed.defs#notFoundPost", "On: stored if it exists");
-        assert_eq!(t.inner()["thread"]["parent"]["uri"], json!(parent));
+        assert_eq!(t.inner()["thread"]["parent"]["post"]["record"]["text"], "parent", "On: a local copy is no proof it is gone, so it is fetched");
         set_mode(h.scope(), PublicMode::Filling).await;
         let t = h.get_post_thread(&anon, &req, &anchor, 0, 80).await.expect("db").expect("view");
         assert_eq!(t.inner()["thread"]["parent"]["post"]["record"]["text"], "parent", "Filling: fetched");
