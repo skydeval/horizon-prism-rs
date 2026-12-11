@@ -648,6 +648,47 @@ impl Hydrator {
             }
         }
 
+        // The upstream AppView's replies, in every mode: a check on the local
+        // rows and Constellation's listing, either of which can lag
+        // (Constellation by hours). A reply it shows that is missing here is
+        // added under the parent its record names.
+        if depth > 0 && !req.spent() {
+            let up = match memo {
+                Some(cell) => cell.get_or_init(|| self.upstream().post_thread(req, uri, depth, parent_height)).await.clone(),
+                None => self.upstream().post_thread(req, uri, depth, parent_height).await,
+            };
+            if let Some((v, source)) = up {
+                let (v, report, _) = self.normalized(viewer, req, v).await?;
+                let mut adopted: Vec<String> = Vec::new();
+                let mut queue: Vec<&Value> = vec![&v["thread"]];
+                while let Some(node) = queue.pop() {
+                    let Some(parent) = node.pointer("/post/uri").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    for reply in node.get("replies").and_then(Value::as_array).into_iter().flatten() {
+                        let Some(kid) = reply.pointer("/post/uri").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if !uris.iter().any(|u| u == kid) {
+                            if uris.len() >= max_nodes || is_private_uri(kid) || reply_parent(&reply["post"]).as_deref() != Some(parent) {
+                                continue;
+                            }
+                            remote.views.insert(kid.to_string(), reply["post"].clone());
+                            children.entry(parent.to_string()).or_default().push(kid.to_string());
+                            uris.push(kid.to_string());
+                            adopted.push(kid.to_string());
+                        }
+                        queue.push(reply);
+                    }
+                }
+                if source == ViewSource::Cascade
+                    && let Some(scope) = crate::appview_clients::accept_labelers::current()
+                {
+                    scope.mark_labelled(adopted.into_iter().filter(|u| report.labelled.contains(u)));
+                }
+            }
+        }
+
         let mut ctx = self.thread_post_context(viewer, req, &uris, CountMode::List, uri_author(uri).unwrap_or_default()).await?;
         let anchor_counts = self
             .constellation_counts(req, std::slice::from_ref(&uri.to_string()), CountMode::Sync { started })
@@ -858,6 +899,64 @@ mod tests {
         assert_eq!(uris, [local.as_str(), far("reply").as_str()]);
         // A fetched reply's own replies are listed and fetched too.
         assert_eq!(replies[1]["replies"][0]["post"]["uri"], json!(far("deep")));
+        db.drop_db().await;
+    }
+
+    /// A reply the upstream AppView shows is added when neither the local
+    /// rows nor Constellation have it yet (Constellation can run hours
+    /// behind), in every mode.
+    #[tokio::test]
+    async fn replies_the_appview_shows_are_added_when_constellation_lags() {
+        use std::sync::Arc;
+
+        use crate::hydration::testing::{FixedUpstream, hydrator_with, set_mode};
+        use crate::indexing::PublicMode;
+
+        let Some(db) = fresh_db("hydration_thread_upstream_replies").await else {
+            return;
+        };
+        let p = &db.pool;
+        actor(p, ALICE, "alice.test", "Alice").await;
+        let mut sets = ScopeSets::default();
+        sets.scope.insert(ALICE.into());
+        let outsider = "did:plc:oooooooooooooooooooooooo";
+        let far = |rkey: &str| format!("at://{outsider}/app.bsky.feed.post/{rkey}");
+        let anchor = post(p, ALICE, "3kaaaaaaaaaa2", "anchor", None, None).await;
+        let local = post(p, ALICE, "3kaaaaaaaaaa3", "local", Some(&anchor), Some(&anchor)).await;
+        let view = |uri: &str, did: &str, parent: &str| {
+            json!({"$type": "app.bsky.feed.defs#postView", "uri": uri, "cid": "bafy",
+                   "author": {"did": did, "handle": "x.example", "viewer": {}, "labels": []},
+                   "record": {"$type": "app.bsky.feed.post", "text": uri, "createdAt": "2026-09-26T00:00:00Z",
+                              "reply": {"parent": {"uri": parent, "cid": "c"}, "root": {"uri": anchor, "cid": "c"}}},
+                   "indexedAt": "2026-09-26T00:00:00Z", "viewer": {}, "labels": []})
+        };
+        let node = |post: Value, replies: Vec<Value>| json!({"$type": "app.bsky.feed.defs#threadViewPost", "post": post, "replies": replies});
+        let mut anchor_view = view(&anchor, ALICE, "x");
+        anchor_view["record"].as_object_mut().expect("record").remove("reply");
+        let deep = node(view(&far("deep"), outsider, &far("reply")), vec![]);
+        // `stray` sits under the anchor, but its record replies elsewhere.
+        let thread = node(
+            anchor_view,
+            vec![
+                node(view(&local, ALICE, &anchor), vec![]),
+                node(view(&far("reply"), outsider, &anchor), vec![deep]),
+                node(view(&far("stray"), outsider, &far("elsewhere")), vec![]),
+            ],
+        );
+        let mut up = FixedUpstream::default();
+        up.threads.insert(anchor.clone(), json!({"thread": thread}));
+        let h = hydrator_with(p, sets, Arc::new(up));
+        let anon = Viewer::anonymous();
+
+        for mode in [PublicMode::On, PublicMode::Filling] {
+            set_mode(h.scope(), mode).await;
+            let req = Requester::test();
+            let t = h.get_post_thread(&anon, &req, &anchor, 6, 80).await.expect("db").expect("view");
+            let replies = t.inner()["thread"]["replies"].as_array().expect("replies").clone();
+            let uris: Vec<&str> = replies.iter().filter_map(|r| r["post"]["uri"].as_str()).collect();
+            assert_eq!(uris, [local.as_str(), far("reply").as_str()], "{mode:?}");
+            assert_eq!(replies[1]["replies"][0]["post"]["uri"], json!(far("deep")), "{mode:?}");
+        }
         db.drop_db().await;
     }
 
