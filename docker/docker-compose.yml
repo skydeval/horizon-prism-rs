@@ -62,8 +62,13 @@ services:
     image: redis:7-alpine
     # AOF keeps the stream and the sidecars' cursor keys across restarts.
     # noeviction: an evicted cursor key silently resumes a sidecar from live tip.
+    # save "": no RDB snapshots. The AOF already covers restarts, and the
+    # default rules would rewrite the whole dataset every minute under the
+    # firehose's write rate.
     command:
       - redis-server
+      - --save
+      - ""
       - --appendonly
       - "yes"
       - --appendfsync
