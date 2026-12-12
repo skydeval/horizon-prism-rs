@@ -426,7 +426,7 @@ async fn farsight_list_blocks_lift_while_the_subscriber_follows() {
     assert!(answers[DAVE].inbound.list.is_some() && answers[DAVE].outbound.list.is_some(), "no follow: both stay");
 
     let mut blockers: HashMap<String, String> = [BOB, CAROL].into_iter().map(|d| (d.to_string(), LIST.to_string())).collect();
-    super::interactions::lift_followed_inbound(p, MEMBER, &mut blockers).await;
+    super::interactions::lift_followed_inbound(p, MEMBER, &mut blockers, super::interactions::Follows::Any).await;
     assert_eq!(blockers.keys().collect::<Vec<_>>(), [CAROL], "only a blocker that follows the member is lifted");
     db.drop_db().await;
 }

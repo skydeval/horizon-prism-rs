@@ -125,7 +125,16 @@ const ACTOR_COUNTS_SQL: &str = "SELECT u.did, c.followers_count FROM unnest($1::
 /// `modlist` (the reference's collection compared) that has a `list_items`
 /// row for `me`. Never while the list's subscriber follows `me` (the list
 /// follow exemption, `private_tier::subscriber_follows`).
-static INBOUND_LIST_BLOCKS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+static INBOUND_LIST_BLOCKS_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| inbound_list_blocks_sql(&crate::private_tier::subscriber_follows("ba.did", "$1")));
+
+/// [`INBOUND_LIST_BLOCKS_SQL`] for a public answer (`getRelationships`,
+/// which anyone may ask about anyone): only a stored public follow lifts a
+/// list block, so the answer never reveals an Umbrae follow.
+static INBOUND_LIST_BLOCKS_PUBLIC_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| inbound_list_blocks_sql(&crate::private_tier::follow_edge("ba.did", "$1")));
+
+fn inbound_list_blocks_sql(follows: &str) -> String {
     format!(
         "SELECT DISTINCT ON (ba.did) ba.did, at_uri(l.author, $3::smallint, l.rkey) \
          FROM list_items i \
@@ -133,10 +142,9 @@ static INBOUND_LIST_BLOCKS_SQL: std::sync::LazyLock<String> = std::sync::LazyLoc
          JOIN list_blocks b ON b.subj_coll = $3 AND b.subj_author = l.author AND b.subj_rkey = l.rkey \
          JOIN dids ba ON ba.id = b.author \
          WHERE i.subject = (SELECT id FROM dids WHERE did = $1) AND ba.did = ANY($2) AND ba.did <> $1 AND NOT {follows} \
-         ORDER BY ba.did, b.created_at, b.rkey",
-        follows = crate::private_tier::subscriber_follows("ba.did", "$1"),
+         ORDER BY ba.did, b.created_at, b.rkey"
     )
-});
+}
 
 /// The interaction rule for this moment, for a caller with no hydrator
 /// (a background job). Outside breadth Full (or not On) everything reads
@@ -227,10 +235,24 @@ impl super::Hydrator {
     ///
     /// Database errors.
     pub(crate) async fn local_inbound_list_blocks(&self, me: &str, dids: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
+        self.inbound_list_blocks_by(&INBOUND_LIST_BLOCKS_SQL, me, dids).await
+    }
+
+    /// [`Self::local_inbound_list_blocks`] for a public answer: only a
+    /// public follow lifts a list block.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn local_inbound_list_blocks_public(&self, me: &str, dids: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
+        self.inbound_list_blocks_by(&INBOUND_LIST_BLOCKS_PUBLIC_SQL, me, dids).await
+    }
+
+    async fn inbound_list_blocks_by(&self, sql: &str, me: &str, dids: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
         if dids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows: Vec<(String, String)> = sqlx::query_as(&INBOUND_LIST_BLOCKS_SQL)
+        let rows: Vec<(String, String)> = sqlx::query_as(sql)
             .bind(me)
             .bind(dids)
             .bind(crate::db::ids::COLL_LIST)
@@ -304,18 +326,29 @@ pub(crate) async fn local_pair_blocks(pool: &sqlx::PgPool, of: &str, others: &[S
     Ok(out)
 }
 
-/// Of `others`, `(those that follow me, those me follows)` as the list
-/// follow exemption counts a follow (`private_tier::subscriber_follows`),
-/// in one statement.
-async fn follows_with(pool: &sqlx::PgPool, me: &str, others: &[String]) -> Result<(HashSet<String>, HashSet<String>), sqlx::Error> {
+/// Which follows lift a list block in an answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Follows {
+    /// As the list follow exemption counts a follow
+    /// (`private_tier::subscriber_follows`): public, or an Umbrae follow in
+    /// the subscriber's only-me space.
+    Any,
+    /// A stored public follow only: for an answer anyone may ask for
+    /// (`getRelationships`), which must never reveal an Umbrae follow.
+    Public,
+}
+
+/// Of `others`, `(those that follow me, those me follows)` as `which`
+/// counts a follow, in one statement.
+async fn follows_with(pool: &sqlx::PgPool, me: &str, others: &[String], which: Follows) -> Result<(HashSet<String>, HashSet<String>), sqlx::Error> {
     if others.is_empty() {
         return Ok((HashSet::new(), HashSet::new()));
     }
-    let sql = format!(
-        "SELECT u.d, {}, {} FROM unnest($2::text[]) AS u (d)",
-        crate::private_tier::subscriber_follows("u.d", "$1"),
-        crate::private_tier::subscriber_follows("$1", "u.d"),
-    );
+    let edge = |a: &str, b: &str| match which {
+        Follows::Any => crate::private_tier::subscriber_follows(a, b),
+        Follows::Public => crate::private_tier::follow_edge(a, b),
+    };
+    let sql = format!("SELECT u.d, {}, {} FROM unnest($2::text[]) AS u (d)", edge("u.d", "$1"), edge("$1", "u.d"));
     let rows: Vec<(String, bool, bool)> = sqlx::query_as(&sql).bind(me).bind(others).fetch_all(pool).await?;
     let mut follow_me = HashSet::new();
     let mut i_follow = HashSet::new();
@@ -332,11 +365,12 @@ async fn follows_with(pool: &sqlx::PgPool, me: &str, others: &[String]) -> Resul
 
 /// The list follow exemption on inbound list blocks read elsewhere
 /// (Farsight): takes out of `blockers` (blocker → list) every account
-/// that follows `me`. Read on each request, after any cache, so an
-/// unfollow applies the list again at once. A failed read lifts nothing.
-pub(crate) async fn lift_followed_inbound(pool: &sqlx::PgPool, me: &str, blockers: &mut HashMap<String, String>) {
+/// that follows `me`, as `which` counts a follow. Read on each request,
+/// after any cache, so an unfollow applies the list again at once. A
+/// failed read lifts nothing.
+pub(crate) async fn lift_followed_inbound(pool: &sqlx::PgPool, me: &str, blockers: &mut HashMap<String, String>, which: Follows) {
     let dids: Vec<String> = blockers.keys().cloned().collect();
-    match follows_with(pool, me, &dids).await {
+    match follows_with(pool, me, &dids, which).await {
         Ok((follow_me, _)) => blockers.retain(|did, _| !follow_me.contains(did)),
         Err(error) => tracing::warn!(event = "list_follow_lift_failed", %error, "reading follows for the list follow exemption failed; list blocks stay"),
     }
@@ -351,7 +385,7 @@ pub(crate) async fn lift_followed_pairs(pool: &sqlx::PgPool, me: &str, answers: 
     if dids.is_empty() {
         return;
     }
-    match follows_with(pool, me, &dids).await {
+    match follows_with(pool, me, &dids, Follows::Any).await {
         Ok((follow_me, i_follow)) => {
             for (did, answer) in answers.iter_mut() {
                 if follow_me.contains(did) {

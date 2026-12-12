@@ -177,6 +177,28 @@ async fn a_follow_lifts_an_own_block_list() {
     w.db.drop_db().await;
 }
 
+/// A public answer (`getRelationships`) is lifted by a public follow only:
+/// Erin's Umbrae follow of Bob lifts her list block of him for every other
+/// read, never for one anyone may ask for.
+#[tokio::test]
+async fn an_umbrae_follow_never_lifts_a_public_answer() {
+    use crate::hydration::interactions::{Follows, lift_followed_inbound};
+    let Some(w) = world("umbrae_list_follows_public_answer").await else { return };
+    let blockers = || [(ERIN.to_string(), w.list.clone())].into_iter().collect::<std::collections::HashMap<_, _>>();
+    w.umbrae_follow().await;
+    let mut public = blockers();
+    lift_followed_inbound(&w.u.pool, BOB, &mut public, Follows::Public).await;
+    assert!(public.contains_key(ERIN), "an Umbrae follow is not shown in a public answer");
+    let mut any = blockers();
+    lift_followed_inbound(&w.u.pool, BOB, &mut any, Follows::Any).await;
+    assert!(any.is_empty(), "it lifts the list for Bob's own reads");
+    w.follow(ERIN, BOB).await;
+    let mut public = blockers();
+    lift_followed_inbound(&w.u.pool, BOB, &mut public, Follows::Public).await;
+    assert!(public.is_empty(), "a public follow lifts a public answer");
+    w.db.drop_db().await;
+}
+
 /// Alice's mod list subscribed by Erin, as a block then as a mute: Erin's
 /// follow lifts each, and the unfollow applies each again.
 #[tokio::test]

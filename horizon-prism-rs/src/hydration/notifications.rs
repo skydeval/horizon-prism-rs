@@ -492,7 +492,7 @@ impl Hydrator {
             let blockers: Vec<String> = match &lookup {
                 Some(lookup) => {
                     let mut by_list = lookup.inbound_list_blocks(me, &authors, &std::collections::HashSet::new()).await;
-                    super::interactions::lift_followed_inbound(self.pool(), me, &mut by_list).await;
+                    super::interactions::lift_followed_inbound(self.pool(), me, &mut by_list, super::interactions::Follows::Any).await;
                     by_list.into_keys().collect()
                 }
                 None => self.local_inbound_list_blocks(me, &authors).await?.into_keys().collect(),
@@ -619,7 +619,7 @@ impl Hydrator {
             } else if let Some(lookup) = ready_lookup {
                 lookup.set_no_fallback();
                 let mut by_list = lookup.inbound_list_blocks(me, &authors, &std::collections::HashSet::new()).await;
-                super::interactions::lift_followed_inbound(self.pool(), me, &mut by_list).await;
+                super::interactions::lift_followed_inbound(self.pool(), me, &mut by_list, super::interactions::Follows::Any).await;
                 by_list.into_keys().collect()
             } else if let Some(b) = blocks {
                 b.round(&authors).await;

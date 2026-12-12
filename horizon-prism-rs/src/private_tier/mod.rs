@@ -48,7 +48,7 @@ pub(crate) mod readiness;
 pub(crate) mod retention;
 pub(crate) mod root_gates;
 mod schema;
-pub(crate) use schema::subscriber_follows;
+pub(crate) use schema::{follow_edge, subscriber_follows};
 mod stages;
 pub(crate) mod stats;
 pub(crate) mod umbrae;

@@ -1264,7 +1264,7 @@ impl Hydrator {
         } else if let Some(lookup) = crate::xrpc::backstop::farsight() {
             let direct: HashSet<String> = out.blocking.keys().chain(&out.blocked_by).cloned().collect();
             let mut by_list = lookup.inbound_list_blocks(me, dids, &direct).await;
-            interactions::lift_followed_inbound(p, me, &mut by_list).await;
+            interactions::lift_followed_inbound(p, me, &mut by_list, interactions::Follows::Any).await;
             out.blocked_by.extend(by_list.into_keys());
         }
         for (did, scope) in mutes {

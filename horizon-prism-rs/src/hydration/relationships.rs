@@ -128,7 +128,7 @@ impl Hydrator {
                  ORDER BY i.subject, b.created_at, b.rkey",
                 crate::db::ids::COLL_LISTBLOCK,
                 crate::db::ids::COLL_LIST,
-                follows = crate::private_tier::subscriber_follows("$1", "sd.did"),
+                follows = crate::private_tier::follow_edge("$1", "sd.did"),
             ))
             .bind(&actor)
             .bind(&dids)
@@ -147,13 +147,13 @@ impl Hydrator {
         // Once full indexing holds every block and list (the interaction
         // rule), from stored rows.
         let blocked_by_list: Pairs = match self.farsight().filter(|_| member) {
-            _ if local_lists => self.local_inbound_list_blocks(&actor, &dids).await?,
+            _ if local_lists => self.local_inbound_list_blocks_public(&actor, &dids).await?,
             Some(farsight) => {
                 let (mut lists, complete) = farsight.request(req).relationship_lists(&actor, &dids, self.cache()).await;
                 if !complete {
                     metrics::counter!(METRIC_PARTIAL).increment(1);
                 }
-                super::interactions::lift_followed_inbound(self.pool(), &actor, &mut lists).await;
+                super::interactions::lift_followed_inbound(self.pool(), &actor, &mut lists, super::interactions::Follows::Public).await;
                 lists
             }
             None => Pairs::new(),
