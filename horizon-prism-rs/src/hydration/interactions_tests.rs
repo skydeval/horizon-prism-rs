@@ -330,3 +330,103 @@ async fn pair_blocks_read_stored_rows_once_blocks_and_lists_are_complete() {
     assert_eq!(by_list().await, Some(json!(member_block)));
     db.drop_db().await;
 }
+
+/// The list follow exemption on stored rows: a list block never applies
+/// while its subscriber follows the other side, each way, and an unfollow
+/// applies it again at once. A direct block is never lifted.
+#[tokio::test]
+async fn stored_list_blocks_lift_while_the_subscriber_follows() {
+    let Some(db) = fresh_db("hydration_list_follow_exemption").await else {
+        return;
+    };
+    let p = &db.pool;
+    for (d, name) in [(MEMBER, "member"), (BOB, "bob"), (CAROL, "carol"), (DAVE, "dave")] {
+        actor(p, d, &format!("{name}.example"), name).await;
+    }
+    exec(p, &format!("INSERT INTO members (did, source, ready_at) VALUES ('{MEMBER}', 'admin', now()) ON CONFLICT DO NOTHING")).await;
+    use crate::test_support::graph::{block, follow};
+    use crate::test_support::records::{list, list_block, list_item};
+    // Bob and the member each block the other through Dave's moderation
+    // list. Carol blocks the member directly and follows it.
+    let modlist = list(p, DAVE, "3kaaaaaaaac12", "mods", "app.bsky.graph.defs#modlist").await;
+    list_item(p, DAVE, "3kaaaaaaaac13", &modlist, MEMBER).await;
+    list_item(p, DAVE, "3kaaaaaaaac14", &modlist, BOB).await;
+    list_block(p, BOB, "3kaaaaaaaac15", &modlist).await;
+    let member_block = list_block(p, MEMBER, "3kaaaaaaaac16", &modlist).await;
+    block(p, CAROL, MEMBER, "3kaaaaaaaac17").await;
+    follow(p, CAROL, MEMBER, "3kaaaaaaaac18").await;
+    histories(p, &[FullGroup::Blocks, FullGroup::Lists], true).await;
+    let h = hydrator_full(p, full_sets(), Arc::new(FixedUpstream::default()), None);
+    let others = [BOB.to_string(), CAROL.to_string()];
+    let blocking_by_list = || async {
+        let r = h.get_relationships(&Requester::test(), MEMBER, &[BOB.to_string()]).await.expect("db").expect("view");
+        r.inner()["relationships"][0].get("blockingByList").cloned()
+    };
+
+    let pairs = super::interactions::local_pair_blocks(p, MEMBER, &others).await.expect("pairs");
+    assert!(pairs[BOB].inbound.list.is_some() && pairs[BOB].outbound.list.is_some(), "no follows: both list blocks apply");
+    assert!(pairs[CAROL].inbound.direct, "a direct block stays while its author follows");
+    assert_eq!(h.local_inbound_list_blocks(MEMBER, &others).await.expect("db").get(BOB), Some(&modlist));
+
+    // Bob follows the member: Bob's list block of it is lifted; the
+    // member's of Bob still applies.
+    follow(p, BOB, MEMBER, "3kaaaaaaaac19").await;
+    let pairs = super::interactions::local_pair_blocks(p, MEMBER, &others).await.expect("pairs");
+    assert!(pairs[BOB].inbound.list.is_none() && pairs[BOB].outbound.list.is_some());
+    assert!(h.local_inbound_list_blocks(MEMBER, &others).await.expect("db").is_empty());
+    assert_eq!(blocking_by_list().await, Some(json!(member_block)));
+
+    // The member follows Bob too: nothing between them is a block.
+    follow(p, MEMBER, BOB, "3kaaaaaaaac1a").await;
+    let pairs = super::interactions::local_pair_blocks(p, MEMBER, &others).await.expect("pairs");
+    assert!(!pairs[BOB].any_block());
+    assert_eq!(blocking_by_list().await, None);
+    let cfg = crate::config::ThreadLensConfig::default();
+    let mut judge = crate::threadlens::verdict::Judge::new(p.clone(), MEMBER, None, &cfg).with_local_blocks(true);
+    judge.baseline(&others).await.expect("baseline");
+    use crate::threadlens::verdict::Verdict;
+    assert_eq!((judge.verdict(BOB), judge.verdict(CAROL)), (Some(Verdict::Clear), Some(Verdict::BlockingYou)));
+
+    // Every follow gone: both list blocks apply again at once.
+    exec(p, "DELETE FROM follows").await;
+    crate::counts::before_read(p).await;
+    let pairs = super::interactions::local_pair_blocks(p, MEMBER, &others).await.expect("pairs");
+    assert!(pairs[BOB].inbound.list.is_some() && pairs[BOB].outbound.list.is_some());
+    assert_eq!(h.local_inbound_list_blocks(MEMBER, &others).await.expect("db").get(BOB), Some(&modlist));
+    db.drop_db().await;
+}
+
+/// The list follow exemption on answers read elsewhere (Farsight): list
+/// blocks are lifted by a follow Prism holds, each way; a direct block
+/// never is.
+#[tokio::test]
+async fn farsight_list_blocks_lift_while_the_subscriber_follows() {
+    let Some(db) = fresh_db("hydration_list_follow_lift").await else {
+        return;
+    };
+    let p = &db.pool;
+    for (d, name) in [(MEMBER, "member"), (BOB, "bob"), (CAROL, "carol"), (DAVE, "dave")] {
+        actor(p, d, &format!("{name}.example"), name).await;
+    }
+    use std::collections::HashMap;
+
+    use crate::farsight::{PairAnswer, Relation};
+    use crate::test_support::graph::follow;
+    const LIST: &str = "at://did:plc:dddddddddddddddddddddddd/app.bsky.graph.list/3kaaaaaaaad12";
+    // Bob follows the member, the member follows Carol, nobody follows Dave.
+    follow(p, BOB, MEMBER, "3kaaaaaaaad13").await;
+    follow(p, MEMBER, CAROL, "3kaaaaaaaad14").await;
+    let listed = || Relation { direct: false, list: Some(LIST.to_string()) };
+    let both = || PairAnswer { inbound: listed(), outbound: listed(), vouched: true, unflagged: true };
+    let mut answers: HashMap<String, PairAnswer> = [(BOB, both()), (CAROL, both()), (DAVE, both())].into_iter().map(|(d, a)| (d.to_string(), a)).collect();
+    answers.get_mut(BOB).expect("bob").inbound.direct = true;
+    super::interactions::lift_followed_pairs(p, MEMBER, &mut answers).await;
+    assert!(answers[BOB].inbound.direct && answers[BOB].inbound.list.is_none() && answers[BOB].outbound.list.is_some(), "Bob's list lifted, his direct block kept");
+    assert!(answers[CAROL].inbound.list.is_some() && answers[CAROL].outbound.list.is_none(), "the member's list of Carol lifted");
+    assert!(answers[DAVE].inbound.list.is_some() && answers[DAVE].outbound.list.is_some(), "no follow: both stay");
+
+    let mut blockers: HashMap<String, String> = [BOB, CAROL].into_iter().map(|d| (d.to_string(), LIST.to_string())).collect();
+    super::interactions::lift_followed_inbound(p, MEMBER, &mut blockers).await;
+    assert_eq!(blockers.keys().collect::<Vec<_>>(), [CAROL], "only a blocker that follows the member is lifted");
+    db.drop_db().await;
+}

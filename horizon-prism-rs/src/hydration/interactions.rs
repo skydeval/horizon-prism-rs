@@ -123,14 +123,20 @@ const ACTOR_COUNTS_SQL: &str = "SELECT u.did, c.followers_count FROM unnest($1::
 /// Of `dids`, those that block `me` through a moderation list `me` is on,
 /// with the first such list: `list_blocks` naming a `lists` row of purpose
 /// `modlist` (the reference's collection compared) that has a `list_items`
-/// row for `me`.
-const INBOUND_LIST_BLOCKS_SQL: &str = "SELECT DISTINCT ON (ba.did) ba.did, at_uri(l.author, $3::smallint, l.rkey) \
-     FROM list_items i \
-     JOIN lists l ON l.author = i.author AND l.rkey = i.list_rkey AND l.purpose = $4 \
-     JOIN list_blocks b ON b.subj_coll = $3 AND b.subj_author = l.author AND b.subj_rkey = l.rkey \
-     JOIN dids ba ON ba.id = b.author \
-     WHERE i.subject = (SELECT id FROM dids WHERE did = $1) AND ba.did = ANY($2) AND ba.did <> $1 \
-     ORDER BY ba.did, b.created_at, b.rkey";
+/// row for `me`. Never while the list's subscriber follows `me` (the list
+/// follow exemption, `private_tier::subscriber_follows`).
+static INBOUND_LIST_BLOCKS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT DISTINCT ON (ba.did) ba.did, at_uri(l.author, $3::smallint, l.rkey) \
+         FROM list_items i \
+         JOIN lists l ON l.author = i.author AND l.rkey = i.list_rkey AND l.purpose = $4 \
+         JOIN list_blocks b ON b.subj_coll = $3 AND b.subj_author = l.author AND b.subj_rkey = l.rkey \
+         JOIN dids ba ON ba.id = b.author \
+         WHERE i.subject = (SELECT id FROM dids WHERE did = $1) AND ba.did = ANY($2) AND ba.did <> $1 AND NOT {follows} \
+         ORDER BY ba.did, b.created_at, b.rkey",
+        follows = crate::private_tier::subscriber_follows("ba.did", "$1"),
+    )
+});
 
 /// The interaction rule for this moment, for a caller with no hydrator
 /// (a background job). Outside breadth Full (or not On) everything reads
@@ -224,7 +230,7 @@ impl super::Hydrator {
         if dids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows: Vec<(String, String)> = sqlx::query_as(INBOUND_LIST_BLOCKS_SQL)
+        let rows: Vec<(String, String)> = sqlx::query_as(&INBOUND_LIST_BLOCKS_SQL)
             .bind(me)
             .bind(dids)
             .bind(crate::db::ids::COLL_LIST)
@@ -237,19 +243,30 @@ impl super::Hydrator {
 
 /// Between `$1` and each of `$2`, from stored rows: direct blocks and blocks
 /// through a moderation list, each way (`in`: the other blocks `$1`; `out`:
-/// `$1` blocks the other), with the list for a list block.
-const PAIR_BLOCKS_SQL: &str = "WITH me AS (SELECT id FROM dids WHERE did = $1), \
-       them AS (SELECT d.id, d.did FROM dids d WHERE d.did = ANY($2) AND d.did <> $1) \
-     SELECT t.did, true, NULL::text FROM them t JOIN blocks b ON b.author = t.id AND b.subject = (SELECT id FROM me) \
-     UNION ALL SELECT t.did, false, NULL::text FROM them t JOIN blocks b ON b.author = (SELECT id FROM me) AND b.subject = t.id \
-     UNION ALL SELECT t.did, true, at_uri(l.author, $3::smallint, l.rkey) FROM them t \
-       JOIN list_blocks lb ON lb.author = t.id AND lb.subj_coll = $3 \
-       JOIN lists l ON l.author = lb.subj_author AND l.rkey = lb.subj_rkey AND l.purpose = $4 \
-       JOIN list_items i ON i.author = l.author AND i.list_rkey = l.rkey AND i.subject = (SELECT id FROM me) \
-     UNION ALL SELECT t.did, false, at_uri(l.author, $3::smallint, l.rkey) FROM them t \
-       JOIN list_items i ON i.subject = t.id \
-       JOIN lists l ON l.author = i.author AND l.rkey = i.list_rkey AND l.purpose = $4 \
-       JOIN list_blocks lb ON lb.author = (SELECT id FROM me) AND lb.subj_coll = $3 AND lb.subj_author = l.author AND lb.subj_rkey = l.rkey";
+/// `$1` blocks the other), with the list for a list block. A list block
+/// never applies while its subscriber follows the other side (the list
+/// follow exemption, `private_tier::subscriber_follows`); a direct block
+/// always does.
+static PAIR_BLOCKS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "WITH me AS (SELECT id FROM dids WHERE did = $1), \
+           them AS (SELECT d.id, d.did FROM dids d WHERE d.did = ANY($2) AND d.did <> $1) \
+         SELECT t.did, true, NULL::text FROM them t JOIN blocks b ON b.author = t.id AND b.subject = (SELECT id FROM me) \
+         UNION ALL SELECT t.did, false, NULL::text FROM them t JOIN blocks b ON b.author = (SELECT id FROM me) AND b.subject = t.id \
+         UNION ALL SELECT t.did, true, at_uri(l.author, $3::smallint, l.rkey) FROM them t \
+           JOIN list_blocks lb ON lb.author = t.id AND lb.subj_coll = $3 \
+           JOIN lists l ON l.author = lb.subj_author AND l.rkey = lb.subj_rkey AND l.purpose = $4 \
+           JOIN list_items i ON i.author = l.author AND i.list_rkey = l.rkey AND i.subject = (SELECT id FROM me) \
+           WHERE NOT {they_follow} \
+         UNION ALL SELECT t.did, false, at_uri(l.author, $3::smallint, l.rkey) FROM them t \
+           JOIN list_items i ON i.subject = t.id \
+           JOIN lists l ON l.author = i.author AND l.rkey = i.list_rkey AND l.purpose = $4 \
+           JOIN list_blocks lb ON lb.author = (SELECT id FROM me) AND lb.subj_coll = $3 AND lb.subj_author = l.author AND lb.subj_rkey = l.rkey \
+           WHERE NOT {i_follow}",
+        they_follow = crate::private_tier::subscriber_follows("t.did", "$1"),
+        i_follow = crate::private_tier::subscriber_follows("$1", "t.did"),
+    )
+});
 
 /// The blocks between `of` and each of `others`, from stored rows, as the
 /// pair answers Farsight gives: every one of `others` is answered (a clean
@@ -265,7 +282,7 @@ pub(crate) async fn local_pair_blocks(pool: &sqlx::PgPool, of: &str, others: &[S
     if out.is_empty() {
         return Ok(out);
     }
-    let rows: Vec<(String, bool, Option<String>)> = sqlx::query_as(PAIR_BLOCKS_SQL)
+    let rows: Vec<(String, bool, Option<String>)> = sqlx::query_as(&PAIR_BLOCKS_SQL)
         .bind(of)
         .bind(others)
         .bind(crate::db::ids::COLL_LIST)
@@ -285,6 +302,68 @@ pub(crate) async fn local_pair_blocks(pool: &sqlx::PgPool, of: &str, others: &[S
         }
     }
     Ok(out)
+}
+
+/// Of `others`, `(those that follow me, those me follows)` as the list
+/// follow exemption counts a follow (`private_tier::subscriber_follows`),
+/// in one statement.
+async fn follows_with(pool: &sqlx::PgPool, me: &str, others: &[String]) -> Result<(HashSet<String>, HashSet<String>), sqlx::Error> {
+    if others.is_empty() {
+        return Ok((HashSet::new(), HashSet::new()));
+    }
+    let sql = format!(
+        "SELECT u.d, {}, {} FROM unnest($2::text[]) AS u (d)",
+        crate::private_tier::subscriber_follows("u.d", "$1"),
+        crate::private_tier::subscriber_follows("$1", "u.d"),
+    );
+    let rows: Vec<(String, bool, bool)> = sqlx::query_as(&sql).bind(me).bind(others).fetch_all(pool).await?;
+    let mut follow_me = HashSet::new();
+    let mut i_follow = HashSet::new();
+    for (did, theirs, mine) in rows {
+        if theirs {
+            follow_me.insert(did.clone());
+        }
+        if mine {
+            i_follow.insert(did);
+        }
+    }
+    Ok((follow_me, i_follow))
+}
+
+/// The list follow exemption on inbound list blocks read elsewhere
+/// (Farsight): takes out of `blockers` (blocker → list) every account
+/// that follows `me`. Read on each request, after any cache, so an
+/// unfollow applies the list again at once. A failed read lifts nothing.
+pub(crate) async fn lift_followed_inbound(pool: &sqlx::PgPool, me: &str, blockers: &mut HashMap<String, String>) {
+    let dids: Vec<String> = blockers.keys().cloned().collect();
+    match follows_with(pool, me, &dids).await {
+        Ok((follow_me, _)) => blockers.retain(|did, _| !follow_me.contains(did)),
+        Err(error) => tracing::warn!(event = "list_follow_lift_failed", %error, "reading follows for the list follow exemption failed; list blocks stay"),
+    }
+}
+
+/// The list follow exemption on pair answers read elsewhere (Farsight):
+/// an inbound list block is lifted while the other account follows `me`,
+/// an outbound one while `me` follows it. A direct block is never lifted.
+/// Read on each request, after any cache. A failed read lifts nothing.
+pub(crate) async fn lift_followed_pairs(pool: &sqlx::PgPool, me: &str, answers: &mut HashMap<String, crate::farsight::PairAnswer>) {
+    let dids: Vec<String> = answers.iter().filter(|(_, a)| a.inbound.list.is_some() || a.outbound.list.is_some()).map(|(d, _)| d.clone()).collect();
+    if dids.is_empty() {
+        return;
+    }
+    match follows_with(pool, me, &dids).await {
+        Ok((follow_me, i_follow)) => {
+            for (did, answer) in answers.iter_mut() {
+                if follow_me.contains(did) {
+                    answer.inbound.list = None;
+                }
+                if i_follow.contains(did) {
+                    answer.outbound.list = None;
+                }
+            }
+        }
+        Err(error) => tracing::warn!(event = "list_follow_lift_failed", %error, "reading follows for the list follow exemption failed; list blocks stay"),
+    }
 }
 
 /// A post's stored counts: likes, reposts, replies, quotes.

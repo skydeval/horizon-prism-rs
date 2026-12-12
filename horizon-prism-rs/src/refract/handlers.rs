@@ -254,7 +254,9 @@ impl Blocks {
             let Some(lookup) = &self.lookup else {
                 return false;
             };
-            lookup.pair_answers(&self.caller, &fresh, PairBudget { max_calls: u32::MAX, timeout: self.timeout }, None).await
+            let mut got = lookup.pair_answers(&self.caller, &fresh, PairBudget { max_calls: u32::MAX, timeout: self.timeout }, None).await;
+            crate::hydration::interactions::lift_followed_pairs(self.hydrator.pool(), &self.caller, &mut got.answers).await;
+            got
         };
         let mut changed = false;
         for did in fresh {

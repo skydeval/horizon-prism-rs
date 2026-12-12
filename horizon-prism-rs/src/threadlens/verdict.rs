@@ -357,7 +357,11 @@ impl Judge {
         }
         let budget = PairBudget { max_calls, timeout: self.round_timeout };
         match &self.lookup {
-            Some(lookup) => lookup.pair_answers(&self.viewer, others, budget, force).await,
+            Some(lookup) => {
+                let mut got = lookup.pair_answers(&self.viewer, others, budget, force).await;
+                crate::hydration::interactions::lift_followed_pairs(&self.pool, &self.viewer, &mut got.answers).await;
+                got
+            }
             None => PairAnswers::default(),
         }
     }

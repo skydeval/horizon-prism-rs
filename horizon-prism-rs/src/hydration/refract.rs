@@ -1039,7 +1039,8 @@ impl Hydrator {
         };
         let reader = farsight.request(req);
         reader.set_visitor();
-        let got = reader.pair_answers(of, others, crate::farsight::PairBudget { max_calls: u32::MAX, timeout: round }, None).await;
+        let mut got = reader.pair_answers(of, others, crate::farsight::PairBudget { max_calls: u32::MAX, timeout: round }, None).await;
+        super::interactions::lift_followed_pairs(self.pool(), of, &mut got.answers).await;
         for did in others {
             match got.answers.get(did) {
                 Some(answer) if !answer.inbound.is_block() && !answer.outbound.is_block() => {}

@@ -490,7 +490,11 @@ impl Hydrator {
             .fetch_all(self.pool())
             .await?;
             let blockers: Vec<String> = match &lookup {
-                Some(lookup) => lookup.inbound_list_blocks(me, &authors, &std::collections::HashSet::new()).await.into_keys().collect(),
+                Some(lookup) => {
+                    let mut by_list = lookup.inbound_list_blocks(me, &authors, &std::collections::HashSet::new()).await;
+                    super::interactions::lift_followed_inbound(self.pool(), me, &mut by_list).await;
+                    by_list.into_keys().collect()
+                }
                 None => self.local_inbound_list_blocks(me, &authors).await?.into_keys().collect(),
             };
             if !blockers.is_empty() {
@@ -614,7 +618,9 @@ impl Hydrator {
                 self.local_inbound_list_blocks(me, &authors).await?.into_keys().collect()
             } else if let Some(lookup) = ready_lookup {
                 lookup.set_no_fallback();
-                lookup.inbound_list_blocks(me, &authors, &std::collections::HashSet::new()).await.into_keys().collect()
+                let mut by_list = lookup.inbound_list_blocks(me, &authors, &std::collections::HashSet::new()).await;
+                super::interactions::lift_followed_inbound(self.pool(), me, &mut by_list).await;
+                by_list.into_keys().collect()
             } else if let Some(b) = blocks {
                 b.round(&authors).await;
                 authors.into_iter().filter(|a| b.blocked(a)).collect()
@@ -782,6 +788,10 @@ mod tests {
         let req = Requester::test();
         // Without a handle nothing is known of the list block.
         assert_eq!(h.unread_count(&me).await.expect("db").expect("view").inner()["count"], 3);
+        // Bob's follows of Alice are taken away first: a blocker that follows
+        // the viewer has its list block lifted (the list follow exemption).
+        exec(p, &format!("DELETE FROM follows WHERE author = (SELECT id FROM dids WHERE did = '{BOB}')")).await;
+        crate::counts::before_read(p).await;
         let selected = Selected::by_ip("203.0.113.9".parse().expect("ip"));
         selected.attach_farsight(farsight.request(&req));
         backstop::scope(selected, async {
@@ -789,6 +799,15 @@ mod tests {
             let l = h.list_notifications(&me, &req, 50, None, &[]).await.expect("db").expect("view");
             let authors: Vec<&str> = l.inner()["notifications"].as_array().expect("list").iter().map(|n| n["author"]["did"].as_str().expect("did")).collect();
             assert_eq!(authors, [CAROL]);
+        })
+        .await;
+        // Bob follows Alice again: his list block is lifted and his
+        // notifications count.
+        crate::test_support::graph::follow(p, BOB, ALICE, "4").await;
+        let selected = Selected::by_ip("203.0.113.9".parse().expect("ip"));
+        selected.attach_farsight(farsight.request(&req));
+        backstop::scope(selected, async {
+            assert_eq!(h.unread_count(&me).await.expect("db").expect("view").inner()["count"], 3);
         })
         .await;
         db.drop_db().await;

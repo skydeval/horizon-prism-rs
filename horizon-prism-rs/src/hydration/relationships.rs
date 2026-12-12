@@ -124,9 +124,11 @@ impl Hydrator {
                  JOIN dids sd ON sd.id = i.subject \
                  WHERE b.author = (SELECT id FROM dids WHERE did = $1) \
                    AND i.subject IN (SELECT id FROM dids WHERE did = ANY($2)) \
+                   AND NOT {follows} \
                  ORDER BY i.subject, b.created_at, b.rkey",
                 crate::db::ids::COLL_LISTBLOCK,
-                crate::db::ids::COLL_LIST
+                crate::db::ids::COLL_LIST,
+                follows = crate::private_tier::subscriber_follows("$1", "sd.did"),
             ))
             .bind(&actor)
             .bind(&dids)
@@ -147,10 +149,11 @@ impl Hydrator {
         let blocked_by_list: Pairs = match self.farsight().filter(|_| member) {
             _ if local_lists => self.local_inbound_list_blocks(&actor, &dids).await?,
             Some(farsight) => {
-                let (lists, complete) = farsight.request(req).relationship_lists(&actor, &dids, self.cache()).await;
+                let (mut lists, complete) = farsight.request(req).relationship_lists(&actor, &dids, self.cache()).await;
                 if !complete {
                     metrics::counter!(METRIC_PARTIAL).increment(1);
                 }
+                super::interactions::lift_followed_inbound(self.pool(), &actor, &mut lists).await;
                 lists
             }
             None => Pairs::new(),
@@ -258,12 +261,19 @@ mod tests {
         let v = v.inner();
         assert_eq!(v["actor"], ALICE);
         let r = v["relationships"].as_array().expect("relationships");
-        assert_eq!(r[0], json!({"$type": "app.bsky.graph.defs#relationship", "did": BOB, "following": follows, "followedBy": followed, "blockingByList": by_list}));
+        // Alice follows Bob, so her list block of him is lifted (the list
+        // follow exemption).
+        assert_eq!(r[0], json!({"$type": "app.bsky.graph.defs#relationship", "did": BOB, "following": follows, "followedBy": followed}));
         // A curate list does not block, and a list this AppView does not
         // serve locally is left out.
         assert_eq!(r[1], json!({"$type": "app.bsky.graph.defs#relationship", "did": CAROL, "blocking": blocks}));
         assert_eq!(r[2], json!({"$type": "app.bsky.graph.defs#relationship", "did": DAVE, "blockedBy": blocked}));
         assert_eq!(r[3], json!({"$type": "app.bsky.graph.defs#notFoundActor", "actor": "nobody.invalid", "notFound": true}));
+        // Unfollowed, the list block applies again at once.
+        exec(p, &format!("DELETE FROM follows WHERE author = (SELECT id FROM dids WHERE did = '{ALICE}')")).await;
+        crate::counts::before_read(p).await;
+        let v = h.get_relationships(&req, ALICE, &[BOB.to_string()]).await.expect("db").expect("view");
+        assert_eq!(v.inner()["relationships"][0]["blockingByList"], json!(by_list));
 
         let e = h.get_relationships(&req, "nobody.invalid", &[]).await.expect("db").expect_err("no actor");
         assert_eq!(e.error, "ActorNotFound");
