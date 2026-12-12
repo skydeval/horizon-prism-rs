@@ -82,6 +82,9 @@ released.
   those involving the moderator; audiences, mutes and takedowns still apply.
 - The Bans · Refract page works in place: tabs, filters, paging and every
   form update without leaving it. Its first tab is Communities.
+- `[firehose] dedupe = "auto"` is also on outside full once two or more
+  relays send whole copies. `firehose_dedupe_relays` and status's
+  `dedupe_relays` count them.
 
 ### Fixed
 

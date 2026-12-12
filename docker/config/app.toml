@@ -195,7 +195,7 @@ lane_batch = 64
 # in multi-row statements.
 bulk_arm = true
 # Copies of the same commit from several relays: "auto" drops repeats while
-# full runs; true or false forces it.
+# full runs or two or more relays send whole copies; true or false forces it.
 dedupe = "auto"
 dedupe_window_secs = 600
 dedupe_repos = 2000000

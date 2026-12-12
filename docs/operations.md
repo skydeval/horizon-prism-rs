@@ -37,7 +37,7 @@ Key metrics:
 | `full_group_history{group,state}` | 1 for each record group's history state: `crawling`, `paused`, `complete`. |
 | `full_crawl_repos_total{state,reason}`, `full_crawl_paused`, `full_crawl_car_bytes` | Crawled repositories by outcome; 1 while the crawl waits at the free-space floor; fetched repository sizes. |
 | `full_crawl_identity_reads_total{source}` | The crawl's account lookups: `plc`, `did_web`, `plc_export`. |
-| `firehose_dedupe_dropped_total{relay}`, `firehose_lane_queue_entries{lane}`, `firehose_lane_retries_total{lane,code}` | Copies of a commit already applied from another relay; each writer lane's queue; conflicts retried in a lane. |
+| `firehose_dedupe_dropped_total{relay}`, `firehose_dedupe_relays`, `firehose_lane_queue_entries{lane}`, `firehose_lane_retries_total{lane,code}` | Copies of a commit already applied from another relay; relays sending whole copies; each writer lane's queue; conflicts retried in a lane. |
 | `full_labels_lag_seconds{src}` | How far each subscribed labeler's stream is behind. |
 | `account_suspended_total{relay}` | Suspended or taken-down accounts a takedown relay reported. |
 | `identity_refresher_dropped_total` | Waiting handle checks dropped because the identity refresher's queue was over `identity.refresher_queue_max`. Account and deletion checks are never dropped. |

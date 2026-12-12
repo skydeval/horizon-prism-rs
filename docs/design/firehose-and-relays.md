@@ -31,6 +31,8 @@ Horizon-Prism learns about new records from relays. This doc covers how events g
 
 Every write is last-writer-wins on the commit's `rev`, so a copy no newer than what is stored changes nothing. Deletes leave short-lived tombstones, so a late copy of a create cannot bring a deleted record back.
 
+With `[firehose] dedupe`, a copy of a commit another relay already applied is dropped before it is written, so extra relays add coverage without adding writes. `"auto"` turns it on while full runs, or once two or more relays send whole copies (a relay counts while its copies arrived in the last `dedupe_window_secs`).
+
 ### Cursors and stale cursors
 
 - Each sidecar saves its relay cursor in Redis and resumes from it after a restart.
