@@ -1660,3 +1660,16 @@ fn counts_fold_options_are_checked() {
     let cfg = load("[counts]\nfold_interval_ms = 120000\n").expect("a long interval starts");
     assert_eq!(cfg.file.counts.fold_interval_ms, 120_000);
 }
+
+/// `"auto"` is on in Full, or with two or
+/// more relays sending whole or covered copies; `true`/`false` force it.
+#[test]
+fn dedupe_auto_follows_full_or_two_relays() {
+    assert!(Dedupe::Auto.on(true, 0) && Dedupe::Auto.on(true, 1), "Full keeps it on with one relay");
+    assert!(!Dedupe::Auto.on(false, 0) && !Dedupe::Auto.on(false, 1));
+    assert!(Dedupe::Auto.on(false, 2) && Dedupe::Auto.on(false, 3));
+    for (full, relays) in [(true, 0), (false, 0), (false, 3)] {
+        assert!(Dedupe::On.on(full, relays));
+        assert!(!Dedupe::Off.on(full, relays));
+    }
+}

@@ -45,6 +45,10 @@ fn t(n: u64) -> i64 {
 /// writer with a queue of `queue` messages.
 async fn outline_consumer(f: &Fixture, queue: u32) -> (Consumer, Outline, JoinHandle<()>) {
     let (mut c, _) = f.consumer().await;
+    // These tests' commits share one rev (`thread_outline::tests::REV`) and
+    // come from two relay labels, so `"auto"` would drop later ones as
+    // copies; dedupe is not what they test.
+    c.cfg.dedupe = crate::config::Dedupe::Off;
     c.writer = c.writer.clone().with_outline(true);
     let outline = Outline::new(ThreadOutlineConfig { enabled: true, queue_messages: queue, flush_ms: 20, ..ThreadOutlineConfig::default() });
     let (sender, rx) = outline.channel();

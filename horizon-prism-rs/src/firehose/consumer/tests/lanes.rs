@@ -240,7 +240,7 @@ async fn a_copy_of_an_applied_commit_is_dropped_once_the_original_committed() {
     f.cleanup().await;
 }
 
-/// Dedupe off (the default outside full): every copy is applied.
+/// Dedupe forced off: every copy is applied.
 #[tokio::test]
 async fn without_dedupe_every_copy_is_applied() {
     let repos = repos_in_distinct_lanes(4, 1);
@@ -249,6 +249,7 @@ async fn without_dedupe_every_copy_is_applied() {
         return;
     };
     f.cfg.writer_lanes = 4;
+    f.cfg.dedupe = Dedupe::Off;
     f.add(&post_commit(&repos[0], "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
     f.add(&post_commit(&repos[0], "3kaaaaaaaaab2", "3kaaaaaaaaab2", MICROCOSM), None).await;
     let (mut c, _) = f.consumer().await;
@@ -345,6 +346,101 @@ async fn three_relays_of_the_same_commits_drop_two_copies_of_three() {
     assert_eq!((w.window_entries, w.window_deduped), (9, 6), "the share covers only the batches read with dedupe on");
     assert_eq!((w.entries, w.deduped), (11, 6));
     assert_eq!(pending(&mut f).await, 0);
+    f.cleanup().await;
+}
+
+/// Outside Full, `"auto"` turns on once
+/// two whole relays have sent copies. The first round, read before either
+/// was seen, applies both copies; a later round applies each commit once,
+/// and the dropped copy still moves its relay's watermark.
+#[tokio::test]
+async fn auto_dedupes_outside_full_once_two_whole_relays_are_seen() {
+    let repos = repos_in_distinct_lanes(4, 2);
+    let opts = Options { members: repos.clone(), ..Options::default() };
+    let Some(mut f) = Fixture::new("fl_dedupe_auto_two", opts).await else {
+        return;
+    };
+    f.cfg.writer_lanes = 4;
+    assert_eq!(f.cfg.dedupe, Dedupe::Auto);
+    f.add(&post_commit(&repos[0], "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
+    f.add(&post_commit(&repos[0], "3kaaaaaaaaab2", "3kaaaaaaaaab2", MICROCOSM), None).await;
+    let (mut c, _) = f.consumer().await;
+    assert_ne!(c.writer.scope().public_breadth(), crate::indexing::Breadth::Full);
+    c.startup().await.expect("startup");
+    assert!(c.run_until(|c| c.throughput.processed >= 2, Duration::from_secs(10)).await);
+    assert_eq!(c.throughput.deduped, 0, "no relay was seen when the first round was read");
+    let w = c.tiers.board().writer();
+    assert_eq!((w.dedupe, w.dedupe_relays), (true, 2));
+    f.add(&post_commit(&repos[1], "3kaaaaaaaaab3", "3kaaaaaaaaab3", BSKY), None).await;
+    f.add(&post_commit(&repos[1], "3kaaaaaaaaab3", "3kaaaaaaaaab3", MICROCOSM), None).await;
+    assert!(c.run_until(|c| c.throughput.processed >= 4, Duration::from_secs(10)).await);
+    assert_eq!(c.throughput.deduped, 1, "the second relay's copy is dropped");
+    assert!(posts::stored(&f.db.pool, &post_uri(&repos[1], "3kaaaaaaaaab3")).await);
+    assert!(c.watermarks.get("microcosm").is_some());
+    assert_eq!(pending(&mut f).await, 0);
+    f.cleanup().await;
+}
+
+/// One whole relay and one set aside (an old filtering sidecar):
+/// `"auto"` stays off outside Full, and every copy is applied.
+#[tokio::test]
+async fn auto_stays_off_with_one_whole_relay() {
+    let repos = repos_in_distinct_lanes(4, 2);
+    let opts = Options { members: repos.clone(), ..Options::default() };
+    let Some(mut f) = Fixture::new("fl_dedupe_auto_one", opts).await else {
+        return;
+    };
+    f.cfg.writer_lanes = 4;
+    f.cfg.old_filtered_relays = vec!["microcosm".to_string()];
+    for (i, repo) in repos.iter().enumerate() {
+        let rev = format!("3kaaaaaaaaab{}", i + 2);
+        f.add(&post_commit(repo, &rev, &rev, BSKY), None).await;
+        f.add(&post_commit(repo, &rev, &rev, MICROCOSM), None).await;
+    }
+    let (mut c, _) = f.consumer().await;
+    c.startup().await.expect("startup");
+    assert!(c.run_until(|c| c.throughput.processed >= 2, Duration::from_secs(10)).await);
+    f.add(&post_commit(&repos[0], "3kaaaaaaaaab5", "3kaaaaaaaaab5", BSKY), None).await;
+    f.add(&post_commit(&repos[0], "3kaaaaaaaaab5", "3kaaaaaaaaab5", MICROCOSM), None).await;
+    assert!(c.run_until(|c| c.throughput.processed >= 6, Duration::from_secs(10)).await);
+    assert_eq!(c.throughput.deduped, 0);
+    let w = c.tiers.board().writer();
+    assert_eq!((w.dedupe, w.dedupe_relays), (false, 1));
+    f.cleanup().await;
+}
+
+/// The scope case. With dedupe on outside Full, X's first copy is
+/// read while X is outside S and stores nothing; X then enters S; the
+/// second relay's copy is a duplicate and is dropped. What X wrote before
+/// entering S is the `scope` backfill's to fetch, as it is for a one-relay
+/// instance.
+#[tokio::test]
+async fn a_copy_read_before_its_author_entered_scope_drops_the_later_copy() {
+    let repos = repos_in_distinct_lanes(4, 2);
+    let (m, x) = (repos[0].clone(), repos[1].clone());
+    let opts = Options { members: vec![m.clone()], ..Options::default() };
+    let Some(mut f) = Fixture::new("fl_dedupe_auto_scope", opts).await else {
+        return;
+    };
+    f.cfg.writer_lanes = 4;
+    // Both relays seen first, so the next rounds are read with dedupe on.
+    f.add(&post_commit(&m, "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
+    f.add(&post_commit(&m, "3kaaaaaaaaab2", "3kaaaaaaaaab2", MICROCOSM), None).await;
+    let (mut c, _) = f.consumer().await;
+    c.startup().await.expect("startup");
+    assert!(c.run_until(|c| c.throughput.processed >= 2, Duration::from_secs(10)).await);
+    f.add(&post_commit(&x, "3kaaaaaaaaab3", "3kaaaaaaaaab3", BSKY), None).await;
+    assert!(c.run_until(|c| c.throughput.processed >= 3, Duration::from_secs(10)).await);
+    assert!(!posts::stored(&f.db.pool, &post_uri(&x, "3kaaaaaaaaab3")).await, "X is outside S");
+    in_scope(&f, std::slice::from_ref(&x)).await;
+    f.add(&post_commit(&x, "3kaaaaaaaaab3", "3kaaaaaaaaab3", MICROCOSM), None).await;
+    assert!(c.run_until(|c| c.throughput.processed >= 4, Duration::from_secs(10)).await);
+    assert_eq!(c.throughput.deduped, 1);
+    assert!(!posts::stored(&f.db.pool, &post_uri(&x, "3kaaaaaaaaab3")).await);
+    // X's next commit, read in S, is stored.
+    f.add(&post_commit(&x, "3kaaaaaaaaab4", "3kaaaaaaaaab4", BSKY), None).await;
+    assert!(c.run_until(|c| c.throughput.processed >= 5, Duration::from_secs(10)).await);
+    assert!(posts::stored(&f.db.pool, &post_uri(&x, "3kaaaaaaaaab4")).await);
     f.cleanup().await;
 }
 

@@ -202,6 +202,44 @@ impl Dedupe {
     }
 }
 
+/// Metric: the relays [`CopySources`] counts.
+pub const METRIC_RELAYS: &str = "firehose_dedupe_relays";
+
+/// The relays sending whole or covered copies now: each label's last such copy, in stream time, and the newest
+/// copy seen. A label counts while its last copy is within the window of
+/// the newest, so a backlog worked through neither adds nor drops one.
+#[derive(Debug)]
+pub struct CopySources {
+    window_ms: i64,
+    last: HashMap<String, i64>,
+    newest: i64,
+}
+
+impl CopySources {
+    #[must_use]
+    pub fn new(window: Duration) -> Self {
+        Self { window_ms: i64::try_from(window.as_millis()).unwrap_or(i64::MAX), last: HashMap::new(), newest: i64::MIN }
+    }
+
+    /// A whole or covered copy from `label`, at stream-id `ms`.
+    pub fn observe(&mut self, label: &str, ms: i64) {
+        self.newest = self.newest.max(ms);
+        match self.last.get_mut(label) {
+            Some(last) => *last = (*last).max(ms),
+            None => {
+                self.last.insert(label.to_string(), ms);
+            }
+        }
+    }
+
+    /// How many relays sent one within the window of the newest.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        let since = self.newest.saturating_sub(self.window_ms);
+        self.last.values().filter(|ms| **ms >= since).count()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -263,5 +301,27 @@ mod tests {
         // Expiry empties it.
         d.expire(t + Duration::from_secs(60));
         assert!(d.is_empty());
+    }
+
+    /// A relay counts while its last copy is within the window of the
+    /// newest, in stream time.
+    #[test]
+    fn a_relay_counts_while_its_copies_are_within_the_window() {
+        let mut s = CopySources::new(Duration::from_secs(600));
+        assert_eq!(s.count(), 0, "nothing seen at startup");
+        s.observe("bsky", 1_000);
+        assert_eq!(s.count(), 1);
+        s.observe("blacksky", 1_100);
+        s.observe("bsky", 1_050);
+        assert_eq!(s.count(), 2);
+        // blacksky goes quiet; bsky's copies move stream time on.
+        s.observe("bsky", 1_100 + 600_000);
+        assert_eq!(s.count(), 2, "still within the window");
+        s.observe("bsky", 1_101 + 600_000);
+        assert_eq!(s.count(), 1, "past the window it no longer counts");
+        // Its next copy counts it again; an older copy never moves it back.
+        s.observe("blacksky", 1_200 + 600_000);
+        s.observe("blacksky", 5);
+        assert_eq!(s.count(), 2);
     }
 }

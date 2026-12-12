@@ -68,6 +68,9 @@ struct BoardState {
 pub struct WriterFigures {
     pub lanes: u32,
     pub dedupe: bool,
+    /// The relays sending whole or covered copies now, which `"auto"`
+    /// reads.
+    pub dedupe_relays: u32,
     pub entries: u64,
     pub deduped: u64,
     pub window_entries: u64,

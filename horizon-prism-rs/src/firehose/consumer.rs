@@ -41,7 +41,7 @@ use tokio::task::JoinHandle;
 use std::collections::HashMap;
 
 use super::coverage::CoverageHandle;
-use super::dedupe::{CopyKey, CopyKind, Dedupe};
+use super::dedupe::{CopyKey, CopyKind, CopySources, Dedupe};
 use super::gap::{self, GapCause};
 use super::scripts::{self, CheckedRead, GapEvidence, ReanchorMode, ScriptError};
 use super::stream::{Event, StreamEntry, decode, parse_read_reply};
@@ -511,6 +511,8 @@ pub struct Consumer {
     tiers: Tiers,
     /// The copies applied within the dedupe window.
     dedupe: Dedupe,
+    /// The relays sending whole or covered copies now, for `"auto"`.
+    copy_sources: CopySources,
     /// The low-water entry, shared with whoever needs the consumer's own
     /// clock.
     low_water: Arc<LowWater>,
@@ -590,6 +592,7 @@ impl Consumer {
                 cfg_old_filtered,
             ),
             dedupe: Dedupe::new(Duration::from_secs(dedupe_window), dedupe_repos),
+            copy_sources: CopySources::new(Duration::from_secs(dedupe_window)),
             low_water: Arc::default(),
             covered: Arc::default(),
             via_alias: std::collections::HashSet::new(),
@@ -1251,9 +1254,10 @@ impl Consumer {
     }
 
     /// Whether duplicate copies are dropped: read per batch, so a switch of
-    /// breadth takes effect at the next one.
+    /// breadth, or a relay starting or stopping, takes effect at the next
+    /// one.
     fn dedupe_on(&self) -> bool {
-        self.cfg.dedupe.on(self.writer.scope().public_breadth() == crate::indexing::Breadth::Full)
+        self.cfg.dedupe.on(self.writer.scope().public_breadth() == crate::indexing::Breadth::Full, self.copy_sources.count())
     }
 
     /// One lane's own handles.
@@ -1466,9 +1470,12 @@ impl Consumer {
             }
         }
         let (window_entries, window_deduped) = self.dedupe_window();
+        let dedupe_relays = self.copy_sources.count();
+        metrics::gauge!(super::dedupe::METRIC_RELAYS).set(dedupe_relays as f64);
         self.tiers.board().set_writer(super::tier::WriterFigures {
             lanes: u32::try_from(self.lanes()).unwrap_or(u32::MAX),
             dedupe: self.dedupe_on(),
+            dedupe_relays: u32::try_from(dedupe_relays).unwrap_or(u32::MAX),
             entries: self.throughput.processed,
             deduped: self.throughput.deduped,
             window_entries,
@@ -1594,6 +1601,12 @@ impl Consumer {
         let tier = self.tiers.tier(&label, event.cap());
         if self.tiers.observe(&label, event.cap()) || forgot {
             self.tiers.persist(&self.pool).await?;
+        }
+        if tier != super::tier::CopyTier::Aside
+            && matches!(event, Event::Commit(_) | Event::Sync(_))
+            && let Some(ms) = entry.id_ms()
+        {
+            self.copy_sources.observe(&label, ms);
         }
         Ok(match event {
             Event::Sync(sync) => {

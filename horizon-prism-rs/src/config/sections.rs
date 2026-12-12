@@ -586,7 +586,8 @@ pub struct FirehoseConfig {
 /// `[firehose] dedupe`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dedupe {
-    /// On while indexing the full network.
+    /// On while indexing the full network, or while two or more relays
+    /// send whole or covered copies.
     #[default]
     Auto,
     On,
@@ -594,11 +595,12 @@ pub enum Dedupe {
 }
 
 impl Dedupe {
-    /// Whether duplicate copies are dropped in this breadth.
+    /// Whether duplicate copies are dropped in this breadth, with `relays`
+    /// relays sending whole or covered copies now.
     #[must_use]
-    pub fn on(self, full: bool) -> bool {
+    pub fn on(self, full: bool, relays: usize) -> bool {
         match self {
-            Self::Auto => full,
+            Self::Auto => full || relays >= 2,
             Self::On => true,
             Self::Off => false,
         }

@@ -1536,6 +1536,7 @@ impl PublicIndexing {
         let writer = json!({
             "lanes": w.lanes,
             "dedupe": w.dedupe,
+            "dedupe_relays": w.dedupe_relays,
             "entries": w.entries,
             "deduped": w.deduped,
             "dedupe_rate": dedupe_rate,
