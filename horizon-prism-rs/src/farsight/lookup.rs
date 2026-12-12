@@ -1075,6 +1075,15 @@ impl Lookup {
     /// when the member had recently seen the account. It does not skip
     /// accounts with a direct block.
     pub async fn relationship_lists(&self, actor: &str, others: &[String], rt: &ReadCache) -> (HashMap<String, String>, bool) {
+        let (pairs, complete) = self.relationship_pairs(actor, others, rt).await;
+        let lists = pairs.into_iter().filter_map(|(other, answer)| Some((other, answer.inbound.list?))).collect();
+        (lists, complete)
+    }
+
+    /// [`Self::relationship_lists`]'s whole answers: for each of `others`
+    /// Farsight answered, keyed as `others` spells it, the pair answer
+    /// (its inbound list block and its excepted lists among them).
+    pub async fn relationship_pairs(&self, actor: &str, others: &[String], rt: &ReadCache) -> (HashMap<String, PairAnswer>, bool) {
         let Some(canonical_actor) = canonical(actor) else {
             return (HashMap::new(), false);
         };
@@ -1136,14 +1145,14 @@ impl Lookup {
                 }
             }
         }
-        let lists = others
+        let pairs = others
             .iter()
             .filter_map(|other| {
-                let list = found.get(&canonical(other)?)?.inbound.list.clone()?;
-                Some((other.clone(), list))
+                let answer = found.get(&canonical(other)?)?.clone();
+                Some((other.clone(), answer))
             })
             .collect();
-        (lists, complete)
+        (pairs, complete)
     }
 
     /// What an applied Farsight answer does to the memory (§5.14.18.2):

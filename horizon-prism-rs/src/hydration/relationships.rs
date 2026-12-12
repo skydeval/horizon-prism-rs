@@ -19,6 +19,13 @@
 //!
 //! `blockedByList` (another account's list block naming the actor) is read
 //! from Farsight for a ready member (§5.14.8). It carries the list's URI.
+//!
+//! **The list follow exemption.** A list block never applies while its
+//! subscriber publicly follows the other account. Such lists are left out
+//! of `blockingByList` / `blockedByList` and named instead, by list URI, in
+//! `blockingByListExcepted` / `blockedByListExcepted` (arrays, left out
+//! when empty). Only a public follow counts here: this endpoint answers
+//! anyone, so it never reveals an Umbrae follow.
 
 use std::collections::HashMap;
 
@@ -35,6 +42,8 @@ pub const MAX_OTHERS: usize = 30;
 pub const METRIC_PARTIAL: &str = "relationships_partial_total";
 
 type Pairs = HashMap<String, String>;
+/// List URIs whose block a public follow cancels, by the other party's DID.
+type Excepted = HashMap<String, Vec<String>>;
 
 impl Hydrator {
     /// Record URIs by the other party's DID: rows of `table` from `actor`
@@ -140,23 +149,60 @@ impl Hydrator {
         } else {
             Pairs::new()
         };
+        // The same lists of the actor's whose block its public follow of
+        // the other account cancels, by list URI.
+        let blocking_excepted: Excepted = if member {
+            sqlx::query_as::<_, (String, Vec<String>)>(&format!(
+                "SELECT sd.did, array_agg(DISTINCT at_uri(l.author, {list}::smallint, l.rkey)) \
+                 FROM list_blocks b \
+                 JOIN lists l ON b.subj_coll = {list} AND l.author = b.subj_author AND l.rkey = b.subj_rkey AND l.purpose = $3 \
+                 {owner} \
+                 JOIN list_items i ON i.author = l.author AND i.list_rkey = l.rkey \
+                 JOIN dids sd ON sd.id = i.subject \
+                 WHERE b.author = (SELECT id FROM dids WHERE did = $1) \
+                   AND i.subject IN (SELECT id FROM dids WHERE did = ANY($2)) \
+                   AND {follows} \
+                 GROUP BY sd.did",
+                list = crate::db::ids::COLL_LIST,
+                follows = crate::private_tier::follow_edge("$1", "sd.did"),
+            ))
+            .bind(&actor)
+            .bind(&dids)
+            .bind(PURPOSE_MOD)
+            .fetch_all(self.pool())
+            .await?
+            .into_iter()
+            .collect()
+        } else {
+            Excepted::new()
+        };
 
         // Inbound list blocks, for a ready member, from Farsight on the
         // caller's share: the list's URI, as the reference returns. With no
         // answer the field is left out and the response still goes out.
         // Once full indexing holds every block and list (the interaction
-        // rule), from stored rows.
-        let blocked_by_list: Pairs = match self.farsight().filter(|_| member) {
-            _ if local_lists => self.local_inbound_list_blocks_public(&actor, &dids).await?,
+        // rule), from stored rows. Beside them, the lists whose block the
+        // other account's public follow of the actor cancels: Farsight's
+        // `exceptedLists` and those Prism's own follows lift.
+        let (blocked_by_list, blocked_excepted): (Pairs, Excepted) = match self.farsight().filter(|_| member) {
+            _ if local_lists => (self.local_inbound_list_blocks_public(&actor, &dids).await?, self.local_inbound_excepted_public(&actor, &dids).await?),
             Some(farsight) => {
-                let (mut lists, complete) = farsight.request(req).relationship_lists(&actor, &dids, self.cache()).await;
+                let (pairs, complete) = farsight.request(req).relationship_pairs(&actor, &dids, self.cache()).await;
                 if !complete {
                     metrics::counter!(METRIC_PARTIAL).increment(1);
                 }
-                super::interactions::lift_followed_inbound(self.pool(), &actor, &mut lists, super::interactions::Follows::Public).await;
-                lists
+                let mut lists: Pairs = pairs.iter().filter_map(|(d, a)| Some((d.clone(), a.inbound.list.clone()?))).collect();
+                let mut excepted: Excepted = pairs.into_iter().filter(|(_, a)| !a.inbound.excepted.is_empty()).map(|(d, a)| (d, a.inbound.excepted)).collect();
+                let lifted = super::interactions::lift_followed_inbound(self.pool(), &actor, &mut lists, super::interactions::Follows::Public).await;
+                for (did, list) in lifted {
+                    let entry = excepted.entry(did).or_default();
+                    if !entry.contains(&list) {
+                        entry.push(list);
+                    }
+                }
+                (lists, excepted)
             }
-            None => Pairs::new(),
+            None => (Pairs::new(), Excepted::new()),
         };
 
         let relationships: Vec<Value> = resolved
@@ -178,6 +224,13 @@ impl Hydrator {
                 ] {
                     if let Some(uri) = pairs.get(did) {
                         r.insert(key.into(), json!(uri));
+                    }
+                }
+                for (key, lists) in [("blockingByListExcepted", &blocking_excepted), ("blockedByListExcepted", &blocked_excepted)] {
+                    if let Some(lists) = lists.get(did).filter(|l| !l.is_empty()) {
+                        let mut lists = lists.clone();
+                        lists.sort();
+                        r.insert(key.into(), json!(lists));
                     }
                 }
                 Value::Object(r)
@@ -262,8 +315,8 @@ mod tests {
         assert_eq!(v["actor"], ALICE);
         let r = v["relationships"].as_array().expect("relationships");
         // Alice follows Bob, so her list block of him is lifted (the list
-        // follow exemption).
-        assert_eq!(r[0], json!({"$type": "app.bsky.graph.defs#relationship", "did": BOB, "following": follows, "followedBy": followed}));
+        // follow exemption) and named as excepted, by list URI.
+        assert_eq!(r[0], json!({"$type": "app.bsky.graph.defs#relationship", "did": BOB, "following": follows, "followedBy": followed, "blockingByListExcepted": [mods]}));
         // A curate list does not block, and a list this AppView does not
         // serve locally is left out.
         assert_eq!(r[1], json!({"$type": "app.bsky.graph.defs#relationship", "did": CAROL, "blocking": blocks}));
@@ -274,6 +327,7 @@ mod tests {
         crate::counts::before_read(p).await;
         let v = h.get_relationships(&req, ALICE, &[BOB.to_string()]).await.expect("db").expect("view");
         assert_eq!(v.inner()["relationships"][0]["blockingByList"], json!(by_list));
+        assert!(v.inner()["relationships"][0].get("blockingByListExcepted").is_none());
 
         let e = h.get_relationships(&req, "nobody.invalid", &[]).await.expect("db").expect_err("no actor");
         assert_eq!(e.error, "ActorNotFound");

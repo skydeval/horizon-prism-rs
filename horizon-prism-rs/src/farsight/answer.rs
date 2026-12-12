@@ -17,6 +17,11 @@ pub struct Relation {
     /// Every list Farsight names here is a block list: its purpose is not
     /// looked up.
     pub list: Option<String>,
+    /// Lists whose block the blocking party's follow cancels (Farsight's
+    /// `exceptedLists`). Never a block: only shown, as
+    /// `getRelationships`' `…ByListExcepted`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excepted: Vec<String>,
 }
 
 impl Relation {
@@ -38,14 +43,28 @@ impl Relation {
                 break;
             }
         }
-        Some(Self { direct, list })
+        // Optional: an answer without the field excepts nothing. A gone
+        // list is left out here too.
+        let excepted = match v.get("exceptedLists") {
+            None => Vec::new(),
+            Some(lists) => lists.as_array()?.iter().map(|l| l.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()?.into_iter().filter(|l| !gone.contains(l)).collect(),
+        };
+        Some(Self { direct, list, excepted })
     }
 
-    /// This relation with any block `other` names added.
+    /// This relation with any block `other` names added, and every
+    /// excepted list of both.
     fn with(&self, other: &Self) -> Self {
+        let mut excepted = self.excepted.clone();
+        for list in &other.excepted {
+            if !excepted.contains(list) {
+                excepted.push(list.clone());
+            }
+        }
         Self {
             direct: self.direct || other.direct,
             list: self.list.clone().or_else(|| other.list.clone()),
+            excepted,
         }
     }
 }
@@ -125,7 +144,7 @@ impl PairAnswer {
         match live {
             Some((live, Source::Fallback)) if !new.vouched && new.inbound.list.is_some() => (
                 Self {
-                    inbound: Relation { direct: new.inbound.direct || live.inbound.direct, list: new.inbound.list.clone() },
+                    inbound: Relation { direct: new.inbound.direct || live.inbound.direct, list: new.inbound.list.clone(), excepted: new.inbound.excepted.clone() },
                     outbound: new.outbound.with(&live.outbound),
                     vouched: false,
                     unflagged: new.unflagged,
@@ -135,7 +154,7 @@ impl PairAnswer {
             ),
             Some((live, Source::Fallback)) if !new.vouched => (
                 Self {
-                    inbound: Relation { direct: live.inbound.direct || new.inbound.direct, list: live.inbound.list.clone() },
+                    inbound: Relation { direct: live.inbound.direct || new.inbound.direct, list: live.inbound.list.clone(), excepted: new.inbound.excepted.clone() },
                     outbound: live.outbound.with(&new.outbound),
                     vouched: false,
                     unflagged: false,
@@ -162,7 +181,7 @@ impl PairAnswer {
     #[must_use]
     pub fn from_fallback(list: String) -> Self {
         Self {
-            inbound: Relation { direct: false, list: Some(list) },
+            inbound: Relation { direct: false, list: Some(list), excepted: Vec::new() },
             outbound: Relation::default(),
             vouched: false,
             unflagged: false,
@@ -465,8 +484,30 @@ mod tests {
         let read = ChunkAnswer::read_standing(&body, &asked(), &gone).expect("answer");
         assert_eq!(read.pairs[A].inbound.list.as_deref(), Some(L2));
         assert!(!read.pairs[A].outbound.is_block() && read.pairs[A].vouched);
-        assert_eq!(read.pairs[B].inbound, Relation { direct: true, list: None });
+        assert_eq!(read.pairs[B].inbound, Relation { direct: true, list: None, excepted: Vec::new() });
         assert_eq!(ChunkAnswer::read(&body, &asked()).expect("answer").pairs[A].inbound.list.as_deref(), Some(L1));
+    }
+
+    /// `exceptedLists` is read beside `lists`, absent as empty, a gone list
+    /// left out; an excepted list is never a block.
+    #[test]
+    fn excepted_lists_are_read_and_never_block() {
+        let mut excepting = rel(false, &[]);
+        excepting["exceptedLists"] = json!([L1, L2]);
+        let body = json!({
+            "results": [
+                {"did": A, "blocksActor": excepting, "blockedByActor": rel(false, &[])},
+                {"did": B, "blocksActor": rel(false, &[L1]), "blockedByActor": rel(false, &[])},
+            ],
+            "partialFor": [],
+            "freshness": {"coverage": {"level": "complete"}},
+        });
+        let read = ChunkAnswer::read(&body, &asked()).expect("answer");
+        assert_eq!(read.pairs[A].inbound.excepted, [L1, L2]);
+        assert!(!read.pairs[A].any_block() && read.pairs[A].vouched);
+        assert!(read.pairs[B].inbound.excepted.is_empty(), "absent is empty");
+        let gone: HashSet<String> = [L1.to_string()].into_iter().collect();
+        assert_eq!(ChunkAnswer::read_standing(&body, &asked(), &gone).expect("answer").pairs[A].inbound.excepted, [L2]);
     }
 
     /// `takenDown` is read on each relation, absent as empty, in both the
@@ -523,10 +564,10 @@ mod tests {
         // The first list is the block list; the pair is vouched.
         assert_eq!(
             read.pairs[A],
-            PairAnswer { inbound: Relation { direct: false, list: Some(L1.into()) }, outbound: Relation::default(), vouched: true, unflagged: true }
+            PairAnswer { inbound: Relation { direct: false, list: Some(L1.into()), excepted: Vec::new() }, outbound: Relation::default(), vouched: true, unflagged: true }
         );
         // A flagged pair is not vouched, and its blocks are still blocks.
-        assert_eq!(read.pairs[B].inbound, Relation { direct: true, list: None });
+        assert_eq!(read.pairs[B].inbound, Relation { direct: true, list: None, excepted: Vec::new() });
         assert_eq!(read.pairs[B].outbound.list.as_deref(), Some(L2));
         assert!(!read.pairs[B].vouched);
         // Not listed: no block. Flagged: not vouched. Unflagged: vouched.
@@ -568,7 +609,7 @@ mod tests {
 
     fn pair(inbound: Option<&str>, vouched: bool) -> PairAnswer {
         PairAnswer {
-            inbound: Relation { direct: false, list: inbound.map(str::to_string) },
+            inbound: Relation { direct: false, list: inbound.map(str::to_string), excepted: Vec::new() },
             outbound: Relation::default(),
             vouched,
             unflagged: vouched,

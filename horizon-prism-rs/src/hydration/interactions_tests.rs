@@ -375,6 +375,10 @@ async fn stored_list_blocks_lift_while_the_subscriber_follows() {
     assert!(pairs[BOB].inbound.list.is_none() && pairs[BOB].outbound.list.is_some());
     assert!(h.local_inbound_list_blocks(MEMBER, &others).await.expect("db").is_empty());
     assert_eq!(blocking_by_list().await, Some(json!(member_block)));
+    let r = h.get_relationships(&Requester::test(), MEMBER, &[BOB.to_string()]).await.expect("db").expect("view");
+    let rel = &r.inner()["relationships"][0];
+    assert!(rel.get("blockedByList").is_none());
+    assert_eq!(rel["blockedByListExcepted"], json!([modlist]), "Bob's lifted list, named");
 
     // The member follows Bob too: nothing between them is a block.
     follow(p, MEMBER, BOB, "3kaaaaaaaac1a").await;
@@ -416,7 +420,7 @@ async fn farsight_list_blocks_lift_while_the_subscriber_follows() {
     // Bob follows the member, the member follows Carol, nobody follows Dave.
     follow(p, BOB, MEMBER, "3kaaaaaaaad13").await;
     follow(p, MEMBER, CAROL, "3kaaaaaaaad14").await;
-    let listed = || Relation { direct: false, list: Some(LIST.to_string()) };
+    let listed = || Relation { direct: false, list: Some(LIST.to_string()), excepted: Vec::new() };
     let both = || PairAnswer { inbound: listed(), outbound: listed(), vouched: true, unflagged: true };
     let mut answers: HashMap<String, PairAnswer> = [(BOB, both()), (CAROL, both()), (DAVE, both())].into_iter().map(|(d, a)| (d.to_string(), a)).collect();
     answers.get_mut(BOB).expect("bob").inbound.direct = true;

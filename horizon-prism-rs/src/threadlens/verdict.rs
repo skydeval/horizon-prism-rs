@@ -519,7 +519,7 @@ mod tests {
     const D: &str = "did:plc:dddddddddddddddddddddddd";
 
     fn pair(inbound: bool, outbound: bool, vouched: bool) -> PairAnswer {
-        let relation = |on: bool| Relation { direct: false, list: on.then(|| LIST.to_string()) };
+        let relation = |on: bool| Relation { direct: false, list: on.then(|| LIST.to_string()), excepted: Vec::new() };
         PairAnswer { inbound: relation(inbound), outbound: relation(outbound), vouched, unflagged: vouched }
     }
 

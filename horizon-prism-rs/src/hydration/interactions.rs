@@ -134,6 +134,22 @@ static INBOUND_LIST_BLOCKS_SQL: std::sync::LazyLock<String> =
 static INBOUND_LIST_BLOCKS_PUBLIC_SQL: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| inbound_list_blocks_sql(&crate::private_tier::follow_edge("ba.did", "$1")));
 
+/// The other side of [`INBOUND_LIST_BLOCKS_PUBLIC_SQL`]: of `dids`, those
+/// whose list block of `me` a stored public follow of `me` cancels, with
+/// every such list's URI (`getRelationships`' `blockedByListExcepted`).
+static INBOUND_EXCEPTED_PUBLIC_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT ba.did, array_agg(DISTINCT at_uri(l.author, $3::smallint, l.rkey)) \
+         FROM list_items i \
+         JOIN lists l ON l.author = i.author AND l.rkey = i.list_rkey AND l.purpose = $4 \
+         JOIN list_blocks b ON b.subj_coll = $3 AND b.subj_author = l.author AND b.subj_rkey = l.rkey \
+         JOIN dids ba ON ba.id = b.author \
+         WHERE i.subject = (SELECT id FROM dids WHERE did = $1) AND ba.did = ANY($2) AND ba.did <> $1 AND {follows} \
+         GROUP BY ba.did",
+        follows = crate::private_tier::follow_edge("ba.did", "$1"),
+    )
+});
+
 fn inbound_list_blocks_sql(follows: &str) -> String {
     format!(
         "SELECT DISTINCT ON (ba.did) ba.did, at_uri(l.author, $3::smallint, l.rkey) \
@@ -246,6 +262,26 @@ impl super::Hydrator {
     /// Database errors.
     pub(crate) async fn local_inbound_list_blocks_public(&self, me: &str, dids: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
         self.inbound_list_blocks_by(&INBOUND_LIST_BLOCKS_PUBLIC_SQL, me, dids).await
+    }
+
+    /// Of `dids`, from stored rows, those whose list block of `me` their
+    /// public follow of `me` cancels, with every such list.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn local_inbound_excepted_public(&self, me: &str, dids: &[String]) -> Result<HashMap<String, Vec<String>>, sqlx::Error> {
+        if dids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(String, Vec<String>)> = sqlx::query_as(&INBOUND_EXCEPTED_PUBLIC_SQL)
+            .bind(me)
+            .bind(dids)
+            .bind(crate::db::ids::COLL_LIST)
+            .bind(MODLIST)
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows.into_iter().collect())
     }
 
     async fn inbound_list_blocks_by(&self, sql: &str, me: &str, dids: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
@@ -367,12 +403,19 @@ async fn follows_with(pool: &sqlx::PgPool, me: &str, others: &[String], which: F
 /// (Farsight): takes out of `blockers` (blocker → list) every account
 /// that follows `me`, as `which` counts a follow. Read on each request,
 /// after any cache, so an unfollow applies the list again at once. A
-/// failed read lifts nothing.
-pub(crate) async fn lift_followed_inbound(pool: &sqlx::PgPool, me: &str, blockers: &mut HashMap<String, String>, which: Follows) {
+/// failed read lifts nothing. Returns what was lifted (blocker → list).
+pub(crate) async fn lift_followed_inbound(pool: &sqlx::PgPool, me: &str, blockers: &mut HashMap<String, String>, which: Follows) -> HashMap<String, String> {
     let dids: Vec<String> = blockers.keys().cloned().collect();
     match follows_with(pool, me, &dids, which).await {
-        Ok((follow_me, _)) => blockers.retain(|did, _| !follow_me.contains(did)),
-        Err(error) => tracing::warn!(event = "list_follow_lift_failed", %error, "reading follows for the list follow exemption failed; list blocks stay"),
+        Ok((follow_me, _)) => {
+            let lifted: HashMap<String, String> = blockers.iter().filter(|(did, _)| follow_me.contains(*did)).map(|(d, l)| (d.clone(), l.clone())).collect();
+            blockers.retain(|did, _| !follow_me.contains(did));
+            lifted
+        }
+        Err(error) => {
+            tracing::warn!(event = "list_follow_lift_failed", %error, "reading follows for the list follow exemption failed; list blocks stay");
+            HashMap::new()
+        }
     }
 }
 
