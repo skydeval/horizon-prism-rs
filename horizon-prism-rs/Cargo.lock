@@ -1709,6 +1709,7 @@ dependencies = [
  "umbrae-lexicons",
  "umbrae-sync",
  "unicode-normalization",
+ "unicode-segmentation",
  "url",
  "webpki-roots",
  "zstd",

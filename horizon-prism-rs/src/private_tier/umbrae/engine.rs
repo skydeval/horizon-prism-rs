@@ -901,6 +901,8 @@ impl Umbrae {
         {
             let mut tx = self.pool.begin().await?;
             super::prefs_history::observe(&mut tx, owner, None).await?;
+            // Its votes as a deleted space leaves them.
+            crate::private_tier::polls::observe_votes(&mut tx, owner, None).await?;
             tx.commit().await?;
         }
         self.drop_held(id);
@@ -1086,6 +1088,8 @@ impl Umbrae {
         // history.
         if kind == Kind::OnlyMe {
             super::prefs_history::observe(&mut tx, space.authority(), Some(id)).await?;
+            // The owner's poll votes as this apply leaves them.
+            crate::private_tier::polls::observe_votes(&mut tx, space.authority(), Some(id)).await?;
         }
         // Refetch from state: a repo whose withheld rows nothing refuses now
         // is left out of the cursor, so the next sync fetches it in full.

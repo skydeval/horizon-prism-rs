@@ -1666,6 +1666,12 @@ pub async fn run() -> Result<Stopped, StartupError> {
             app: app.clone(),
             lists: crate::xrpc::handlers::blocks::ListViews::new(Arc::new(crate::xrpc::handlers::blocks::PdsLists::new(&resolver))),
         }))
+        // Polls (`app.nearhorizon.poll.getPolls`): read from their authors'
+        // PDSes, votes counted from only-me spaces.
+        .merge(crate::private_tier::polls::router(crate::private_tier::polls::PollsState {
+            app: app.clone(),
+            source: Arc::new(crate::private_tier::polls::PdsPolls::new(&resolver)),
+        }))
         // A member's client settings (`app.nearhorizon.settings.*`).
         .merge(crate::xrpc::handlers::settings::router(app.clone()))
         // The verification badges (`app.nearhorizon.verification.getBadges`).

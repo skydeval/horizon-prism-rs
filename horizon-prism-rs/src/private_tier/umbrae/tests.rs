@@ -35,7 +35,7 @@ fn t16_the_image_check_covers_umbrae_tables() {
     let Some(pattern) = dockerfile_pattern() else {
         return;
     };
-    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_community_invites", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions", "private_umbrae_mutes", "private_umbrae_private_seen", "private_umbrae_notify_targets", "private_umbrae_follow_notes", "private_umbrae_prefs_history", "private_umbrae_grandfathered"] {
+    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_community_invites", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions", "private_umbrae_mutes", "private_umbrae_private_seen", "private_umbrae_notify_targets", "private_umbrae_follow_notes", "private_umbrae_prefs_history", "private_umbrae_grandfathered", "private_umbrae_poll_votes"] {
         assert!(pattern.is_match(table), "{table} is not in the pattern");
     }
     let fixture = "async fn leak(pool: &PgPool) { sqlx::query(\"DELETE FROM private_space_records\").execute(pool).await; }";
@@ -1155,6 +1155,10 @@ mod list_follows;
 /// New Umbrae post notifications, opt-in.
 #[path = "new_posts_tests.rs"]
 mod new_posts;
+
+/// Poll votes from only-me spaces.
+#[path = "polls_tests.rs"]
+mod polls;
 
 /// umbrae-sync §33: hidden reposts for cairn, Umbrae v0.4.3.
 #[path = "twin_reposts_tests.rs"]

@@ -94,6 +94,8 @@ hex = "0.4"
 base64 = "0.22"
 # The admin script's integrity value (SHA-384); already in the lock.
 sha2 = "0.11"
+# Poll text lengths are in graphemes; already in the lock.
+unicode-segmentation = "1"
 # Seals Thread Lens paging cursors (design-v3 §5.15.14).
 chacha20poly1305 = "0.10"
 blake3 = "1"

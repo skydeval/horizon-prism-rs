@@ -279,6 +279,8 @@ mod tests {
             "0124_refract_removed",
             // Member invites: codes, who invited whom, and the operator's actions.
             "0125_member_invites",
+            // Polls, and the votes counted from only-me spaces.
+            "0126_polls",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));
