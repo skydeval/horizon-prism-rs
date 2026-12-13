@@ -230,7 +230,7 @@ impl Umbrae {
         // Umbrae v0.10.13: its notification preference history.
         sqlx::query("DELETE FROM private_umbrae_prefs_history WHERE did = $1").bind(did).execute(&mut *tx).await?;
         // Its counted votes.
-        crate::private_tier::polls::purge_voter(&mut tx, did).await?;
+        crate::private_tier::polls::purge_account(&mut tx, did).await?;
         // Umbrae v0.11.0: the posts kept from before the rule on replies
         // under public posts, theirs and those in the spaces they held.
         sqlx::query("DELETE FROM private_umbrae_grandfathered WHERE repo = $1 OR space_id = ANY($2)").bind(did).bind(&authored).execute(&mut *tx).await?;

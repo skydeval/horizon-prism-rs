@@ -914,6 +914,59 @@ async fn posts_body(
     Ok(PrivateResponse::posts(posts))
 }
 
+/// Polls: of `uris`, the posts `getPosts`
+/// would show `caller` (the same gate, prefilter and per-record read),
+/// each with the CID its view shows. A ready member only, as `getPosts`
+/// admits; every other URI is left out alike.
+///
+/// # Errors
+///
+/// As `getPosts`' reads.
+pub(crate) async fn readable_posts(s: &PrivateState, caller: &VerifiedCaller, ip: IpAddr, uris: &[String]) -> Result<HashMap<String, String>, XrpcError> {
+    if uris.is_empty() || !s.app.hydrator.is_ready_member(&caller.did).await? {
+        return Ok(HashMap::new());
+    }
+    let start = Instant::now();
+    let rs = RequestState::new(&s.env);
+    let (result, _) = stages::run(async {
+        let passing: HashSet<String> = schema::prefilter_uris(&s.env.pool, &caller.did, uris, s.chain().await).await?.into_iter().collect();
+        let candidates: Vec<String> = uris.iter().filter(|u| passing.contains(*u)).cloned().collect();
+        let hydration = private_hydration(s, caller, ip).await?;
+        let authors = profiles(&hydration, &candidates).await?;
+        let posts = read_many(s, &rs, caller, &candidates, &authors, start).await;
+        Ok::<_, XrpcError>(
+            posts
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((p.view().get("uri")?.as_str()?.to_string(), p.view().get("cid")?.as_str()?.to_string())))
+                .collect(),
+        )
+    })
+    .await;
+    result
+}
+
+/// Polls: whether `voter` may read the kryphocron post `uri` now, by the
+/// read rule's SQL mirror (the prefilter `getPosts` runs first), for a
+/// ready member. A vote's count is rechecked this way at every read, since
+/// a voter's own token is not at hand.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn voter_may_read(s: &PrivateState, voter: &str, uri: &str) -> Result<bool, sqlx::Error> {
+    if !s.app.hydrator.is_ready_member(voter).await? {
+        return Ok(false);
+    }
+    let one = [uri.to_string()];
+    Ok(schema::prefilter_uris(&s.env.pool, voter, &one, s.chain().await).await?.iter().any(|u| u == uri))
+}
+
+/// The Umbrae engine, while it runs.
+pub(crate) fn umbrae(s: &PrivateState) -> Option<&std::sync::Arc<super::umbrae::Umbrae>> {
+    s.umbrae.as_ref()
+}
+
 fn not_found() -> XrpcError {
     XrpcError::new(StatusCode::BAD_REQUEST, "NotFound", "Post not found")
 }

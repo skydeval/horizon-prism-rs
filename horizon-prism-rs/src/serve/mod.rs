@@ -1621,6 +1621,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     };
     // §6.3's order: merge every route, then the fallbacks, the rate limit
     // and CORS outermost. Nothing is merged after `finalize`.
+    // Polls read kryphocron and Umbrae posts through the private tier.
+    let polls_private = private_state.clone();
     let merged = crate::xrpc::router(app.clone())
         .merge(admin_routes)
         .merge(public_routes.map_or_else(axum::Router::new, |(p, live)| {
@@ -1671,6 +1673,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .merge(crate::private_tier::polls::router(crate::private_tier::polls::PollsState {
             app: app.clone(),
             source: Arc::new(crate::private_tier::polls::PdsPolls::new(&resolver)),
+            private: Some(polls_private),
         }))
         // A member's client settings (`app.nearhorizon.settings.*`).
         .merge(crate::xrpc::handlers::settings::router(app.clone()))

@@ -31,7 +31,7 @@ impl Umbrae {
         sqlx::query("DELETE FROM private_umbrae_notify_targets WHERE recipient = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_umbrae_follow_notes WHERE owner_did = $1 OR account_did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_umbrae_prefs_history WHERE did = $1").bind(did).execute(&mut *tx).await?;
-        crate::private_tier::polls::purge_voter(&mut tx, did).await?;
+        crate::private_tier::polls::purge_account(&mut tx, did).await?;
         sqlx::query("DELETE FROM private_umbrae_community_invites WHERE did = $1 OR by_did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_space_mentions WHERE mentioned_did = $1").bind(did).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM private_umbrae_blocks WHERE owner = $1 OR blocked = $1").bind(did).execute(&mut *tx).await?;

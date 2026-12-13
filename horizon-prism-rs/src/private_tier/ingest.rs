@@ -59,6 +59,9 @@ pub(crate) struct DisplayFields {
     /// The clear `app.nearhorizon.plural.fronters` object, when valid
     /// (plural-pronouns design §1.1): kept as received.
     pub fronters: Option<Value>,
+    /// The clear inline `app.nearhorizon.poll` object, when it is a poll by
+    /// the spec: kept as received.
+    pub poll: Option<Value>,
     /// The quoted URI: from the clear `quote` when the record has one,
     /// else from `embed` in either `$type` form (private-embeds design
     /// §4.2).
@@ -139,6 +142,7 @@ impl DisplayFields {
             .map(|v| v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect());
         let self_labels = keep("labels", Value::is_object);
         let fronters = keep(crate::plural::FRONTERS_KEY, valid_fronters);
+        let poll = keep(super::polls::POLL_KEY, super::polls::valid_inline);
         // The dedicated clear fields of #504's new form (private-embeds
         // design §4.2). Present (not null), even when dropped here, they
         // decide: a bad one never falls back to `embed` or `facets`.
@@ -192,6 +196,7 @@ impl DisplayFields {
             langs,
             self_labels,
             fronters,
+            poll,
             quote_uri,
             mention_dids,
             quote_source,
@@ -493,9 +498,9 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
                 "INSERT INTO private_posts (uri, author_did, rkey, cid, rev, audience_uri, reply_root_uri, \
                    reply_parent_uri, encoded_content, encoded_codec, encoded_generation, plaintext_text, created_at, \
                    reply_root_cid, reply_parent_cid, facets, embed, langs, self_labels, quote_uri, mention_dids, \
-                   display_filled, media_kinds, fronters, record, record_ok) \
+                   display_filled, media_kinds, fronters, record, record_ok, poll) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, true, $22, $23, \
-                   $24, $24 IS NOT NULL) \
+                   $24, $24 IS NOT NULL, $25) \
                  ON CONFLICT (uri) DO UPDATE SET cid = EXCLUDED.cid, rev = EXCLUDED.rev, \
                    cid_at = CASE WHEN private_posts.cid IS DISTINCT FROM EXCLUDED.cid THEN now() ELSE private_posts.cid_at END, \
                    record = CASE WHEN private_posts.cid = EXCLUDED.cid AND private_posts.record_ok AND NOT EXCLUDED.record_ok \
@@ -510,7 +515,8 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
                    facets = EXCLUDED.facets, embed = EXCLUDED.embed, langs = EXCLUDED.langs, \
                    self_labels = EXCLUDED.self_labels, quote_uri = EXCLUDED.quote_uri, \
                    mention_dids = EXCLUDED.mention_dids, display_filled = true, media_kinds = EXCLUDED.media_kinds, \
-                   fronters = EXCLUDED.fronters \
+                   fronters = EXCLUDED.fronters, \
+                   poll = COALESCE(private_posts.poll, EXCLUDED.poll) \
                  WHERE private_posts.rev < EXCLUDED.rev \
                     OR (NOT private_posts.display_filled AND private_posts.rev <= EXCLUDED.rev) \
                  RETURNING (xmax = 0)",
@@ -539,9 +545,14 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
             .bind(i16::from(f.display.media_kinds))
             .bind(&f.display.fronters)
             .bind(&value)
+            .bind(&f.display.poll)
             .fetch_optional(&mut *conn)
             .await?;
             let changed = inserted.is_some();
+            // Its inline poll, frozen at the first sighting, with any votes that came before it.
+            if changed && let Some(poll) = f.display.poll.as_ref().and_then(super::polls::check_inline) {
+                super::polls::learn_inline(&mut *conn, &op.uri, author, super::polls::Tier::Kryphocron, &poll).await?;
+            }
             // A same-CID value repairs a row LWW kept (a listing at the
             // stored rev); it never replaces a verified one.
             if let Some(v) = &value {

@@ -47,6 +47,8 @@ mod root_gates;
 mod appearance;
 // Plural-pronouns T-F1: the fronters key.
 mod fronters;
+// Polls: a kryphocron post's inline poll.
+mod inline_polls;
 // Audiences held by this AppView (private-audiences design §13).
 mod held_audiences;
 // Moderation services' labels.

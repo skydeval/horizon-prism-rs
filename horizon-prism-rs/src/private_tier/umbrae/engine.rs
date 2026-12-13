@@ -527,6 +527,8 @@ pub(crate) async fn apply_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
     super::gates::write_row(conn, space_id, r).await?;
     super::feeds::write_row(conn, space_id, r).await?;
     super::private_notifications::write_targets(conn, space_id, r, gone).await?;
+    // A post's inline poll, at its first sighting.
+    crate::private_tier::polls::observe_post(conn, r).await?;
     sqlx::query("DELETE FROM private_space_mentions WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4")
         .bind(space_id)
         .bind(&r.repo)

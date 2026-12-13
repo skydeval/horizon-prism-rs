@@ -18,6 +18,19 @@
 //!   a counted vote, or once the poll has ended. A viewer's own option is
 //!   given only to them. There are no voter lists.
 //! - Logs and metrics carry fixed words and counts, never a DID or URI.
+//!
+//! **Inline polls**: a kryphocron or Umbrae post may carry its
+//! poll inline under the `app.nearhorizon.poll` key. The poll's address,
+//! for `getPolls` and as a vote's `subject.uri`, is the post's URI: the
+//! kryphocron URI, the `at:space` URI of a `tools.umbrae.space` post, or
+//! the public alias (`at://<owner>/app.bsky.feed.post/<rkey>`) of a
+//! post in a Private account's space. It is frozen at Prism's first
+//! sighting of the post, in `private_inline_polls`.
+//! - It is served only to a viewer the post's own read path shows the
+//!   post to; to anyone else it is left out exactly as a missing poll is.
+//! - Votes are counted by the rules above, and then only those of voters
+//!   who may see the post now, rechecked at every read: a voter who loses
+//!   access stops counting, and one who never had it never counts.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -70,6 +83,133 @@ const ENDED_REFRESH: TimeDelta = TimeDelta::hours(1);
 const READ_CONCURRENCY: usize = 8;
 const READ_ROUND: Duration = Duration::from_millis(2000);
 const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// The key a post carries an inline poll under.
+pub const POLL_KEY: &str = NSID_POLL;
+
+/// Whose read rule decides who may see an inline poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// A kryphocron post: the private pipeline's.
+    Kryphocron,
+    /// A `tools.umbrae.space` post: Umbrae's hidden-post reads.
+    Umbrae,
+    /// A post in a Private account's space: Umbrae's private reads.
+    UmbraePrivate,
+}
+
+impl Tier {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Kryphocron => "kryphocron",
+            Self::Umbrae => "umbrae",
+            Self::UmbraePrivate => "umbrae_private",
+        }
+    }
+
+    fn of(word: &str) -> Option<Self> {
+        match word {
+            "kryphocron" => Some(Self::Kryphocron),
+            "umbrae" => Some(Self::Umbrae),
+            "umbrae_private" => Some(Self::UmbraePrivate),
+            _ => None,
+        }
+    }
+}
+
+/// What a `getPolls` URI names: a poll record, or a post that may carry
+/// one inline, by its tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Address {
+    Record,
+    Inline(Tier),
+}
+
+/// The kind of `uri` as a poll address; `None` for anything else.
+pub(crate) fn address_of(uri: &str) -> Option<Address> {
+    if poll_parts(uri).is_some() {
+        return Some(Address::Record);
+    }
+    if umbrae_core::uri::is_space_uri(uri) {
+        // A `tools.umbrae.space` post; a Private account's post goes by
+        // its public alias instead.
+        let hidden = umbrae_core::uri::SpaceRecordUri::parse(uri).is_ok_and(|u| u.space().space_type() == umbrae::SPACE_TYPE);
+        return hidden.then_some(Address::Inline(Tier::Umbrae));
+    }
+    let mut parts = uri.strip_prefix("at://")?.splitn(3, '/');
+    let (did, collection, rkey) = (parts.next()?, parts.next()?, parts.next()?);
+    if !proto_blue::syntax::Did::is_valid(did) || rkey.is_empty() || rkey.contains('/') {
+        return None;
+    }
+    match collection {
+        crate::firehose::classifier::NSID_POST_PRIVATE => Some(Address::Inline(Tier::Kryphocron)),
+        "app.bsky.feed.post" => Some(Address::Inline(Tier::UmbraePrivate)),
+        _ => None,
+    }
+}
+
+/// An inline poll value by the spec: as a poll record, its `closedAt`
+/// ignored (an inline poll is never closed early).
+#[must_use]
+pub fn check_inline(v: &Value) -> Option<Checked> {
+    check(v).map(|c| Checked { closed_at: None, ..c })
+}
+
+/// [`check_inline`] as a keep rule.
+pub(crate) fn valid_inline(v: &Value) -> bool {
+    v.is_object() && check_inline(v).is_some()
+}
+
+/// Keep `poll` at `uri`, by `author`, if Prism has none there yet, then
+/// settle every vote already naming it.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn learn_inline(conn: &mut PgConnection, uri: &str, author: &str, tier: Tier, poll: &Checked) -> Result<(), sqlx::Error> {
+    let options = Value::Array(poll.options.iter().map(|t| json!(t)).collect());
+    let added = sqlx::query(
+        "INSERT INTO private_inline_polls (uri, author_did, tier, question, options, ends_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT (uri) DO NOTHING",
+    )
+    .bind(uri)
+    .bind(author)
+    .bind(tier.word())
+    .bind(&poll.question)
+    .bind(&options)
+    .bind(poll.ends_at)
+    .bind(poll.created_at)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if added > 0 {
+        settle_poll(conn, uri, Utc::now()).await?;
+    }
+    Ok(())
+}
+
+/// An Umbrae post row as an apply leaves it: its inline poll, if any, at
+/// the post's poll address. Runs in the apply's transaction.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn observe_post(conn: &mut PgConnection, r: &super::umbrae::engine::RowOut) -> Result<(), sqlx::Error> {
+    let tier = match r.checked {
+        "post" => Tier::Umbrae,
+        "pa_post" => Tier::UmbraePrivate,
+        _ => return Ok(()),
+    };
+    let Some(poll) = super::umbrae::json::block_to_json(&r.value).and_then(|v| v.get(POLL_KEY).and_then(check_inline)) else { return Ok(()) };
+    let address = match tier {
+        Tier::UmbraePrivate => match umbrae_core::uri::SpaceRecordUri::parse(&r.uri).ok().and_then(|u| umbrae::space::public_uri(&u)) {
+            Some(alias) => alias.to_string(),
+            None => return Ok(()),
+        },
+        _ => r.uri.clone(),
+    };
+    learn_inline(conn, &address, &r.repo, tier, &poll).await
+}
 
 /// The record key of a voter's vote in `poll_uri`: base32 (RFC 4648,
 /// lowercase, no padding) of the first 20 bytes of SHA-256 of the URI.
@@ -215,16 +355,21 @@ pub async fn store(pool: &PgPool, uri: &str, cid: &str, poll: &Checked, now: Dat
 ///
 /// Database errors.
 pub async fn forget(pool: &PgPool, uri: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM nearhorizon_polls WHERE uri = $1").bind(uri).execute(pool).await?;
-    Ok(())
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM nearhorizon_polls WHERE uri = $1").bind(uri).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE poll_uri = $1").bind(uri).execute(&mut *tx).await?;
+    tx.commit().await
 }
 
-/// A stored poll's option count and end.
+/// A stored poll's option count and end, a record's or an inline one's.
 async fn poll_end(conn: &mut PgConnection, uri: &str) -> Result<Option<(i64, DateTime<Utc>)>, sqlx::Error> {
-    sqlx::query_as("SELECT jsonb_array_length(options)::bigint, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM nearhorizon_polls WHERE uri = $1")
-        .bind(uri)
-        .fetch_optional(conn)
-        .await
+    sqlx::query_as(
+        "SELECT jsonb_array_length(options)::bigint, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM nearhorizon_polls WHERE uri = $1 \
+         UNION ALL SELECT jsonb_array_length(options)::bigint, ends_at FROM private_inline_polls WHERE uri = $1 LIMIT 1",
+    )
+    .bind(uri)
+    .fetch_optional(conn)
+    .await
 }
 
 /// The option of a vote value for `poll_uri`, when it names the poll and
@@ -333,13 +478,16 @@ pub(crate) async fn observe_votes(conn: &mut PgConnection, voter: &str, space_id
     Ok(())
 }
 
-/// Drop every counted vote of a purged account.
+/// Drop every counted vote of a purged account, and its inline polls with
+/// their votes.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub(crate) async fn purge_voter(conn: &mut PgConnection, voter: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE voter = $1").bind(voter).execute(conn).await?;
+pub(crate) async fn purge_account(conn: &mut PgConnection, did: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE voter = $1").bind(did).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE poll_uri IN (SELECT uri FROM private_inline_polls WHERE author_did = $1)").bind(did).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM private_inline_polls WHERE author_did = $1").bind(did).execute(&mut *conn).await?;
     Ok(())
 }
 
@@ -365,6 +513,33 @@ impl StoredPoll {
         let every = if now >= self.end() { ENDED_REFRESH } else { OPEN_REFRESH };
         now - self.fetched_at >= every
     }
+}
+
+/// An inline poll the viewer may see now: the post's CID as its read
+/// shows it, and the voters with a counted vote who may see it now (only
+/// theirs count).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Inline {
+    pub cid: String,
+    pub voters: HashSet<String>,
+}
+
+/// A stored inline poll: URI, author, question, options, end.
+type InlineRow = (String, String, Option<String>, Value, DateTime<Utc>);
+
+/// The stored inline polls among `seen`, as [`StoredPoll`]s with the CID
+/// the viewer's read showed.
+async fn stored_inline(pool: &PgPool, seen: &HashMap<String, Inline>) -> Result<HashMap<String, StoredPoll>, sqlx::Error> {
+    let uris: Vec<String> = seen.keys().cloned().collect();
+    let rows: Vec<InlineRow> =
+        sqlx::query_as("SELECT uri, author_did, question, options, ends_at FROM private_inline_polls WHERE uri = ANY($1)").bind(&uris).fetch_all(pool).await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(uri, author_did, question, options, ends_at)| {
+            let cid = seen.get(&uri)?.cid.clone();
+            Some((uri.clone(), StoredPoll { uri, author_did, cid, question, options, ends_at, closed_at: None, fetched_at: ends_at }))
+        })
+        .collect())
 }
 
 pub(crate) async fn stored_polls(pool: &PgPool, uris: &[String]) -> Result<HashMap<String, StoredPoll>, sqlx::Error> {
@@ -433,6 +608,75 @@ impl PollSource for PdsPolls {
 pub struct PollsState {
     pub app: AppState,
     pub source: Arc<dyn PollSource>,
+    /// The private tier, for inline polls on kryphocron and Umbrae posts;
+    /// `None` serves poll records only.
+    pub private: Option<super::handlers::PrivateState>,
+}
+
+/// The inline polls among `uris` that `caller` may see now, each with the
+/// voters who may see its post now. Every inline URI's post is read first,
+/// whether or not it carries a poll, so the answer for a post the viewer
+/// can't see is the same as for one that does not exist.
+async fn inline_seen(s: &PollsState, caller: &crate::kryphocron_glue::VerifiedCaller, direct: bool, ip: std::net::IpAddr, uris: &[String]) -> Result<HashMap<String, Inline>, XrpcError> {
+    let Some(private) = &s.private else { return Ok(HashMap::new()) };
+    let tier_of = |u: &str| match address_of(u) {
+        Some(Address::Inline(t)) => Some(t),
+        _ => None,
+    };
+    let kryphocron: Vec<String> = uris.iter().filter(|u| tier_of(u) == Some(Tier::Kryphocron)).cloned().collect();
+    let umbrae_uris: Vec<String> = uris.iter().filter(|u| matches!(tier_of(u), Some(Tier::Umbrae | Tier::UmbraePrivate))).cloned().collect();
+    let mut cids = super::handlers::readable_posts(private, caller, ip, &kryphocron).await?;
+    let umbrae = super::handlers::umbrae(private);
+    if let Some(u) = umbrae {
+        cids.extend(super::umbrae::routes::readable_post_cids(u, &caller.did, direct, &umbrae_uris).await?);
+    }
+    Ok(eligible(s.app.hydrator.pool(), &caller.did, &cids, umbrae.map(AsRef::as_ref), Some(private)).await?)
+}
+
+/// Of the posts `viewer` was shown (`cids`, by poll address), those
+/// carrying an inline poll, each with the voters who may see its post now
+/// by its tier's read (the viewer always, being shown it).
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn eligible(
+    pool: &PgPool,
+    viewer: &str,
+    cids: &HashMap<String, String>,
+    umbrae: Option<&super::umbrae::Umbrae>,
+    private: Option<&super::handlers::PrivateState>,
+) -> Result<HashMap<String, Inline>, sqlx::Error> {
+    if cids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let seen_uris: Vec<String> = cids.keys().cloned().collect();
+    let held: Vec<(String, String)> = sqlx::query_as("SELECT uri, tier FROM private_inline_polls WHERE uri = ANY($1)").bind(&seen_uris).fetch_all(pool).await?;
+    let mut out = HashMap::new();
+    for (uri, tier) in held {
+        let Some(cid) = cids.get(&uri) else { continue };
+        let voters: Vec<String> = sqlx::query_scalar("SELECT voter FROM private_umbrae_poll_votes WHERE poll_uri = $1").bind(&uri).fetch_all(pool).await?;
+        let mut may = HashSet::new();
+        for voter in voters {
+            let ok = match Tier::of(&tier) {
+                _ if voter == viewer => true,
+                Some(Tier::Kryphocron) => match private {
+                    Some(p) => super::handlers::voter_may_read(p, &voter, &uri).await?,
+                    None => false,
+                },
+                Some(Tier::Umbrae | Tier::UmbraePrivate) => match umbrae {
+                    Some(u) => super::umbrae::routes::voter_may_read(u, &voter, &uri).await?,
+                    None => false,
+                },
+                None => false,
+            };
+            if ok {
+                may.insert(voter);
+            }
+        }
+        out.insert(uri, Inline { cid: cid.clone(), voters: may });
+    }
+    Ok(out)
 }
 
 /// The route, merged into the app by `serve`.
@@ -448,8 +692,8 @@ pub(crate) fn uris_of(p: &Params) -> Result<Vec<String>, XrpcError> {
     }
     let mut out: Vec<String> = Vec::with_capacity(all.len());
     for uri in all {
-        if poll_parts(&uri).is_none() {
-            return Err(XrpcError::invalid(format!("Error: uris must be {NSID_POLL} record URIs")));
+        if address_of(&uri).is_none() {
+            return Err(XrpcError::invalid(format!("Error: uris must be {NSID_POLL} records or posts that may carry one")));
         }
         if !out.contains(&uri) {
             out.push(uri);
@@ -500,19 +744,32 @@ pub(crate) async fn refresh(pool: &PgPool, source: &Arc<dyn PollSource>, req: &R
 }
 
 /// The polls' views for `viewer` (`None`: signed out), in the order of
-/// `uris`; unknown ones left out.
-pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, hidden: &HashSet<String>, now: DateTime<Utc>) -> Result<Vec<Value>, sqlx::Error> {
-    let held = stored_polls(pool, uris).await?;
-    let counts: Vec<(String, i16, i64)> =
-        sqlx::query_as("SELECT poll_uri, option, count(*) FROM private_umbrae_poll_votes WHERE poll_uri = ANY($1) GROUP BY poll_uri, option").bind(uris).fetch_all(pool).await?;
-    let mut by_poll: HashMap<&str, HashMap<i16, i64>> = HashMap::new();
-    for (uri, option, n) in &counts {
-        by_poll.entry(uri.as_str()).or_default().insert(*option, *n);
-    }
-    let own: HashMap<String, i16> = match viewer {
-        Some(did) => sqlx::query_as("SELECT poll_uri, option FROM private_umbrae_poll_votes WHERE voter = $1 AND poll_uri = ANY($2)").bind(did).bind(uris).fetch_all(pool).await?.into_iter().collect(),
-        None => HashMap::new(),
+/// `uris`; unknown ones left out. A poll record is any stored one; an
+/// inline poll only one in `inline` (seen by the viewer's read), counting
+/// only the votes of the voters named there.
+pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, hidden: &HashSet<String>, inline: &HashMap<String, Inline>, now: DateTime<Utc>) -> Result<Vec<Value>, sqlx::Error> {
+    let records: Vec<String> = uris.iter().filter(|u| address_of(u) == Some(Address::Record)).cloned().collect();
+    let mut held = stored_polls(pool, &records).await?;
+    held.extend(stored_inline(pool, inline).await?);
+    let rows: Vec<(String, String, i16)> =
+        sqlx::query_as("SELECT poll_uri, voter, option FROM private_umbrae_poll_votes WHERE poll_uri = ANY($1)").bind(uris).fetch_all(pool).await?;
+    // Only votes that count now: every vote in a poll record; in an inline
+    // poll, those of voters who may see the post.
+    let counts = |uri: &str, voter: &str| match inline.get(uri) {
+        Some(seen) => seen.voters.contains(voter),
+        None => address_of(uri) == Some(Address::Record),
     };
+    let mut by_poll: HashMap<&str, HashMap<i16, i64>> = HashMap::new();
+    let mut own: HashMap<&str, i16> = HashMap::new();
+    for (uri, voter, option) in &rows {
+        if !counts(uri, voter) {
+            continue;
+        }
+        *by_poll.entry(uri.as_str()).or_default().entry(*option).or_default() += 1;
+        if viewer == Some(voter.as_str()) {
+            own.insert(uri.as_str(), *option);
+        }
+    }
     let mut out = Vec::new();
     for uri in uris {
         let Some(poll) = held.get(uri) else { continue };
@@ -520,7 +777,7 @@ pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, 
             continue;
         }
         let creator = viewer == Some(poll.author_did.as_str());
-        let voted = own.get(uri).copied();
+        let voted = own.get(uri.as_str()).copied();
         let shown = creator || voted.is_some() || now >= poll.end();
         let tally = by_poll.get(uri.as_str());
         let texts: Vec<&str> = poll.options.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -564,25 +821,34 @@ pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, 
 pub async fn get_polls(State(s): State<PollsState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(q): RawQuery) -> Result<Response, XrpcError> {
     let ip = request_ip(&s.app, &headers, peer);
     let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
-    let viewer = match authorization {
-        Some(_) => Some(authenticate(&s.app, authorization, GET_POLLS).await?.did),
+    let caller = match authorization {
+        Some(_) => Some(authenticate(&s.app, authorization, GET_POLLS).await?),
         None => None,
     };
+    let viewer = caller.as_ref().map(|c| c.did.clone());
     s.app.limits.charge(GET_POLLS, Family::Read, viewer.as_deref(), ip)?;
     let uris = uris_of(&Params::parse(q.as_deref()))?;
+    let (records, inline_uris): (Vec<String>, Vec<String>) = uris.iter().cloned().partition(|u| address_of(u) == Some(Address::Record));
     let pool = s.app.hydrator.pool();
     let now = Utc::now();
-    let held = stored_polls(pool, &uris).await?;
+    let held = stored_polls(pool, &records).await?;
     let req = Requester::of(viewer.as_deref(), ip);
-    refresh(pool, &s.source, &req, &uris, &held, now).await?;
-    // A taken-down poll or author is left out.
-    let mut subjects: Vec<String> = uris.clone();
-    subjects.extend(uris.iter().filter_map(|u| poll_parts(u)).map(|(did, _)| did.to_string()));
+    refresh(pool, &s.source, &req, &records, &held, now).await?;
+    // A taken-down poll record or author is left out. An inline poll's
+    // post goes through its own tier's read, takedowns included.
+    let mut subjects: Vec<String> = records.clone();
+    subjects.extend(records.iter().filter_map(|u| poll_parts(u)).map(|(did, _)| did.to_string()));
     let snapshot = s.app.hydrator.refract_snapshot_now().await;
     let check = crate::refract::RefractCheck::default();
     let gates = crate::moderation::gate_many(pool, &subjects, crate::refract::RefractView { snapshot: &snapshot, check: &check }).await?;
     let hidden: HashSet<String> = gates.into_iter().filter(|(_, g)| g.is_hidden()).map(|(s, _)| s).collect();
-    let polls = views(pool, &uris, viewer.as_deref(), &hidden, Utc::now()).await?;
+    // Inline polls: signed in only; signed out, each is left out as a
+    // missing one is.
+    let inline = match &caller {
+        Some(c) if !inline_uris.is_empty() => inline_seen(&s, c, super::umbrae::routes::is_direct(&headers), ip, &inline_uris).await?,
+        _ => HashMap::new(),
+    };
+    let polls = views(pool, &uris, viewer.as_deref(), &hidden, &inline, Utc::now()).await?;
     let mut r = axum::Json(json!({ "polls": polls })).into_response();
     // Counts depend on who asks.
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));

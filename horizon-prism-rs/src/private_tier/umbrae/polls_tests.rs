@@ -94,7 +94,7 @@ impl World {
     }
 
     async fn view(&self, uri: &str, viewer: Option<&str>) -> Option<Value> {
-        polls::views(&self.u.pool, &[uri.to_string()], viewer, &HashSet::new(), Utc::now()).await.expect("views").pop()
+        polls::views(&self.u.pool, &[uri.to_string()], viewer, &HashSet::new(), &HashMap::new(), Utc::now()).await.expect("views").pop()
     }
 
     /// The counts as the creator sees them.
@@ -235,7 +235,7 @@ async fn late_polls_purges_and_deleted_spaces() {
     assert_eq!(w.counts(&uri).await, [1, 1], "counted at their own sightings");
 
     let mut tx = w.u.pool.begin().await.expect("tx");
-    polls::purge_voter(&mut tx, CAROL).await.expect("purge");
+    polls::purge_account(&mut tx, CAROL).await.expect("purge");
     tx.commit().await.expect("commit");
     assert_eq!(w.counts(&uri).await, [0, 1]);
 
@@ -279,7 +279,7 @@ async fn polls_are_read_on_demand() {
     fake.answers.lock().expect("a").insert(bad.clone(), Read::Found("bafybad".into(), poll_value(&["only"])));
     let uris = [good.clone(), bad.clone()];
     polls::refresh(pool, &source, &req, &uris, &HashMap::new(), Utc::now()).await.expect("refresh");
-    let got = polls::views(pool, &uris, None, &HashSet::new(), Utc::now()).await.expect("views");
+    let got = polls::views(pool, &uris, None, &HashSet::new(), &HashMap::new(), Utc::now()).await.expect("views");
     assert_eq!(got.len(), 1, "the invalid one is left out");
     assert_eq!((got[0]["uri"].as_str(), got[0]["cid"].as_str()), (Some(good.as_str()), Some("bafygood")));
 
@@ -290,16 +290,16 @@ async fn polls_are_read_on_demand() {
     polls::refresh(pool, &source, &req, std::slice::from_ref(&good), &held, Utc::now()).await.expect("refresh");
     assert!(fake.reads.lock().expect("r").is_empty(), "fresh");
     polls::refresh(pool, &source, &req, std::slice::from_ref(&good), &HashMap::new(), Utc::now()).await.expect("refresh");
-    assert_eq!(polls::views(pool, std::slice::from_ref(&good), None, &HashSet::new(), Utc::now()).await.expect("v").len(), 1, "a failed read keeps it");
+    assert_eq!(polls::views(pool, std::slice::from_ref(&good), None, &HashSet::new(), &HashMap::new(), Utc::now()).await.expect("v").len(), 1, "a failed read keeps it");
     // Gone: forgotten.
     fake.answers.lock().expect("a").insert(good.clone(), Read::Gone);
     polls::refresh(pool, &source, &req, std::slice::from_ref(&good), &HashMap::new(), Utc::now()).await.expect("refresh");
-    assert!(polls::views(pool, std::slice::from_ref(&good), None, &HashSet::new(), Utc::now()).await.expect("v").is_empty());
+    assert!(polls::views(pool, std::slice::from_ref(&good), None, &HashSet::new(), &HashMap::new(), Utc::now()).await.expect("v").is_empty());
     // Hidden by moderation: left out.
     fake.answers.lock().expect("a").insert(good.clone(), Read::Found("bafygood".into(), poll_value(&["a", "b"])));
     polls::refresh(pool, &source, &req, std::slice::from_ref(&good), &HashMap::new(), Utc::now()).await.expect("refresh");
     let hidden: HashSet<String> = [ALICE.to_string()].into_iter().collect();
-    assert!(polls::views(pool, std::slice::from_ref(&good), None, &hidden, Utc::now()).await.expect("v").is_empty(), "a taken-down author");
+    assert!(polls::views(pool, std::slice::from_ref(&good), None, &hidden, &HashMap::new(), Utc::now()).await.expect("v").is_empty(), "a taken-down author");
 }
 
 /// The stored poll at `uri`, as `refresh` takes it: fetched just now.
@@ -315,7 +315,107 @@ fn the_uris_parameter() {
     let got = q(&format!("uris={a}&uris={a}")).expect("ok");
     assert_eq!(got, std::slice::from_ref(&a));
     assert!(q("").is_err());
-    assert!(q("uris=at://did:plc:x/app.bsky.feed.post/1").is_err());
+    assert!(q("uris=at://did:plc:x/app.bsky.feed.like/1").is_err());
+    // A post that may carry an inline poll: kryphocron, a Private
+    // account's alias.
+    assert!(q(&format!("uris=at://{ALICE}/tools.kryphocron.feed.postPrivate/3k")).is_ok());
+    assert!(q(&format!("uris=at://{ALICE}/app.bsky.feed.post/3k")).is_ok());
     let many: Vec<String> = (0..26).map(|i| format!("uris={}", poll_uri(&format!("3k{i}")))).collect();
     assert!(q(&many.join("&")).is_err());
+}
+
+const UMBRAE_POST: &str = "tools.umbrae.post";
+
+/// A group post carrying a poll inline, open for a day.
+fn inline_post(options: &[&str]) -> Value {
+    let now = Utc::now();
+    json!({
+        "$type": UMBRAE_POST,
+        "text": "vote please",
+        "createdAt": now.to_rfc3339(),
+        polls::POLL_KEY: {
+            "question": "Which?",
+            "options": options.iter().map(|t| json!({"text": t})).collect::<Vec<_>>(),
+            "createdAt": now.to_rfc3339(),
+            "endsAt": (now + chrono::TimeDelta::days(1)).to_rfc3339(),
+        },
+    })
+}
+
+impl World {
+    async fn sync_group(&self) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(self.u.sync_one(self.gid, false).await.expect("sync"), Synced::Done);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    /// `getPolls`' answer on `uri` for `viewer` (`None`: signed out), by
+    /// its inline path: the viewer's read, then the voters'.
+    async fn inline_view(&self, uri: &str, viewer: Option<&str>) -> Option<Value> {
+        let inline = match viewer {
+            Some(v) => {
+                let cids = super::super::routes::readable_post_cids(&self.u, v, true, &[uri.to_string()]).await.expect("read");
+                polls::eligible(&self.u.pool, v, &cids, Some(&self.u), None).await.expect("eligible")
+            }
+            None => HashMap::new(),
+        };
+        polls::views(&self.u.pool, &[uri.to_string()], viewer, &HashSet::new(), &inline, Utc::now()).await.expect("views").pop()
+    }
+
+    async fn inline_counts(&self, uri: &str, viewer: &str) -> Vec<i64> {
+        let v = self.inline_view(uri, Some(viewer)).await.expect("a poll");
+        v["options"].as_array().expect("options").iter().map(|o| o["voteCount"].as_i64().expect("count")).collect()
+    }
+}
+
+/// An inline poll on a group post: served only to someone the post's read
+/// shows it to, exactly as a missing poll otherwise; its votes count only
+/// while their voters may see the post, rechecked at each read; frozen at
+/// the post's first sighting.
+#[tokio::test]
+async fn inline_polls_follow_the_posts_read_rule() {
+    let Some(w) = World::new("polls_inline_umbrae").await else { return };
+    super::serving::people(&w.u.pool, &[ALICE, BOB, CAROL, DAVE]).await;
+    let cid = w.host.put(&w.group, ALICE, UMBRAE_POST, &super::super::fake::tid(500), &inline_post(&["a", "b"]));
+    w.sync_group().await;
+    let uri = w.group.record(ALICE, UMBRAE_POST, &super::super::fake::tid(500)).expect("uri").to_string();
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM private_inline_polls WHERE uri = $1 AND tier = 'umbrae'").bind(&uri).fetch_one(&w.u.pool).await.expect("n");
+    assert_eq!(held, 1, "kept at the post's address");
+
+    // Bob and Carol are in the group; Dave never was.
+    w.vote(BOB, &uri, Some(0)).await;
+    w.vote(CAROL, &uri, Some(1)).await;
+    w.vote(DAVE, &uri, Some(1)).await;
+    let bob = w.inline_view(&uri, Some(BOB)).await.expect("Bob sees it");
+    assert_eq!((bob["cid"].as_str(), bob["question"].as_str(), &bob["viewer"]), (Some(cid.to_string().as_str()), Some("Which?"), &json!({"isCreator": false, "votedOption": 0})));
+    assert_eq!(w.inline_counts(&uri, BOB).await, [1, 1], "Dave's vote never counts");
+    assert_eq!(w.inline_counts(&uri, ALICE).await, [1, 1], "the creator sees the same");
+
+    // Someone who can't see the post, and a signed-out caller, get exactly
+    // what a post that does not exist gives: nothing.
+    let missing = w.group.record(ALICE, UMBRAE_POST, &super::super::fake::tid(501)).expect("uri").to_string();
+    assert_eq!(w.inline_view(&missing, Some(DAVE)).await, None);
+    assert_eq!(w.inline_view(&uri, Some(DAVE)).await, None, "Dave voted, and still sees nothing");
+    assert_eq!(w.inline_view(&uri, None).await, None);
+    assert_eq!(w.inline_view(&missing, Some(BOB)).await, None);
+
+    // Carol leaves the group: her vote stops counting at the next read.
+    w.host.delete(&w.group, ALICE, umbrae_core::policy::MEMBER_RECORD, &umbrae_core::policy::did_to_record_key(CAROL));
+    w.sync_group().await;
+    assert_eq!(w.inline_counts(&uri, BOB).await, [1, 0]);
+    assert_eq!(w.inline_view(&uri, Some(CAROL)).await, None, "and she no longer sees the poll");
+
+    // An edited post keeps the poll it was first seen with.
+    w.host.put(&w.group, ALICE, UMBRAE_POST, &super::super::fake::tid(500), &inline_post(&["x", "y", "z"]));
+    w.sync_group().await;
+    let again = w.inline_view(&uri, Some(BOB)).await.expect("still there");
+    assert_eq!(again["options"].as_array().map(Vec::len), Some(2));
+    assert_eq!(again["options"][0]["text"], "a");
+
+    // Bob withdraws before the end: Alice now sees none.
+    w.vote(BOB, &uri, None).await;
+    assert_eq!(w.inline_counts(&uri, ALICE).await, [0, 0]);
+    for v in [&bob, &again] {
+        assert!(!v.to_string().contains(CAROL) && !v.to_string().contains(DAVE), "no voter is named");
+    }
 }

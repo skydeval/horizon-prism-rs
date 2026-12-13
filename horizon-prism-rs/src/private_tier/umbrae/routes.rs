@@ -7,6 +7,7 @@
 //!   through a PDS proxy); without it the answer is the non-member answer.
 //! - Answers carry `Cache-Control: private, no-store`.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -286,6 +287,57 @@ pub(super) async fn member(s: &UmbraeState, headers: &HeaderMap, peer: SocketAdd
         s.umbrae.note_open_user(&did).await;
     }
     Ok(did)
+}
+
+/// Polls: of `uris`, the Umbrae posts
+/// `viewer` may read now, each with its CID: `tools.umbrae.space` posts by
+/// their `at:space` URI as `getPosts` reads them (a member, or an Umbrae
+/// user under open access, on a direct call), and Private-account posts by
+/// their public alias as `tools.umbrae.private.getRecords` reads them.
+/// Every other URI is left out alike.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn readable_post_cids(umbrae: &Umbrae, viewer: &str, direct: bool, uris: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
+    let mut out = HashMap::new();
+    if uris.is_empty() || umbrae.banned(viewer) {
+        return Ok(out);
+    }
+    let (aliases, hidden): (Vec<String>, Vec<String>) = uris.iter().cloned().partition(|u| !umbrae_core::uri::is_space_uri(u));
+    if !hidden.is_empty() && direct && matches!(umbrae.access(viewer).await?, UmbraeAccess::Member | UmbraeAccess::Open) {
+        let body = umbrae.posts(viewer, &hidden).await?;
+        for v in body["posts"].as_array().into_iter().flatten() {
+            if let (Some(u), Some(c)) = (v["uri"].as_str(), v["cid"].as_str())
+                && hidden.iter().any(|h| h == u)
+            {
+                out.insert(u.to_string(), c.to_string());
+            }
+        }
+    }
+    if !aliases.is_empty() && umbrae.private_on() {
+        let body = umbrae.get_private_records(viewer, &aliases).await?;
+        // In the order asked: a shown record is under the URI asked for.
+        for (given, v) in aliases.iter().zip(body["records"].as_array().into_iter().flatten()) {
+            if v["$type"] == super::private_accounts::RECORD_DEF
+                && let Some(c) = v["cid"].as_str()
+            {
+                out.insert(given.clone(), c.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Polls: whether `voter` may read the Umbrae post `uri` now, by the same
+/// reads as [`readable_post_cids`] (a vote's count is rechecked at every
+/// read, so a voter is never asked to call directly).
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn voter_may_read(umbrae: &Umbrae, voter: &str, uri: &str) -> Result<bool, sqlx::Error> {
+    Ok(readable_post_cids(umbrae, voter, true, &[uri.to_string()]).await?.contains_key(uri))
 }
 
 /// Wait out a read's timing floor.
