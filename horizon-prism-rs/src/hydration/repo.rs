@@ -85,7 +85,7 @@ impl Hydrator {
             return self.keyed_record("actor_self_records", uri, "").await;
         }
         if collection == NSID_POLL {
-            // As `getAuthorPolls`: only public polls.
+            // Only public polls (the retired format, still indexed).
             return self.keyed_record("nearhorizon_poll_posts", uri, " AND visibility = 'public'").await;
         }
         if collection == crate::hydration::feed::NSID_POST {

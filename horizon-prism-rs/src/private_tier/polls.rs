@@ -19,9 +19,16 @@
 //!   Prism first saw that version before the end. The latest such version
 //!   counts. A delete or an invalid change before the end withdraws the
 //!   vote; nothing after the end changes it.
-//! - `getPolls` gives counts only to the poll's creator, to a viewer with
-//!   a counted vote, or once the poll has ended. A viewer's own option is
-//!   given only to them. There are no voter lists.
+//! - **Options**: 2 to 6 options in all (removed ones count); a vote's
+//!   `options` are sorted indexes, each once, exactly one unless the poll
+//!   is `multiSelect`. `multiSelect` and `resultVisibility` are fixed at the
+//!   first sighting.
+//! - `getPolls` gives counts to the poll's author always, and to anyone
+//!   else by `resultVisibility`: `afterVote` (a viewer with a counted vote,
+//!   or once it ends; the default), `afterEnd` (once it ends),
+//!   `creatorOnly` (never; also any value Prism doesn't know), `always`.
+//!   `totalVotes` counts people. A viewer's own options are given only to
+//!   them. There are no voter lists.
 //! - Logs and metrics carry fixed words and counts, never a DID or URI.
 //!
 //! **Inline polls**: a kryphocron or Umbrae post may carry its
@@ -79,7 +86,7 @@ pub const METRIC_READS: &str = "polls_reads_total";
 /// A poll stays open at least this long, and at most the other.
 const MIN_LENGTH: TimeDelta = TimeDelta::minutes(5);
 const MAX_LENGTH: TimeDelta = TimeDelta::days(7);
-const MAX_OPTIONS: usize = 4;
+const MAX_OPTIONS: usize = 6;
 const MAX_OPTION_GRAPHEMES: usize = 100;
 const MAX_QUESTION_GRAPHEMES: usize = 300;
 /// A stored poll is read again after this, while open and once ended.
@@ -178,8 +185,8 @@ pub(crate) async fn learn_inline(conn: &mut PgConnection, uri: &str, author: &st
     let now = Utc::now();
     let closed = first_close(poll, now);
     let added = sqlx::query(
-        "INSERT INTO private_inline_polls (uri, author_did, tier, question, options, ends_at, closed_at, created_at, open_seen_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (uri) DO NOTHING",
+        "INSERT INTO private_inline_polls (uri, author_did, tier, question, options, ends_at, closed_at, created_at, open_seen_at, multi_select, result_visibility) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (uri) DO NOTHING",
     )
     .bind(uri)
     .bind(author)
@@ -190,6 +197,8 @@ pub(crate) async fn learn_inline(conn: &mut PgConnection, uri: &str, author: &st
     .bind(closed)
     .bind(poll.created_at)
     .bind(closed.unwrap_or(now))
+    .bind(poll.multi_select)
+    .bind(poll.result_visibility.word())
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -250,6 +259,60 @@ pub struct Checked {
     pub ends_at: DateTime<Utc>,
     pub closed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    /// Voters may pick more than one option. Fixed at the first sighting.
+    pub multi_select: bool,
+    /// Who sees the counts. Fixed at the first sighting.
+    pub result_visibility: Visibility,
+}
+
+/// `resultVisibility`: who sees a poll's counts besides its
+/// author, who always does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Visibility {
+    /// Voters, and everyone once it ends (the default).
+    #[default]
+    AfterVote,
+    /// Everyone once it ends.
+    AfterEnd,
+    /// No one else, ever. Also any value this Prism does not know: the
+    /// most a poll could have asked to keep quiet.
+    CreatorOnly,
+    /// Everyone, live.
+    Always,
+}
+
+impl Visibility {
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::AfterVote => "afterVote",
+            Self::AfterEnd => "afterEnd",
+            Self::CreatorOnly => "creatorOnly",
+            Self::Always => "always",
+        }
+    }
+
+    #[must_use]
+    pub fn of(word: &str) -> Self {
+        match word {
+            "afterVote" => Self::AfterVote,
+            "afterEnd" => Self::AfterEnd,
+            "always" => Self::Always,
+            _ => Self::CreatorOnly,
+        }
+    }
+
+    /// Whether a viewer other than the author sees the counts: `voted` a
+    /// counted vote of theirs, `ended` the poll over.
+    #[must_use]
+    pub fn shows(self, voted: bool, ended: bool) -> bool {
+        match self {
+            Self::AfterVote => voted || ended,
+            Self::AfterEnd => ended,
+            Self::CreatorOnly => false,
+            Self::Always => true,
+        }
+    }
 }
 
 /// One option: its text, and whether the author removed it (kept in place
@@ -279,17 +342,18 @@ impl Checked {
 }
 
 /// Options in all, removed ones included, at most.
-const MAX_ALL_OPTIONS: usize = 8;
+const MAX_ALL_OPTIONS: usize = 6;
 
 fn datetime(v: Option<&Value>) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(v?.as_str()?).ok().map(|t| t.with_timezone(&Utc))
 }
 
-/// A poll version against the spec: 2 to 4 live options (at most 8 in all,
-/// removed ones kept in place), each 1 to 100 graphemes, the live ones
-/// unique after trimming; a question of at most 300 graphemes; `endsAt` 5
-/// minutes to 7 days after `createdAt`. `closedAt` that is not a datetime
-/// is ignored.
+/// A poll version against the spec: 2 to 6 options in all,
+/// removed ones kept in place and counted, at least 2 live; each 1 to 100
+/// graphemes, the live ones unique after trimming; a question of at most
+/// 300 graphemes; `endsAt` 5 minutes to 7 days after `createdAt`;
+/// `multiSelect` a boolean (default false) and `resultVisibility` a string
+/// (default `afterVote`). `closedAt` that is not a datetime is ignored.
 #[must_use]
 pub fn check(v: &Value) -> Option<Checked> {
     let created_at = datetime(v.get("createdAt"))?;
@@ -329,7 +393,15 @@ pub fn check(v: &Value) -> Option<Checked> {
     if !(2..=MAX_OPTIONS).contains(&options.iter().filter(|o| !o.removed).count()) {
         return None;
     }
-    Some(Checked { question, options, ends_at, closed_at: datetime(v.get("closedAt")), created_at })
+    let multi_select = match v.get("multiSelect") {
+        None | Some(Value::Null) => false,
+        Some(m) => m.as_bool()?,
+    };
+    let result_visibility = match v.get("resultVisibility") {
+        None | Some(Value::Null) => Visibility::AfterVote,
+        Some(r) => Visibility::of(r.as_str()?),
+    };
+    Some(Checked { question, options, ends_at, closed_at: datetime(v.get("closedAt")), created_at, multi_select, result_visibility })
 }
 
 /// `(did, rkey)` of a poll URI; `None` for anything else.
@@ -436,8 +508,8 @@ pub async fn store(pool: &PgPool, uri: &str, cid: &str, poll: &Checked, now: Dat
         None => {
             let closed = first_close(poll, now);
             sqlx::query(
-                "INSERT INTO nearhorizon_polls (uri, author_did, cid, question, options, ends_at, closed_at, created_at, open_seen_at, fetched_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                "INSERT INTO nearhorizon_polls (uri, author_did, cid, question, options, ends_at, closed_at, created_at, open_seen_at, fetched_at, multi_select, result_visibility) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(uri)
             .bind(author)
@@ -449,6 +521,8 @@ pub async fn store(pool: &PgPool, uri: &str, cid: &str, poll: &Checked, now: Dat
             .bind(poll.created_at)
             .bind(closed.unwrap_or(now))
             .bind(now)
+            .bind(poll.multi_select)
+            .bind(poll.result_visibility.word())
             .execute(&mut *tx)
             .await?;
         }
@@ -484,38 +558,58 @@ pub async fn forget(pool: &PgPool, uri: &str) -> Result<(), sqlx::Error> {
     tx.commit().await
 }
 
-/// Which options of stored `options` take votes: every one not removed.
-fn votable(options: &Value) -> Vec<bool> {
-    options.as_array().map(|a| a.iter().map(|o| o.get("removed").and_then(Value::as_bool) != Some(true)).collect()).unwrap_or_default()
+/// What a vote in a poll may name: which options take votes (in range, not
+/// removed), and whether more than one may be picked.
+#[derive(Debug, Clone)]
+struct Ballot {
+    votable: Vec<bool>,
+    multi: bool,
 }
 
-/// A stored poll's votable options and end, a record's or an inline one's.
-async fn poll_end(conn: &mut PgConnection, uri: &str) -> Result<Option<(Vec<bool>, DateTime<Utc>)>, sqlx::Error> {
-    let row: Option<(Value, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT options, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM nearhorizon_polls WHERE uri = $1 \
-         UNION ALL SELECT options, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM private_inline_polls WHERE uri = $1 LIMIT 1",
+impl Ballot {
+    fn of(options: &Value, multi: bool) -> Self {
+        let votable = options.as_array().map(|a| a.iter().map(|o| o.get("removed").and_then(Value::as_bool) != Some(true)).collect()).unwrap_or_default();
+        Self { votable, multi }
+    }
+}
+
+/// A stored poll's ballot and end, a record's or an inline one's.
+async fn poll_end(conn: &mut PgConnection, uri: &str) -> Result<Option<(Ballot, DateTime<Utc>)>, sqlx::Error> {
+    let row: Option<(Value, bool, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT options, multi_select, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM nearhorizon_polls WHERE uri = $1 \
+         UNION ALL SELECT options, multi_select, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM private_inline_polls WHERE uri = $1 LIMIT 1",
     )
     .bind(uri)
     .fetch_optional(conn)
     .await?;
-    Ok(row.map(|(options, end)| (votable(&options), end)))
+    Ok(row.map(|(options, multi, end)| (Ballot::of(&options, multi), end)))
 }
 
-/// The option of a vote value for `poll_uri`, when it names the poll and
-/// an option that takes votes (in range, not removed).
-fn vote_option(value: &Value, poll_uri: &str, options: &[bool]) -> Option<i16> {
+/// The options of a vote value for `poll_uri`: it names the
+/// poll, and its `options` are 1 to 6 indexes, sorted, each once, every one
+/// an option that takes votes; exactly one unless the poll is
+/// `multiSelect`. A vote naming a removed option is no vote.
+fn vote_options(value: &Value, poll_uri: &str, ballot: &Ballot) -> Option<Vec<i16>> {
     if value.get("subject")?.get("uri")?.as_str()? != poll_uri {
         return None;
     }
-    let option = value.get("option")?.as_i64()?;
-    if !usize::try_from(option).ok().and_then(|i| options.get(i)).copied().unwrap_or(false) {
+    let list = value.get("options")?.as_array()?;
+    if list.is_empty() || list.len() > MAX_ALL_OPTIONS || (!ballot.multi && list.len() != 1) {
         return None;
     }
-    i16::try_from(option).ok()
+    let mut out: Vec<i16> = Vec::with_capacity(list.len());
+    for o in list {
+        let i = o.as_i64()?;
+        if !usize::try_from(i).ok().and_then(|i| ballot.votable.get(i)).copied().unwrap_or(false) || out.last().is_some_and(|&last| i64::from(last) >= i) {
+            return None;
+        }
+        out.push(i16::try_from(i).ok()?);
+    }
+    Some(out)
 }
 
 /// Decide `voter`'s counted vote in `poll_uri` from their current vote row: a vote for a removed option is withdrawn.
-async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: &[bool], end: DateTime<Utc>, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: &Ballot, end: DateTime<Utc>, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
     let row: Option<(Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT r.value, r.cid_at FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
          WHERE r.collection = $1 AND r.rkey = $2 AND r.repo = $3 AND r.checked = 'other' \
@@ -530,19 +624,19 @@ async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: &
     let counted = match &row {
         // Seen after the end: the earlier counted vote, if any, stands.
         Some((_, seen)) if *seen >= end => return Ok(()),
-        Some((value, seen)) => super::umbrae::json::block_to_json(value).and_then(|v| vote_option(&v, poll_uri, options)).map(|o| (o, *seen)),
+        Some((value, seen)) => super::umbrae::json::block_to_json(value).and_then(|v| vote_options(&v, poll_uri, options)).map(|o| (o, *seen)),
         None if now >= end => return Ok(()),
         None => None,
     };
     match counted {
-        Some((option, seen)) => {
+        Some((chosen, seen)) => {
             sqlx::query(
-                "INSERT INTO private_umbrae_poll_votes (poll_uri, voter, option, counted_at) VALUES ($1, $2, $3, $4) \
-                 ON CONFLICT (poll_uri, voter) DO UPDATE SET option = EXCLUDED.option, counted_at = EXCLUDED.counted_at",
+                "INSERT INTO private_umbrae_poll_votes (poll_uri, voter, options, counted_at) VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (poll_uri, voter) DO UPDATE SET options = EXCLUDED.options, counted_at = EXCLUDED.counted_at",
             )
             .bind(poll_uri)
             .bind(voter)
-            .bind(option)
+            .bind(&chosen)
             .bind(seen)
             .execute(&mut *conn)
             .await?;
@@ -632,6 +726,8 @@ pub(crate) struct StoredPoll {
     closed_at: Option<DateTime<Utc>>,
     edited_at: Option<DateTime<Utc>>,
     fetched_at: DateTime<Utc>,
+    multi_select: bool,
+    result_visibility: String,
 }
 
 impl StoredPoll {
@@ -659,7 +755,7 @@ pub(crate) struct Inline {
 async fn stored_inline(pool: &PgPool, seen: &HashMap<String, Inline>) -> Result<HashMap<String, StoredPoll>, sqlx::Error> {
     let uris: Vec<String> = seen.keys().cloned().collect();
     let rows: Vec<StoredPoll> = sqlx::query_as(
-        "SELECT uri, author_did, '' AS cid, question, options, ends_at, closed_at, edited_at, ends_at AS fetched_at FROM private_inline_polls WHERE uri = ANY($1)",
+        "SELECT uri, author_did, '' AS cid, question, options, ends_at, closed_at, edited_at, ends_at AS fetched_at, multi_select, result_visibility FROM private_inline_polls WHERE uri = ANY($1)",
     )
     .bind(&uris)
     .fetch_all(pool)
@@ -674,7 +770,7 @@ async fn stored_inline(pool: &PgPool, seen: &HashMap<String, Inline>) -> Result<
 }
 
 pub(crate) async fn stored_polls(pool: &PgPool, uris: &[String]) -> Result<HashMap<String, StoredPoll>, sqlx::Error> {
-    let rows: Vec<StoredPoll> = sqlx::query_as("SELECT uri, author_did, cid, question, options, ends_at, closed_at, edited_at, fetched_at FROM nearhorizon_polls WHERE uri = ANY($1)")
+    let rows: Vec<StoredPoll> = sqlx::query_as("SELECT uri, author_did, cid, question, options, ends_at, closed_at, edited_at, fetched_at, multi_select, result_visibility FROM nearhorizon_polls WHERE uri = ANY($1)")
         .bind(uris)
         .fetch_all(pool)
         .await?;
@@ -881,23 +977,29 @@ pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, 
     let records: Vec<String> = uris.iter().filter(|u| address_of(u) == Some(Address::Record)).cloned().collect();
     let mut held = stored_polls(pool, &records).await?;
     held.extend(stored_inline(pool, inline).await?);
-    let rows: Vec<(String, String, i16)> =
-        sqlx::query_as("SELECT poll_uri, voter, option FROM private_umbrae_poll_votes WHERE poll_uri = ANY($1)").bind(uris).fetch_all(pool).await?;
+    let rows: Vec<(String, String, Vec<i16>)> =
+        sqlx::query_as("SELECT poll_uri, voter, options FROM private_umbrae_poll_votes WHERE poll_uri = ANY($1)").bind(uris).fetch_all(pool).await?;
     // Only votes that count now: every vote in a poll record; in an inline
     // poll, those of voters who may see the post.
     let counts = |uri: &str, voter: &str| match inline.get(uri) {
         Some(seen) => seen.voters.contains(voter),
         None => address_of(uri) == Some(Address::Record),
     };
+    // Per poll: each option's votes, and how many people voted (the two differ:
+    // on a multi-select poll the option counts add up to more).
     let mut by_poll: HashMap<&str, HashMap<i16, i64>> = HashMap::new();
-    let mut own: HashMap<&str, i16> = HashMap::new();
-    for (uri, voter, option) in &rows {
+    let mut people: HashMap<&str, i64> = HashMap::new();
+    let mut own: HashMap<&str, &[i16]> = HashMap::new();
+    for (uri, voter, chosen) in &rows {
         if !counts(uri, voter) {
             continue;
         }
-        *by_poll.entry(uri.as_str()).or_default().entry(*option).or_default() += 1;
+        for option in chosen {
+            *by_poll.entry(uri.as_str()).or_default().entry(*option).or_default() += 1;
+        }
+        *people.entry(uri.as_str()).or_default() += 1;
         if viewer == Some(voter.as_str()) {
-            own.insert(uri.as_str(), *option);
+            own.insert(uri.as_str(), chosen.as_slice());
         }
     }
     let mut out = Vec::new();
@@ -908,10 +1010,11 @@ pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, 
         }
         let creator = viewer == Some(poll.author_did.as_str());
         let voted = own.get(uri.as_str()).copied();
-        let shown = creator || voted.is_some() || now >= poll.end();
+        let visibility = Visibility::of(&poll.result_visibility);
+        // The author always; anyone else by the poll's resultVisibility.
+        let shown = creator || visibility.shows(voted.is_some(), now >= poll.end());
         let tally = by_poll.get(uri.as_str());
         let stored: &[Value] = poll.options.as_array().map_or(&[], Vec::as_slice);
-        let mut total = 0i64;
         let options: Vec<Value> = stored
             .iter()
             .enumerate()
@@ -922,13 +1025,19 @@ pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, 
                 }
                 if shown {
                     let n = i16::try_from(i).ok().and_then(|i| tally.and_then(|t| t.get(&i))).copied().unwrap_or(0);
-                    total += n;
                     o["voteCount"] = json!(n);
                 }
                 o
             })
             .collect();
-        let mut view = json!({"uri": uri, "cid": poll.cid, "options": options, "endsAt": poll.ends_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)});
+        let mut view = json!({
+            "uri": uri,
+            "cid": poll.cid,
+            "options": options,
+            "endsAt": poll.ends_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "multiSelect": poll.multi_select,
+            "resultVisibility": visibility.word(),
+        });
         if let Some(q) = &poll.question {
             view["question"] = json!(q);
         }
@@ -939,12 +1048,12 @@ pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, 
             view["editedAt"] = json!(e.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         }
         if shown {
-            view["totalVotes"] = json!(total);
+            view["totalVotes"] = json!(people.get(uri.as_str()).copied().unwrap_or(0));
         }
         if viewer.is_some() {
             let mut v = json!({"isCreator": creator});
             if let Some(o) = voted {
-                v["votedOption"] = json!(o);
+                v["votedOptions"] = json!(o);
             }
             view["viewer"] = v;
         }
@@ -1021,7 +1130,8 @@ pub(crate) mod tests {
         assert_eq!(good.texts(), ["yes", "no"]);
         assert!(good.question.is_none() && good.closed_at.is_none());
         assert!(check(&poll(&["one"])).is_none(), "one option");
-        assert!(check(&poll(&["a", "b", "c", "d", "e"])).is_none(), "five options");
+        assert!(check(&poll(&["a", "b", "c", "d", "e", "f"])).is_some(), "six options");
+        assert!(check(&poll(&["a", "b", "c", "d", "e", "f", "g"])).is_none(), "seven options");
         assert!(check(&poll(&["a", " a "])).is_none(), "the same after trimming");
         assert!(check(&poll(&["a", "  "])).is_none(), "empty after trimming");
         let long: String = "x".repeat(101);
@@ -1053,5 +1163,58 @@ pub(crate) mod tests {
         assert!(poll_parts("at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/app.nearhorizon.poll.post/3k").is_none());
         assert!(poll_parts("at://alice.example/app.nearhorizon.poll/3k").is_none());
         assert!(poll_parts("at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/app.nearhorizon.poll/").is_none());
+    }
+
+    /// Up to 6 options in all, removed ones counted; the two
+    /// settings read with their defaults; a setting of the wrong type is no
+    /// poll; an unknown `resultVisibility` keeps the counts to the author.
+    #[test]
+    fn v2_settings_and_limits() {
+        let removed = |n: usize| {
+            let mut v = poll(&["a", "b", "c", "d", "e"]);
+            v["options"].as_array_mut().expect("options").extend((0..n).map(|i| json!({"text": format!("gone {i}"), "removed": true})));
+            v
+        };
+        assert!(check(&removed(1)).is_some(), "5 live and 1 removed: 6 in all");
+        assert!(check(&removed(2)).is_none(), "7 in all");
+        let plain = check(&poll(&["a", "b"])).expect("poll");
+        assert_eq!((plain.multi_select, plain.result_visibility), (false, Visibility::AfterVote));
+        let mut v = poll(&["a", "b"]);
+        v["multiSelect"] = json!(true);
+        v["resultVisibility"] = json!("always");
+        let set = check(&v).expect("poll");
+        assert_eq!((set.multi_select, set.result_visibility), (true, Visibility::Always));
+        v["resultVisibility"] = json!("whenever");
+        assert_eq!(check(&v).expect("poll").result_visibility, Visibility::CreatorOnly);
+        v["multiSelect"] = json!("yes");
+        assert!(check(&v).is_none());
+        // Who besides the author sees counts: (voted, ended).
+        for (vis, want) in [
+            (Visibility::AfterVote, [false, true, true, true]),
+            (Visibility::AfterEnd, [false, false, true, true]),
+            (Visibility::CreatorOnly, [false, false, false, false]),
+            (Visibility::Always, [true, true, true, true]),
+        ] {
+            let got = [vis.shows(false, false), vis.shows(true, false), vis.shows(false, true), vis.shows(true, true)];
+            assert_eq!(got, want, "{vis:?}");
+        }
+    }
+
+    /// A vote's `options` are sorted, each once, 1 to 6, every
+    /// one an option that takes votes; exactly one unless multi-select.
+    #[test]
+    fn vote_options_are_checked() {
+        const URI: &str = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/app.nearhorizon.poll/3k";
+        let vote = |options: Value| json!({"subject": {"uri": URI, "cid": "bafy"}, "options": options});
+        let single = Ballot { votable: vec![true, true, false, true], multi: false };
+        let multi = Ballot { multi: true, ..single.clone() };
+        assert_eq!(vote_options(&vote(json!([1])), URI, &single), Some(vec![1]));
+        assert_eq!(vote_options(&vote(json!([0, 1])), URI, &single), None, "one only");
+        assert_eq!(vote_options(&vote(json!([0, 1, 3])), URI, &multi), Some(vec![0, 1, 3]));
+        for bad in [json!([]), json!([1, 0]), json!([1, 1]), json!([2]), json!([0, 2]), json!([4]), json!([-1]), json!(["1"]), json!(1)] {
+            assert_eq!(vote_options(&vote(bad.clone()), URI, &multi), None, "{bad}");
+        }
+        assert_eq!(vote_options(&json!({"subject": {"uri": "at://elsewhere"}, "options": [0]}), URI, &multi), None);
+        assert_eq!(vote_options(&json!({"subject": {"uri": URI}, "option": 0}), URI, &single), None, "the old `option` is no vote");
     }
 }

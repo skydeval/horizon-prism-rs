@@ -290,7 +290,6 @@ pub const SERVED: &[Served] = &[
     served("com.atproto.label.queryLabels", Family::Read, true),
     served("com.atproto.repo.getRecord", Family::Read, true),
     served("com.atproto.identity.resolveHandle", Family::Resolve, true),
-    served("app.nearhorizon.feed.getAuthorPolls", Family::Read, true),
     served("app.nearhorizon.poll.getPolls", Family::Read, true),
     served("app.nearhorizon.private.getPosts", Family::Private, false),
     served("app.nearhorizon.private.getPostThread", Family::Private, false),

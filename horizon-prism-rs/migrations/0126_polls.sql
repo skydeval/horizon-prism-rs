@@ -7,6 +7,7 @@
 --   effective early close and `ends_at` the effective end: neither before
 --   the last time the poll was seen open (`open_seen_at`). `edited_at` is
 --   the sighting of the latest version that changed anything.
+--   `multi_select` and `result_visibility` are fixed at the first sighting.
 --   `fetched_at` is the last read.
 -- - `private_inline_polls`: the same for a poll carried inline by a
 --   kryphocron or Umbrae post under the `app.nearhorizon.poll` key, at the
@@ -29,6 +30,8 @@ CREATE TABLE nearhorizon_polls (
   created_at   timestamptz NOT NULL,
   open_seen_at timestamptz NOT NULL,
   edited_at    timestamptz,
+  multi_select boolean NOT NULL DEFAULT false,
+  result_visibility text NOT NULL DEFAULT 'afterVote',
   fetched_at   timestamptz NOT NULL,
   first_seen   timestamptz NOT NULL DEFAULT now()
 );
@@ -45,6 +48,8 @@ CREATE TABLE private_inline_polls (
   created_at timestamptz NOT NULL,
   open_seen_at timestamptz NOT NULL,
   edited_at  timestamptz,
+  multi_select boolean NOT NULL DEFAULT false,
+  result_visibility text NOT NULL DEFAULT 'afterVote',
   first_seen timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX private_inline_polls_author ON private_inline_polls (author_did);
@@ -54,7 +59,7 @@ ALTER TABLE private_posts ADD COLUMN poll jsonb;
 CREATE TABLE private_umbrae_poll_votes (
   poll_uri   text NOT NULL,
   voter      text NOT NULL,
-  option     smallint NOT NULL,
+  options    smallint[] NOT NULL,
   counted_at timestamptz NOT NULL,
   PRIMARY KEY (poll_uri, voter)
 );

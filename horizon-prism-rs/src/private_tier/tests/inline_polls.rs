@@ -54,6 +54,7 @@ async fn inline_polls_on_kryphocron_posts() {
     assert_eq!(p["record"][POLL_KEY], poll, "{p}");
     let (_, p) = one_post(&base, BOB, &bad).await;
     assert!(!p.is_null() && p["record"].get(POLL_KEY).is_none(), "an invalid poll never makes the post malformed: {p}");
+    assert!(p.get("editedAt").is_none(), "never edited: no editedAt, though its CID has a sighting: {p}");
     // Outside the audience: nothing, the poll's question included.
     let (body, p) = one_post(&base, CAROL, &uri).await;
     assert!(p.is_null(), "{body}");

@@ -38,7 +38,7 @@ fn poll_value(options: &[&str]) -> Value {
 }
 
 fn vote(uri: &str, option: i64) -> Value {
-    json!({"$type": NSID_VOTE, "subject": {"uri": uri, "cid": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "option": option, "createdAt": "2026-12-13T10:00:00.000Z"})
+    json!({"$type": NSID_VOTE, "subject": {"uri": uri, "cid": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "options": [option], "createdAt": "2026-12-13T10:00:00.000Z"})
 }
 
 struct World {
@@ -127,7 +127,7 @@ async fn counts_never_show_before_they_may() {
     assert_eq!(w.counts(&uri).await, [0, 1, 0]);
 
     let bob = w.view(&uri, Some(BOB)).await.expect("bob");
-    assert_eq!((bob["totalVotes"].as_i64(), &bob["viewer"]), (Some(1), &json!({"isCreator": false, "votedOption": 1})));
+    assert_eq!((bob["totalVotes"].as_i64(), &bob["viewer"]), (Some(1), &json!({"isCreator": false, "votedOptions": [1]})));
     for v in [&out, &carol, &alice, &bob] {
         let text = v.to_string();
         assert!(!text.contains(BOB) && !text.contains(CAROL), "no voter is named: {text}");
@@ -190,7 +190,7 @@ async fn after_the_end_nothing_changes_the_count() {
     let ends = out["endsAt"].clone();
     assert_eq!(out["totalVotes"], 2, "ended: counts for everyone");
     assert!(out.get("closedAt").is_some());
-    assert!(w.view(&uri, Some(DAVE)).await.expect("dave")["viewer"].get("votedOption").is_none(), "a late vote is not Dave's counted vote");
+    assert!(w.view(&uri, Some(DAVE)).await.expect("dave")["viewer"].get("votedOptions").is_none(), "a late vote is not Dave's counted vote");
     // A later version reopening it, renumbering its options or moving its
     // end changes nothing.
     let mut changed = poll_value(&["x", "y"]);
@@ -387,7 +387,7 @@ async fn inline_polls_follow_the_posts_read_rule() {
     w.vote(CAROL, &uri, Some(1)).await;
     w.vote(DAVE, &uri, Some(1)).await;
     let bob = w.inline_view(&uri, Some(BOB)).await.expect("Bob sees it");
-    assert_eq!((bob["cid"].as_str(), bob["question"].as_str(), &bob["viewer"]), (Some(cid.to_string().as_str()), Some("Which?"), &json!({"isCreator": false, "votedOption": 0})));
+    assert_eq!((bob["cid"].as_str(), bob["question"].as_str(), &bob["viewer"]), (Some(cid.to_string().as_str()), Some("Which?"), &json!({"isCreator": false, "votedOptions": [0]})));
     assert_eq!(w.inline_counts(&uri, BOB).await, [1, 1], "Dave's vote never counts");
     assert_eq!(w.inline_counts(&uri, ALICE).await, [1, 1], "the creator sees the same");
 
@@ -460,7 +460,7 @@ async fn edits_take_each_new_version() {
     assert_eq!(v["options"][1]["text"], "bee");
     assert_eq!(v["options"][2], json!({"index": 2, "text": "c", "removed": true, "voteCount": 0}));
     assert_eq!(w.counts(&uri).await, [0, 1, 0, 0], "Bob's vote for the removed option is withdrawn");
-    assert!(w.view(&uri, Some(BOB)).await.expect("bob")["viewer"].get("votedOption").is_none());
+    assert!(w.view(&uri, Some(BOB)).await.expect("bob")["viewer"].get("votedOptions").is_none());
     // Bob votes again, for the new option.
     w.vote(BOB, &uri, Some(3)).await;
     assert_eq!(w.counts(&uri).await, [0, 1, 0, 1]);
@@ -523,4 +523,78 @@ async fn hidden_posts_keep_their_versions() {
     assert!(list[1]["record"].get("embed").is_none() && list[1]["replacedAt"].is_string());
     // Dave isn't in the group: nothing, as for a missing post.
     assert_eq!(w.u.post_versions(DAVE, &uri).await.expect("versions"), json!({"posts": []}));
+}
+
+impl World {
+    /// `who` writes a vote with `options` as given, and syncs.
+    async fn vote_options(&self, who: &str, uri: &str, options: Value) {
+        let (space, _) = &self.own[who];
+        let mut v = vote(uri, 0);
+        v["options"] = options;
+        self.host.put(space, who, NSID_VOTE, &vote_rkey(uri), &v);
+        self.sync(who).await;
+    }
+}
+
+/// A multi-select poll counts each chosen option and
+/// `totalVotes` counts people; an unsorted vote, or several options on a
+/// single-choice poll, is no vote; `resultVisibility` decides who besides
+/// the author sees counts; `votedOptions` is the viewer's own; the two
+/// settings are fixed once posted.
+#[tokio::test]
+async fn v2_multi_select_and_result_visibility() {
+    let Some(w) = World::new("polls_v2").await else { return };
+    let with = |vis: &str, multi: bool| {
+        let mut v = poll_value(&["a", "b", "c"]);
+        v["resultVisibility"] = json!(vis);
+        v["multiSelect"] = json!(multi);
+        v
+    };
+    // Multi-select, counts after the end only.
+    let multi = poll_uri("3kpollv2aaaa2");
+    w.learn(&multi, &with("afterEnd", true)).await;
+    w.vote_options(BOB, &multi, json!([0, 2])).await;
+    w.vote_options(CAROL, &multi, json!([2])).await;
+    w.vote_options(DAVE, &multi, json!([2, 0])).await;
+    let alice = w.view(&multi, Some(ALICE)).await.expect("author");
+    assert_eq!((alice["totalVotes"].as_i64(), alice["multiSelect"].as_bool(), alice["resultVisibility"].as_str()), (Some(2), Some(true), Some("afterEnd")), "people, not choices: {alice}");
+    assert_eq!(w.counts(&multi).await, [1, 0, 2]);
+    let bob = w.view(&multi, Some(BOB)).await.expect("voter");
+    assert!(bob.get("totalVotes").is_none() && bob["options"][0].get("voteCount").is_none(), "afterEnd: not before the end, even to a voter");
+    assert_eq!(bob["viewer"]["votedOptions"], json!([0, 2]));
+    assert!(w.view(&multi, Some(DAVE)).await.expect("dave")["viewer"].get("votedOptions").is_none(), "an unsorted vote is no vote");
+    // Settings are fixed once posted: a later version can't open the counts.
+    w.learn(&multi, &with("always", false)).await;
+    let still = w.view(&multi, None).await.expect("poll");
+    assert_eq!((still["resultVisibility"].as_str(), still["multiSelect"].as_bool()), (Some("afterEnd"), Some(true)));
+    assert!(still.get("totalVotes").is_none());
+
+    // Single choice, counts for everyone, live.
+    let always = poll_uri("3kpollv2bbbb2");
+    w.learn(&always, &with("always", false)).await;
+    w.vote_options(BOB, &always, json!([0, 1])).await;
+    w.vote_options(CAROL, &always, json!([1])).await;
+    let anyone = w.view(&always, None).await.expect("poll");
+    assert_eq!(anyone["totalVotes"], 1, "Bob's two options on a single-choice poll are no vote: {anyone}");
+    assert_eq!(anyone["options"][1]["voteCount"], 1);
+
+    // The author only, ever: not even once it ends.
+    let mine = poll_uri("3kpollv2cccc2");
+    let open = with("creatorOnly", false);
+    w.learn(&mine, &open).await;
+    w.vote_options(BOB, &mine, json!([1])).await;
+    assert!(w.view(&mine, Some(BOB)).await.expect("bob").get("totalVotes").is_none(), "not to a voter");
+    let mut closed = open.clone();
+    closed["closedAt"] = json!(Utc::now().to_rfc3339());
+    w.learn(&mine, &closed).await;
+    assert!(w.view(&mine, None).await.expect("ended").get("totalVotes").is_none(), "not after the end");
+    assert_eq!(w.view(&mine, Some(ALICE)).await.expect("author")["totalVotes"], 1);
+
+    // afterVote (the default): a voter, or anyone once it ends.
+    let default = poll_uri("3kpollv2dddd2");
+    w.learn(&default, &poll_value(&["a", "b"])).await;
+    w.vote_options(BOB, &default, json!([0])).await;
+    assert_eq!(w.view(&default, Some(BOB)).await.expect("bob")["resultVisibility"], "afterVote");
+    assert_eq!(w.view(&default, Some(BOB)).await.expect("bob")["totalVotes"], 1);
+    assert!(w.view(&default, Some(CAROL)).await.expect("carol").get("totalVotes").is_none());
 }

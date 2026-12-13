@@ -4,16 +4,20 @@
   "defs": {
     "main": {
       "type": "query",
-      "description": "Views of app.nearhorizon.poll records, in the order asked; unknown or deleted polls are left out. Vote counts are given only to the poll's creator, to a viewer with a counted vote, or once the poll has ended or closed. No voter lists. Auth optional.",
+      "description": "Polls with their totals. Counts are present only for viewers the poll's resultVisibility allows (and the author always). Never lists voters.",
       "parameters": {
         "type": "params",
-        "required": ["uris"],
+        "required": [
+          "uris"
+        ],
         "properties": {
           "uris": {
             "type": "array",
-            "minLength": 1,
             "maxLength": 25,
-            "items": { "type": "string", "format": "at-uri" }
+            "items": {
+              "type": "string",
+              "format": "at-uri"
+            }
           }
         }
       },
@@ -21,11 +25,16 @@
         "encoding": "application/json",
         "schema": {
           "type": "object",
-          "required": ["polls"],
+          "required": [
+            "polls"
+          ],
           "properties": {
             "polls": {
               "type": "array",
-              "items": { "type": "ref", "ref": "#pollView" }
+              "items": {
+                "type": "ref",
+                "ref": "#pollView"
+              }
             }
           }
         }
@@ -33,38 +42,105 @@
     },
     "pollView": {
       "type": "object",
-      "required": ["uri", "cid", "options", "endsAt"],
+      "required": [
+        "uri",
+        "cid",
+        "options",
+        "endsAt"
+      ],
       "properties": {
-        "uri": { "type": "string", "format": "at-uri" },
-        "cid": { "type": "string", "format": "cid" },
-        "question": { "type": "string" },
+        "uri": {
+          "type": "string",
+          "format": "at-uri"
+        },
+        "cid": {
+          "type": "string",
+          "format": "cid"
+        },
+        "question": {
+          "type": "string"
+        },
         "options": {
           "type": "array",
-          "items": { "type": "ref", "ref": "#optionView" }
+          "items": {
+            "type": "ref",
+            "ref": "#optionView"
+          }
         },
-        "totalVotes": { "type": "integer", "minimum": 0 },
-        "endsAt": { "type": "string", "format": "datetime" },
-        "closedAt": { "type": "string", "format": "datetime" },
-        "editedAt": { "type": "string", "format": "datetime", "description": "When this AppView first saw the latest version that changed anything." },
-        "viewer": { "type": "ref", "ref": "#viewerState" }
+        "totalVotes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many people voted."
+        },
+        "endsAt": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "closedAt": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "viewer": {
+          "type": "ref",
+          "ref": "#viewerState"
+        },
+        "multiSelect": {
+          "type": "boolean"
+        },
+        "resultVisibility": {
+          "type": "string",
+          "knownValues": [
+            "afterVote",
+            "afterEnd",
+            "creatorOnly",
+            "always"
+          ]
+        },
+        "editedAt": {
+          "type": "string",
+          "format": "datetime"
+        }
       }
     },
     "optionView": {
       "type": "object",
-      "required": ["index", "text"],
+      "required": [
+        "index",
+        "text"
+      ],
       "properties": {
-        "index": { "type": "integer", "minimum": 0 },
-        "text": { "type": "string" },
-        "removed": { "type": "boolean", "description": "The author removed this option; it takes no votes." },
-        "voteCount": { "type": "integer", "minimum": 0 }
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "voteCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "boolean"
+        }
       }
     },
     "viewerState": {
       "type": "object",
-      "required": ["isCreator"],
+      "required": [
+        "isCreator"
+      ],
       "properties": {
-        "votedOption": { "type": "integer", "minimum": 0 },
-        "isCreator": { "type": "boolean" }
+        "isCreator": {
+          "type": "boolean"
+        },
+        "votedOptions": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
       }
     }
   }

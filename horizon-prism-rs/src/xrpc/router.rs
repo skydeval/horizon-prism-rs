@@ -363,7 +363,6 @@ pub fn router(state: AppState) -> Router {
         .route(&xrpc(repo::GET_RECORD), get(repo::get_record))
         .route(&xrpc(repo::RESOLVE_HANDLE), get(repo::resolve_handle))
         .route(&xrpc(feed::GET_ACTOR_LIKES), get(feed::get_actor_likes))
-        .route(&xrpc(feed::GET_AUTHOR_POLLS), get(feed::get_author_polls))
         .route(&xrpc(notifications::LIST_ACTIVITY_SUBSCRIPTIONS), get(notifications::list_activity_subscriptions))
         .route(&xrpc(notifications::PUT_ACTIVITY_SUBSCRIPTION), post(notifications::put_activity_subscription))
         .route(&xrpc(membership::GET_MEMBERSHIP), get(membership::get_membership))

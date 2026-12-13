@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "A poll: a question with two to six options. This AppView indexes poll records and serves the public ones; it keeps no votes and serves no tallies.",
+      "description": "Deprecated: replaced by app.nearhorizon.poll, whose votes and totals app.nearhorizon.poll.getPolls serves. A poll: a question with two to six options. This AppView still indexes these records and serves public ones through com.atproto.repo.getRecord only.",
       "key": "tid",
       "record": {
         "type": "object",
