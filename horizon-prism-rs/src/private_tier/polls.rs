@@ -3,11 +3,16 @@
 //! from each voter's own only-me Umbrae space.
 //!
 //! - A poll is read on demand by `app.nearhorizon.poll.getPolls`, and read
-//!   again when it is stale (60 s while open, 1 h once ended). Its
-//!   question, options and `endsAt` are frozen at Prism's first sighting;
-//!   a later version gives only `closedAt`. The effective early close is
-//!   never before the last time Prism saw the poll open, so a backdated
-//!   close cannot erase votes. A close is final.
+//!   again when it is stale (60 s while open, 1 h once ended).
+//! - **Edits**: while it runs, each new valid
+//!   version is taken: question, option texts, added options, `removed`
+//!   flags, `endsAt`, `closedAt`. A version seen after the end changes
+//!   nothing, and an invalid one is ignored. The effective early close,
+//!   and an `endsAt` moved earlier, are never before the last time Prism
+//!   saw the poll open, so neither can erase votes. A close is final.
+//!   `endsAt` stays within 7 days of the first-seen `createdAt`.
+//!   `editedAt` is Prism's sighting of the latest version that changed
+//!   anything. A vote for a removed option is withdrawn.
 //! - A vote is matched to its poll by `subject.uri` only (a close changes
 //!   the poll's CID). It counts when it sits in the voter's own only-me
 //!   space at the poll's derived record key, names an option in range, and
@@ -24,8 +29,10 @@
 //! for `getPolls` and as a vote's `subject.uri`, is the post's URI: the
 //! kryphocron URI, the `at:space` URI of a `tools.umbrae.space` post, or
 //! the public alias (`at://<owner>/app.bsky.feed.post/<rkey>`) of a
-//! post in a Private account's space. It is frozen at Prism's first
-//! sighting of the post, in `private_inline_polls`.
+//! post in a Private account's space. It is kept in
+//! `private_inline_polls`, and edited by the post's later versions by the
+//! same rules; Prism holds those as they come, so a closing version's own
+//! sighting is the last open one before it.
 //! - It is served only to a viewer the post's own read path shows the
 //!   post to; to anyone else it is left out exactly as a missing poll is.
 //! - Votes are counted by the rules above, and then only those of voters
@@ -148,11 +155,10 @@ pub(crate) fn address_of(uri: &str) -> Option<Address> {
     }
 }
 
-/// An inline poll value by the spec: as a poll record, its `closedAt`
-/// ignored (an inline poll is never closed early).
+/// An inline poll value by the spec, as a poll record's.
 #[must_use]
 pub fn check_inline(v: &Value) -> Option<Checked> {
-    check(v).map(|c| Checked { closed_at: None, ..c })
+    check(v)
 }
 
 /// [`check_inline`] as a keep rule.
@@ -160,30 +166,35 @@ pub(crate) fn valid_inline(v: &Value) -> bool {
     v.is_object() && check_inline(v).is_some()
 }
 
-/// Keep `poll` at `uri`, by `author`, if Prism has none there yet, then
-/// settle every vote already naming it.
+/// Keep `poll`, the inline poll of the post at `uri` by `author` as just
+/// seen: its first sighting as it is, a later version by [`take_version`].
+/// Prism holds a post's versions as they come, so the poll was open until
+/// this one. Then settle every vote naming it.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub(crate) async fn learn_inline(conn: &mut PgConnection, uri: &str, author: &str, tier: Tier, poll: &Checked) -> Result<(), sqlx::Error> {
-    let options = Value::Array(poll.options.iter().map(|t| json!(t)).collect());
+    let now = Utc::now();
+    let closed = first_close(poll, now);
     let added = sqlx::query(
-        "INSERT INTO private_inline_polls (uri, author_did, tier, question, options, ends_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) \
-         ON CONFLICT (uri) DO NOTHING",
+        "INSERT INTO private_inline_polls (uri, author_did, tier, question, options, ends_at, closed_at, created_at, open_seen_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (uri) DO NOTHING",
     )
     .bind(uri)
     .bind(author)
     .bind(tier.word())
     .bind(&poll.question)
-    .bind(&options)
+    .bind(poll.options_json())
     .bind(poll.ends_at)
+    .bind(closed)
     .bind(poll.created_at)
+    .bind(closed.unwrap_or(now))
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    if added > 0 {
-        settle_poll(conn, uri, Utc::now()).await?;
+    if added > 0 || take_version(conn, Table::Inline, uri, poll, now, now).await? {
+        settle_poll(conn, uri, now).await?;
     }
     Ok(())
 }
@@ -234,17 +245,48 @@ pub fn vote_rkey(poll_uri: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     pub question: Option<String>,
-    pub options: Vec<String>,
+    /// Every option in index order, a removed one kept in place.
+    pub options: Vec<PollOption>,
     pub ends_at: DateTime<Utc>,
     pub closed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
+/// One option: its text, and whether the author removed it (kept in place
+/// so later indexes don't move).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollOption {
+    pub text: String,
+    pub removed: bool,
+}
+
+impl PollOption {
+    fn json(&self) -> Value {
+        if self.removed { json!({"text": self.text, "removed": true}) } else { json!({"text": self.text}) }
+    }
+}
+
+impl Checked {
+    /// The options as stored.
+    fn options_json(&self) -> Value {
+        Value::Array(self.options.iter().map(PollOption::json).collect())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn texts(&self) -> Vec<&str> {
+        self.options.iter().map(|o| o.text.as_str()).collect()
+    }
+}
+
+/// Options in all, removed ones included, at most.
+const MAX_ALL_OPTIONS: usize = 8;
+
 fn datetime(v: Option<&Value>) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(v?.as_str()?).ok().map(|t| t.with_timezone(&Utc))
 }
 
-/// A poll record against the spec: 2 to 4 options of 1 to 100 graphemes,
+/// A poll version against the spec: 2 to 4 live options (at most 8 in all,
+/// removed ones kept in place), each 1 to 100 graphemes, the live ones
 /// unique after trimming; a question of at most 300 graphemes; `endsAt` 5
 /// minutes to 7 days after `createdAt`. `closedAt` that is not a datetime
 /// is ignored.
@@ -266,19 +308,26 @@ pub fn check(v: &Value) -> Option<Checked> {
         }
     };
     let list = v.get("options")?.as_array()?;
-    if !(2..=MAX_OPTIONS).contains(&list.len()) {
+    if list.len() > MAX_ALL_OPTIONS {
         return None;
     }
-    let mut options: Vec<String> = Vec::with_capacity(list.len());
+    let mut options: Vec<PollOption> = Vec::with_capacity(list.len());
     let mut seen: HashSet<String> = HashSet::new();
     for o in list {
         let text = o.get("text")?.as_str()?;
+        let removed = match o.get("removed") {
+            None | Some(Value::Null) => false,
+            Some(r) => r.as_bool()?,
+        };
         let trimmed = text.trim();
         let n = trimmed.graphemes(true).count();
-        if n == 0 || n > MAX_OPTION_GRAPHEMES || !seen.insert(trimmed.to_string()) {
+        if n == 0 || n > MAX_OPTION_GRAPHEMES || (!removed && !seen.insert(trimmed.to_string())) {
             return None;
         }
-        options.push(text.to_string());
+        options.push(PollOption { text: text.to_string(), removed });
+    }
+    if !(2..=MAX_OPTIONS).contains(&options.iter().filter(|o| !o.removed).count()) {
+        return None;
     }
     Some(Checked { question, options, ends_at, closed_at: datetime(v.get("closedAt")), created_at })
 }
@@ -292,9 +341,88 @@ pub fn poll_parts(uri: &str) -> Option<(&str, &str)> {
     ok.then_some((did, rkey))
 }
 
-/// Store a poll as read at `now`, then settle every vote in it. The first
-/// sighting freezes its question, options and `endsAt`; a later one sets
-/// only the CID and the close.
+/// Where a poll is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Table {
+    Records,
+    Inline,
+}
+
+impl Table {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Records => "nearhorizon_polls",
+            Self::Inline => "private_inline_polls",
+        }
+    }
+}
+
+/// A held poll's fields a new version is weighed against.
+#[derive(Debug, sqlx::FromRow)]
+struct Held {
+    question: Option<String>,
+    options: Value,
+    ends_at: DateTime<Utc>,
+    closed_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    open_seen_at: DateTime<Utc>,
+}
+
+/// A first sighting's close: at its claim, within its life.
+fn first_close(poll: &Checked, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    poll.closed_at.map(|c| c.max(poll.created_at).min(now))
+}
+
+/// Take `poll`, a new valid version of the poll at `uri` held in `table`,
+/// seen at `now`; `open_until` is the last time Prism saw the poll open
+/// before this version. Returns whether anything changed:
+/// - nothing changes once the poll has ended or closed;
+/// - `endsAt` past 7 days of the first-seen `createdAt` refuses the
+///   version;
+/// - `endsAt` and `closedAt` are never before `open_until`;
+/// - the poll seen still open moves `open_seen_at` to `now`.
+async fn take_version(conn: &mut PgConnection, table: Table, uri: &str, poll: &Checked, open_until: DateTime<Utc>, now: DateTime<Utc>) -> Result<bool, sqlx::Error> {
+    let Some(held): Option<Held> =
+        sqlx::query_as(&format!("SELECT question, options, ends_at, closed_at, created_at, open_seen_at FROM {} WHERE uri = $1 FOR UPDATE", table.name()))
+            .bind(uri)
+            .fetch_optional(&mut *conn)
+            .await?
+    else {
+        return Ok(false);
+    };
+    let end = held.closed_at.map_or(held.ends_at, |c| c.min(held.ends_at));
+    if held.closed_at.is_some() || now >= end || poll.ends_at > held.created_at + MAX_LENGTH {
+        return Ok(false);
+    }
+    let open_until = open_until.max(held.open_seen_at);
+    let ends_at = poll.ends_at.max(open_until);
+    let closed = poll.closed_at.map(|c| c.max(open_until).min(now));
+    let options = poll.options_json();
+    let changed = poll.question != held.question || options != held.options || ends_at != held.ends_at || closed != held.closed_at;
+    if !changed {
+        return Ok(false);
+    }
+    let still_open = closed.is_none() && ends_at > now;
+    sqlx::query(&format!(
+        "UPDATE {} SET question = $2, options = $3, ends_at = $4, closed_at = $5, edited_at = $6, \
+           open_seen_at = CASE WHEN $7 THEN GREATEST(open_seen_at, $6) ELSE open_seen_at END WHERE uri = $1",
+        table.name()
+    ))
+    .bind(uri)
+    .bind(&poll.question)
+    .bind(&options)
+    .bind(ends_at)
+    .bind(closed)
+    .bind(now)
+    .bind(still_open)
+    .execute(&mut *conn)
+    .await?;
+    Ok(true)
+}
+
+/// Store a poll record as read at `now`, then settle every vote in it:
+/// the first sighting as it is; a later version by [`take_version`], with
+/// the read before it as the last open sighting.
 ///
 /// # Errors
 ///
@@ -302,13 +430,11 @@ pub fn poll_parts(uri: &str) -> Option<(&str, &str)> {
 pub async fn store(pool: &PgPool, uri: &str, cid: &str, poll: &Checked, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
     let Some((author, _)) = poll_parts(uri) else { return Ok(()) };
     let mut tx = pool.begin().await?;
-    let held: Option<(Option<DateTime<Utc>>, DateTime<Utc>)> =
-        sqlx::query_as("SELECT closed_at, open_seen_at FROM nearhorizon_polls WHERE uri = $1 FOR UPDATE").bind(uri).fetch_optional(&mut *tx).await?;
+    let held: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT open_seen_at FROM nearhorizon_polls WHERE uri = $1 FOR UPDATE").bind(uri).fetch_optional(&mut *tx).await?;
     match held {
         None => {
-            // Closed at its first sighting: at its claim, within its life.
-            let closed = poll.closed_at.map(|c| c.max(poll.created_at).min(now));
-            let options = Value::Array(poll.options.iter().map(|t| json!(t)).collect());
+            let closed = first_close(poll, now);
             sqlx::query(
                 "INSERT INTO nearhorizon_polls (uri, author_did, cid, question, options, ends_at, closed_at, created_at, open_seen_at, fetched_at) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
@@ -317,7 +443,7 @@ pub async fn store(pool: &PgPool, uri: &str, cid: &str, poll: &Checked, now: Dat
             .bind(author)
             .bind(cid)
             .bind(&poll.question)
-            .bind(&options)
+            .bind(poll.options_json())
             .bind(poll.ends_at)
             .bind(closed)
             .bind(poll.created_at)
@@ -326,27 +452,24 @@ pub async fn store(pool: &PgPool, uri: &str, cid: &str, poll: &Checked, now: Dat
             .execute(&mut *tx)
             .await?;
         }
-        Some((Some(_), _)) => {
-            // A close is final.
+        Some(open_seen) => {
+            take_version(&mut tx, Table::Records, uri, poll, open_seen, now).await?;
             sqlx::query("UPDATE nearhorizon_polls SET cid = $2, fetched_at = $3 WHERE uri = $1").bind(uri).bind(cid).bind(now).execute(&mut *tx).await?;
+            // Seen open again by this read.
+            sqlx::query("UPDATE nearhorizon_polls SET open_seen_at = GREATEST(open_seen_at, $2) WHERE uri = $1 AND closed_at IS NULL AND ends_at > $2")
+                .bind(uri)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
         }
-        Some((None, open_seen)) => match poll.closed_at {
-            Some(claimed) => {
-                let closed = claimed.max(open_seen).min(now);
-                sqlx::query("UPDATE nearhorizon_polls SET cid = $2, fetched_at = $3, closed_at = $4 WHERE uri = $1").bind(uri).bind(cid).bind(now).bind(closed).execute(&mut *tx).await?;
-            }
-            None => {
-                sqlx::query("UPDATE nearhorizon_polls SET cid = $2, fetched_at = $3, open_seen_at = GREATEST(open_seen_at, $3) WHERE uri = $1")
-                    .bind(uri)
-                    .bind(cid)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        },
     }
     settle_poll(&mut tx, uri, now).await?;
     tx.commit().await
+}
+
+/// Whether Prism holds a poll record at `uri`.
+async fn held_record(pool: &PgPool, uri: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM nearhorizon_polls WHERE uri = $1)").bind(uri).fetch_one(pool).await
 }
 
 /// Forget a poll its author's PDS no longer holds, with its votes.
@@ -361,32 +484,38 @@ pub async fn forget(pool: &PgPool, uri: &str) -> Result<(), sqlx::Error> {
     tx.commit().await
 }
 
-/// A stored poll's option count and end, a record's or an inline one's.
-async fn poll_end(conn: &mut PgConnection, uri: &str) -> Result<Option<(i64, DateTime<Utc>)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT jsonb_array_length(options)::bigint, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM nearhorizon_polls WHERE uri = $1 \
-         UNION ALL SELECT jsonb_array_length(options)::bigint, ends_at FROM private_inline_polls WHERE uri = $1 LIMIT 1",
+/// Which options of stored `options` take votes: every one not removed.
+fn votable(options: &Value) -> Vec<bool> {
+    options.as_array().map(|a| a.iter().map(|o| o.get("removed").and_then(Value::as_bool) != Some(true)).collect()).unwrap_or_default()
+}
+
+/// A stored poll's votable options and end, a record's or an inline one's.
+async fn poll_end(conn: &mut PgConnection, uri: &str) -> Result<Option<(Vec<bool>, DateTime<Utc>)>, sqlx::Error> {
+    let row: Option<(Value, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT options, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM nearhorizon_polls WHERE uri = $1 \
+         UNION ALL SELECT options, LEAST(ends_at, COALESCE(closed_at, ends_at)) FROM private_inline_polls WHERE uri = $1 LIMIT 1",
     )
     .bind(uri)
     .fetch_optional(conn)
-    .await
+    .await?;
+    Ok(row.map(|(options, end)| (votable(&options), end)))
 }
 
 /// The option of a vote value for `poll_uri`, when it names the poll and
-/// an option below `options`.
-fn vote_option(value: &Value, poll_uri: &str, options: i64) -> Option<i16> {
+/// an option that takes votes (in range, not removed).
+fn vote_option(value: &Value, poll_uri: &str, options: &[bool]) -> Option<i16> {
     if value.get("subject")?.get("uri")?.as_str()? != poll_uri {
         return None;
     }
     let option = value.get("option")?.as_i64()?;
-    if !(0..options).contains(&option) {
+    if !usize::try_from(option).ok().and_then(|i| options.get(i)).copied().unwrap_or(false) {
         return None;
     }
     i16::try_from(option).ok()
 }
 
-/// Decide `voter`'s counted vote in `poll_uri` from their current vote row.
-async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: i64, end: DateTime<Utc>, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+/// Decide `voter`'s counted vote in `poll_uri` from their current vote row: a vote for a removed option is withdrawn.
+async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: &[bool], end: DateTime<Utc>, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
     let row: Option<(Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT r.value, r.cid_at FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
          WHERE r.collection = $1 AND r.rkey = $2 AND r.repo = $3 AND r.checked = 'other' \
@@ -440,7 +569,7 @@ async fn settle_poll(conn: &mut PgConnection, poll_uri: &str, now: DateTime<Utc>
     .fetch_all(&mut *conn)
     .await?;
     for voter in voters {
-        settle(conn, poll_uri, &voter, options, end, now).await?;
+        settle(conn, poll_uri, &voter, &options, end, now).await?;
     }
     Ok(())
 }
@@ -472,7 +601,7 @@ pub(crate) async fn observe_votes(conn: &mut PgConnection, voter: &str, space_id
     let now = Utc::now();
     for uri in polls {
         if let Some((options, end)) = poll_end(conn, &uri).await? {
-            settle(conn, &uri, voter, options, end, now).await?;
+            settle(conn, &uri, voter, &options, end, now).await?;
         }
     }
     Ok(())
@@ -501,6 +630,7 @@ pub(crate) struct StoredPoll {
     options: Value,
     ends_at: DateTime<Utc>,
     closed_at: Option<DateTime<Utc>>,
+    edited_at: Option<DateTime<Utc>>,
     fetched_at: DateTime<Utc>,
 }
 
@@ -524,26 +654,27 @@ pub(crate) struct Inline {
     pub voters: HashSet<String>,
 }
 
-/// A stored inline poll: URI, author, question, options, end.
-type InlineRow = (String, String, Option<String>, Value, DateTime<Utc>);
-
 /// The stored inline polls among `seen`, as [`StoredPoll`]s with the CID
 /// the viewer's read showed.
 async fn stored_inline(pool: &PgPool, seen: &HashMap<String, Inline>) -> Result<HashMap<String, StoredPoll>, sqlx::Error> {
     let uris: Vec<String> = seen.keys().cloned().collect();
-    let rows: Vec<InlineRow> =
-        sqlx::query_as("SELECT uri, author_did, question, options, ends_at FROM private_inline_polls WHERE uri = ANY($1)").bind(&uris).fetch_all(pool).await?;
+    let rows: Vec<StoredPoll> = sqlx::query_as(
+        "SELECT uri, author_did, '' AS cid, question, options, ends_at, closed_at, edited_at, ends_at AS fetched_at FROM private_inline_polls WHERE uri = ANY($1)",
+    )
+    .bind(&uris)
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(uri, author_did, question, options, ends_at)| {
-            let cid = seen.get(&uri)?.cid.clone();
-            Some((uri.clone(), StoredPoll { uri, author_did, cid, question, options, ends_at, closed_at: None, fetched_at: ends_at }))
+        .filter_map(|mut p| {
+            p.cid = seen.get(&p.uri)?.cid.clone();
+            Some((p.uri.clone(), p))
         })
         .collect())
 }
 
 pub(crate) async fn stored_polls(pool: &PgPool, uris: &[String]) -> Result<HashMap<String, StoredPoll>, sqlx::Error> {
-    let rows: Vec<StoredPoll> = sqlx::query_as("SELECT uri, author_did, cid, question, options, ends_at, closed_at, fetched_at FROM nearhorizon_polls WHERE uri = ANY($1)")
+    let rows: Vec<StoredPoll> = sqlx::query_as("SELECT uri, author_did, cid, question, options, ends_at, closed_at, edited_at, fetched_at FROM nearhorizon_polls WHERE uri = ANY($1)")
         .bind(uris)
         .fetch_all(pool)
         .await?;
@@ -726,11 +857,10 @@ pub(crate) async fn refresh(pool: &PgPool, source: &Arc<dyn PollSource>, req: &R
                     store(pool, &uri, &cid, &poll, Utc::now()).await?;
                     "found"
                 }
-                // Not a poll by the spec: as if it did not exist.
-                None => {
-                    forget(pool, &uri).await?;
-                    "invalid"
-                }
+                // Not a poll by the spec: an edit of a held poll is
+                // ignored; a poll never held is as if it did not exist.
+                None if held_record(pool, &uri).await? => "invalid_edit",
+                None => "invalid",
             },
             Read::Gone => {
                 forget(pool, &uri).await?;
@@ -780,13 +910,16 @@ pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, 
         let voted = own.get(uri.as_str()).copied();
         let shown = creator || voted.is_some() || now >= poll.end();
         let tally = by_poll.get(uri.as_str());
-        let texts: Vec<&str> = poll.options.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let stored: &[Value] = poll.options.as_array().map_or(&[], Vec::as_slice);
         let mut total = 0i64;
-        let options: Vec<Value> = texts
+        let options: Vec<Value> = stored
             .iter()
             .enumerate()
-            .map(|(i, text)| {
-                let mut o = json!({"index": i, "text": text});
+            .map(|(i, option)| {
+                let mut o = json!({"index": i, "text": option.get("text").and_then(Value::as_str).unwrap_or_default()});
+                if option.get("removed").and_then(Value::as_bool) == Some(true) {
+                    o["removed"] = json!(true);
+                }
                 if shown {
                     let n = i16::try_from(i).ok().and_then(|i| tally.and_then(|t| t.get(&i))).copied().unwrap_or(0);
                     total += n;
@@ -801,6 +934,9 @@ pub(crate) async fn views(pool: &PgPool, uris: &[String], viewer: Option<&str>, 
         }
         if let Some(c) = poll.closed_at {
             view["closedAt"] = json!(c.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        }
+        if let Some(e) = poll.edited_at {
+            view["editedAt"] = json!(e.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         }
         if shown {
             view["totalVotes"] = json!(total);
@@ -882,7 +1018,7 @@ pub(crate) mod tests {
     #[test]
     fn polls_are_checked_against_the_spec() {
         let good = check(&poll(&["yes", "no"])).expect("good");
-        assert_eq!(good.options, ["yes", "no"]);
+        assert_eq!(good.texts(), ["yes", "no"]);
         assert!(good.question.is_none() && good.closed_at.is_none());
         assert!(check(&poll(&["one"])).is_none(), "one option");
         assert!(check(&poll(&["a", "b", "c", "d", "e"])).is_none(), "five options");

@@ -45,6 +45,7 @@
         "totalVotes": { "type": "integer", "minimum": 0 },
         "endsAt": { "type": "string", "format": "datetime" },
         "closedAt": { "type": "string", "format": "datetime" },
+        "editedAt": { "type": "string", "format": "datetime", "description": "When this AppView first saw the latest version that changed anything." },
         "viewer": { "type": "ref", "ref": "#viewerState" }
       }
     },
@@ -54,6 +55,7 @@
       "properties": {
         "index": { "type": "integer", "minimum": 0 },
         "text": { "type": "string" },
+        "removed": { "type": "boolean", "description": "The author removed this option; it takes no votes." },
         "voteCount": { "type": "integer", "minimum": 0 }
       }
     },

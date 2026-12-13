@@ -974,8 +974,8 @@ async fn read_inner(
         // The post's fronters, clear and as written (plural-pronouns
         // design §1.1), behind the witness with the rest of the view.
         (crate::plural::FRONTERS_KEY, display.fronters.clone()),
-        // Its inline poll as first seen, behind
-        // the same witness.
+        // Its inline poll, the latest valid value,
+        // behind the same witness.
         (super::polls::POLL_KEY, display.poll.clone()),
     ] {
         if let Some(v) = value {

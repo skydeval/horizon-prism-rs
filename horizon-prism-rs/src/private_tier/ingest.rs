@@ -60,7 +60,8 @@ pub(crate) struct DisplayFields {
     /// (plural-pronouns design §1.1): kept as received.
     pub fronters: Option<Value>,
     /// The clear inline `app.nearhorizon.poll` object, when it is a poll by
-    /// the spec: kept as received.
+    /// the spec: kept as received; an invalid one leaves
+    /// the last valid value in place.
     pub poll: Option<Value>,
     /// The quoted URI: from the clear `quote` when the record has one,
     /// else from `embed` in either `$type` form (private-embeds design
@@ -516,7 +517,7 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
                    self_labels = EXCLUDED.self_labels, quote_uri = EXCLUDED.quote_uri, \
                    mention_dids = EXCLUDED.mention_dids, display_filled = true, media_kinds = EXCLUDED.media_kinds, \
                    fronters = EXCLUDED.fronters, \
-                   poll = COALESCE(private_posts.poll, EXCLUDED.poll) \
+                   poll = COALESCE(EXCLUDED.poll, private_posts.poll) \
                  WHERE private_posts.rev < EXCLUDED.rev \
                     OR (NOT private_posts.display_filled AND private_posts.rev <= EXCLUDED.rev) \
                  RETURNING (xmax = 0)",
@@ -549,7 +550,8 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
             .fetch_optional(&mut *conn)
             .await?;
             let changed = inserted.is_some();
-            // Its inline poll, frozen at the first sighting, with any votes that came before it.
+            // Its inline poll: the first sighting, or an edit while it runs, with any votes that
+            // came before it. An invalid value keeps the last valid one.
             if changed && let Some(poll) = f.display.poll.as_ref().and_then(super::polls::check_inline) {
                 super::polls::learn_inline(&mut *conn, &op.uri, author, super::polls::Tier::Kryphocron, &poll).await?;
             }

@@ -405,17 +405,89 @@ async fn inline_polls_follow_the_posts_read_rule() {
     assert_eq!(w.inline_counts(&uri, BOB).await, [1, 0]);
     assert_eq!(w.inline_view(&uri, Some(CAROL)).await, None, "and she no longer sees the poll");
 
-    // An edited post keeps the poll it was first seen with.
+    // An edited post edits its poll while it runs; Bob's
+    // vote keeps its index.
     w.host.put(&w.group, ALICE, UMBRAE_POST, &super::super::fake::tid(500), &inline_post(&["x", "y", "z"]));
     w.sync_group().await;
     let again = w.inline_view(&uri, Some(BOB)).await.expect("still there");
-    assert_eq!(again["options"].as_array().map(Vec::len), Some(2));
-    assert_eq!(again["options"][0]["text"], "a");
+    assert_eq!(again["options"].as_array().map(Vec::len), Some(3));
+    assert_eq!((again["options"][0]["text"].as_str(), again.get("editedAt").is_some()), (Some("x"), true));
+    assert_eq!(w.inline_counts(&uri, BOB).await, [1, 0, 0]);
 
     // Bob withdraws before the end: Alice now sees none.
     w.vote(BOB, &uri, None).await;
-    assert_eq!(w.inline_counts(&uri, ALICE).await, [0, 0]);
+    assert_eq!(w.inline_counts(&uri, ALICE).await, [0, 0, 0]);
     for v in [&bob, &again] {
         assert!(!v.to_string().contains(CAROL) && !v.to_string().contains(DAVE), "no voter is named");
     }
+}
+
+/// A poll created an hour ago, open for a day from now.
+fn poll_since(created: chrono::DateTime<Utc>, options: Value) -> Value {
+    json!({
+        "$type": NSID_POLL,
+        "question": "Which?",
+        "options": options,
+        "createdAt": created.to_rfc3339(),
+        "endsAt": (Utc::now() + chrono::TimeDelta::days(1)).to_rfc3339(),
+    })
+}
+
+/// Each new version while the poll runs is taken (question,
+/// wording, an added option, a removed one); a vote for a removed option
+/// is withdrawn and the others keep their index; `editedAt` and `removed`
+/// are served; an invalid version is ignored; an `endsAt` moved earlier
+/// is clamped to the last open sighting, so votes already cast stand.
+#[tokio::test]
+async fn edits_take_each_new_version() {
+    let Some(w) = World::new("polls_edits").await else { return };
+    let uri = poll_uri("3kpoll2222229");
+    let created = Utc::now() - chrono::TimeDelta::hours(1);
+    let first = poll_since(created, json!([{"text": "a"}, {"text": "b"}, {"text": "c"}]));
+    w.learn(&uri, &first).await;
+    assert!(w.view(&uri, None).await.expect("poll").get("editedAt").is_none(), "not edited yet");
+    w.vote(BOB, &uri, Some(2)).await;
+    w.vote(CAROL, &uri, Some(1)).await;
+    assert_eq!(w.counts(&uri).await, [0, 1, 1]);
+
+    // Reworded, "c" removed in place, "d" added at the end.
+    let mut edited = poll_since(created, json!([{"text": "a"}, {"text": "bee"}, {"text": "c", "removed": true}, {"text": "d"}]));
+    edited["question"] = json!("Which one?");
+    w.learn(&uri, &edited).await;
+    let v = w.view(&uri, Some(ALICE)).await.expect("poll");
+    assert_eq!(v["question"], "Which one?");
+    assert!(v.get("editedAt").is_some());
+    assert_eq!(v["options"][1]["text"], "bee");
+    assert_eq!(v["options"][2], json!({"index": 2, "text": "c", "removed": true, "voteCount": 0}));
+    assert_eq!(w.counts(&uri).await, [0, 1, 0, 0], "Bob's vote for the removed option is withdrawn");
+    assert!(w.view(&uri, Some(BOB)).await.expect("bob")["viewer"].get("votedOption").is_none());
+    // Bob votes again, for the new option.
+    w.vote(BOB, &uri, Some(3)).await;
+    assert_eq!(w.counts(&uri).await, [0, 1, 0, 1]);
+    // A vote for the removed index stays withdrawn.
+    w.vote(DAVE, &uri, Some(2)).await;
+    assert_eq!(w.counts(&uri).await, [0, 1, 0, 1]);
+
+    // Invalid versions are refused by the check: one live option, two
+    // live options worded alike, an end past 7 days of `createdAt`.
+    assert!(check(&poll_since(created, json!([{"text": "a"}, {"text": "b", "removed": true}]))).is_none());
+    assert!(check(&poll_since(created, json!([{"text": "a"}, {"text": "a "}, {"text": "a", "removed": true}]))).is_none());
+    assert!(check(&poll_since(created, json!([{"text": "a"}, {"text": "b"}, {"text": "a", "removed": true}]))).is_some(), "a removed option may repeat a live one");
+    let mut late = edited.clone();
+    late["endsAt"] = json!((created + chrono::TimeDelta::days(8)).to_rfc3339());
+    assert!(check(&late).is_none());
+
+    // Seen open again, then moved to end before that sighting: the end is
+    // clamped to the last open sighting, and the votes stand.
+    w.learn(&uri, &edited).await;
+    let mut sooner = edited.clone();
+    sooner["endsAt"] = json!((created + chrono::TimeDelta::minutes(10)).to_rfc3339());
+    w.learn(&uri, &sooner).await;
+    let ended = w.view(&uri, None).await.expect("ended");
+    assert_eq!(ended["totalVotes"], 2, "ended, and nothing lost");
+    let ends: chrono::DateTime<Utc> = ended["endsAt"].as_str().and_then(|s| s.parse().ok()).expect("endsAt");
+    assert!(ends > created + chrono::TimeDelta::minutes(30), "clamped, not backdated: {ends}");
+    // Ended: a later version changes nothing.
+    w.learn(&uri, &first).await;
+    assert_eq!(w.view(&uri, None).await.expect("ended")["options"][1]["text"], "bee");
 }

@@ -33,10 +33,19 @@ async fn inline_polls_on_kryphocron_posts() {
     let none: i64 = sqlx::query_scalar("SELECT count(*) FROM private_inline_polls WHERE uri = $1").bind(&bad).fetch_one(&f.pool).await.expect("n");
     assert_eq!(none, 0, "not a poll by the spec");
 
-    // Edited: the post keeps the poll it was first seen with.
-    f.post_with(ALICE, "3kpollpost22", &aud, json!({POLL_KEY: inline(&["x", "y", "z"])})).await;
+    // Edited while it runs: the post serves the new poll, and getPolls
+    // takes it; an invalid value keeps the last valid one.
+    let edited = inline(&["x", "y", "z"]);
+    let record = f.record_with(ALICE, "3kpollpost22", &aud, &json!({POLL_KEY: edited})).await;
+    f.apply_op(ALICE, Action::Update, NSID_POST_PRIVATE, "3kpollpost22", REV2, Some(record)).await;
+    let record = f.record_with(ALICE, "3kpollpost22", &aud, &json!({POLL_KEY: {"options": [{"text": "only"}]}})).await;
+    f.apply_op(ALICE, Action::Update, NSID_POST_PRIVATE, "3kpollpost22", REV3, Some(record)).await;
     let stored: Option<Value> = sqlx::query_scalar("SELECT poll FROM private_posts WHERE uri = $1").bind(&uri).fetch_one(&f.pool).await.expect("row");
-    assert_eq!(stored.as_ref(), Some(&poll), "frozen");
+    assert_eq!(stored.as_ref(), Some(&edited), "the latest valid value");
+    let (options, edited_at): (Value, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT options, edited_at FROM private_inline_polls WHERE uri = $1").bind(&uri).fetch_one(&f.pool).await.expect("kept");
+    assert_eq!((options.as_array().map(Vec::len), edited_at.is_some()), (Some(3), true));
+    let poll = edited;
 
     f.ready_all().await;
     let state = f.state(Some(Duration::from_secs(1)));

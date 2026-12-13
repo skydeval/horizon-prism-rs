@@ -165,7 +165,7 @@ pub(super) struct Snapshot {
     pub self_labels: Option<serde_json::Value>,
     /// The clear fronters object (plural-pronouns design §1.1).
     pub fronters: Option<serde_json::Value>,
-    /// The clear inline poll, frozen at the first sighting.
+    /// The clear inline poll, its latest valid value.
     pub poll: Option<serde_json::Value>,
     /// The index columns (structural facts, §6.2).
     pub quote_uri: Option<String>,
