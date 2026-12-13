@@ -24,6 +24,7 @@ pub mod constellation;
 pub mod counts;
 pub mod cursor_key;
 pub mod db;
+pub mod edits;
 pub mod farsight;
 pub mod firehose;
 pub mod honest_501;

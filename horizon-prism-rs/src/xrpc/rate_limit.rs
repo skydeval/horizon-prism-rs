@@ -332,6 +332,8 @@ pub const SERVED: &[Served] = &[
     served("app.nearhorizon.private.updateAudience", Family::Private, false),
     served("app.nearhorizon.private.deleteAudience", Family::Private, false),
     served("app.nearhorizon.private.listAudiences", Family::Private, false),
+    served("app.nearhorizon.private.getPostVersions", Family::Private, false),
+    served("app.nearhorizon.edits.getEdits", Family::Read, true),
     served("app.nearhorizon.threadLens.getThread", Family::ThreadLens, false),
     served("app.nearhorizon.threadLens.resolve", Family::ThreadLens, false),
     served("app.nearhorizon.index.requestRecord", Family::IndexRequest, false),

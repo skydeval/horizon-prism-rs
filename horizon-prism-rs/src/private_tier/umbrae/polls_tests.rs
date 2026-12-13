@@ -491,3 +491,36 @@ async fn edits_take_each_new_version() {
     w.learn(&uri, &first).await;
     assert_eq!(w.view(&uri, None).await.expect("ended")["options"][1]["text"], "bee");
 }
+
+/// An edited hidden post carries `editedAt` (Prism's
+/// sighting of the new version) and keeps its earlier versions, which only
+/// a viewer of the post reads; an earlier version's `reply` and `embed`
+/// are left out.
+#[tokio::test]
+async fn hidden_posts_keep_their_versions() {
+    let Some(w) = World::new("edits_umbrae_versions").await else { return };
+    super::serving::people(&w.u.pool, &[ALICE, BOB, CAROL, DAVE]).await;
+    let rkey = super::super::fake::tid(600);
+    let first = json!({"$type": UMBRAE_POST, "text": "first", "createdAt": Utc::now().to_rfc3339(), "embed": {"$type": "app.bsky.embed.external", "external": {"uri": "https://example.com", "title": "t", "description": "d"}}});
+    let first_cid = w.host.put(&w.group, ALICE, UMBRAE_POST, &rkey, &first);
+    w.sync_group().await;
+    let uri = w.group.record(ALICE, UMBRAE_POST, &rkey).expect("uri").to_string();
+    let posts = w.u.posts(BOB, std::slice::from_ref(&uri)).await.expect("posts");
+    assert!(posts["posts"][0].get("editedAt").is_none(), "not edited yet");
+    let none = w.u.post_versions(BOB, &uri).await.expect("versions");
+    assert_eq!(none["posts"].as_array().map(Vec::len), Some(1), "only the post itself");
+
+    let second = json!({"$type": UMBRAE_POST, "text": "second", "createdAt": first["createdAt"]});
+    w.host.put(&w.group, ALICE, UMBRAE_POST, &rkey, &second);
+    w.sync_group().await;
+    let posts = w.u.posts(BOB, std::slice::from_ref(&uri)).await.expect("posts");
+    assert!(posts["posts"][0]["editedAt"].is_string(), "{posts}");
+    let versions = w.u.post_versions(BOB, &uri).await.expect("versions");
+    let list = versions["posts"].as_array().expect("posts");
+    assert_eq!(list.len(), 2);
+    assert_eq!((&list[0]["record"]["text"], &list[1]["record"]["text"]), (&json!("second"), &json!("first")));
+    assert_eq!(list[1]["cid"], first_cid.to_string());
+    assert!(list[1]["record"].get("embed").is_none() && list[1]["replacedAt"].is_string());
+    // Dave isn't in the group: nothing, as for a missing post.
+    assert_eq!(w.u.post_versions(DAVE, &uri).await.expect("versions"), json!({"posts": []}));
+}

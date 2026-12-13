@@ -483,6 +483,7 @@ pub(crate) async fn upsert(conn: &mut PgConnection, space_id: i64, r: &RowOut, s
            first_at = CASE WHEN private_space_records.checked IN ('other', 'invalid') AND EXCLUDED.checked IN ('post', 'like', 'repost', 'pa_post', 'pa_like', 'pa_repost') \
                            THEN LEAST(private_space_records.first_at, EXCLUDED.first_at) ELSE private_space_records.first_at END, \
            cid_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.cid_at ELSE now() END, \
+           edited_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.edited_at ELSE now() END, \
            stored_at = CASE WHEN private_space_records.cid = EXCLUDED.cid THEN private_space_records.stored_at ELSE now() END, \
            cid = EXCLUDED.cid \
          WHERE (private_space_records.cid, private_space_records.checked, private_space_records.value, private_space_records.created_at, \
@@ -521,6 +522,23 @@ pub(crate) async fn apply_row(conn: &mut PgConnection, space_id: i64, r: &RowOut
     } else {
         r
     };
+    // An edited post: the version another CID
+    // replaces is kept, for its "Edited" history.
+    if r.checked == "post" {
+        sqlx::query(
+            "INSERT INTO private_umbrae_post_versions (space_id, repo, collection, rkey, cid, value, seen_at) \
+             SELECT space_id, repo, collection, rkey, cid, value, cid_at FROM private_space_records \
+             WHERE space_id = $1 AND repo = $2 AND collection = $3 AND rkey = $4 AND checked = 'post' AND cid <> $5 \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(space_id)
+        .bind(&r.repo)
+        .bind(&r.collection)
+        .bind(&r.rkey)
+        .bind(&r.cid)
+        .execute(&mut *conn)
+        .await?;
+    }
     let Some(first_at) = upsert(conn, space_id, r, seen).await? else { return Ok(()) };
     super::private_serve::write_blobs(conn, space_id, r).await?;
     super::private_serve::settle_approval(conn, space_id, r).await?;

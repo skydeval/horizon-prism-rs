@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.private.getPostVersions",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "A kryphocron post's edit history: the post as getPosts reads it first, then each earlier version this AppView kept, newest first, each read with the same access check as the post. A post the caller may not read gives an empty list, as a missing one. Requires auth; ready members only.",
+      "parameters": {
+        "type": "params",
+        "required": ["uri"],
+        "properties": {
+          "uri": { "type": "string", "format": "at-uri" }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["posts"],
+          "properties": {
+            "posts": {
+              "type": "array",
+              "description": "The post's views: the current version (with editedAt when it was edited), then earlier ones, each with replacedAt.",
+              "items": { "type": "unknown" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

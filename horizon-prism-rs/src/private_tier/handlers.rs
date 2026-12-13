@@ -71,6 +71,7 @@ pub const CREATE_AUDIENCE: &str = "app.nearhorizon.private.createAudience";
 pub const UPDATE_AUDIENCE: &str = "app.nearhorizon.private.updateAudience";
 pub const DELETE_AUDIENCE: &str = "app.nearhorizon.private.deleteAudience";
 pub const LIST_AUDIENCES: &str = "app.nearhorizon.private.listAudiences";
+pub const GET_POST_VERSIONS: &str = "app.nearhorizon.private.getPostVersions";
 
 /// `getAuthorFeed`'s `filter` values (P-20, §4.14; P-30); the first is the
 /// default.
@@ -301,6 +302,7 @@ pub fn router(state: PrivateState) -> Router {
         .route(&xrpc(UPDATE_AUDIENCE), post(update_audience))
         .route(&xrpc(DELETE_AUDIENCE), post(delete_audience))
         .route(&xrpc(LIST_AUDIENCES), get(list_audiences))
+        .route(&xrpc(GET_POST_VERSIONS), get(get_post_versions))
         // The moderation methods' record reads (moderation services only).
         .route(&xrpc(super::moderation::GET_RECORD_VERSIONS), get(super::moderation::get_record_versions).post(super::moderation::post_record_versions))
         .route(&xrpc(super::moderation::LIST_KRYPHOCRON_POSTS), get(super::moderation::list_kryphocron_posts))
@@ -911,6 +913,52 @@ async fn posts_body(
         read_many(s, rs, caller, &candidates, &authors, start).await.into_iter().flatten().collect();
     let mut refs: Vec<&mut PrivateEmit<Value>> = posts.iter_mut().collect();
     decorate(s, rs, caller, &hydration, &mut refs, &[], start).await?;
+    Ok(PrivateResponse::posts(posts))
+}
+
+/// `getPostVersions`: one post's "Edited" history.
+/// The post as `getPosts` reads it first; then, only when the caller may
+/// read it, each earlier version Prism kept, newest first, each read
+/// through the same pipeline (the bind on the post as it is now) and
+/// carrying `replacedAt`, when the next version replaced it. A post the
+/// caller can't read is `{posts: []}`, as a missing one.
+pub async fn get_post_versions(
+    State(s): State<PrivateState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Result<Response, XrpcError> {
+    let start = Instant::now();
+    let caller = prepare_private(&s.app, &headers, peer, GET_POST_VERSIONS).await?;
+    let gate = start.elapsed();
+    let uri = Params::parse(q.as_deref()).required("uri")?.to_string();
+    let ip = request_ip(&s.app, &headers, peer);
+    let rs = RequestState::new(&s.env);
+    let (result, timed) = stages::run(versions_body(&s, &rs, &caller, ip, &uri, start)).await;
+    floor("getPostVersions", start, gate, &timed, s.floors.get_posts).await;
+    result.map(|b| ok(b.with_signals(rs.signals())))
+}
+
+async fn versions_body(s: &PrivateState, rs: &RequestState, caller: &VerifiedCaller, ip: IpAddr, uri: &str, start: Instant) -> Result<PrivateResponse, XrpcError> {
+    let one = [uri.to_string()];
+    let passing = schema::prefilter_uris(&s.env.pool, &caller.did, &one, s.chain().await).await?;
+    if !passing.iter().any(|u| u == uri) {
+        return Ok(PrivateResponse::posts(Vec::new()));
+    }
+    let hydration = private_hydration(s, caller, ip).await?;
+    let authors = profiles(&hydration, &one).await?;
+    let Some(current) = read_many(s, rs, caller, &one, &authors, start).await.into_iter().flatten().next() else {
+        return Ok(PrivateResponse::posts(Vec::new()));
+    };
+    let mut posts = vec![current];
+    for (cid, _, replaced_at) in schema::versions_of(&s.env.pool, uri).await? {
+        // A version that does not read (gone meanwhile, or malformed) is
+        // left out.
+        if let Ok(mut v) = pipeline::read_version(&s.env, rs, caller, uri, &cid, &authors, start).await {
+            v.decorate("replacedAt", json!(ts(replaced_at)));
+            posts.push(v);
+        }
+    }
     Ok(PrivateResponse::posts(posts))
 }
 

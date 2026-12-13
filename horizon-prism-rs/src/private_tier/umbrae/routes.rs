@@ -59,6 +59,8 @@ pub const GET_REPLY_COUNTS: &str = "app.nearhorizon.umbrae.getReplyCounts";
 pub const MAX_REPLY_COUNT_URIS: usize = 50;
 /// Deprecated, replaced by `tools.umbrae.space.getRecords` (`super::deprecated`).
 pub const GET_POST_GATES: &str = "app.nearhorizon.umbrae.getPostGates";
+/// A hidden post's "Edited" history.
+pub const GET_POST_VERSIONS: &str = "app.nearhorizon.umbrae.getPostVersions";
 /// `getPostGates`' URIs at most.
 pub const MAX_POST_GATE_URIS: usize = 25;
 /// Deprecated, replaced by `tools.umbrae.actor.getProfiles` (`super::deprecated`).
@@ -187,6 +189,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_FEED), post(get_feed))
         .route(&crate::admin::usage::path("private", GET_POSTS), post(get_posts))
         .route(&crate::admin::usage::path("private", GET_POST_GATES), post(get_post_gates))
+        .route(&crate::admin::usage::path("private", GET_POST_VERSIONS), post(get_post_versions))
         .route(&crate::admin::usage::path("private", GET_POST_THREAD), post(get_post_thread))
         .route(&crate::admin::usage::path("private", GET_REPLIES), post(get_replies))
         .route(&crate::admin::usage::path("private", GET_REPLY_COUNTS), post(get_reply_counts))
@@ -667,6 +670,24 @@ async fn get_post_gates(State(s): State<UmbraeState>, ConnectInfo(peer): Connect
     let body = s.umbrae.post_gates(&viewer, &input.uris).await?;
     floor(start, s.floors.get_posts).await;
     super::reads(GET_POST_GATES, "ok");
+    Ok(private_vary(&body))
+}
+
+#[derive(Deserialize)]
+struct VersionsIn {
+    uri: String,
+}
+
+/// `getPostVersions` (POST `{uri}`): a hidden post's "Edited" history, as
+/// [`Umbrae::post_versions`] reads it for the caller, behind `getPosts`'
+/// gate and floor.
+async fn get_post_versions(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_POST_VERSIONS).await?;
+    let start = std::time::Instant::now();
+    let input: VersionsIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uri is required"))?;
+    let body = s.umbrae.post_versions(&viewer, &input.uri).await?;
+    floor(start, s.floors.get_posts).await;
+    super::reads(GET_POST_VERSIONS, "ok");
     Ok(private_vary(&body))
 }
 

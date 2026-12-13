@@ -1675,6 +1675,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
             source: Arc::new(crate::private_tier::polls::PdsPolls::new(&resolver)),
             private: Some(polls_private),
         }))
+        // Members' late edits to public posts (`app.nearhorizon.edits.getEdits`).
+        .merge(crate::edits::router(app.clone()))
         // A member's client settings (`app.nearhorizon.settings.*`).
         .merge(crate::xrpc::handlers::settings::router(app.clone()))
         // The verification badges (`app.nearhorizon.verification.getBadges`).

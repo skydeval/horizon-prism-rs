@@ -167,6 +167,8 @@ pub(super) struct Snapshot {
     pub fronters: Option<serde_json::Value>,
     /// The clear inline poll, its latest valid value.
     pub poll: Option<serde_json::Value>,
+    /// Prism's sighting of the latest version that changed the post; `None` for an earlier version read back.
+    pub edited_at: Option<DateTime<Utc>>,
     /// The index columns (structural facts, §6.2).
     pub quote_uri: Option<String>,
     pub mention_dids: Vec<String>,
@@ -185,12 +187,44 @@ pub(super) async fn snapshot(pool: &PgPool, rauth: &RecordAuthz) -> Result<Optio
            p.encoded_generation IS NOT NULL AS has_generation, p.encoded_content, p.encoded_codec, \
            p.encoded_generation, p.plaintext_text, p.cid, p.cid_at, p.audience_uri, p.reply_root_uri, p.reply_parent_uri, \
            p.reply_root_cid, p.reply_parent_cid, p.created_at, p.indexed_at, p.facets, p.embed, p.langs, \
-           p.self_labels, p.fronters, p.poll, p.quote_uri, p.mention_dids, p.media_kinds \
+           p.self_labels, p.fronters, p.poll, p.edited_at, p.quote_uri, p.mention_dids, p.media_kinds \
          FROM private_posts p WHERE p.uri = $1",
     )
     .bind(rauth.uri())
     .fetch_optional(pool)
     .await
+}
+
+/// [`snapshot`] of the earlier version `cid` of the record `rauth`
+/// authorizes: as its row held it, read through the
+/// same witness as the current one.
+///
+/// # Errors
+///
+/// Database errors.
+pub(super) async fn version_snapshot(pool: &PgPool, rauth: &RecordAuthz, cid: &str) -> Result<Option<Snapshot>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT p.plaintext_text IS NOT NULL AS has_text, p.encoded_codec IS NOT NULL AS has_codec, \
+           p.encoded_generation IS NOT NULL AS has_generation, p.encoded_content, p.encoded_codec, \
+           p.encoded_generation, p.plaintext_text, p.cid, p.seen_at AS cid_at, p.audience_uri, p.reply_root_uri, p.reply_parent_uri, \
+           p.reply_root_cid, p.reply_parent_cid, p.created_at, p.indexed_at, p.facets, p.embed, p.langs, \
+           p.self_labels, p.fronters, p.poll, NULL::timestamptz AS edited_at, p.quote_uri, p.mention_dids, p.media_kinds \
+         FROM private_post_versions p WHERE p.uri = $1 AND p.cid = $2",
+    )
+    .bind(rauth.uri())
+    .bind(cid)
+    .fetch_optional(pool)
+    .await
+}
+
+/// The earlier versions of `uri`, newest first: CID, when each became
+/// current, when the next replaced it.
+///
+/// # Errors
+///
+/// Database errors.
+pub(super) async fn versions_of(pool: &PgPool, uri: &str) -> Result<Vec<(String, DateTime<Utc>, DateTime<Utc>)>, sqlx::Error> {
+    sqlx::query_as("SELECT cid, seen_at, replaced_at FROM private_post_versions WHERE uri = $1 ORDER BY replaced_at DESC, cid").bind(uri).fetch_all(pool).await
 }
 
 /// A block in either direction between `x` and `y` (SQL expressions), over

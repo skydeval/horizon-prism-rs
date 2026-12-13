@@ -174,7 +174,9 @@ async fn nothing_of_another_version_is_served() {
     let (cid_at, indexed_at): (DateTime<Utc>, DateTime<Utc>) =
         sqlx::query_as("SELECT cid_at, indexed_at FROM private_posts WHERE uri = $1").bind(&t).fetch_one(&f.pool).await.expect("row");
     assert!(!body.contains("\"bafyold\"") && !body.contains("2026-07-15"), "{body}");
-    assert!(cid_at == indexed_at || !body.contains(&crate::hydration::ts(cid_at)), "{body}");
+    // The new CID's sighting is served only as `editedAt`, never as anything else.
+    assert_eq!(p["editedAt"], crate::hydration::ts(cid_at), "{body}");
+    assert!(cid_at == indexed_at || body.matches(&crate::hydration::ts(cid_at)).count() == 1, "{body}");
 
     let (want, _) = reference(BOB).await;
     for (case, rows) in [

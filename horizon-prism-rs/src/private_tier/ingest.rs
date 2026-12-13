@@ -491,6 +491,23 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
                     None
                 }
             };
+            // An edit: the version a newer one with
+            // another CID replaces is kept, for the post's "Edited" history.
+            sqlx::query(
+                "INSERT INTO private_post_versions (uri, cid, audience_uri, reply_root_uri, reply_parent_uri, reply_root_cid, reply_parent_cid, \
+                   encoded_content, encoded_codec, encoded_generation, plaintext_text, created_at, indexed_at, facets, embed, langs, \
+                   self_labels, fronters, poll, quote_uri, mention_dids, media_kinds, seen_at, replaced_at) \
+                 SELECT uri, cid, audience_uri, reply_root_uri, reply_parent_uri, reply_root_cid, reply_parent_cid, \
+                   encoded_content, encoded_codec, encoded_generation, plaintext_text, created_at, indexed_at, facets, embed, langs, \
+                   self_labels, fronters, poll, quote_uri, mention_dids, media_kinds, cid_at, now() \
+                 FROM private_posts WHERE uri = $1 AND cid IS DISTINCT FROM $2 AND rev < $3 \
+                 ON CONFLICT (uri, cid) DO NOTHING",
+            )
+            .bind(&op.uri)
+            .bind(&op.cid)
+            .bind(&op.rev)
+            .execute(&mut *conn)
+            .await?;
             // A row stored before migration 0023 (`display_filled` false)
             // also takes an op at its own rev: the refill (§3.1). The row
             // returned says whether it was inserted (`xmax = 0`) or updated;
@@ -504,6 +521,7 @@ pub(crate) async fn apply(conn: &mut PgConnection, op: &PrivateOp) -> Result<App
                    $24, $24 IS NOT NULL, $25) \
                  ON CONFLICT (uri) DO UPDATE SET cid = EXCLUDED.cid, rev = EXCLUDED.rev, \
                    cid_at = CASE WHEN private_posts.cid IS DISTINCT FROM EXCLUDED.cid THEN now() ELSE private_posts.cid_at END, \
+                   edited_at = CASE WHEN private_posts.cid IS DISTINCT FROM EXCLUDED.cid THEN now() ELSE private_posts.edited_at END, \
                    record = CASE WHEN private_posts.cid = EXCLUDED.cid AND private_posts.record_ok AND NOT EXCLUDED.record_ok \
                      THEN private_posts.record ELSE EXCLUDED.record END, \
                    record_ok = CASE WHEN private_posts.cid = EXCLUDED.cid AND private_posts.record_ok AND NOT EXCLUDED.record_ok \

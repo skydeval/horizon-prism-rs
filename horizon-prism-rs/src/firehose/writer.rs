@@ -2481,7 +2481,15 @@ impl Writer {
         let member_list_block = u.collection == NSID_LISTBLOCK && sets.is_member(author);
         let list_before = if member_list_block { list_block_target(conn, &u.uri).await? } else { None };
         let written = match &u.body {
-            Body::Post(p) => upsert_post(conn, post_keyed()?, p, rev, sets.in_scope(author) || sets.is_member(author)).await?,
+            Body::Post(p) => {
+                let ids = post_keyed()?;
+                // A ready member's late edit, weighed
+                // against the row before it is written.
+                if !u.created && options.source == WriteSource::Firehose && sets.is_member(author) {
+                    crate::edits::observe_update(conn, &u.uri, author, ids.author, ids.rkey, &u.cid, &ids.cid, &u.record, rev_value(rev)).await?;
+                }
+                upsert_post(conn, ids, p, rev, sets.in_scope(author) || sets.is_member(author)).await?
+            }
             Body::Like(s) => upsert_subject(conn, OddTable::Likes, subject_keyed()?, s, rev).await?,
             Body::Repost(s) => upsert_subject(conn, OddTable::Reposts, subject_keyed()?, s, rev).await?,
             Body::Follow(g) => {
@@ -2782,6 +2790,10 @@ impl Writer {
                 delete_keyed(conn, "member_post_refs", &d.uri, rev).await?;
                 self.private.delete_quote_ref(conn, &d.uri, rev).await?;
                 let removed = delete_keyed(conn, "posts", &d.uri, rev).await?;
+                // The author's delete drops its late edits; a takedown keeps them, hidden.
+                if removed && !takedown {
+                    crate::edits::forget(conn, &d.uri).await?;
+                }
                 // The gates of a post that is gone gate nothing: its
                 // canonical gates share its author and key.
                 if ((removed && !takedown) || under_takedown)

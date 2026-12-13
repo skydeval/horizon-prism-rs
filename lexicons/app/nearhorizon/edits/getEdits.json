@@ -1,0 +1,54 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.edits.getEdits",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Late edits to public posts by this AppView's members: for each post edited more than 5 minutes and at most 30 days after this AppView first saw it, the latest version and the earlier late ones. Posts without a stored late edit, deleted or taken down, are left out. Auth optional.",
+      "parameters": {
+        "type": "params",
+        "required": ["uris"],
+        "properties": {
+          "uris": {
+            "type": "array",
+            "minLength": 1,
+            "maxLength": 25,
+            "items": { "type": "string", "format": "at-uri" }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["edits"],
+          "properties": {
+            "edits": { "type": "array", "items": { "type": "ref", "ref": "#editView" } }
+          }
+        }
+      }
+    },
+    "editView": {
+      "type": "object",
+      "required": ["uri", "cid", "record", "editedAt"],
+      "properties": {
+        "uri": { "type": "string", "format": "at-uri" },
+        "cid": { "type": "string", "format": "cid" },
+        "record": { "type": "unknown", "description": "The app.bsky.feed.post record of the latest late edit." },
+        "editedAt": { "type": "string", "format": "datetime", "description": "When this AppView first saw that version." },
+        "replacedCid": { "type": "string", "format": "cid", "description": "The CID of the version this one replaced." },
+        "versions": { "type": "array", "description": "Earlier late edits, newest first.", "items": { "type": "ref", "ref": "#version" } }
+      }
+    },
+    "version": {
+      "type": "object",
+      "required": ["cid", "record", "editedAt", "replacedCid"],
+      "properties": {
+        "cid": { "type": "string", "format": "cid" },
+        "record": { "type": "unknown" },
+        "editedAt": { "type": "string", "format": "datetime" },
+        "replacedCid": { "type": "string", "format": "cid" }
+      }
+    }
+  }
+}

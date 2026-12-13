@@ -695,6 +695,16 @@ impl Umbrae {
             })
             .collect();
         let gone = self.unavailable(viewer, &referenced).await?;
+        // Edited: Prism's sighting of the latest
+        // version that changed each post shown, by one lookup.
+        let shown_uris: Vec<String> = shown.iter().map(|(row, ..)| row.uri.clone()).collect();
+        let edited: HashMap<String, DateTime<Utc>> =
+            sqlx::query_as("SELECT uri, edited_at FROM private_space_records WHERE uri = ANY($1) AND checked = 'post' AND edited_at IS NOT NULL")
+                .bind(&shown_uris)
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .collect();
         let mut out = Vec::new();
         for (row, _, post_labels, mut record) in shown {
             let reply_gone = ["/reply/parent/uri", "/reply/root/uri"].iter().any(|p| record.pointer(p).and_then(Value::as_str).is_some_and(|u| gone.contains(u)));
@@ -782,6 +792,9 @@ impl Umbrae {
             });
             if quotes {
                 view["replyCount"] = json!(replied.get(&row.uri).copied().unwrap_or(0));
+            }
+            if let Some(at) = edited.get(&row.uri) {
+                view["editedAt"] = json!(ts(*at));
             }
             if let Some(e) = embed {
                 view["embed"] = e;
@@ -1179,6 +1192,44 @@ impl Umbrae {
         let views = self.views(viewer, rows, false).await?;
         let mut by: HashMap<String, Value> = views.into_iter().filter_map(|v| Some((v["uri"].as_str()?.to_string(), v))).collect();
         let posts: Vec<Value> = uris.iter().filter_map(|u| by.remove(u)).collect();
+        Ok(json!({"posts": posts}))
+    }
+
+    /// `getPostVersions`: a hidden post's "Edited"
+    /// history. The post as `getPosts` reads it first; then, only when the
+    /// viewer may read it, each earlier version Prism kept, newest first:
+    /// `{uri, cid, record, indexedAt, replacedAt}`, `indexedAt` when the
+    /// version became current. An earlier version's `reply` and `embed` are
+    /// left out: they may name records the viewer can't see now. A post the
+    /// viewer can't read is `{posts: []}`, as a missing one.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn post_versions(&self, viewer: &str, uri: &str) -> Result<Value, sqlx::Error> {
+        let one = [uri.to_string()];
+        let Some(current) = self.views(viewer, self.post_rows(&one).await?, false).await?.pop() else {
+            return Ok(json!({"posts": []}));
+        };
+        /// An earlier version: CID, value, became current, replaced.
+        type VersionRow = (String, Vec<u8>, DateTime<Utc>, DateTime<Utc>);
+        let rows: Vec<VersionRow> = sqlx::query_as(
+            "SELECT v.cid, v.value, v.seen_at, v.replaced_at FROM private_umbrae_post_versions v \
+             JOIN private_space_records r ON (r.space_id, r.repo, r.collection, r.rkey) = (v.space_id, v.repo, v.collection, v.rkey) \
+             WHERE r.uri = $1 AND r.checked = 'post' ORDER BY v.replaced_at DESC, v.cid",
+        )
+        .bind(uri)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut posts = vec![current];
+        for (cid, value, seen, replaced) in rows {
+            let Some(mut record) = super::json::block_to_json(&value) else { continue };
+            if let Some(m) = record.as_object_mut() {
+                m.remove("reply");
+                m.remove("embed");
+            }
+            posts.push(json!({"uri": uri, "cid": cid, "record": record, "indexedAt": ts(seen), "replacedAt": ts(replaced)}));
+        }
         Ok(json!({"posts": posts}))
     }
 

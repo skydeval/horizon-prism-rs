@@ -679,7 +679,7 @@ pub(super) async fn read(
     crate::test_support::hooks::delay(crate::test_support::hooks::PRIVATE_READ, uri_author(uri).unwrap_or_default()).await;
     // Boxed: the bind and decode futures are large, and a page holds up to
     // `bind_concurrency` of them.
-    let result = Box::pin(read_inner(env, rs, caller, uri, authors, start)).await;
+    let result = Box::pin(read_inner(env, rs, caller, uri, None, authors, start)).await;
     // The caller's own post, missed transiently (degraded-mode design §3.2).
     if let Err(m) = &result
         && let Some(reason) = m.unavailable_reason()
@@ -696,11 +696,26 @@ pub(super) async fn read(
     result
 }
 
+/// [`read`] of the earlier version `cid` of the post at `uri`: every step the same, the bind on the post as it is
+/// now, and only the row read behind the witness is that version's.
+pub(super) async fn read_version(
+    env: &PipelineEnv,
+    rs: &RequestState,
+    caller: &VerifiedCaller,
+    uri: &str,
+    cid: &str,
+    authors: &ProfileContext,
+    start: Instant,
+) -> Result<PrivateEmit<Value>, Miss> {
+    Box::pin(read_inner(env, rs, caller, uri, Some(cid), authors, start)).await
+}
+
 async fn read_inner(
     env: &PipelineEnv,
     rs: &RequestState,
     caller: &VerifiedCaller,
     uri: &str,
+    version: Option<&str>,
     authors: &ProfileContext,
     start: Instant,
 ) -> Result<PrivateEmit<Value>, Miss> {
@@ -833,7 +848,11 @@ async fn read_inner(
     // 10. Structural validation behind the witness, on one version of the
     // row read in one statement (private-encode design §6.1): the content
     // and the view's `cid` below come from the same version.
-    let mut row = schema::snapshot(&env.pool, &rauth).await?.ok_or(Miss::NoRow)?;
+    let mut row = match version {
+        None => schema::snapshot(&env.pool, &rauth).await?,
+        Some(cid) => schema::version_snapshot(&env.pool, &rauth, cid).await?,
+    }
+    .ok_or(Miss::NoRow)?;
     #[cfg(test)]
     crate::test_support::hooks::pause(crate::test_support::hooks::PRIVATE_SNAPSHOT_TAKEN, uri).await;
     kryphocron::validate_record_for_read(
@@ -1011,6 +1030,11 @@ async fn read_inner(
         "indexedAt": ts(meta.indexed_at),
         "labels": labels,
     });
+    // Edited: Prism's sighting of the latest version
+    // that changed the post.
+    if let Some(at) = meta.edited_at {
+        view["editedAt"] = json!(ts(at));
+    }
     if !dropped_fields.is_empty() {
         view["droppedFields"] = json!(dropped_fields);
     }

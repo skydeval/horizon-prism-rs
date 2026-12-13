@@ -339,6 +339,7 @@ pub const KEPT_METHODS: &[&str] = &[
     "app.nearhorizon.private.updateAudience",
     "app.nearhorizon.private.deleteAudience",
     "app.nearhorizon.private.listAudiences",
+    "app.nearhorizon.private.getPostVersions",
     "app.nearhorizon.threadLens.getThread",
     "app.nearhorizon.threadLens.resolve",
     "app.nearhorizon.index.requestRecord",
@@ -401,6 +402,8 @@ pub const KEPT_METHODS: &[&str] = &[
     "app.nearhorizon.server.getPublicFeatures",
     // Polls: always routed; no counts while Umbrae is off.
     "app.nearhorizon.poll.getPolls",
+    // Members' late edits to public posts: always routed.
+    "app.nearhorizon.edits.getEdits",
     // Member invites: always routed; `createCode` and `redeem` refuse
     // with `InvitesDisabled` while the switch is off.
     "app.nearhorizon.invite.getStatus",
@@ -438,6 +441,7 @@ pub(crate) const PRIVATE_POSTING_METHODS: &[(&str, Verb)] = &[
     ("app.nearhorizon.private.updateAudience", Verb::Post),
     ("app.nearhorizon.private.deleteAudience", Verb::Post),
     ("app.nearhorizon.private.listAudiences", Verb::Get),
+    ("app.nearhorizon.private.getPostVersions", Verb::Get),
 ];
 
 /// The public method for an NSID.
@@ -568,24 +572,24 @@ mod tests {
     /// S11's running totals, private notification preferences' two,
     /// private activity subscriptions' two, private appearance's two, its
     /// retention's one and private audiences' four): every served method is
-    /// in exactly one of the two sets, 56 public and 91 kept (Refract's
+    /// in exactly one of the two sets, 56 public and 93 kept (Refract's
     /// eleven, the two plural reads, the five system-accounts methods, the
     /// five moderation methods, the six Cairn Mod Reveal methods,
     /// `blocks.check`, the two settings methods, the two verification
     /// methods, the three music methods,
-    /// `getPublicFeatures` and `getPolls` included), 147 served. Their verbs are checked against the routes in
+    /// `getPublicFeatures`, `getPolls`, `getPostVersions` and `getEdits` included), 149 served. Their verbs are checked against the routes in
     /// `xrpc::router`'s and `private_tier`'s tests.
     #[test]
     fn public_and_kept_methods_classify_every_served_method() {
         use crate::xrpc::rate_limit::SERVED;
 
-        assert_eq!((PUBLIC_METHODS.len(), KEPT_METHODS.len()), (56, 91));
+        assert_eq!((PUBLIC_METHODS.len(), KEPT_METHODS.len()), (56, 93));
         let public: BTreeSet<&str> = PUBLIC_METHODS.iter().map(|m| m.nsid).collect();
         let kept: BTreeSet<&str> = KEPT_METHODS.iter().copied().collect();
-        assert_eq!((public.len(), kept.len()), (56, 91), "no NSID twice");
+        assert_eq!((public.len(), kept.len()), (56, 93), "no NSID twice");
         assert!(public.is_disjoint(&kept));
         let served: BTreeSet<&str> = SERVED.iter().map(|s| s.nsid).collect();
-        assert_eq!(served.len(), 147);
+        assert_eq!(served.len(), 149);
         // Private posting's methods are kept, in the `private` family.
         for &(nsid, _) in PRIVATE_POSTING_METHODS {
             assert!(kept.contains(nsid), "{nsid}");
