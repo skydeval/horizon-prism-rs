@@ -708,6 +708,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         "rate_limits_raised" => Class::ModeIndependent,
         // Umbrae bans and open access's users.
         "umbrae_bans" | "umbrae_open_users" => Class::ModeIndependent,
+        // Polls read on demand, and members' late edits: whatever the breadth.
+        "nearhorizon_polls" | "post_late_edits" => Class::ModeIndependent,
         // The moderation services' tables, likewise.
         _ if crate::moderation::TABLES.contains(&table) => Class::ModeIndependent,
         _ if prefixed.iter().any(|p| table.starts_with(p)) => Class::ModeIndependent,
