@@ -137,18 +137,27 @@ static INBOUND_LIST_BLOCKS_PUBLIC_SQL: std::sync::LazyLock<String> =
 /// The other side of [`INBOUND_LIST_BLOCKS_PUBLIC_SQL`]: of `dids`, those
 /// whose list block of `me` a stored public follow of `me` cancels, with
 /// every such list's URI (`getRelationships`' `blockedByListExcepted`).
-static INBOUND_EXCEPTED_PUBLIC_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+static INBOUND_EXCEPTED_PUBLIC_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| inbound_lists_by_did_sql(&crate::private_tier::follow_edge("ba.did", "$1")));
+
+/// [`INBOUND_LIST_BLOCKS_PUBLIC_SQL`] with every list, not the first
+/// (`getRelationships`' `blockedByLists`).
+static INBOUND_LISTS_PUBLIC_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| inbound_lists_by_did_sql(&format!("NOT {}", crate::private_tier::follow_edge("ba.did", "$1"))));
+
+/// Of `dids`, those holding a list block of `me` where `condition` holds,
+/// with every such list's URI.
+fn inbound_lists_by_did_sql(condition: &str) -> String {
     format!(
         "SELECT ba.did, array_agg(DISTINCT at_uri(l.author, $3::smallint, l.rkey)) \
          FROM list_items i \
          JOIN lists l ON l.author = i.author AND l.rkey = i.list_rkey AND l.purpose = $4 \
          JOIN list_blocks b ON b.subj_coll = $3 AND b.subj_author = l.author AND b.subj_rkey = l.rkey \
          JOIN dids ba ON ba.id = b.author \
-         WHERE i.subject = (SELECT id FROM dids WHERE did = $1) AND ba.did = ANY($2) AND ba.did <> $1 AND {follows} \
-         GROUP BY ba.did",
-        follows = crate::private_tier::follow_edge("ba.did", "$1"),
+         WHERE i.subject = (SELECT id FROM dids WHERE did = $1) AND ba.did = ANY($2) AND ba.did <> $1 AND {condition} \
+         GROUP BY ba.did"
     )
-});
+}
 
 fn inbound_list_blocks_sql(follows: &str) -> String {
     format!(
@@ -271,10 +280,25 @@ impl super::Hydrator {
     ///
     /// Database errors.
     pub(crate) async fn local_inbound_excepted_public(&self, me: &str, dids: &[String]) -> Result<HashMap<String, Vec<String>>, sqlx::Error> {
+        self.inbound_lists_by(&INBOUND_EXCEPTED_PUBLIC_SQL, me, dids).await
+    }
+
+    /// Of `dids`, from stored rows, those that block `me` through a
+    /// moderation list no public follow of theirs cancels, with every such
+    /// list.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) async fn local_inbound_lists_public(&self, me: &str, dids: &[String]) -> Result<HashMap<String, Vec<String>>, sqlx::Error> {
+        self.inbound_lists_by(&INBOUND_LISTS_PUBLIC_SQL, me, dids).await
+    }
+
+    async fn inbound_lists_by(&self, sql: &str, me: &str, dids: &[String]) -> Result<HashMap<String, Vec<String>>, sqlx::Error> {
         if dids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows: Vec<(String, Vec<String>)> = sqlx::query_as(&INBOUND_EXCEPTED_PUBLIC_SQL)
+        let rows: Vec<(String, Vec<String>)> = sqlx::query_as(sql)
             .bind(me)
             .bind(dids)
             .bind(crate::db::ids::COLL_LIST)

@@ -235,10 +235,17 @@ async fn inbound_list_blocks_read_from_stored_rows_once_complete() {
     assert_eq!(v.blocked_by.iter().collect::<Vec<_>>(), [BOB], "a moderation list only");
     assert!(v.blocked_either_way(BOB) && !v.blocked_either_way(CAROL));
     assert_eq!(h.local_inbound_list_blocks(MEMBER, &others).await.expect("db").get(BOB), Some(&modlist));
+    // Bob blocks the member through a second moderation list too.
+    let second = list(p, CAROL, "3kaaaaaaaal8", "more mods", "app.bsky.graph.defs#modlist").await;
+    list_item(p, CAROL, "3kaaaaaaaal9", &second, MEMBER).await;
+    list_block(p, BOB, "3kaaaaaaaala", &second).await;
     let r = h.get_relationships(&Requester::test(), MEMBER, &others).await.expect("db").expect("view");
     let rel = r.inner()["relationships"].as_array().expect("relationships").clone();
     assert_eq!(rel[0]["blockedByList"], json!(modlist));
-    assert!(rel[1].get("blockedByList").is_none());
+    let mut every = vec![modlist.clone(), second.clone()];
+    every.sort();
+    assert_eq!(rel[0]["blockedByLists"], json!(every), "every list, sorted");
+    assert!(rel[1].get("blockedByList").is_none() && rel[1].get("blockedByLists").is_none(), "a curation list blocks no one");
 
     // Blocks keep a member side (`blocks_source = "farsight"`): never local.
     let mut farsight = full_sets();
@@ -377,7 +384,7 @@ async fn stored_list_blocks_lift_while_the_subscriber_follows() {
     assert_eq!(blocking_by_list().await, Some(json!(member_block)));
     let r = h.get_relationships(&Requester::test(), MEMBER, &[BOB.to_string()]).await.expect("db").expect("view");
     let rel = &r.inner()["relationships"][0];
-    assert!(rel.get("blockedByList").is_none());
+    assert!(rel.get("blockedByList").is_none() && rel.get("blockedByLists").is_none());
     assert_eq!(rel["blockedByListExcepted"], json!([modlist]), "Bob's lifted list, named");
 
     // The member follows Bob too: nothing between them is a block.
@@ -420,7 +427,7 @@ async fn farsight_list_blocks_lift_while_the_subscriber_follows() {
     // Bob follows the member, the member follows Carol, nobody follows Dave.
     follow(p, BOB, MEMBER, "3kaaaaaaaad13").await;
     follow(p, MEMBER, CAROL, "3kaaaaaaaad14").await;
-    let listed = || Relation { direct: false, list: Some(LIST.to_string()), excepted: Vec::new() };
+    let listed = || Relation { direct: false, list: Some(LIST.to_string()), lists: Vec::new(), excepted: Vec::new() };
     let both = || PairAnswer { inbound: listed(), outbound: listed(), vouched: true, unflagged: true };
     let mut answers: HashMap<String, PairAnswer> = [(BOB, both()), (CAROL, both()), (DAVE, both())].into_iter().map(|(d, a)| (d.to_string(), a)).collect();
     answers.get_mut(BOB).expect("bob").inbound.direct = true;

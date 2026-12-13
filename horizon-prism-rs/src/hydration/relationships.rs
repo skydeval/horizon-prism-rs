@@ -19,6 +19,7 @@
 //!
 //! `blockedByList` (another account's list block naming the actor) is read
 //! from Farsight for a ready member (§5.14.8). It carries the list's URI.
+//! `blockedByLists` names every such list (an array, left out when empty).
 //!
 //! **The list follow exemption.** A list block never applies while its
 //! subscriber publicly follows the other account. Such lists are left out
@@ -184,25 +185,40 @@ impl Hydrator {
         // rule), from stored rows. Beside them, the lists whose block the
         // other account's public follow of the actor cancels: Farsight's
         // `exceptedLists` and those Prism's own follows lift.
-        let (blocked_by_list, blocked_excepted): (Pairs, Excepted) = match self.farsight().filter(|_| member) {
-            _ if local_lists => (self.local_inbound_list_blocks_public(&actor, &dids).await?, self.local_inbound_excepted_public(&actor, &dids).await?),
+        // `blockedByLists` names every list that applies; `blockedByList`
+        // the first, as the reference does.
+        let (blocked_by_list, blocked_lists, blocked_excepted): (Pairs, Excepted, Excepted) = match self.farsight().filter(|_| member) {
+            _ if local_lists => (
+                self.local_inbound_list_blocks_public(&actor, &dids).await?,
+                self.local_inbound_lists_public(&actor, &dids).await?,
+                self.local_inbound_excepted_public(&actor, &dids).await?,
+            ),
             Some(farsight) => {
                 let (pairs, complete) = farsight.request(req).relationship_pairs(&actor, &dids, self.cache()).await;
                 if !complete {
                     metrics::counter!(METRIC_PARTIAL).increment(1);
                 }
                 let mut lists: Pairs = pairs.iter().filter_map(|(d, a)| Some((d.clone(), a.inbound.list.clone()?))).collect();
+                let mut all: Excepted = pairs
+                    .iter()
+                    .map(|(d, a)| (d.clone(), a.inbound.block_lists().into_iter().filter(|l| l != crate::farsight::memory::PLACEHOLDER_LIST).collect::<Vec<_>>()))
+                    .filter(|(_, l)| !l.is_empty())
+                    .collect();
                 let mut excepted: Excepted = pairs.into_iter().filter(|(_, a)| !a.inbound.excepted.is_empty()).map(|(d, a)| (d, a.inbound.excepted)).collect();
+                // One follow lifts every list of that account's: it is the
+                // subscriber of each.
                 let lifted = super::interactions::lift_followed_inbound(self.pool(), &actor, &mut lists, super::interactions::Follows::Public).await;
                 for (did, list) in lifted {
-                    let entry = excepted.entry(did).or_default();
-                    if !entry.contains(&list) {
-                        entry.push(list);
+                    let entry = excepted.entry(did.clone()).or_default();
+                    for list in all.remove(&did).unwrap_or_else(|| vec![list]) {
+                        if !entry.contains(&list) {
+                            entry.push(list);
+                        }
                     }
                 }
-                (lists, excepted)
+                (lists, all, excepted)
             }
-            None => (Pairs::new(), Excepted::new()),
+            None => (Pairs::new(), Excepted::new(), Excepted::new()),
         };
 
         let relationships: Vec<Value> = resolved
@@ -226,7 +242,7 @@ impl Hydrator {
                         r.insert(key.into(), json!(uri));
                     }
                 }
-                for (key, lists) in [("blockingByListExcepted", &blocking_excepted), ("blockedByListExcepted", &blocked_excepted)] {
+                for (key, lists) in [("blockedByLists", &blocked_lists), ("blockingByListExcepted", &blocking_excepted), ("blockedByListExcepted", &blocked_excepted)] {
                     if let Some(lists) = lists.get(did).filter(|l| !l.is_empty()) {
                         let mut lists = lists.clone();
                         lists.sort();

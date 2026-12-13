@@ -1884,6 +1884,9 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Fake {
         pub blockers: Mutex<HashSet<String>>,
+        /// Accounts that list-block the actor through these lists, in place
+        /// of [`LIST`].
+        pub blockers_through: Mutex<HashMap<String, Vec<String>>>,
         /// Accounts the actor list-blocks, each with the lists it names in
         /// `blockedByActor`.
         pub blocked_through: Mutex<HashMap<String, Vec<String>>>,
@@ -1939,11 +1942,16 @@ pub(crate) mod tests {
         let blockers = fake.blockers.lock().expect("blockers");
         let through = fake.blocked_through.lock().expect("through");
         let direct_in = fake.direct_in.lock().expect("direct");
+        let blockers_through = fake.blockers_through.lock().expect("blockers through");
         let results: Vec<Value> = others
             .iter()
-            .filter(|o| blockers.contains(*o) || through.contains_key(*o) || pairs.contains(*o) || direct_in.contains(*o))
+            .filter(|o| blockers.contains(*o) || blockers_through.contains_key(*o) || through.contains_key(*o) || pairs.contains(*o) || direct_in.contains(*o))
             .map(|o| {
-                let inbound: Vec<&str> = if blockers.contains(o) || pairs.contains(o) { vec![LIST] } else { Vec::new() };
+                let inbound: Vec<String> = match blockers_through.get(o) {
+                    Some(lists) => lists.clone(),
+                    None if blockers.contains(o) || pairs.contains(o) => vec![LIST.to_string()],
+                    None => Vec::new(),
+                };
                 let outbound = through.get(o).cloned().unwrap_or_default();
                 let mut relations = json!({"blocksActor": {"direct": direct_in.contains(o), "lists": inbound}, "blockedByActor": {"direct": false, "lists": outbound}});
                 let marked = fake.taken_down.lock().expect("taken down");
@@ -2621,6 +2629,23 @@ pub(crate) mod tests {
         let d = "did:plc:dddddddddddddddddddddddd";
         let (lists, complete) = farsight.request(&anonymous).relationship_lists(V, &page(&[d]), &rt).await;
         assert!(lists.is_empty() && !complete);
+    }
+
+    /// `getRelationships`' pair answers keep every list Farsight names,
+    /// fresh and from the shared cache.
+    #[tokio::test]
+    async fn relationship_pairs_keep_every_list() {
+        let (farsight, fake) = engine("").await;
+        const L2: &str = "at://did:plc:llllllllllllllllllllllll/app.bsky.graph.list/2";
+        fake.blockers_through.lock().expect("through").insert(A.to_string(), vec![LIST.to_string(), L2.to_string()]);
+        let rt = ReadCache::new(1024 * 1024);
+        let anonymous = Requester::test();
+        for _ in 0..2 {
+            let (pairs, complete) = farsight.request(&anonymous).relationship_pairs(V, &page(&[A]), &rt).await;
+            assert!(complete);
+            assert_eq!((pairs[A].inbound.list.as_deref(), pairs[A].inbound.block_lists()), (Some(LIST), vec![LIST.to_string(), L2.to_string()]));
+        }
+        assert_eq!(calls(&fake), 1, "the second answer came from the cache");
     }
 
     #[tokio::test]
