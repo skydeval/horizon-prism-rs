@@ -350,16 +350,24 @@ impl World {
     }
 
     /// `getPolls`' answer on `uri` for `viewer` (`None`: signed out), by
-    /// its inline path: the viewer's read, then the voters'.
+    /// its inline path: the viewer's read, then the voters'. Signed in, it
+    /// is `app.nearhorizon.umbrae.getPolls`' answer, and the GET's must
+    /// match it.
     async fn inline_view(&self, uri: &str, viewer: Option<&str>) -> Option<Value> {
+        let uris = [uri.to_string()];
         let inline = match viewer {
             Some(v) => {
-                let cids = super::super::routes::readable_post_cids(&self.u, v, true, &[uri.to_string()]).await.expect("read");
+                let cids = super::super::routes::readable_post_cids(&self.u, v, true, &uris).await.expect("read");
                 polls::eligible(&self.u.pool, v, &cids, Some(&self.u), None).await.expect("eligible")
             }
             None => HashMap::new(),
         };
-        polls::views(&self.u.pool, &[uri.to_string()], viewer, &HashSet::new(), &inline, Utc::now()).await.expect("views").pop()
+        let view = polls::views(&self.u.pool, &uris, viewer, &HashSet::new(), &inline, Utc::now()).await.expect("views").pop();
+        if let Some(v) = viewer {
+            let direct = super::super::routes::poll_views(&self.u, v, &uris).await.expect("direct").pop();
+            assert_eq!(direct, view, "umbrae.getPolls answers as getPolls does");
+        }
+        view
     }
 
     async fn inline_counts(&self, uri: &str, viewer: &str) -> Vec<i64> {

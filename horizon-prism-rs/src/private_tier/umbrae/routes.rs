@@ -61,6 +61,9 @@ pub const MAX_REPLY_COUNT_URIS: usize = 50;
 pub const GET_POST_GATES: &str = "app.nearhorizon.umbrae.getPostGates";
 /// A hidden post's "Edited" history.
 pub const GET_POST_VERSIONS: &str = "app.nearhorizon.umbrae.getPostVersions";
+/// Polls on hidden posts, by their `at:space` URIs: the
+/// direct channel's `getPolls`, since those URIs never go in a GET.
+pub const GET_POLLS: &str = "app.nearhorizon.umbrae.getPolls";
 /// `getPostGates`' URIs at most.
 pub const MAX_POST_GATE_URIS: usize = 25;
 /// Deprecated, replaced by `tools.umbrae.actor.getProfiles` (`super::deprecated`).
@@ -190,6 +193,7 @@ pub(crate) fn router(state: UmbraeState, hidden: bool) -> Router {
         .route(&crate::admin::usage::path("private", GET_POSTS), post(get_posts))
         .route(&crate::admin::usage::path("private", GET_POST_GATES), post(get_post_gates))
         .route(&crate::admin::usage::path("private", GET_POST_VERSIONS), post(get_post_versions))
+        .route(&crate::admin::usage::path("private", GET_POLLS), post(get_polls))
         .route(&crate::admin::usage::path("private", GET_POST_THREAD), post(get_post_thread))
         .route(&crate::admin::usage::path("private", GET_REPLIES), post(get_replies))
         .route(&crate::admin::usage::path("private", GET_REPLY_COUNTS), post(get_reply_counts))
@@ -689,6 +693,42 @@ async fn get_post_versions(State(s): State<UmbraeState>, ConnectInfo(peer): Conn
     floor(start, s.floors.get_posts).await;
     super::reads(GET_POST_VERSIONS, "ok");
     Ok(private_vary(&body))
+}
+
+/// `getPolls` (POST `{uris}`): the inline polls of 1 to 25 Umbrae posts,
+/// as `app.nearhorizon.poll.getPolls` serves them, behind `getPosts`' gate
+/// and floor.
+async fn get_polls(State(s): State<UmbraeState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Result<Response, XrpcError> {
+    let viewer = member(&s, &headers, peer, GET_POLLS).await?;
+    let start = std::time::Instant::now();
+    let input: PostsIn = super::space_uri::body(&body).map_err(|_| XrpcError::invalid("Error: uris is required"))?;
+    let max = crate::private_tier::polls::MAX_URIS;
+    if !(1..=max).contains(&input.uris.len()) {
+        return Err(XrpcError::invalid(format!("Error: uris must have between 1 and {max} items")));
+    }
+    let polls = poll_views(&s.umbrae, &viewer, &input.uris).await?;
+    floor(start, s.floors.get_posts).await;
+    super::reads(GET_POLLS, "ok");
+    Ok(private_vary(&json!({ "polls": polls })))
+}
+
+/// The poll views of the Umbrae posts among `uris` that `viewer` may read
+/// on a direct call, in order; every other URI is left out alike.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn poll_views(umbrae: &Umbrae, viewer: &str, uris: &[String]) -> Result<Vec<Value>, sqlx::Error> {
+    use crate::private_tier::polls::{self, Address, Tier};
+    let mut wanted: Vec<String> = Vec::with_capacity(uris.len());
+    for u in uris {
+        if matches!(polls::address_of(u), Some(Address::Inline(Tier::Umbrae | Tier::UmbraePrivate))) && !wanted.contains(u) {
+            wanted.push(u.clone());
+        }
+    }
+    let cids = readable_post_cids(umbrae, viewer, true, &wanted).await?;
+    let inline = polls::eligible(&umbrae.pool, viewer, &cids, Some(umbrae), None).await?;
+    polls::views(&umbrae.pool, &wanted, Some(viewer), &std::collections::HashSet::new(), &inline, chrono::Utc::now()).await
 }
 
 #[derive(Deserialize, Default)]
