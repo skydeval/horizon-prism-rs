@@ -693,6 +693,8 @@ impl Purger {
                 .execute(&mut *conn)
                 .await?
                 .rows_affected();
+                // Its public poll votes and counted votes.
+                n += crate::private_tier::polls::purge_public_votes(conn, did).await?;
                 n += self.private.purge_did_batch(conn, did, BATCH).await?;
             }
             PurgeKind::OutOfScope => {
@@ -729,6 +731,7 @@ impl Purger {
                 .execute(&mut *conn)
                 .await?
                 .rows_affected();
+                n += crate::private_tier::polls::purge_public_votes(conn, did).await?;
                 n += self.private.purge_taken_down_batch(conn, did, BATCH).await?;
             }
             PurgeKind::MemberRemoved => {

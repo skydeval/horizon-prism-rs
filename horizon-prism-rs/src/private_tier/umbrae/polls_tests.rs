@@ -15,6 +15,10 @@ use super::super::Umbrae;
 use super::super::engine::Synced;
 use super::super::fake::Host;
 use super::engine::{ALICE, BOB, CAROL, delegate, setup};
+use crate::aggregations::{ScopeSets, ScopeState};
+use crate::config::ScopePolicy;
+use crate::firehose::writer::{Action, ApplyOptions, OpOutcome, RawOp, WriteSource, Writer};
+use crate::private_tier::DisabledPrivateTier;
 use crate::private_tier::polls::{self, NSID_POLL, NSID_VOTE, PollSource, Read, check, vote_rkey};
 use crate::test_support::TestDb;
 use crate::xrpc::pools::Requester;
@@ -605,4 +609,190 @@ async fn v2_multi_select_and_result_visibility() {
     assert_eq!(w.view(&default, Some(BOB)).await.expect("bob")["resultVisibility"], "afterVote");
     assert_eq!(w.view(&default, Some(BOB)).await.expect("bob")["totalVotes"], 1);
     assert!(w.view(&default, Some(CAROL)).await.expect("carol").get("totalVotes").is_none());
+}
+
+/// An account with no only-me space.
+const EVE: &str = "did:plc:umbraeeveeeeeeeeeeeeeeeee";
+
+/// A public vote op at `key`'s derived record key: `value` written, or
+/// `None` deleted.
+fn public_op(key: &str, value: Option<Value>) -> RawOp {
+    let cid = value.as_ref().map(|v| format!("bafyvote{}", v["options"]));
+    RawOp { action: if value.is_some() { Action::Create } else { Action::Delete }, collection: NSID_VOTE.into(), rkey: vote_rkey(key), cid, record: value }
+}
+
+impl World {
+    /// `who` writes `value` as a public vote at `key`'s derived key (`None`:
+    /// deletes it), seen from the firehose now.
+    async fn public_at(&self, who: &str, key: &str, value: Option<Value>) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        polls::observe_public_votes(&self.u.pool, who, &[public_op(key, value)], Utc::now()).await.expect("observe");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    /// `who` votes `option` in `uri` with a public record (`None`:
+    /// withdraws).
+    async fn public(&self, who: &str, uri: &str, option: Option<i64>) {
+        self.public_at(who, uri, option.map(|o| vote(uri, o))).await;
+    }
+
+    async fn public_rows(&self, who: &str) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM nearhorizon_poll_votes_public WHERE voter = $1").bind(who).fetch_one(&self.u.pool).await.expect("n")
+    }
+
+    async fn voted(&self, uri: &str, who: &str) -> Option<Value> {
+        self.view(uri, Some(who)).await.expect("poll")["viewer"].get("votedOptions").cloned()
+    }
+}
+
+/// A public vote record counts and is the voter's own `votedOptions`; a
+/// change counts the latest; a delete by a voter with no only-me space
+/// withdraws at once. A vote naming anything but a poll record at its
+/// derived key never counts: an inline poll's post (kryphocron, an
+/// `at:space` post, a Private account's alias), or a mismatched key; one
+/// at a held vote's key naming another poll withdraws that vote.
+#[tokio::test]
+async fn public_votes_count_change_and_withdraw() {
+    let Some(w) = World::new("polls_public_votes").await else { return };
+    let uri = poll_uri("3kpollpub2222");
+    w.learn(&uri, &poll_value(&["a", "b", "c"])).await;
+    w.public(EVE, &uri, Some(1)).await;
+    assert_eq!(w.counts(&uri).await, [0, 1, 0]);
+    let eve = w.view(&uri, Some(EVE)).await.expect("eve");
+    assert_eq!((eve["totalVotes"].as_i64(), &eve["viewer"]), (Some(1), &json!({"isCreator": false, "votedOptions": [1]})));
+    w.public(EVE, &uri, Some(2)).await;
+    assert_eq!(w.counts(&uri).await, [0, 0, 1], "changed");
+    w.public(EVE, &uri, None).await;
+    assert_eq!(w.counts(&uri).await, [0, 0, 0], "deleted, no only-me space: withdrawn at once");
+    assert_eq!(w.voted(&uri, EVE).await, None);
+
+    // Inline polls' addresses never take a public vote.
+    let kryphocron = format!("at://{ALICE}/tools.kryphocron.feed.postPrivate/3kinline2222");
+    let alias = format!("at://{ALICE}/app.bsky.feed.post/3kinline2222");
+    let space_post = w.group.record(ALICE, UMBRAE_POST, &super::super::fake::tid(700)).expect("uri").to_string();
+    for inline in [&kryphocron, &alias, &space_post] {
+        w.public(EVE, inline, Some(0)).await;
+    }
+    // A poll record's vote at another poll's key.
+    w.public_at(EVE, "at://elsewhere", Some(vote(&uri, 0))).await;
+    assert_eq!(w.public_rows(EVE).await, 1, "only the deleted vote's row is held");
+    assert_eq!(w.counts(&uri).await, [0, 0, 0]);
+
+    // A version at the poll's key naming another poll withdraws the vote.
+    w.public(EVE, &uri, Some(0)).await;
+    assert_eq!(w.counts(&uri).await, [1, 0, 0]);
+    w.public_at(EVE, &uri, Some(vote(&poll_uri("3kpollother22"), 0))).await;
+    assert_eq!(w.counts(&uri).await, [0, 0, 0]);
+}
+
+/// A public vote seen before its poll was read counts once the poll is
+/// stored; one seen after the end never counts; a counted one changed or
+/// deleted after the end stands.
+#[tokio::test]
+async fn public_votes_and_the_end() {
+    let Some(w) = World::new("polls_public_end").await else { return };
+    let uri = poll_uri("3kpollpub2223");
+    w.public(EVE, &uri, Some(1)).await;
+    assert!(w.view(&uri, Some(EVE)).await.is_none(), "unknown: left out");
+    let open = poll_value(&["a", "b"]);
+    w.learn(&uri, &open).await;
+    assert_eq!(w.counts(&uri).await, [0, 1], "counted once the poll is stored");
+
+    let mut closed = open.clone();
+    closed["closedAt"] = json!(Utc::now().to_rfc3339());
+    w.learn(&uri, &closed).await;
+    w.public(EVE, &uri, Some(0)).await;
+    assert_eq!(w.counts(&uri).await, [0, 1], "a change after the end");
+    w.public(EVE, &uri, None).await;
+    assert_eq!(w.counts(&uri).await, [0, 1], "a delete after the end");
+    polls::sweep_moves(&w.u.pool, Utc::now() + polls::MOVE_GRACE + chrono::TimeDelta::minutes(1)).await.expect("sweep");
+    assert_eq!(w.counts(&uri).await, [0, 1], "and swept");
+    w.public(CAROL, &uri, Some(0)).await;
+    assert_eq!(w.counts(&uri).await, [0, 1], "a vote after the end");
+    assert_eq!(w.voted(&uri, CAROL).await, None);
+}
+
+/// A voter with both an only-me space vote and a public one is counted
+/// once, by the space's.
+#[tokio::test]
+async fn space_vote_wins_over_public() {
+    let Some(w) = World::new("polls_public_and_space").await else { return };
+    let uri = poll_uri("3kpollpub2224");
+    w.learn(&uri, &poll_value(&["a", "b"])).await;
+    w.public(BOB, &uri, Some(1)).await;
+    assert_eq!(w.counts(&uri).await, [0, 1]);
+    w.vote(BOB, &uri, Some(0)).await;
+    assert_eq!(w.counts(&uri).await, [1, 0], "the space's");
+    assert_eq!(w.view(&uri, Some(ALICE)).await.expect("poll")["totalVotes"], 1);
+    w.public(BOB, &uri, Some(1)).await;
+    assert_eq!(w.counts(&uri).await, [1, 0], "a later public change doesn't count over it");
+    assert_eq!(w.voted(&uri, BOB).await, Some(json!([0])));
+}
+
+/// A move into the voter's only-me space, the copy first then the delete,
+/// or the delete first then the copy within the grace: the count never
+/// dips. Deleted with no copy, the vote is withdrawn after the grace.
+#[tokio::test]
+async fn moves_keep_the_vote() {
+    let Some(w) = World::new("polls_public_moves").await else { return };
+    let (a, b, c) = (poll_uri("3kpollmove222"), poll_uri("3kpollmove223"), poll_uri("3kpollmove224"));
+    for uri in [&a, &b, &c] {
+        w.learn(uri, &poll_value(&["a", "b"])).await;
+    }
+    // Copy first.
+    w.public(BOB, &a, Some(1)).await;
+    w.vote(BOB, &a, Some(1)).await;
+    assert_eq!(w.counts(&a).await, [0, 1]);
+    w.public(BOB, &a, None).await;
+    assert_eq!(w.counts(&a).await, [0, 1]);
+
+    // Delete first, the copy within the grace.
+    w.public(CAROL, &b, Some(1)).await;
+    w.public(CAROL, &b, None).await;
+    assert_eq!(w.counts(&b).await, [0, 1], "held while it moves");
+    polls::sweep_moves(&w.u.pool, Utc::now()).await.expect("sweep");
+    assert_eq!(w.counts(&b).await, [0, 1], "not due yet");
+    w.vote(CAROL, &b, Some(1)).await;
+    assert_eq!(w.counts(&b).await, [0, 1]);
+
+    // Deleted with no copy.
+    w.public(DAVE, &c, Some(0)).await;
+    w.public(DAVE, &c, None).await;
+    assert_eq!(w.counts(&c).await, [1, 0], "held while it may move");
+
+    let later = Utc::now() + polls::MOVE_GRACE + chrono::TimeDelta::minutes(1);
+    assert_eq!(polls::sweep_moves(&w.u.pool, later).await.expect("sweep"), 3);
+    assert_eq!(w.counts(&a).await, [0, 1]);
+    assert_eq!(w.counts(&b).await, [0, 1]);
+    assert_eq!(w.counts(&c).await, [0, 0], "no copy after the grace: withdrawn");
+    for who in [BOB, CAROL, DAVE] {
+        assert_eq!(w.public_rows(who).await, 0, "deleted rows go after the grace");
+    }
+}
+
+/// The writer keeps public votes whatever the indexing scope: an account
+/// in no set, its op skipped as unindexed, still votes. A purged account's
+/// public votes go.
+#[tokio::test]
+async fn public_votes_are_scope_independent() {
+    let Some(w) = World::new("polls_public_scope").await else { return };
+    let uri = poll_uri("3kpollpub2225");
+    w.learn(&uri, &poll_value(&["a", "b"])).await;
+    let scope = ScopeState::new(ScopeSets::default(), ScopePolicy::MembersAndOneHop, 10_000);
+    let writer = Writer::new(w.u.pool.clone(), scope, Arc::new(DisabledPrivateTier));
+    let options = ApplyOptions { advance_applied_rev: true, dead_letter_readiness: true, attempts: 1, live: true, subscription_rules: true, source: WriteSource::Firehose };
+    let report = writer.apply(EVE, &super::super::fake::tid(1), &[public_op(&uri, Some(vote(&uri, 1)))], options).await.expect("apply");
+    assert_eq!(report.outcomes, [OpOutcome::Skipped("unindexed")]);
+    assert_eq!(w.counts(&uri).await, [0, 1]);
+    // Applied again: the first sighting stands.
+    let seen = |p: sqlx::PgPool| async move { sqlx::query_scalar::<_, chrono::DateTime<Utc>>("SELECT seen_at FROM nearhorizon_poll_votes_public").fetch_one(&p).await.expect("row") };
+    let first = seen(w.u.pool.clone()).await;
+    writer.apply(EVE, &super::super::fake::tid(1), &[public_op(&uri, Some(vote(&uri, 1)))], options).await.expect("apply");
+    assert_eq!(seen(w.u.pool.clone()).await, first);
+
+    let mut tx = w.u.pool.begin().await.expect("tx");
+    polls::purge_account(&mut tx, EVE).await.expect("purge");
+    tx.commit().await.expect("commit");
+    assert_eq!(w.counts(&uri).await, [0, 0]);
+    assert_eq!(w.public_rows(EVE).await, 0);
 }

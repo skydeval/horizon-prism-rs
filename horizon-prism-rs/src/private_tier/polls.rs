@@ -30,6 +30,13 @@
 //!   `totalVotes` counts people. A viewer's own options are given only to
 //!   them. There are no voter lists.
 //! - Logs and metrics carry fixed words and counts, never a DID or URI.
+//! - **Public votes**: an account without an only-me space votes in a poll
+//!   record with the same record in its own repo, read from the firehose
+//!   whatever the indexing scope. The voter's only-me space vote, when
+//!   there is one, is their vote; else the public one, by the same rules.
+//!   A public vote naming an inline poll's post never counts. A public
+//!   vote deleted by a voter with an only-me space keeps counting for
+//!   [`MOVE_GRACE`] while its copy moves there.
 //!
 //! **Inline polls**: a kryphocron or Umbrae post may carry its
 //! poll inline under the `app.nearhorizon.poll` key. The poll's address,
@@ -608,9 +615,53 @@ fn vote_options(value: &Value, poll_uri: &str, ballot: &Ballot) -> Option<Vec<i1
     Some(out)
 }
 
-/// Decide `voter`'s counted vote in `poll_uri` from their current vote row: a vote for a removed option is withdrawn.
+/// How long a deleted public vote of a voter with an only-me space keeps
+/// counting, so its copy in that space can arrive (a move).
+pub const MOVE_GRACE: TimeDelta = TimeDelta::minutes(15);
+
+/// A voter's public vote row in a poll, as [`settle`] weighs it.
+enum Public {
+    None,
+    /// Live: its value and Prism's first sighting of that version.
+    Live(Value, DateTime<Utc>),
+    /// Deleted, by a voter with an only-me space, within [`MOVE_GRACE`].
+    Moving,
+    /// Deleted at this sighting, and not moving.
+    Deleted(DateTime<Utc>),
+}
+
+/// `voter`'s public vote row in the poll record `poll_uri` at `now`.
+async fn public_vote(conn: &mut PgConnection, poll_uri: &str, voter: &str, now: DateTime<Utc>) -> Result<Public, sqlx::Error> {
+    if poll_parts(poll_uri).is_none() {
+        return Ok(Public::None);
+    }
+    let row: Option<(Value, DateTime<Utc>, Option<DateTime<Utc>>)> =
+        sqlx::query_as("SELECT value, seen_at, deleted_at FROM nearhorizon_poll_votes_public WHERE voter = $1 AND rkey = $2 AND poll_uri = $3")
+            .bind(voter)
+            .bind(vote_rkey(poll_uri))
+            .bind(poll_uri)
+            .fetch_optional(&mut *conn)
+            .await?;
+    Ok(match row {
+        None => Public::None,
+        Some((value, seen, None)) => Public::Live(value, seen),
+        Some((_, _, Some(at))) if now < at + MOVE_GRACE && has_only_me(conn, voter).await? => Public::Moving,
+        Some((_, _, Some(at))) => Public::Deleted(at),
+    })
+}
+
+/// Whether Prism holds an only-me space of `voter`.
+async fn has_only_me(conn: &mut PgConnection, voter: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_spaces WHERE authority = $1 AND kind = 'only_me' AND NOT deleted)").bind(voter).fetch_one(conn).await
+}
+
+/// Decide `voter`'s counted vote in `poll_uri` from their current vote row: the row in their only-me space when there is one,
+/// else their public vote record (a poll record's only). A vote for a
+/// removed option is withdrawn. A public vote deleted while it moves to the
+/// voter's only-me space keeps counting for [`MOVE_GRACE`]; deleted at or
+/// after the end, it stands.
 async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: &Ballot, end: DateTime<Utc>, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
-    let row: Option<(Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
+    let space: Option<(Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT r.value, r.cid_at FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
          WHERE r.collection = $1 AND r.rkey = $2 AND r.repo = $3 AND r.checked = 'other' \
            AND s.authority = $3 AND s.kind = 'only_me' AND NOT s.deleted \
@@ -621,11 +672,26 @@ async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: &
     .bind(voter)
     .fetch_optional(&mut *conn)
     .await?;
+    // A public vote deleted before the end withdraws, whenever settled.
+    let mut deleted_in_time = false;
+    let row: Option<(Option<Value>, DateTime<Utc>)> = match space {
+        Some((value, seen)) => Some((super::umbrae::json::block_to_json(&value), seen)),
+        None => match public_vote(conn, poll_uri, voter, now).await? {
+            Public::Live(value, seen) => Some((Some(value), seen)),
+            Public::Moving => return Ok(()),
+            Public::Deleted(at) if at >= end => return Ok(()),
+            Public::Deleted(_) => {
+                deleted_in_time = true;
+                None
+            }
+            Public::None => None,
+        },
+    };
     let counted = match &row {
         // Seen after the end: the earlier counted vote, if any, stands.
         Some((_, seen)) if *seen >= end => return Ok(()),
-        Some((value, seen)) => super::umbrae::json::block_to_json(value).and_then(|v| vote_options(&v, poll_uri, options)).map(|o| (o, *seen)),
-        None if now >= end => return Ok(()),
+        Some((value, seen)) => value.as_ref().and_then(|v| vote_options(v, poll_uri, options)).map(|o| (o, *seen)),
+        None if now >= end && !deleted_in_time => return Ok(()),
         None => None,
     };
     match counted {
@@ -649,13 +715,15 @@ async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: &
 }
 
 /// Settle every vote in `poll_uri`: each voter with a vote row at its key
-/// in their own only-me space, and each with a counted vote.
+/// in their own only-me space or a public vote record naming it, and each
+/// with a counted vote.
 async fn settle_poll(conn: &mut PgConnection, poll_uri: &str, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
     let Some((options, end)) = poll_end(conn, poll_uri).await? else { return Ok(()) };
     let voters: Vec<String> = sqlx::query_scalar(
         "SELECT r.repo FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
          WHERE r.collection = $1 AND r.rkey = $2 AND s.authority = r.repo AND s.kind = 'only_me' \
-         UNION SELECT voter FROM private_umbrae_poll_votes WHERE poll_uri = $3",
+         UNION SELECT voter FROM private_umbrae_poll_votes WHERE poll_uri = $3 \
+         UNION SELECT voter FROM nearhorizon_poll_votes_public WHERE poll_uri = $3",
     )
     .bind(NSID_VOTE)
     .bind(vote_rkey(poll_uri))
@@ -670,14 +738,19 @@ async fn settle_poll(conn: &mut PgConnection, poll_uri: &str, now: DateTime<Utc>
 
 /// Settle `voter`'s votes after their only-me space `space_id` was applied
 /// (`None`: the space is gone): every known poll a vote row there names,
-/// and every poll they have a counted vote in. Runs inside the apply's
-/// transaction.
+/// and every poll they have a counted vote or a public vote record in.
+/// Runs inside the apply's transaction.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub(crate) async fn observe_votes(conn: &mut PgConnection, voter: &str, space_id: Option<i64>) -> Result<(), sqlx::Error> {
-    let mut polls: BTreeSet<String> = sqlx::query_scalar("SELECT poll_uri FROM private_umbrae_poll_votes WHERE voter = $1").bind(voter).fetch_all(&mut *conn).await?.into_iter().collect();
+    let mut polls: BTreeSet<String> = sqlx::query_scalar("SELECT poll_uri FROM private_umbrae_poll_votes WHERE voter = $1 UNION SELECT poll_uri FROM nearhorizon_poll_votes_public WHERE voter = $1")
+        .bind(voter)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .collect();
     if let Some(id) = space_id {
         let rows: Vec<(String, Vec<u8>)> = sqlx::query_as("SELECT rkey, value FROM private_space_records WHERE space_id = $1 AND repo = $2 AND collection = $3 AND checked = 'other'")
             .bind(id)
@@ -708,10 +781,119 @@ pub(crate) async fn observe_votes(conn: &mut PgConnection, voter: &str, space_id
 ///
 /// Database errors.
 pub(crate) async fn purge_account(conn: &mut PgConnection, did: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE voter = $1").bind(did).execute(&mut *conn).await?;
+    purge_public_votes(conn, did).await?;
     sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE poll_uri IN (SELECT uri FROM private_inline_polls WHERE author_did = $1)").bind(did).execute(&mut *conn).await?;
     sqlx::query("DELETE FROM private_inline_polls WHERE author_did = $1").bind(did).execute(&mut *conn).await?;
     Ok(())
+}
+
+/// Drop a deleted or taken-down account's public vote records and its
+/// counted votes. Returns the rows deleted.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn purge_public_votes(conn: &mut PgConnection, did: &str) -> Result<u64, sqlx::Error> {
+    let public = sqlx::query("DELETE FROM nearhorizon_poll_votes_public WHERE voter = $1").bind(did).execute(&mut *conn).await?.rows_affected();
+    let counted = sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE voter = $1").bind(did).execute(&mut *conn).await?.rows_affected();
+    Ok(public + counted)
+}
+
+/// Keep `repo`'s public vote records among a commit's `ops`, seen at
+/// `now`, whatever the indexing scope, and settle each vote they change.
+/// A create or update is kept when its key is the derived key of the
+/// `app.nearhorizon.poll` record its `subject.uri` names; one naming
+/// anything else (an inline poll's post among them) never counts, and
+/// replaces a vote held at its key (withdrawing it). A delete marks the
+/// row deleted. Idempotent: a version seen again keeps its first sighting.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn observe_public_votes(pool: &PgPool, repo: &str, ops: &[crate::firehose::writer::RawOp], now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    use crate::firehose::writer::Action;
+    if !ops.iter().any(|o| o.collection == NSID_VOTE) {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    for op in ops.iter().filter(|o| o.collection == NSID_VOTE) {
+        let poll: Option<String> = match (op.action, &op.record, &op.cid) {
+            (Action::Delete, _, _) => {
+                sqlx::query_scalar("UPDATE nearhorizon_poll_votes_public SET deleted_at = COALESCE(deleted_at, $3) WHERE voter = $1 AND rkey = $2 RETURNING poll_uri")
+                    .bind(repo)
+                    .bind(&op.rkey)
+                    .bind(now)
+                    .fetch_optional(&mut *tx)
+                    .await?
+            }
+            (_, Some(record), Some(cid)) => {
+                let named = record.get("subject").and_then(|s| s.get("uri")).and_then(Value::as_str).filter(|u| poll_parts(u).is_some() && vote_rkey(u) == op.rkey);
+                // A version already seen keeps its first sighting. Not a
+                // vote in the poll at its key: only a held row is replaced.
+                sqlx::query_scalar(
+                    "INSERT INTO nearhorizon_poll_votes_public AS t (voter, rkey, poll_uri, value, cid, seen_at) \
+                     SELECT $1, $2, COALESCE($3, (SELECT poll_uri FROM nearhorizon_poll_votes_public WHERE voter = $1 AND rkey = $2)), $4, $5, $6 \
+                     WHERE $3 IS NOT NULL OR EXISTS (SELECT 1 FROM nearhorizon_poll_votes_public WHERE voter = $1 AND rkey = $2) \
+                     ON CONFLICT (voter, rkey) DO UPDATE SET poll_uri = EXCLUDED.poll_uri, value = EXCLUDED.value, cid = EXCLUDED.cid, \
+                       seen_at = CASE WHEN t.cid = EXCLUDED.cid AND t.deleted_at IS NULL THEN t.seen_at ELSE EXCLUDED.seen_at END, deleted_at = NULL \
+                     RETURNING poll_uri",
+                )
+                .bind(repo)
+                .bind(&op.rkey)
+                .bind(named)
+                .bind(record)
+                .bind(cid)
+                .bind(now)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            _ => None,
+        };
+        if let Some(uri) = poll
+            && let Some((ballot, end)) = poll_end(&mut tx, &uri).await?
+        {
+            settle(&mut tx, &uri, repo, &ballot, end, now).await?;
+        }
+    }
+    tx.commit().await
+}
+
+/// Settle and drop the public votes deleted [`MOVE_GRACE`] before `now`:
+/// one whose copy reached the voter's only-me space counts from there, any
+/// other deleted before its poll's end is withdrawn. Returns how many.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn sweep_moves(pool: &PgPool, now: DateTime<Utc>) -> Result<usize, sqlx::Error> {
+    let due: Vec<(String, String, String)> = sqlx::query_as("SELECT voter, rkey, poll_uri FROM nearhorizon_poll_votes_public WHERE deleted_at <= $1")
+        .bind(now - MOVE_GRACE)
+        .fetch_all(pool)
+        .await?;
+    for (voter, rkey, poll) in &due {
+        let mut tx = pool.begin().await?;
+        if let Some((ballot, end)) = poll_end(&mut tx, poll).await? {
+            settle(&mut tx, poll, voter, &ballot, end, now).await?;
+        }
+        sqlx::query("DELETE FROM nearhorizon_poll_votes_public WHERE voter = $1 AND rkey = $2 AND deleted_at <= $3")
+            .bind(voter)
+            .bind(rkey)
+            .bind(now - MOVE_GRACE)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    Ok(due.len())
+}
+
+/// Run [`sweep_moves`] every minute, until aborted.
+pub(crate) async fn run_vote_moves(pool: PgPool) {
+    loop {
+        if let Err(error) = sweep_moves(&pool, Utc::now()).await {
+            tracing::warn!(event = "polls_vote_moves_failed", %error, "deleted public poll votes could not be settled; the next sweep tries again");
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
 }
 
 /// A stored poll.

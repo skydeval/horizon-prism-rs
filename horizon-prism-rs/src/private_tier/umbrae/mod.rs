@@ -485,6 +485,8 @@ pub(crate) async fn start(
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_writers()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_sweeps()));
+        // Public poll votes moving into only-me spaces.
+        tasks.push(tokio::spawn(crate::private_tier::polls::run_vote_moves(umbrae.pool.clone())));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_ban_purges()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_open_watch()));
         tasks.push(tokio::spawn(Arc::clone(&umbrae).run_communities()));

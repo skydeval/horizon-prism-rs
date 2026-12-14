@@ -1323,6 +1323,15 @@ impl Writer {
                 break;
             }
         }
+        // Public poll votes, whatever the scope, but a taken-down account's:
+        // idempotent, so a commit applied again keeps each first sighting.
+        for p in &preps {
+            if !sets.takedowns.refuses(p.item.repo) {
+                crate::private_tier::polls::observe_public_votes(&self.pool, p.item.repo, p.item.ops, now)
+                    .await
+                    .map_err(|e| Transient::new(format!("public poll votes: {e}")))?;
+            }
+        }
         let writing: Vec<usize> = (0..preps.len()).filter(|&i| !preps[i].skip).collect();
         // A commit with nothing to write is decided here, with no SQL.
         let mut reports: Vec<ApplyReport> = preps
@@ -1567,6 +1576,10 @@ impl Writer {
         let now = Utc::now();
         let sets = self.scope.read_guard().await;
         if sets.public.breadth != crate::indexing::Breadth::Full || tier == super::tier::CopyTier::Aside || sets.is_tracked(repo) || sets.subscribed.tracks(repo) {
+            return None;
+        }
+        // Public poll votes are always kept.
+        if ops.iter().any(|op| op.collection == crate::private_tier::polls::NSID_VOTE) {
             return None;
         }
         let prepared: Vec<Prepared> = ops.iter().map(|op| prepare(repo, op, now)).collect();

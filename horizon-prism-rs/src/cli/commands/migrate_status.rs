@@ -283,6 +283,8 @@ mod tests {
             "0126_polls",
             // Edits: post versions, and members' late public edits.
             "0127_edits",
+            // Public poll votes, from the voters' own repos.
+            "0128_public_poll_votes",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

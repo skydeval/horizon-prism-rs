@@ -710,6 +710,8 @@ pub fn class_of(table: &str) -> Option<Class> {
         "umbrae_bans" | "umbrae_open_users" => Class::ModeIndependent,
         // Polls read on demand, and members' late edits: whatever the breadth.
         "nearhorizon_polls" | "post_late_edits" => Class::ModeIndependent,
+        // Public poll votes: read from the firehose for any account.
+        "nearhorizon_poll_votes_public" => Class::ModeIndependent,
         // The moderation services' tables, likewise.
         _ if crate::moderation::TABLES.contains(&table) => Class::ModeIndependent,
         _ if prefixed.iter().any(|p| table.starts_with(p)) => Class::ModeIndependent,
