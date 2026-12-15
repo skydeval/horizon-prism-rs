@@ -1208,6 +1208,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
     // once now, so both exist from the start, then every
     // `PROCESS_GAUGES_EVERY`.
     tasks.push(tokio::spawn(sample_process_gauges(read_cache.clone(), budgets.clone())));
+    // Polls' ending and ended notifications, Umbrae or not.
+    tasks.push(tokio::spawn(crate::private_tier::polls::run_notices(pool.clone())));
     let slingshot = SlingshotClient::new(nets.public().client().clone(), &microcosm.slingshot_url)
         .metered(shares.bucket("slingshot", microcosm.slingshot_rate_per_sec.0, microcosm.slingshot_burst))
         .cached();

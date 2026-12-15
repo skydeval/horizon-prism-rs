@@ -976,10 +976,10 @@ async fn posts_link_their_polls() {
     assert_eq!(subject(&w).await, first);
     let item = w.poll_item(ALICE, &uri, "poll-vote").await.expect("item");
     assert_eq!((item["uri"].as_str(), item["poll"].as_str()), (Some(first.as_str()), Some(uri.as_str())));
-    // Deleted: the link goes.
+    // Deleted: the link stays (no write per deleted post on the network).
     let delete = RawOp { action: Action::Delete, collection: "app.bsky.feed.post".into(), rkey: "3kalicepost22".into(), cid: None, record: None };
     writer.apply(ALICE, &super::super::fake::tid(13), &[delete], options).await.expect("apply");
-    assert_eq!(subject(&w).await, uri);
+    assert_eq!(subject(&w).await, first);
     // An account's purge drops its links and its notifications.
     writer.apply(ALICE, &super::super::fake::tid(14), &[post("3kalicepost24", &uri)], options).await.expect("apply");
     let mut tx = w.u.pool.begin().await.expect("tx");

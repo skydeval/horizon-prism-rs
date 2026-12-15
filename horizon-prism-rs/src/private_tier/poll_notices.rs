@@ -291,22 +291,16 @@ pub async fn sweep(pool: &PgPool, now: DateTime<Utc>) -> Result<usize, sqlx::Err
 /// Database errors.
 pub async fn observe_links(pool: &PgPool, repo: &str, ops: &[crate::firehose::writer::RawOp]) -> Result<(), sqlx::Error> {
     use crate::firehose::writer::Action;
-    let mut gone: Vec<String> = Vec::new();
+    // A post's delete leaves its link: unlinking would cost a write for
+    // every post deleted on the network. A deleted post's poll is opened
+    // as a missing post is.
     let mut linked: Vec<(String, String)> = Vec::new();
-    for op in ops.iter().filter(|o| o.collection == NSID_POST) {
-        match (op.action, &op.record) {
-            (Action::Delete, _) => gone.push(format!("at://{repo}/{NSID_POST}/{}", op.rkey)),
-            (_, Some(record)) => {
-                let Some(target) = record.get(POLL_KEY).and_then(|r| r.get("uri")).and_then(Value::as_str) else { continue };
-                if poll_parts(target).is_some_and(|(did, _)| did == repo) {
-                    linked.push((target.to_string(), format!("at://{repo}/{NSID_POST}/{}", op.rkey)));
-                }
-            }
-            _ => {}
+    for op in ops.iter().filter(|o| o.collection == NSID_POST && o.action != Action::Delete) {
+        let Some(record) = &op.record else { continue };
+        let Some(target) = record.get(POLL_KEY).and_then(|r| r.get("uri")).and_then(Value::as_str) else { continue };
+        if poll_parts(target).is_some_and(|(did, _)| did == repo) {
+            linked.push((target.to_string(), format!("at://{repo}/{NSID_POST}/{}", op.rkey)));
         }
-    }
-    if !gone.is_empty() {
-        sqlx::query("DELETE FROM nearhorizon_poll_links WHERE post_uri = ANY($1)").bind(&gone).execute(pool).await?;
     }
     for (poll, post) in linked {
         sqlx::query("INSERT INTO nearhorizon_poll_links (poll_uri, post_uri, did) VALUES ($1, $2, $3) ON CONFLICT (poll_uri) DO NOTHING")

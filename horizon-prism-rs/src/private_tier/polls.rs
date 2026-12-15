@@ -895,13 +895,20 @@ pub async fn sweep_moves(pool: &PgPool, now: DateTime<Utc>) -> Result<usize, sql
     Ok(due.len())
 }
 
-/// Run [`sweep_moves`], then the poll notifications' sweep, every minute,
-/// until aborted.
+/// Run [`sweep_moves`] every minute, until aborted.
 pub(crate) async fn run_vote_moves(pool: PgPool) {
     loop {
         if let Err(error) = sweep_moves(&pool, Utc::now()).await {
             tracing::warn!(event = "polls_vote_moves_failed", %error, "deleted public poll votes could not be settled; the next sweep tries again");
         }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+/// Run the poll notifications' sweep every minute, until aborted; started
+/// by `serve` whether or not Umbrae runs.
+pub async fn run_notices(pool: PgPool) {
+    loop {
         if let Err(error) = super::poll_notices::sweep(&pool, Utc::now()).await {
             tracing::warn!(event = "poll_notices_sweep_failed", %error, "poll notifications could not be swept; the next sweep tries again");
         }
