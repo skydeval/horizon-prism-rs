@@ -562,6 +562,7 @@ pub async fn forget(pool: &PgPool, uri: &str) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM nearhorizon_polls WHERE uri = $1").bind(uri).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE poll_uri = $1").bind(uri).execute(&mut *tx).await?;
+    super::poll_notices::forget(&mut tx, uri).await?;
     tx.commit().await
 }
 
@@ -696,16 +697,21 @@ async fn settle(conn: &mut PgConnection, poll_uri: &str, voter: &str, options: &
     };
     match counted {
         Some((chosen, seen)) => {
-            sqlx::query(
+            let first: bool = sqlx::query_scalar(
                 "INSERT INTO private_umbrae_poll_votes (poll_uri, voter, options, counted_at) VALUES ($1, $2, $3, $4) \
-                 ON CONFLICT (poll_uri, voter) DO UPDATE SET options = EXCLUDED.options, counted_at = EXCLUDED.counted_at",
+                 ON CONFLICT (poll_uri, voter) DO UPDATE SET options = EXCLUDED.options, counted_at = EXCLUDED.counted_at \
+                 RETURNING (xmax = 0)",
             )
             .bind(poll_uri)
             .bind(voter)
             .bind(&chosen)
             .bind(seen)
-            .execute(&mut *conn)
+            .fetch_one(&mut *conn)
             .await?;
+            // A newly counted vote, while the poll runs, tells its author.
+            if first && now < end {
+                super::poll_notices::on_first_vote(conn, poll_uri, voter, now).await?;
+            }
         }
         None => {
             sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE poll_uri = $1 AND voter = $2").bind(poll_uri).bind(voter).execute(&mut *conn).await?;
@@ -781,14 +787,16 @@ pub(crate) async fn observe_votes(conn: &mut PgConnection, voter: &str, space_id
 ///
 /// Database errors.
 pub(crate) async fn purge_account(conn: &mut PgConnection, did: &str) -> Result<(), sqlx::Error> {
+    // With its poll notifications (as recipient, and of its polls).
     purge_public_votes(conn, did).await?;
     sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE poll_uri IN (SELECT uri FROM private_inline_polls WHERE author_did = $1)").bind(did).execute(&mut *conn).await?;
     sqlx::query("DELETE FROM private_inline_polls WHERE author_did = $1").bind(did).execute(&mut *conn).await?;
     Ok(())
 }
 
-/// Drop a deleted or taken-down account's public vote records and its
-/// counted votes. Returns the rows deleted.
+/// Drop a deleted or taken-down account's public vote records, its
+/// counted votes, and its poll notifications and links. Returns the rows
+/// deleted.
 ///
 /// # Errors
 ///
@@ -796,7 +804,8 @@ pub(crate) async fn purge_account(conn: &mut PgConnection, did: &str) -> Result<
 pub async fn purge_public_votes(conn: &mut PgConnection, did: &str) -> Result<u64, sqlx::Error> {
     let public = sqlx::query("DELETE FROM nearhorizon_poll_votes_public WHERE voter = $1").bind(did).execute(&mut *conn).await?.rows_affected();
     let counted = sqlx::query("DELETE FROM private_umbrae_poll_votes WHERE voter = $1").bind(did).execute(&mut *conn).await?.rows_affected();
-    Ok(public + counted)
+    let notices = super::poll_notices::purge(conn, did).await?;
+    Ok(public + counted + notices)
 }
 
 /// Keep `repo`'s public vote records among a commit's `ops`, seen at
@@ -886,11 +895,15 @@ pub async fn sweep_moves(pool: &PgPool, now: DateTime<Utc>) -> Result<usize, sql
     Ok(due.len())
 }
 
-/// Run [`sweep_moves`] every minute, until aborted.
+/// Run [`sweep_moves`], then the poll notifications' sweep, every minute,
+/// until aborted.
 pub(crate) async fn run_vote_moves(pool: PgPool) {
     loop {
         if let Err(error) = sweep_moves(&pool, Utc::now()).await {
             tracing::warn!(event = "polls_vote_moves_failed", %error, "deleted public poll votes could not be settled; the next sweep tries again");
+        }
+        if let Err(error) = super::poll_notices::sweep(&pool, Utc::now()).await {
+            tracing::warn!(event = "poll_notices_sweep_failed", %error, "poll notifications could not be swept; the next sweep tries again");
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
@@ -1090,7 +1103,13 @@ pub(crate) async fn eligible(
 
 /// The route, merged into the app by `serve`.
 pub fn router(state: PollsState) -> Router {
-    Router::new().route(&crate::admin::usage::path("polls", GET_POLLS), get(get_polls)).with_state(state)
+    use super::poll_notices as notices;
+    Router::new()
+        .route(&crate::admin::usage::path("polls", GET_POLLS), get(get_polls))
+        .route(&crate::admin::usage::path("polls", notices::LIST_NOTIFICATIONS), get(notices::list_notifications))
+        .route(&crate::admin::usage::path("polls", notices::GET_UNREAD_COUNT), get(notices::get_unread_count))
+        .route(&crate::admin::usage::path("polls", notices::UPDATE_SEEN), axum::routing::post(notices::update_seen))
+        .with_state(state)
 }
 
 /// The `uris` parameter: 1 to 25 poll URIs, once each, in order.

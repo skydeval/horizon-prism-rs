@@ -1330,6 +1330,10 @@ impl Writer {
                 crate::private_tier::polls::observe_public_votes(&self.pool, p.item.repo, p.item.ops, now)
                     .await
                     .map_err(|e| Transient::new(format!("public poll votes: {e}")))?;
+                // Public posts' links to their own poll records.
+                crate::private_tier::poll_notices::observe_links(&self.pool, p.item.repo, p.item.ops)
+                    .await
+                    .map_err(|e| Transient::new(format!("poll links: {e}")))?;
             }
         }
         let writing: Vec<usize> = (0..preps.len()).filter(|&i| !preps[i].skip).collect();

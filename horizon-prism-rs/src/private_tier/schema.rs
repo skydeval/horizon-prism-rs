@@ -3530,6 +3530,8 @@ pub(super) struct NotificationRow {
     /// A public post's record; `None` for a private post, a like or a repost.
     pub public_record: Option<serde_json::Value>,
     pub indexed_at: DateTime<Utc>,
+    /// A `poll-vote` row's count of new voters.
+    pub poll_voters: Option<i32>,
 }
 
 impl NotificationRow {
@@ -3610,7 +3612,7 @@ pub(super) async fn notification_rows(
 ) -> Result<Vec<NotificationRow>, sqlx::Error> {
     let (at, id) = after.map_or((None, 0), |(a, i)| (Some(a), i));
     sqlx::query_as(&format!(
-        "SELECT n.id, n.author_did, n.reason, n.reason_subject, n.record_uri, n.record_cid, n.public_record, n.indexed_at \
+        "SELECT n.id, n.author_did, n.reason, n.reason_subject, n.record_uri, n.record_cid, n.public_record, n.indexed_at, n.poll_voters \
          FROM private_notifications n WHERE n.recipient_did = $1 \
            AND ($2::timestamptz IS NULL OR (n.indexed_at, n.id) < ($2, $3)) \
            AND (cardinality($5::text[]) = 0 OR n.reason = ANY($5)) \

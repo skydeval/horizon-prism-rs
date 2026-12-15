@@ -71,6 +71,7 @@ const BOOKKEEPING: &[(&str, &str)] = &[
     ("db/schema_backfill.rs", "rewrites stored rows in place, adds none"),
     ("aggregations/pack_counts.rs", "derived counts of the packs stored"),
     ("private_tier/schema.rs", "a stored private post's subscribed-post fan-out: pointers only"),
+    ("private_tier/poll_notices.rs", "a stored kryphocron post's poll notifications: pointers only"),
     ("indexing/full.rs", "an account status a takedown relay reported"),
     ("indexing/narrowing.rs", "deletes, and clears of the profiles a full trial wrote"),
     ("indexing/trial_check.rs", "deletes, and clears of the profiles a full trial left"),

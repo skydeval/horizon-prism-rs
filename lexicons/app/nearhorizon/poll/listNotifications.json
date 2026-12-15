@@ -1,0 +1,106 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.poll.listNotifications",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The caller's notifications about poll records: votes in their polls, and polls they made or voted in ending soon or ended. Never names a voter or says what anyone chose. Newest first.",
+      "parameters": {
+        "type": "params",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [
+            "notifications"
+          ],
+          "properties": {
+            "notifications": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#notification"
+              }
+            },
+            "cursor": {
+              "type": "string"
+            },
+            "seenAt": {
+              "type": "string",
+              "format": "datetime"
+            }
+          }
+        }
+      }
+    },
+    "notification": {
+      "type": "object",
+      "required": [
+        "uri",
+        "reason",
+        "reasonSubject",
+        "poll",
+        "isRead",
+        "indexedAt"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "The same as reasonSubject."
+        },
+        "reason": {
+          "type": "string",
+          "description": "poll-vote: new votes in the caller's poll, grouped per poll while unread. poll-ending: the poll ends in about an hour. poll-ended: the poll has ended.",
+          "knownValues": [
+            "poll-vote",
+            "poll-ending",
+            "poll-ended"
+          ]
+        },
+        "reasonSubject": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "The post to open: the first post by the poll's author carrying the poll, or the poll itself when none is known."
+        },
+        "poll": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "The poll, as app.nearhorizon.poll.getPolls takes it."
+        },
+        "question": {
+          "type": "string",
+          "description": "The poll's question, when it has one."
+        },
+        "isCreator": {
+          "type": "boolean",
+          "description": "On poll-ending and poll-ended: whether the caller made the poll."
+        },
+        "voterCount": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "On poll-vote: how many new voters the group holds."
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "indexedAt": {
+          "type": "string",
+          "format": "datetime"
+        }
+      }
+    }
+  }
+}

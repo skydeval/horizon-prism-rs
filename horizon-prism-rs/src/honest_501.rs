@@ -401,6 +401,11 @@ pub const KEPT_METHODS: &[&str] = &[
     "app.nearhorizon.server.getPublicFeatures",
     // Polls: always routed; no counts while Umbrae is off.
     "app.nearhorizon.poll.getPolls",
+    // Poll notifications of poll records: always routed, any signed-in
+    // account.
+    "app.nearhorizon.poll.listNotifications",
+    "app.nearhorizon.poll.getUnreadCount",
+    "app.nearhorizon.poll.updateSeen",
     // Members' late edits to public posts: always routed.
     "app.nearhorizon.edits.getEdits",
     // Member invites: always routed; `createCode` and `redeem` refuse
@@ -576,7 +581,7 @@ mod tests {
     /// five moderation methods, the six Cairn Mod Reveal methods,
     /// `blocks.check`, the two settings methods, the two verification
     /// methods, the three music methods,
-    /// `getPublicFeatures`, `getPolls`, `getPostVersions` and `getEdits` included), 148 served. Their verbs are checked against the routes in
+    /// `getPublicFeatures`, `getPolls`, the three poll notification methods, `getPostVersions` and `getEdits` included), 148 served. Their verbs are checked against the routes in
     /// `xrpc::router`'s and `private_tier`'s tests.
     #[test]
     fn public_and_kept_methods_classify_every_served_method() {

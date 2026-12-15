@@ -25,6 +25,8 @@ pub(crate) const MAX_TEXT: usize = 2048;
 /// The start of a community invitation's place in the notifications, in a
 /// keyset's `uri`: then its id, as 20 digits.
 pub(crate) const INVITE_KEY: &str = "invite:";
+/// The start of an inline poll notification's place, likewise.
+pub(crate) const POLL_KEY: &str = "poll:";
 
 /// A keyset position: newest first by `(at, uri COLLATE "C")`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +51,9 @@ impl Keyset {
         if uri.len() > MAX_URI {
             return None;
         }
-        // A community invitation's place: its key, not a URI.
-        if let Some(n) = uri.strip_prefix(INVITE_KEY)
+        // A community invitation's or a poll notification's place: its
+        // key, not a URI.
+        if let Some(n) = uri.strip_prefix(INVITE_KEY).or_else(|| uri.strip_prefix(POLL_KEY))
             && n.len() == 20
             && n.bytes().all(|b| b.is_ascii_digit())
         {

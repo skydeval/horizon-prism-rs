@@ -19,6 +19,7 @@ use crate::aggregations::{ScopeSets, ScopeState};
 use crate::config::ScopePolicy;
 use crate::firehose::writer::{Action, ApplyOptions, OpOutcome, RawOp, WriteSource, Writer};
 use crate::private_tier::DisabledPrivateTier;
+use crate::private_tier::poll_notices;
 use crate::private_tier::polls::{self, NSID_POLL, NSID_VOTE, PollSource, Read, check, vote_rkey};
 use crate::test_support::TestDb;
 use crate::xrpc::pools::Requester;
@@ -795,4 +796,251 @@ async fn public_votes_are_scope_independent() {
     tx.commit().await.expect("commit");
     assert_eq!(w.counts(&uri).await, [0, 0]);
     assert_eq!(w.public_rows(EVE).await, 0);
+}
+
+impl World {
+    /// `who`'s public poll notifications, as `listNotifications` gives them
+    /// (no moderation hides any here).
+    async fn poll_feed(&self, who: &str) -> Vec<Value> {
+        let rows = poll_notices::public_rows(&self.u.pool, who, None, 50).await.expect("rows");
+        let seen = poll_notices::public_seen(&self.u.pool, who).await.expect("seen");
+        poll_notices::public_items(&rows, &HashSet::new(), seen)
+    }
+
+    /// The reasons of `who`'s public poll notifications on `uri`, newest
+    /// first.
+    async fn poll_reasons(&self, who: &str, uri: &str) -> Vec<String> {
+        self.poll_feed(who).await.iter().filter(|i| i["poll"] == uri).map(|i| i["reason"].as_str().unwrap_or_default().to_string()).collect()
+    }
+
+    async fn poll_unread(&self, who: &str) -> usize {
+        let rows = poll_notices::public_unread_rows(&self.u.pool, who).await.expect("rows");
+        poll_notices::public_items(&rows, &HashSet::new(), None).len()
+    }
+
+    /// `who`'s item of `reason` on `uri` in the public feed.
+    async fn poll_item(&self, who: &str, uri: &str, reason: &str) -> Option<Value> {
+        self.poll_feed(who).await.into_iter().find(|i| i["poll"] == uri && i["reason"] == reason)
+    }
+}
+
+/// `poll-vote`: to the author alone, one group per poll while unread
+/// counting new voters (public and space voters alike), a changed vote and
+/// the author's own adding nothing; a vote after the author saw the group
+/// starts a new one; nothing after the end; and no item names a voter or
+/// carries anything of one.
+#[tokio::test]
+async fn poll_vote_notifications_group_and_name_no_one() {
+    let Some(w) = World::new("poll_notices_votes").await else { return };
+    let uri = poll_uri("3kpollnote221");
+    let open = poll_value(&["a", "b"]);
+    w.learn(&uri, &open).await;
+    w.public(EVE, &uri, Some(0)).await;
+    w.vote(BOB, &uri, Some(1)).await;
+    w.public(EVE, &uri, Some(1)).await;
+    w.public(ALICE, &uri, Some(0)).await;
+    let feed = w.poll_feed(ALICE).await;
+    assert_eq!(feed.len(), 1, "{feed:?}");
+    let item = &feed[0];
+    assert_eq!((item["reason"].as_str(), item["voterCount"].as_i64(), item["isRead"].as_bool()), (Some("poll-vote"), Some(2), Some(false)), "{item}");
+    assert_eq!((item["poll"].as_str(), item["reasonSubject"].as_str(), item["uri"].as_str()), (Some(uri.as_str()), Some(uri.as_str()), Some(uri.as_str())), "no post known: the poll");
+    assert_eq!(item["question"], "Which?");
+    assert!(item.get("isCreator").is_none() && item.get("author").is_none() && item.get("voters").is_none(), "{item}");
+    let keys: Vec<&String> = item.as_object().expect("object").keys().collect();
+    assert_eq!(keys.len(), 8, "uri, reason, reasonSubject, poll, question, voterCount, isRead, indexedAt: {keys:?}");
+    for who in [BOB, EVE, CAROL, DAVE] {
+        assert!(!item.to_string().contains(who), "no voter's DID: {item}");
+    }
+    assert!(w.poll_feed(EVE).await.is_empty() && w.poll_feed(BOB).await.is_empty(), "a voter is told nothing of a vote");
+    assert_eq!(w.poll_unread(ALICE).await, 1);
+
+    // Seen: the next voter starts a new group.
+    poll_notices::update_public_seen(&w.u.pool, ALICE, Utc::now()).await.expect("seen");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(w.poll_unread(ALICE).await, 0);
+    assert_eq!(w.poll_feed(ALICE).await[0]["isRead"], true);
+    w.vote(CAROL, &uri, Some(0)).await;
+    let item = w.poll_item(ALICE, &uri, "poll-vote").await.expect("item");
+    assert_eq!((item["voterCount"].as_i64(), item["isRead"].as_bool()), (Some(1), Some(false)));
+    assert_eq!(w.poll_unread(ALICE).await, 1);
+    // Once per voter: Carol changing her vote adds nobody.
+    w.vote(CAROL, &uri, Some(1)).await;
+    assert_eq!(w.poll_item(ALICE, &uri, "poll-vote").await.expect("item")["voterCount"], 1);
+
+    // After the end, nothing.
+    let mut closed = open.clone();
+    closed["closedAt"] = json!(Utc::now().to_rfc3339());
+    w.learn(&uri, &closed).await;
+    w.vote(DAVE, &uri, Some(0)).await;
+    w.public("did:plc:umbraefrankffffffffffffff", &uri, Some(0)).await;
+    assert_eq!(w.poll_item(ALICE, &uri, "poll-vote").await.expect("item")["voterCount"], 1);
+
+    // A deleted poll takes its notifications.
+    polls::forget(&w.u.pool, &uri).await.expect("forget");
+    assert!(w.poll_feed(ALICE).await.is_empty());
+}
+
+/// `poll-ending` an hour before the end and `poll-ended` at it, to the
+/// author (`isCreator`) and every counted voter, each once; no
+/// `poll-ending` for a poll running under 2 hours; on an early close, the
+/// voters alone are told it ended.
+#[tokio::test]
+async fn poll_ending_and_ended() {
+    let Some(w) = World::new("poll_notices_ending").await else { return };
+    let now = Utc::now();
+    let timed = |created: chrono::DateTime<Utc>, ends: chrono::DateTime<Utc>| {
+        let mut v = poll_value(&["a", "b"]);
+        v["createdAt"] = json!(created.to_rfc3339());
+        v["endsAt"] = json!(ends.to_rfc3339());
+        v
+    };
+    let (long, short) = (poll_uri("3kpollnote222"), poll_uri("3kpollnote223"));
+    w.learn(&long, &timed(now - chrono::TimeDelta::hours(1), now + chrono::TimeDelta::minutes(90))).await;
+    w.learn(&short, &timed(now - chrono::TimeDelta::minutes(10), now + chrono::TimeDelta::minutes(70))).await;
+    w.public(EVE, &long, Some(0)).await;
+    w.vote(BOB, &long, Some(1)).await;
+    w.vote(BOB, &short, Some(1)).await;
+    let pool = &w.u.pool;
+    let count = |reason: &'static str| async move { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM nearhorizon_poll_notifications WHERE reason = $1").bind(reason).fetch_one(pool).await.expect("n") };
+
+    poll_notices::sweep(pool, now).await.expect("sweep");
+    assert_eq!(count("poll-ending").await, 0, "not yet");
+    poll_notices::sweep(pool, now + chrono::TimeDelta::minutes(31)).await.expect("sweep");
+    assert_eq!(count("poll-ending").await, 3, "the long poll's author and two voters; the short poll none");
+    let alice = w.poll_item(ALICE, &long, "poll-ending").await.expect("author");
+    assert_eq!((alice["isCreator"].as_bool(), alice["question"].as_str(), alice["poll"].as_str()), (Some(true), Some("Which?"), Some(long.as_str())));
+    assert!(alice.get("voterCount").is_none());
+    for who in [BOB, EVE] {
+        assert_eq!(w.poll_item(who, &long, "poll-ending").await.expect("voter")["isCreator"], false);
+    }
+    assert!(w.poll_item(BOB, &short, "poll-ending").await.is_none(), "under 2 hours");
+    poll_notices::sweep(pool, now + chrono::TimeDelta::minutes(40)).await.expect("sweep");
+    assert_eq!(count("poll-ending").await, 3, "once");
+
+    poll_notices::sweep(pool, now + chrono::TimeDelta::minutes(91)).await.expect("sweep");
+    poll_notices::sweep(pool, now + chrono::TimeDelta::minutes(92)).await.expect("sweep");
+    assert_eq!(count("poll-ended").await, 5, "both polls' authors and voters, once");
+    assert_eq!(w.poll_item(ALICE, &long, "poll-ended").await.expect("author")["isCreator"], true);
+    assert_eq!(w.poll_item(EVE, &long, "poll-ended").await.expect("voter")["isCreator"], false);
+    assert_eq!(w.poll_reasons(BOB, &short).await, ["poll-ended"]);
+
+    // Closed early: the voters are told, the author is not, and nothing
+    // was ever ending.
+    let early = poll_uri("3kpollnote225");
+    let open = poll_value(&["a", "b"]);
+    w.learn(&early, &open).await;
+    w.vote(CAROL, &early, Some(0)).await;
+    let mut closed = open.clone();
+    closed["closedAt"] = json!(Utc::now().to_rfc3339());
+    w.learn(&early, &closed).await;
+    poll_notices::sweep(pool, Utc::now() + chrono::TimeDelta::seconds(1)).await.expect("sweep");
+    assert_eq!(w.poll_reasons(CAROL, &early).await, ["poll-ended"]);
+    assert_eq!(w.poll_reasons(ALICE, &early).await, ["poll-vote"]);
+}
+
+/// A post links its poll: a public post by the poll's own account carrying
+/// a strongRef to it, kept whatever the indexing scope, the first post
+/// winning; another account's post never; a deleted post's link goes, and
+/// the notifications fall back to the poll.
+#[tokio::test]
+async fn posts_link_their_polls() {
+    let Some(w) = World::new("poll_notices_links").await else { return };
+    let uri = poll_uri("3kpollnote224");
+    w.learn(&uri, &poll_value(&["a", "b"])).await;
+    w.public(EVE, &uri, Some(0)).await;
+    let scope = ScopeState::new(ScopeSets::default(), ScopePolicy::MembersAndOneHop, 10_000);
+    let writer = Writer::new(w.u.pool.clone(), scope, Arc::new(DisabledPrivateTier));
+    let options = ApplyOptions { advance_applied_rev: true, dead_letter_readiness: true, attempts: 1, live: true, subscription_rules: true, source: WriteSource::Firehose };
+    let post = |rkey: &str, target: &str| RawOp {
+        action: Action::Create,
+        collection: "app.bsky.feed.post".into(),
+        rkey: rkey.into(),
+        cid: Some("bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a".into()),
+        record: Some(json!({"$type": "app.bsky.feed.post", "text": "vote", "createdAt": Utc::now().to_rfc3339(), polls::POLL_KEY: {"uri": target, "cid": "bafypoll"}})),
+    };
+    let subject = |w: &World| {
+        let pool = w.u.pool.clone();
+        async move {
+            let rows = poll_notices::public_rows(&pool, ALICE, None, 50).await.expect("rows");
+            poll_notices::public_items(&rows, &HashSet::new(), None)[0]["reasonSubject"].as_str().expect("subject").to_string()
+        }
+    };
+    assert_eq!(subject(&w).await, uri, "no post: the poll");
+    // Another account's post naming Alice's poll links nothing.
+    writer.apply(BOB, &super::super::fake::tid(10), &[post("3kbobpost2222", &uri)], options).await.expect("apply");
+    assert_eq!(subject(&w).await, uri);
+    // Alice's, in no indexing set: linked; her second post doesn't replace it.
+    writer.apply(ALICE, &super::super::fake::tid(11), &[post("3kalicepost22", &uri)], options).await.expect("apply");
+    writer.apply(ALICE, &super::super::fake::tid(12), &[post("3kalicepost23", &uri)], options).await.expect("apply");
+    let first = format!("at://{ALICE}/app.bsky.feed.post/3kalicepost22");
+    assert_eq!(subject(&w).await, first);
+    let item = w.poll_item(ALICE, &uri, "poll-vote").await.expect("item");
+    assert_eq!((item["uri"].as_str(), item["poll"].as_str()), (Some(first.as_str()), Some(uri.as_str())));
+    // Deleted: the link goes.
+    let delete = RawOp { action: Action::Delete, collection: "app.bsky.feed.post".into(), rkey: "3kalicepost22".into(), cid: None, record: None };
+    writer.apply(ALICE, &super::super::fake::tid(13), &[delete], options).await.expect("apply");
+    assert_eq!(subject(&w).await, uri);
+    // An account's purge drops its links and its notifications.
+    writer.apply(ALICE, &super::super::fake::tid(14), &[post("3kalicepost24", &uri)], options).await.expect("apply");
+    let mut tx = w.u.pool.begin().await.expect("tx");
+    polls::purge_public_votes(&mut tx, ALICE).await.expect("purge");
+    tx.commit().await.expect("commit");
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM nearhorizon_poll_links").fetch_one(&w.u.pool).await.expect("n");
+    assert_eq!(links, 0);
+    assert!(w.poll_feed(ALICE).await.is_empty());
+}
+
+impl World {
+    /// `who`'s poll items in the Umbrae notification feed, by the direct
+    /// read and by the merged one (which must agree).
+    async fn umbrae_polls(&self, who: &str) -> Vec<Value> {
+        let (page, _) = self.u.notifications(who, 50, None).await.expect("notifications");
+        let direct: Vec<Value> = page.items.into_iter().filter(|i| i["reason"].as_str().is_some_and(|r| r.starts_with("poll-"))).collect();
+        let (merged, _, _) = self.u.merged_notifications(who, None, 50, super::super::notification_routes::Places::default()).await.expect("merged");
+        let merged: Vec<Value> = merged.into_iter().filter(|i| i["reason"].as_str().is_some_and(|r| r.starts_with("poll-"))).collect();
+        assert_eq!(direct, merged, "both lists give the same items");
+        direct
+    }
+}
+
+/// An Umbrae inline poll's notifications go to the Umbrae feed, each shown
+/// only while its recipient may read the post; they name no voter; a
+/// purged account's go.
+#[tokio::test]
+async fn umbrae_inline_poll_notifications() {
+    let Some(w) = World::new("poll_notices_umbrae").await else { return };
+    super::serving::people(&w.u.pool, &[ALICE, BOB, CAROL, DAVE]).await;
+    w.host.put(&w.group, ALICE, UMBRAE_POST, &super::super::fake::tid(800), &inline_post(&["a", "b"]));
+    w.sync_group().await;
+    let uri = w.group.record(ALICE, UMBRAE_POST, &super::super::fake::tid(800)).expect("uri").to_string();
+    w.vote(BOB, &uri, Some(0)).await;
+    w.vote(CAROL, &uri, Some(1)).await;
+    let alice = w.umbrae_polls(ALICE).await;
+    assert_eq!(alice.len(), 1, "{alice:?}");
+    assert_eq!((alice[0]["reason"].as_str(), alice[0]["voterCount"].as_i64()), (Some("poll-vote"), Some(2)));
+    assert_eq!((alice[0]["poll"].as_str(), alice[0]["reasonSubject"].as_str(), alice[0]["question"].as_str()), (Some(uri.as_str()), Some(uri.as_str()), Some("Which?")));
+    for who in [BOB, CAROL] {
+        assert!(!alice[0].to_string().contains(who), "no voter named: {}", alice[0]);
+    }
+    let public: i64 = sqlx::query_scalar("SELECT count(*) FROM nearhorizon_poll_notifications").fetch_one(&w.u.pool).await.expect("n");
+    assert_eq!(public, 0, "nothing in the public feed");
+
+    // An hour before the end: the author and both voters.
+    poll_notices::sweep(&w.u.pool, Utc::now() + chrono::TimeDelta::days(1) - chrono::TimeDelta::minutes(30)).await.expect("sweep");
+    assert_eq!(w.u.unread_count(BOB).await.expect("unread"), 1, "unread until seen");
+    let ending = |items: Vec<Value>| items.into_iter().find(|i| i["reason"] == "poll-ending");
+    assert_eq!(ending(w.umbrae_polls(ALICE).await).expect("author")["isCreator"], true);
+    assert_eq!(ending(w.umbrae_polls(BOB).await).expect("voter")["isCreator"], false);
+    assert!(ending(w.umbrae_polls(CAROL).await).is_some());
+    // Carol leaves the group: hers is left out; the row stays for a return.
+    w.host.delete(&w.group, ALICE, umbrae_core::policy::MEMBER_RECORD, &umbrae_core::policy::did_to_record_key(CAROL));
+    w.sync_group().await;
+    assert!(w.umbrae_polls(CAROL).await.is_empty(), "she may no longer read the post");
+    assert!(ending(w.umbrae_polls(BOB).await).is_some());
+
+    let mut tx = w.u.pool.begin().await.expect("tx");
+    polls::purge_account(&mut tx, BOB).await.expect("purge");
+    tx.commit().await.expect("commit");
+    let bobs: i64 = sqlx::query_scalar("SELECT count(*) FROM private_umbrae_poll_notifications WHERE recipient_did = $1").bind(BOB).fetch_one(&w.u.pool).await.expect("n");
+    assert_eq!(bobs, 0);
 }

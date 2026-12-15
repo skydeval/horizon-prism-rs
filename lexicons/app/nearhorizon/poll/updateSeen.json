@@ -1,0 +1,25 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.poll.updateSeen",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Mark the caller's poll notifications seen up to seenAt. The stored time never moves back, nor past now.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [
+            "seenAt"
+          ],
+          "properties": {
+            "seenAt": {
+              "type": "string",
+              "format": "datetime"
+            }
+          }
+        }
+      }
+    }
+  }
+}

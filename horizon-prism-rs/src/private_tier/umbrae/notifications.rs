@@ -34,6 +34,9 @@
 //!   when it asked to be named, and left out when the inviter and the
 //!   viewer block each other. They show whether or not the viewer can read
 //!   any space.
+//! - Inline polls' notifications (`poll-vote`, `poll-ending`, `poll-ended`;
+//!   `crate::private_tier::poll_notices`), from their own table, at their
+//!   time, while the poll is held and the viewer may read its post.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -82,6 +85,8 @@ pub(crate) enum Reason {
     Repost,
     Post,
     Invite,
+    /// An inline poll's notification; its item names its own reason.
+    Poll,
 }
 
 impl Reason {
@@ -94,6 +99,7 @@ impl Reason {
             Self::Repost => "repost",
             Self::Post => "post",
             Self::Invite => "communityInvite",
+            Self::Poll => "poll",
         }
     }
 
@@ -104,8 +110,22 @@ impl Reason {
             Self::Like => "like",
             Self::Repost => "repost",
             Self::Invite => "invite",
+            Self::Poll => "poll",
         }
     }
+}
+
+/// An inline poll's notification of the viewer's (`poll_notices`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct PollNoteRow {
+    key: String,
+    reason: String,
+    poll_uri: String,
+    is_creator: bool,
+    voter_count: Option<i32>,
+    indexed_at: DateTime<Utc>,
+    question: Option<String>,
+    author_did: String,
 }
 
 /// A community invitation of the viewer's, from the invitation log.
@@ -206,6 +226,9 @@ struct Note {
     /// A community invitation's own fields; its `row` holds the inviter
     /// as `repo`, its key as `uri` and its time.
     invite: Option<InviteRow>,
+    /// An inline poll's notification's own fields; its `row` holds the
+    /// poll's author as `repo`, its key as `uri`, its time and the poll.
+    poll: Option<PollNoteRow>,
 }
 
 impl Note {
@@ -320,6 +343,9 @@ impl Umbrae {
         if reason == Reason::Invite {
             return self.invite_source(viewer, (t, u), lo, n).await;
         }
+        if reason == Reason::Poll {
+            return self.poll_source(viewer, (t, u), lo, n).await;
+        }
         // A reply the root's author lists its author for is dropped from
         // the thread, so it notifies no one; the parent's author is
         // the viewer, whose lists the allow-list already applies.
@@ -371,8 +397,8 @@ impl Umbrae {
                 restricted("r.", "$2", "$3", "$4"),
                 sort = super::private_timeline::sort_sql()
             ),
-            // Read by `invite_source`, above.
-            Reason::Invite => return Ok(Vec::new()),
+            // Read by `invite_source` and `poll_source`, above.
+            Reason::Invite | Reason::Poll => return Ok(Vec::new()),
         };
         let mut q = sqlx::query_as(&sql).bind(viewer).bind(&vis.spaces).bind(&vis.pair_s).bind(&vis.pair_r).bind(t).bind(u).bind(lo).bind(n);
         if reason == Reason::Post {
@@ -380,7 +406,50 @@ impl Umbrae {
             q = q.bind(spans.lo).bind(spans.hi);
         }
         let rows: Vec<NoteRow> = q.fetch_all(&self.pool).await?;
-        Ok(rows.into_iter().map(|row| Note { reason, row, invite: None }).collect())
+        Ok(rows.into_iter().map(|row| Note { reason, row, invite: None, poll: None }).collect())
+    }
+
+    /// The viewer's inline poll notifications whose poll is still held,
+    /// newest first by `(indexed_at, key)`, older than `(t, u)`, newer than
+    /// `lo`, at most `n`. The key is [`super::cursor::POLL_KEY`] and the id.
+    async fn poll_source(&self, viewer: &str, (t, u): (String, String), lo: String, n: i64) -> Result<Vec<Note>, sqlx::Error> {
+        let rows: Vec<PollNoteRow> = sqlx::query_as(
+            "SELECT i.key, i.reason, i.poll_uri, i.is_creator, i.voter_count, i.indexed_at, i.question, i.author_did FROM ( \
+               SELECT $2::text || lpad(n.id::text, 20, '0') AS key, n.reason, n.poll_uri, n.is_creator, n.voter_count, n.indexed_at, p.question, p.author_did \
+               FROM private_umbrae_poll_notifications n JOIN private_inline_polls p ON p.uri = n.poll_uri WHERE n.recipient_did = $1) i \
+             WHERE (i.indexed_at, i.key COLLATE \"C\") < ($3::text::timestamptz, $4 COLLATE \"C\") AND i.indexed_at > $5::text::timestamptz \
+             ORDER BY i.indexed_at DESC, i.key COLLATE \"C\" DESC LIMIT $6",
+        )
+        .bind(viewer)
+        .bind(super::cursor::POLL_KEY)
+        .bind(t)
+        .bind(u)
+        .bind(lo)
+        .bind(n)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|p| {
+                let row = NoteRow { space_id: 0, repo: p.author_did.clone(), uri: p.key.clone(), cid: String::new(), cid_at: p.indexed_at, first_at: p.indexed_at, subject: Some(p.poll_uri.clone()) };
+                Note { reason: Reason::Poll, row, invite: None, poll: Some(p) }
+            })
+            .collect())
+    }
+
+    /// The inline poll notifications of `notes` the viewer is shown, as
+    /// views: only while the viewer may still read the poll's post.
+    async fn poll_items(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
+        let mut out = Vec::new();
+        for n in notes {
+            let Some(p) = &n.poll else { continue };
+            if !super::routes::voter_may_read(self, viewer, &p.poll_uri).await? {
+                continue;
+            }
+            let v = crate::private_tier::poll_notices::item(&p.reason, &p.poll_uri, &p.poll_uri, p.question.as_deref(), p.is_creator, p.voter_count, p.indexed_at <= seen, p.indexed_at);
+            out.push((n.key(), v));
+        }
+        Ok(out)
     }
 
     /// The viewer's community invitations, any state, newest first by
@@ -405,7 +474,7 @@ impl Umbrae {
             .into_iter()
             .map(|i| {
                 let row = NoteRow { space_id: 0, repo: i.by_did.clone(), uri: i.key.clone(), cid: String::new(), cid_at: i.invited_at, first_at: i.invited_at, subject: None };
-                Note { reason: Reason::Invite, row, invite: Some(i) }
+                Note { reason: Reason::Invite, row, invite: Some(i), poll: None }
             })
             .collect())
     }
@@ -455,9 +524,10 @@ impl Umbrae {
     /// no space.
     fn reasons<'a>(&self, vis: &'a Visible, posts: Option<&'a PostSource>) -> Vec<(Reason, &'a Visible, Option<&'a Intervals>)> {
         if vis.none_allowed() {
-            return vec![(Reason::Invite, vis, None)];
+            return vec![(Reason::Invite, vis, None), (Reason::Poll, vis, None)];
         }
-        let mut r: Vec<(Reason, &Visible, Option<&Intervals>)> = [Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost, Reason::Invite].into_iter().map(|x| (x, vis, None)).collect();
+        let mut r: Vec<(Reason, &Visible, Option<&Intervals>)> =
+            [Reason::Reply, Reason::Quote, Reason::Like, Reason::Repost, Reason::Invite, Reason::Poll].into_iter().map(|x| (x, vis, None)).collect();
         if self.mentions_ready() {
             r.push((Reason::Mention, vis, None));
         }
@@ -473,7 +543,9 @@ impl Umbrae {
     /// `history`.
     async fn gate(&self, viewer: &str, notes: Vec<Note>, seen: DateTime<Utc>, history: Option<(&PrefsHistory, &Receipts)>) -> Result<Vec<(Keyset, Value)>, sqlx::Error> {
         let (invites, notes): (Vec<Note>, Vec<Note>) = notes.into_iter().partition(|n| n.reason == Reason::Invite);
-        let invites = self.invite_items(viewer, invites, seen).await?;
+        let (polls, notes): (Vec<Note>, Vec<Note>) = notes.into_iter().partition(|n| n.reason == Reason::Poll);
+        let mut invites = self.invite_items(viewer, invites, seen).await?;
+        invites.extend(self.poll_items(viewer, polls, seen).await?);
         if invites.is_empty() {
             return self.gate_posts(viewer, notes, seen, history).await;
         }
@@ -536,7 +608,7 @@ impl Umbrae {
                 Reason::Like | Reason::Repost => self.record_value(&adm, n.reason.checked()).await?,
                 Reason::Reply | Reason::Quote | Reason::Mention | Reason::Post => self.value(&adm).await?,
                 // Never here: `gate` takes them apart.
-                Reason::Invite => None,
+                Reason::Invite | Reason::Poll => None,
             };
             let Some(record) = record else { continue };
             kept.push((n, record));

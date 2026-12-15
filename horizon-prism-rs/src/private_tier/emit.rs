@@ -286,6 +286,9 @@ pub struct NotificationView {
     /// The private post `reason_subject` names, read for the recipient
     /// (fast-reads design §5.2 B-3); absent when it did not read.
     pub(in crate::private_tier) reason_subject_post: Option<PrivateEmit<Value>>,
+    /// An inline poll's notification's own fields (`poll`, `question`,
+    /// `isCreator`, `voterCount`; `poll_notices::fields`).
+    pub(in crate::private_tier) poll: Option<serde_json::Map<String, Value>>,
     pub(in crate::private_tier) is_read: bool,
     pub(in crate::private_tier) indexed_at: String,
 }
@@ -323,6 +326,9 @@ impl NotificationView {
         }
         if let Some(post) = &self.reason_subject_post {
             m.serialize_entry("reasonSubjectPost", post)?;
+        }
+        for (k, v) in self.poll.iter().flatten() {
+            m.serialize_entry(k, v)?;
         }
         m.serialize_entry("record", record)?;
         m.serialize_entry("isRead", &self.is_read)?;

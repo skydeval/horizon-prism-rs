@@ -1,0 +1,25 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.poll.getUnreadCount",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "How many of the caller's poll notifications are newer than their last updateSeen, at most 100.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [
+            "count"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}

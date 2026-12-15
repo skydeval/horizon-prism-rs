@@ -42,6 +42,7 @@ mod media;
 pub(crate) mod moderation;
 mod oracle;
 pub(crate) mod owners;
+pub mod poll_notices;
 pub mod polls;
 pub(crate) mod push;
 mod pipeline;

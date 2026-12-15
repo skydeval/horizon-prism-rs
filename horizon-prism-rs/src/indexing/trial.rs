@@ -712,6 +712,9 @@ pub fn class_of(table: &str) -> Option<Class> {
         "nearhorizon_polls" | "post_late_edits" => Class::ModeIndependent,
         // Public poll votes: read from the firehose for any account.
         "nearhorizon_poll_votes_public" => Class::ModeIndependent,
+        // Poll notifications and their seen times, and public posts' links
+        // to their polls: whatever the breadth.
+        "nearhorizon_poll_notifications" | "nearhorizon_poll_notification_seen" | "nearhorizon_poll_links" => Class::ModeIndependent,
         // The moderation services' tables, likewise.
         _ if crate::moderation::TABLES.contains(&table) => Class::ModeIndependent,
         _ if prefixed.iter().any(|p| table.starts_with(p)) => Class::ModeIndependent,

@@ -2739,8 +2739,17 @@ async fn notifications_body(
     }
     let actors = hydration.profiles(&dids).await?;
     let seen = schema::notification_seen(pool, me).await?;
+    // An inline poll's rows: with its poll still held, its fields.
+    let poll_uris: Vec<String> = rows.iter().filter(|r| super::poll_notices::REASONS.contains(&r.reason.as_str())).map(|r| r.record_uri.clone()).collect();
+    let polls = super::poll_notices::inline_polls(pool, &poll_uris).await?;
     let mut notifications: Vec<NotificationView> = Vec::new();
     for r in rows {
+        let poll = if super::poll_notices::REASONS.contains(&r.reason.as_str()) {
+            let Some((author, question)) = polls.get(&r.record_uri) else { continue };
+            Some(super::poll_notices::fields(&r.reason, &r.record_uri, question.as_deref(), author == me, r.poll_voters))
+        } else {
+            None
+        };
         let record = if r.is_from_private_post() {
             match hits.get_mut(&r.record_uri).and_then(Vec::pop) {
                 Some(post) => NotificationRecord::Private(post),
@@ -2767,6 +2776,7 @@ async fn notifications_body(
             reason: r.reason,
             reason_subject: r.reason_subject,
             reason_subject_post,
+            poll,
             is_read: seen.is_some_and(|at| r.indexed_at <= at),
             indexed_at: ts(r.indexed_at),
         });
@@ -2857,8 +2867,9 @@ pub(super) const PREFERENCE_REASONS: [&str; 5] = ["like", "mention", "quote", "r
 pub(super) const SUBSCRIBED_POST_KEY: &str = "subscribedPost";
 
 /// Every reason a private notification row can have (private-activity-subs
-/// design §6): the five, and `subscribed-post` from the fan-out.
-pub(super) const NOTIFICATION_REASONS: [&str; 6] = ["like", "mention", "quote", "reply", "repost", "subscribed-post"];
+/// design §6): the five, `subscribed-post` from the fan-out, and the three
+/// of a kryphocron post's inline poll.
+pub(super) const NOTIFICATION_REASONS: [&str; 9] = ["like", "mention", "quote", "reply", "repost", "subscribed-post", "poll-vote", "poll-ending", "poll-ended"];
 
 /// `stored` over the defaults, key by key: the five reasons
 /// (`{include: all, list: true, push: true}`) and `subscribedPost`

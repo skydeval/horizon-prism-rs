@@ -10,7 +10,8 @@
 //!   filter.
 //! - **Reasons:** Prism's `post` is `subscribed-post`; a community
 //!   invitation is `invite`, in any state, naming who invited only when
-//!   the inviting moderator asked to be named.
+//!   the inviting moderator asked to be named. An inline poll's are
+//!   `poll-vote`, `poll-ending` and `poll-ended`, naming no voter.
 //! - **Records** are served with every reference the recipient can't
 //!   follow removed.
 //! - **Seen:** `updateSeen` moves both sources' seen times; `seenAt` is the
@@ -130,6 +131,10 @@ impl Umbrae {
         if word == "communityInvite" {
             return Ok(Some(invite_item(at, v)));
         }
+        // An inline poll's, already in its shape.
+        if crate::private_tier::poll_notices::REASONS.contains(&word) {
+            return Ok(Some(v.clone()));
+        }
         let uri = v["uri"].as_str().unwrap_or_default();
         let mut refs = Vec::new();
         space_refs(&v["record"], &mut refs);
@@ -163,7 +168,7 @@ impl Umbrae {
     ///
     /// Database errors.
     pub(crate) async fn merged_notifications(&self, viewer: &str, wanted: Option<&[String]>, limit: u32, places: Places) -> Result<(Vec<Value>, Option<Places>, Option<i64>), sqlx::Error> {
-        let hidden_words: Option<Vec<&str>> = wanted.map(|w| ["reply", "quote", "mention", "like", "repost", "post", "communityInvite"].into_iter().filter(|h| w.iter().any(|x| x == lexicon_reason(h))).collect());
+        let hidden_words: Option<Vec<&str>> = wanted.map(|w| ["reply", "quote", "mention", "like", "repost", "post", "communityInvite", "poll-vote", "poll-ending", "poll-ended"].into_iter().filter(|h| w.iter().any(|x| x == lexicon_reason(h))).collect());
         let private_wanted = wanted.map(|w| super::private_notifications::wanted(w).unwrap_or_default());
         let use_hidden = !places.h_done && hidden_words.as_ref().is_none_or(|w| !w.is_empty());
         let use_private = !places.p_done && private_wanted.as_ref().is_none_or(|w| !w.is_empty());
