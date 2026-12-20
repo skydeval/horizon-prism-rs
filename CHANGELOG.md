@@ -44,6 +44,8 @@ released.
 - `app.nearhorizon.refract.getEngagement`: the restored accounts among the
   likes, reposts, quotes or followers of any subject. `getMembership` lists
   `refract.engagement` while Refract is on.
+- `app.nearhorizon.refract.searchPosts`: text search over restored accounts'
+  posts. `getMembership` lists `refract.searchPosts` while Refract is on.
 - `refract.listNotifications` includes `subscribed-post`: new posts by a
   restored account a member subscribed to.
 

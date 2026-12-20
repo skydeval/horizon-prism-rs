@@ -8,6 +8,7 @@ mod feeds;
 mod notifications;
 mod reads;
 mod reposts;
+mod search_posts;
 pub(crate) mod harness;
 mod storage;
 mod timeline;

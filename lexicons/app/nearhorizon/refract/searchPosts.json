@@ -1,0 +1,132 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.refract.searchPosts",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Posts by accounts this AppView serves for a listed community, searched as app.bsky.feed.searchPosts does, over everything stored of them. A post the moderation gate hides, and one by an account the caller blocks, is blocked by or fully mutes, is left out after the page is cut, so a page can be short and still carry a cursor. Any signed-in caller.",
+      "parameters": {
+        "type": "params",
+        "required": [
+          "q"
+        ],
+        "properties": {
+          "q": {
+            "type": "string",
+            "description": "Words, quoted phrases, OR, -word, and the operators from:, to:, mentions:, lang:, domain:, since:, until: and #tag."
+          },
+          "sort": {
+            "type": "string",
+            "knownValues": [
+              "latest",
+              "top"
+            ],
+            "default": "latest"
+          },
+          "since": {
+            "type": "string",
+            "description": "A datetime or a date, inclusive."
+          },
+          "until": {
+            "type": "string",
+            "description": "A datetime or a date, exclusive."
+          },
+          "mentions": {
+            "type": "string",
+            "format": "at-identifier"
+          },
+          "author": {
+            "type": "string",
+            "format": "at-identifier"
+          },
+          "lang": {
+            "type": "string",
+            "format": "language"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "tag": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 640,
+              "maxGraphemes": 64
+            },
+            "description": "Posts with any of these hashtags, without the #."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [
+            "posts"
+          ],
+          "properties": {
+            "servedAs": {
+              "type": "string",
+              "description": "The form this answer was served in: `member` (a ready member, with its stored viewer state) or `visitor` (anyone else).",
+              "knownValues": [
+                "member",
+                "visitor"
+              ]
+            },
+            "viewerChecked": {
+              "type": "ref",
+              "ref": "app.nearhorizon.refract.defs#viewerChecked"
+            },
+            "cursor": {
+              "type": "string"
+            },
+            "hitsTotal": {
+              "type": "integer",
+              "description": "How many posts match, when that is small enough to count."
+            },
+            "posts": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "app.bsky.feed.defs#postView"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "NotEnabled"
+        },
+        {
+          "name": "AuthRequired"
+        },
+        {
+          "name": "InvalidToken"
+        },
+        {
+          "name": "RateLimitExceeded"
+        },
+        {
+          "name": "BadQueryString"
+        },
+        {
+          "name": "InvalidRequest"
+        }
+      ]
+    }
+  }
+}

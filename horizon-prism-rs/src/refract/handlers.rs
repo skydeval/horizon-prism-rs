@@ -66,6 +66,7 @@ pub const SEARCH_ACTORS: &str = "app.nearhorizon.refract.searchActors";
 pub const SEARCH_ACTORS_TYPEAHEAD: &str = "app.nearhorizon.refract.searchActorsTypeahead";
 pub const GET_COMMUNITIES: &str = "app.nearhorizon.refract.getCommunities";
 pub const GET_ENGAGEMENT: &str = "app.nearhorizon.refract.getEngagement";
+pub const SEARCH_POSTS: &str = "app.nearhorizon.refract.searchPosts";
 
 /// `getCommunities`' `Cache-Control`: the list changes only when the
 /// operator edits it.
@@ -112,6 +113,7 @@ pub fn router(state: RefractState) -> Router {
         .route(&crate::admin::usage::path("refract", SEARCH_ACTORS_TYPEAHEAD), get(search_actors_typeahead))
         .route(&crate::admin::usage::path("refract", GET_COMMUNITIES), get(get_communities))
         .route(&crate::admin::usage::path("refract", GET_ENGAGEMENT), get(get_engagement))
+        .route(&crate::admin::usage::path("refract", SEARCH_POSTS), get(search_posts))
         .route_layer(axum::middleware::from_fn(time_read))
         .with_state(state)
 }
@@ -1121,6 +1123,53 @@ pub async fn get_engagement(State(s): State<RefractState>, ConnectInfo(peer): Co
     .await;
     let result = visitor_state(&s, &caller, result).await;
     metrics::counter!(METRIC_READS, "method" => "getEngagement", "outcome" => if result.is_ok() { "ok" } else { "error" }).increment(1);
+    result
+}
+
+/// `refract.searchPosts`: posts by restored accounts, as
+/// `app.bsky.feed.searchPosts` searches, over their whole history, for
+/// anyone signed in. The caller's blocks either way (a visitor's from
+/// Farsight, unanswered treated as blocked) and full mutes apply, so a page
+/// can be short.
+pub async fn search_posts(State(s): State<RefractState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(q): RawQuery) -> XrpcResult {
+    use crate::hydration::search::PostSearchParams;
+    let caller = gate(&s, &headers, peer, SEARCH_POSTS).await?;
+    let p = Params::parse(q.as_deref());
+    let given = |key: &str| p.one(key).filter(|v| !v.is_empty()).map(str::to_string);
+    let list = |key: &str| given(key).into_iter().collect::<Vec<String>>();
+    let sort = match p.one("sort") {
+        None | Some("" | "latest") => None,
+        Some("top") => Some("top".to_string()),
+        Some(_) => return Err(XrpcError::invalid("Error: sort must be latest or top")),
+    };
+    let params = PostSearchParams {
+        v2: true,
+        all_time: true,
+        query: Some(p.required("q")?.to_string()),
+        sort,
+        since: given("since"),
+        until: given("until"),
+        authors: list("author"),
+        mentions: list("mentions"),
+        languages: list("lang"),
+        domains: list("domain"),
+        urls: list("url"),
+        hashtags: p.all("tag"),
+        limit: p.u32("limit")?.unwrap_or(25).clamp(1, 100),
+        cursor: given("cursor"),
+        ..PostSearchParams::default()
+    };
+    let h = &s.app.hydrator;
+    let snapshot = h.refract_snapshot(&caller.req).await;
+    let found = h.find_posts(&caller.viewer, &params, Some(&served(&snapshot)), "refract.searchPosts").await.map_err(XrpcError::from)?.map_err(XrpcError::from)?;
+    s.refract.serve_check(&caller.req, &found.uris).await;
+    let mut blocks = Blocks::new(&s, &caller);
+    let mut authors: Vec<String> = found.uris.iter().filter_map(|u| uri_author(u).map(str::to_string)).collect();
+    authors.sort_unstable();
+    authors.dedup();
+    let result = with_blocks(&mut blocks, &authors, || async { h.found_posts(&caller.viewer, &caller.req, &found).await.map(Json).map_err(Into::into) }).await;
+    let result = visitor_state(&s, &caller, result).await;
+    metrics::counter!(METRIC_READS, "method" => "searchPosts", "outcome" => if result.is_ok() { "ok" } else { "error" }).increment(1);
     result
 }
 

@@ -26,7 +26,7 @@ use sqlx::{Acquire, Postgres, QueryBuilder};
 
 use super::feed::{local_cursor, parse_local_cursor};
 use super::normalize::is_private_uri;
-use super::{APPLIES, CountMode, Hydrator, ViewError, ViewResult, Viewer};
+use super::{APPLIES, CountMode, HydrationError, Hydrator, PublicEmit, ViewError, ViewResult, Viewer};
 use crate::config::CountsSource;
 use crate::db::locks::uri_author;
 use crate::firehose::extract::{normalize_domain, normalize_tag, normalize_url};
@@ -134,6 +134,15 @@ fn push_refs(qb: &mut QueryBuilder<'_, Postgres>, column: &str, slot: crate::db:
         slot.id()
     ));
     qb.push_bind(refs.raws.clone()).push("))))");
+}
+
+/// A page of matches: the posts in order, the next cursor, and how many
+/// match in all when that is known.
+#[derive(Debug, Clone, Default)]
+pub struct FoundPosts {
+    pub uris: Vec<String>,
+    pub cursor: Option<String>,
+    pub hits: Option<i64>,
 }
 
 /// The parameters of either endpoint, as the handler read them. V1's
@@ -309,8 +318,9 @@ impl Plan {
     /// is the search row with its author's DID (`author_did`), and `p` the
     /// post row beside it when a filter reads one. The viewer is the first
     /// bind, which the exclusions and `following` name as `$1`; so this must
-    /// be the first thing that binds.
-    fn push_from(&self, qb: &mut QueryBuilder<'_, Postgres>, viewer: Option<&str>, anonymous: bool, relays: &[String]) {
+    /// be the first thing that binds. The authors are those in S, or those of
+    /// `only` when given.
+    fn push_from(&self, qb: &mut QueryBuilder<'_, Postgres>, viewer: Option<&str>, anonymous: bool, relays: &[String], only: Option<&[String]>) {
         qb.push(" FROM (SELECT s.*, d.did AS author_did FROM post_search s JOIN dids d ON d.id = s.author) n");
         if self.filters.iter().any(Filter::reads_post) {
             qb.push(" JOIN posts p ON p.author = n.author AND p.rkey = n.rkey");
@@ -318,7 +328,14 @@ impl Plan {
         qb.push(" WHERE (");
         qb.push_bind(viewer.map(str::to_string));
         qb.push("::text IS NULL OR (").push(viewer_exclusions()).push("))");
-        qb.push(" AND EXISTS (SELECT 1 FROM scope_dids s WHERE s.did = n.author_did)");
+        match only {
+            Some(dids) => {
+                qb.push(" AND n.author = ANY(ARRAY(SELECT x.id FROM dids x WHERE x.did = ANY(").push_bind(dids.to_vec()).push(")))");
+            }
+            None => {
+                qb.push(" AND EXISTS (SELECT 1 FROM scope_dids s WHERE s.did = n.author_did)");
+            }
+        }
         qb.push(" AND NOT ");
         crate::moderation::push_hidden_status(
             qb,
@@ -435,7 +452,8 @@ impl Hydrator {
             let found: Vec<String> = sqlx::query_scalar(
                 "SELECT ad.did FROM actors a JOIN dids ad ON ad.id = a.id WHERE a.handle = ANY($1) \
                    AND (EXISTS (SELECT 1 FROM scope_dids s WHERE s.did = ad.did) \
-                     OR EXISTS (SELECT 1 FROM members m WHERE m.did = ad.did))",
+                     OR EXISTS (SELECT 1 FROM members m WHERE m.did = ad.did) \
+                     OR EXISTS (SELECT 1 FROM refract_dids r WHERE r.did = ad.did AND r.state IN ('restored', 'grace')))",
             )
             .bind(&handles)
             .fetch_all(self.pool())
@@ -650,8 +668,21 @@ impl Hydrator {
     /// Database errors other than the search's own timeout, which is the
     /// lexicon's `BadQueryString`.
     pub async fn search_posts(&self, viewer: &Viewer, req: &Requester, p: &PostSearchParams) -> ViewResult<Value> {
-        let cfg = self.inner.cfg.search.clone();
         let endpoint = if p.v2 { "searchPostsV2" } else { "searchPosts" };
+        match self.find_posts(viewer, p, None, endpoint).await? {
+            Ok(found) => Ok(Ok(self.found_posts(viewer, req, &found).await?)),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    /// A page of matches for `p`, before anything is hydrated: by the
+    /// authors in S, or by those of `only`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Hydrator::search_posts`].
+    pub async fn find_posts(&self, viewer: &Viewer, p: &PostSearchParams, only: Option<&[String]>, endpoint: &'static str) -> Result<Result<FoundPosts, ViewError>, HydrationError> {
+        let cfg = self.inner.cfg.search.clone();
         let plan = match self.search_plan(viewer, p, Utc::now()).await? {
             Ok(plan) => plan,
             Err(e) => return Ok(Err(e)),
@@ -667,7 +698,7 @@ impl Hydrator {
         match plan.sort {
             Sort::Latest => {
                 qb.push("SELECT at_uri(n.author, 1::smallint, n.rkey), n.created_at");
-                plan.push_from(&mut qb, me, anonymous, &relays);
+                plan.push_from(&mut qb, me, anonymous, &relays, only);
                 if let (Some(at), Some(uri)) = parse_local_cursor(p.cursor.as_deref()) {
                     // A cursor URI that names no key sorts below every row of
                     // its time.
@@ -683,10 +714,10 @@ impl Hydrator {
                 crate::counts::before_read(self.pool()).await;
                 offset = p.cursor.as_deref().and_then(|c| c.parse::<i64>().ok()).unwrap_or(0).max(0);
                 if offset > max_offset {
-                    return Ok(Ok(Self::emit(json!({ "posts": [] }))));
+                    return Ok(Ok(FoundPosts::default()));
                 }
                 qb.push("WITH c AS (SELECT n.author, n.rkey, at_uri(n.author, 1::smallint, n.rkey) AS uri, n.created_at, n.search_tsv");
-                plan.push_from(&mut qb, me, anonymous, &relays);
+                plan.push_from(&mut qb, me, anonymous, &relays, only);
                 qb.push(" ORDER BY n.created_at DESC, n.author DESC, n.rkey DESC LIMIT ").push_bind(i64::from(cfg.top_candidates));
                 qb.push(
                     ") SELECT c.uri, c.created_at FROM c \
@@ -740,7 +771,7 @@ impl Hydrator {
         let cap = i64::from(cfg.hits_total_max);
         let hits: Option<i64> = {
             let mut count: QueryBuilder<'_, Postgres> = QueryBuilder::new("SELECT count(*) FROM (SELECT 1");
-            plan.push_from(&mut count, me, anonymous, &relays);
+            plan.push_from(&mut count, me, anonymous, &relays, only);
             count.push(" LIMIT ").push_bind(cap + 1).push(") s");
             let mut savepoint = tx.begin().await?;
             set_timeout(&mut savepoint, cfg.hits_total_timeout_ms).await?;
@@ -763,11 +794,20 @@ impl Hydrator {
             Sort::Latest => rows.last().filter(|_| full).map(|(uri, at)| local_cursor(*at, uri)),
             Sort::Top => (full && offset + limit <= max_offset).then(|| (offset + limit).to_string()),
         };
-        let uris: Vec<String> = rows.into_iter().map(|(uri, _)| uri).collect();
+        Ok(Ok(FoundPosts { uris: rows.into_iter().map(|(uri, _)| uri).collect(), cursor, hits }))
+    }
+
+    /// The body of a page [`Hydrator::find_posts`] found.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn found_posts(&self, viewer: &Viewer, req: &Requester, found: &FoundPosts) -> Result<PublicEmit<Value>, HydrationError> {
+        let uris = &found.uris;
         // Hydrate, then filter: the moderation gate, and the viewer's
         // blocks and mutes with what only a lookup knows (an inbound list
         // block).
-        let ctx = self.post_context(viewer, req, &uris, CountMode::List).await?;
+        let ctx = self.post_context(viewer, req, uris, CountMode::List).await?;
         let state = &ctx.profiles.viewer;
         let posts: Vec<Value> = uris
             .iter()
@@ -779,13 +819,13 @@ impl Hydrator {
             .filter_map(|uri| ctx.post_view(uri))
             .collect();
         let mut out = json!({ "posts": posts });
-        if let Some(cursor) = cursor {
+        if let Some(cursor) = &found.cursor {
             out["cursor"] = json!(cursor);
         }
-        if let Some(hits) = hits {
+        if let Some(hits) = found.hits {
             out["hitsTotal"] = json!(hits);
         }
-        Ok(Ok(Self::emit(out)))
+        Ok(Self::emit(out))
     }
 }
 

@@ -357,15 +357,15 @@ pub(crate) fn scope_steps(private_row_authors: Vec<String>) -> Vec<Step> {
             "pa.did",
             &format!("{} AND NOT {}", out_and_not_r("pa.did"), post_member_exception()),
         ),
-        // Search rows follow S: a post kept for a member's sake is not
-        // searched once its author is out of S.
+        // Search rows follow S and the restored accounts: a post kept for a
+        // member's sake is not searched once its author is out of both.
         scoped_ids(
             "post_search",
             &["author", "rkey"],
             "ps",
             "post_search ps JOIN dids psa ON psa.id = ps.author",
             "psa.did",
-            &format!("{} AND NOT {}", not_in_scope("psa.did"), member_among(&["psa.did".to_string()])),
+            &format!("{} AND NOT {}", out_and_not_r("psa.did"), member_among(&["psa.did".to_string()])),
         ),
         scoped_interaction("likes", "l", &format!("{} AND NOT {}", out_and_not_r("la.did"), subject_member("l"))),
         scoped_interaction(

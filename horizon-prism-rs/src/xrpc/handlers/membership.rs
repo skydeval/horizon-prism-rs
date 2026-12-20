@@ -106,6 +106,9 @@ pub const FEATURE_REFRACT_SEARCH: &str = "refract.search";
 /// `refract.engagement`: `app.nearhorizon.refract.getEngagement` is
 /// served; listed with [`FEATURE_REFRACT`].
 pub const FEATURE_REFRACT_ENGAGEMENT: &str = "refract.engagement";
+/// `refract.searchPosts`: `app.nearhorizon.refract.searchPosts` is
+/// served; listed with [`FEATURE_REFRACT`].
+pub const FEATURE_REFRACT_SEARCH_POSTS: &str = "refract.searchPosts";
 
 /// Private posts from any PDS are fully served, and a plaintext one is
 /// refused (private-encode design §7, S4): listed after the private tier's
@@ -409,6 +412,7 @@ impl MembershipSettings {
             out.push(FEATURE_REFRACT);
             out.push(FEATURE_REFRACT_SEARCH);
             out.push(FEATURE_REFRACT_ENGAGEMENT);
+            out.push(FEATURE_REFRACT_SEARCH_POSTS);
         }
         // Pronouns and plural systems (plural-pronouns design §1.3, §2.9):
         // the fronters key kept on every post record this AppView builds,
@@ -985,6 +989,7 @@ mod tests {
         let at = on.iter().position(|f| *f == FEATURE_REFRACT).expect("refract");
         assert_eq!(on.get(at + 1), Some(&FEATURE_REFRACT_SEARCH));
         assert_eq!(on.get(at + 2), Some(&FEATURE_REFRACT_ENGAGEMENT));
+        assert_eq!(on.get(at + 3), Some(&FEATURE_REFRACT_SEARCH_POSTS));
     }
 
     /// T-0 (Thread Lens amendment 1 §0A): `features` follows a live change

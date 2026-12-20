@@ -2505,7 +2505,7 @@ impl Writer {
                 if !u.created && options.source == WriteSource::Firehose && sets.is_member(author) {
                     crate::edits::observe_update(conn, &u.uri, author, ids.author, ids.rkey, &u.cid, &ids.cid, &u.record, rev_value(rev)).await?;
                 }
-                upsert_post(conn, ids, p, rev, sets.in_scope(author) || sets.is_member(author)).await?
+                upsert_post(conn, ids, p, rev, sets.in_scope(author) || sets.is_member(author) || sets.is_restored(author)).await?
             }
             Body::Like(s) => upsert_subject(conn, OddTable::Likes, subject_keyed()?, s, rev).await?,
             Body::Repost(s) => upsert_subject(conn, OddTable::Reposts, subject_keyed()?, s, rev).await?,
@@ -6152,7 +6152,7 @@ mod tests {
             db.drop_db().await;
         }
 
-        /// A post's search row follows S: a post by an author outside S and
+        /// A post's search row follows S and the restored accounts: one by an author outside both and
         /// the members has none; once the author joins S, its stored posts
         /// get theirs from their records.
         #[tokio::test]
@@ -6170,8 +6170,12 @@ mod tests {
             let r = w.apply(AUTHOR, &rev(1), &[post_op(Action::Create, "rust lang")], OPTIONS).await.expect("apply");
             assert_eq!(r.outcomes, [OpOutcome::Written], "a restored author's post is stored");
             let searched = || async { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM post_search").fetch_one(p).await.expect("count") };
-            assert_eq!(searched().await, 0, "out of S: no search row");
-            assert_eq!(crate::firehose::post_search::fill_author(&w, AUTHOR).await.expect("fill"), 0, "not while out of S");
+            assert_eq!(searched().await, 1, "restored: searched though out of S");
+            // Neither in S nor restored: no rows are written back.
+            Arc::make_mut(&mut w.scope().write_guard().await.restored).remove(AUTHOR);
+            sqlx::query("DELETE FROM post_search").execute(p).await.expect("clear");
+            assert_eq!(crate::firehose::post_search::fill_author(&w, AUTHOR).await.expect("fill"), 0, "not while out of both");
+            assert_eq!(searched().await, 0);
             w.scope().write_guard().await.scope.insert(AUTHOR.into());
             assert_eq!(crate::firehose::post_search::fill_author(&w, AUTHOR).await.expect("fill"), 1);
             let row: (String, bool) = sqlx::query_as("SELECT text, search_tsv @@ to_tsquery('simple', 'rust') FROM post_search").fetch_one(p).await.expect("row");

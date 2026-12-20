@@ -1187,7 +1187,11 @@ impl Backfill {
     /// The repost fill (refract-reposts design §5): one restored DID at a
     /// time, until aborted.
     async fn repost_fill_loop(self) {
+        let mut unsearched: Option<Vec<String>> = None;
         loop {
+            if let Err(error) = self.fill_restored_search(&mut unsearched).await {
+                tracing::warn!(event = "refract_search_fill_failed", %error, "search rows of restored accounts were not written; retried");
+            }
             match self.repost_fill_once().await {
                 Ok(Some(_)) => {}
                 Ok(None) => tokio::time::sleep(IDLE_POLL).await,
@@ -1197,6 +1201,43 @@ impl Backfill {
                 }
             }
         }
+    }
+
+    /// Write the missing search rows of the accounts restored when this
+    /// process started, each once: `left` holds those not done yet, `None`
+    /// before the first call. One restored later gets its rows as its posts
+    /// are written.
+    ///
+    /// # Errors
+    ///
+    /// Database errors; the account stays in `left`.
+    pub async fn fill_restored_search(&self, left: &mut Option<Vec<String>>) -> Result<u64, sqlx::Error> {
+        if left.is_none() {
+            *left = Some(sqlx::query_scalar("SELECT did FROM refract_dids WHERE state IN ('restored', 'grace') ORDER BY did").fetch_all(&self.pool).await?);
+        }
+        let mut rows = 0;
+        let mut waiting: Vec<String> = Vec::new();
+        let mut failed = None;
+        for did in left.take().unwrap_or_default() {
+            // Not in R-live yet (the communities load after the start), or
+            // no longer: asked again on the next pass.
+            if !self.restored_live(&did).await {
+                waiting.push(did);
+                continue;
+            }
+            match super::post_search::fill_author(&self.writer, &did).await {
+                Ok(n) => rows += n,
+                Err(error) => {
+                    waiting.push(did);
+                    failed = Some(error);
+                }
+            }
+        }
+        *left = Some(waiting);
+        if rows > 0 {
+            tracing::info!(event = "refract_search_filled", rows, "restored accounts' stored posts became searchable");
+        }
+        failed.map_or(Ok(rows), Err)
     }
 
     /// Fill one restored DID's older reposts (refract-reposts design §5): a
@@ -1371,10 +1412,10 @@ impl Backfill {
 
     /// Run a claimed job and settle it.
     async fn run_claimed(&self, job: Job) -> Result<(Job, JobOutcome), sqlx::Error> {
-        // An account that joined S or became a member: the posts stored of
+        // An account that joined S, became a member or is restored: the posts stored of
         // it before get their search rows. A failure here is logged; the
         // next job of the account tries again.
-        if matches!(job.depth, Depth::Scope | Depth::Member | Depth::Resync) {
+        if matches!(job.depth, Depth::Scope | Depth::Member | Depth::Resync | Depth::Refract) {
             match super::post_search::fill_author(&self.writer, &job.did).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(event = "post_search_filled", did = %job.did, rows = n, "stored posts became searchable"),

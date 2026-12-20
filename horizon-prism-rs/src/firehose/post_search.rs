@@ -1,5 +1,6 @@
-//! `post_search` follows S: an author's stored posts get their search rows
-//! when it joins S or becomes a member. The writer writes the rows of posts
+//! `post_search` follows S and the restored accounts: an author's stored
+//! posts get their search rows when it joins S, becomes a member or is
+//! restored. The writer writes the rows of posts
 //! it stores from then on; [`fill_author`] writes those of the posts stored
 //! before, from their records, in keyset batches.
 //!
@@ -18,8 +19,8 @@ use crate::db::records;
 /// Posts per batch.
 pub const BATCH: i64 = 500;
 
-/// Write the missing search rows of `did`'s stored posts, while it is in S
-/// or a member. Returns the rows written.
+/// Write the missing search rows of `did`'s stored posts, while it is in S,
+/// a member or restored. Returns the rows written.
 ///
 /// # Errors
 ///
@@ -33,7 +34,7 @@ pub async fn fill_author(writer: &Writer, did: &str) -> Result<u64, sqlx::Error>
     let mut total = 0u64;
     loop {
         let guard = writer.scope().read_guard().await;
-        if !(guard.in_scope(did) || guard.is_member(did)) {
+        if !(guard.in_scope(did) || guard.is_member(did) || guard.is_restored(did)) {
             return Ok(total);
         }
         let mut tx = pool.begin().await?;

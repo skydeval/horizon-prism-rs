@@ -258,6 +258,28 @@ async fn a4_author_reposts() {
     db.drop_db().await;
 }
 
+/// The posts of an account restored before it was indexed for search get
+/// their search rows once; an account not in R-live yet waits.
+#[tokio::test]
+async fn search_rows_of_accounts_already_restored() {
+    let Some(db) = fresh_db("refract_search_fill").await else {
+        return;
+    };
+    let p = &db.pool;
+    for did in [SUBJECT, GHOST] {
+        exec(p, &format!("INSERT INTO refract_dids (did, community, pds_host, state, source, since) VALUES ('{did}', 'sky', '127.0.0.1', 'restored', 'fill', now())")).await;
+        post(p, did, "3kearlier", "earlier", None, None).await;
+    }
+    exec(p, "DELETE FROM post_search").await;
+    let b = Backfill::new(writer(p, sets(PublicMode::Off, true)), Arc::new(Links::default()), BackfillConfig::default(), 1);
+    let mut left = None;
+    assert_eq!(b.fill_restored_search(&mut left).await.expect("fill"), 1);
+    assert_eq!(left, Some(vec![GHOST.to_string()]), "not in R-live yet");
+    assert_eq!(count(p, "SELECT count(*) FROM post_search").await, 1);
+    assert_eq!(b.fill_restored_search(&mut left).await.expect("again"), 0);
+    db.drop_db().await;
+}
+
 /// A source whose Constellation answers repost links per post.
 #[derive(Default)]
 struct Links {
