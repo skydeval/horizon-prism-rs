@@ -641,3 +641,136 @@ async fn search_actors_visitor_blocks() {
     assert_eq!(body["withheld"], json!([]), "{body}");
     db.drop_db().await;
 }
+
+/// Serve over a fresh block service that answers with `status` and says
+/// `blockers` block whoever asks, so no answer is left from another case.
+async fn serve_blocks(h: &Harness, status: u16, blockers: &[&str]) -> String {
+    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    *fake.status.lock().expect("status") = status;
+    fake.blockers.lock().expect("blockers").extend(blockers.iter().map(|d| (*d).to_string()));
+    serve(h, Some(farsight)).await
+}
+
+/// The DIDs of an engagement page's items.
+fn engaged(body: &Value) -> Vec<String> {
+    body["items"].as_array().expect("items").iter().map(|i| i["actor"]["did"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// `getEngagement` for a visitor, over HTTP: the restored accounts among
+/// the likes of its own post, paged by a cursor that ends; with the pairs
+/// unanswered every one is held back and named in `withheld`; one that
+/// blocks the visitor is left out; a subject whose account blocks the
+/// visitor, or is left unanswered, gives an empty page; bad parameters are
+/// refused; off, `NotEnabled`.
+#[tokio::test]
+async fn engagement_for_a_visitor() {
+    use crate::refract::handlers::GET_ENGAGEMENT;
+    use crate::test_support::interactions::Interaction;
+    let Some(db) = fresh_db("refract_endpoint_engagement").await else {
+        return;
+    };
+    let h = Harness::new(&db.pool, ScopeSets::default(), vec![tier1()]).await;
+    search_world(&h).await;
+    let own = format!("at://{VISITOR}/app.bsky.feed.post/3kown");
+    let others = format!("at://{FIFTH}/app.bsky.feed.post/3ktheirs");
+    for subject in [&own, &others] {
+        let key = if subject == &own { "a" } else { "b" };
+        for (n, did) in [SUBJECT, OTHER, THIRD, FOURTH, FIFTH].into_iter().enumerate() {
+            let at = format!("2026-10-2{n}T00:00:00Z").parse().expect("time");
+            Interaction::like(did, &format!("3klike{key}"), subject).at(at).put(&h.pool).await;
+        }
+    }
+    let query = |subject: &str, rest: &str| format!("kind=like&subject={}{rest}", urlencode(subject));
+    // Unanswered: held back, and said so.
+    let base = serve_blocks(&h, 503, &[]).await;
+    let (status, body) = call(&base, GET_ENGAGEMENT, &query(&own, ""), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["servedAs"], "visitor", "{body}");
+    assert!(engaged(&body).is_empty(), "{body}");
+    let mut held: Vec<&str> = body["withheld"].as_array().expect("withheld").iter().filter_map(|w| w["id"].as_str()).collect();
+    held.sort_unstable();
+    let mut want = [SUBJECT, OTHER, THIRD];
+    want.sort_unstable();
+    assert_eq!(held, want, "{body}");
+    assert!(body["withheld"].as_array().expect("withheld").iter().all(|w| w["reason"] == "unanswered"), "{body}");
+    let (_, body) = call(&base, GET_ENGAGEMENT, &query(&others, ""), None).await;
+    assert!(engaged(&body).is_empty(), "the subject's account unanswered: {body}");
+    // Answered: restored accounts only, newest first, paged to an end.
+    let base = serve_blocks(&h, 200, &[]).await;
+    let (_, body) = call(&base, GET_ENGAGEMENT, &query(&own, ""), None).await;
+    assert_eq!(engaged(&body), [THIRD, OTHER, SUBJECT], "{body}");
+    assert_eq!(body["withheld"], json!([]), "{body}");
+    let mut seen: Vec<String> = Vec::new();
+    let mut rest = "&limit=2".to_string();
+    for _ in 0..5 {
+        let (_, body) = call(&base, GET_ENGAGEMENT, &query(&own, &rest), None).await;
+        seen.extend(engaged(&body));
+        let Some(cursor) = body["cursor"].as_str() else { break };
+        rest = format!("&limit=2&cursor={}", urlencode(cursor));
+    }
+    assert_eq!(seen, [THIRD, OTHER, SUBJECT], "paged, each once");
+    // Blocks: of one account, and of the subject's.
+    let base = serve_blocks(&h, 200, &[OTHER, FIFTH]).await;
+    let (_, body) = call(&base, GET_ENGAGEMENT, &query(&own, ""), None).await;
+    assert_eq!(engaged(&body), [THIRD, SUBJECT], "{body}");
+    let (_, body) = call(&base, GET_ENGAGEMENT, &query(&others, ""), None).await;
+    assert!(engaged(&body).is_empty(), "blocked by the subject's account: {body}");
+    for bad in ["kind=like".to_string(), "kind=like&subject=nope".to_string(), query(&own, "").replace("kind=like", "kind=bookmark")] {
+        let (status, body) = call(&base, GET_ENGAGEMENT, &bad, None).await;
+        assert_eq!((status, body["error"].as_str()), (400, Some("InvalidRequest")), "{bad}: {body}");
+    }
+    h.live.update(|v| v.refract_enabled = false);
+    let (status, body) = call(&base, GET_ENGAGEMENT, &query(&own, ""), None).await;
+    assert_eq!((status, body["error"].as_str()), (400, Some("NotEnabled")));
+    db.drop_db().await;
+}
+
+/// `searchPosts` for a visitor, over HTTP: restored accounts' posts only,
+/// paged to an end; none while the pairs are unanswered, nor one by an
+/// account that blocks the visitor; a bad sort is refused.
+#[tokio::test]
+async fn search_posts_for_a_visitor() {
+    use crate::refract::handlers::SEARCH_POSTS;
+    let Some(db) = fresh_db("refract_endpoint_search_posts").await else {
+        return;
+    };
+    let h = Harness::new(&db.pool, ScopeSets::default(), vec![tier1()]).await;
+    search_world(&h).await;
+    for did in [SUBJECT, OTHER, FIFTH] {
+        post(&h.pool, did, "3kjam", "marmalade on toast", None, None).await;
+    }
+    let authors = |body: &Value| -> Vec<String> {
+        let mut a: Vec<String> = body["posts"].as_array().expect("posts").iter().map(|p| p["author"]["did"].as_str().unwrap_or_default().to_string()).collect();
+        a.sort();
+        a
+    };
+    let mut both = vec![SUBJECT.to_string(), OTHER.to_string()];
+    both.sort();
+    let base = serve_blocks(&h, 503, &[]).await;
+    let (status, body) = call(&base, SEARCH_POSTS, "q=marmalade", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(authors(&body).is_empty(), "unanswered: {body}");
+    let base = serve_blocks(&h, 200, &[]).await;
+    let (_, body) = call(&base, SEARCH_POSTS, "q=marmalade", None).await;
+    assert_eq!(authors(&body), both, "{body}");
+    assert_eq!(body["servedAs"], "visitor", "{body}");
+    assert!(body["posts"].as_array().expect("posts").iter().all(|p| p["restored"]["community"] == "sky"), "{body}");
+    let mut seen: Vec<String> = Vec::new();
+    let mut query = "q=marmalade&limit=1".to_string();
+    for _ in 0..5 {
+        let (_, body) = call(&base, SEARCH_POSTS, &query, None).await;
+        seen.extend(authors(&body));
+        let Some(cursor) = body["cursor"].as_str() else { break };
+        query = format!("q=marmalade&limit=1&cursor={}", urlencode(cursor));
+    }
+    seen.sort();
+    assert_eq!(seen, both, "paged, each once");
+    let (status, body) = call(&base, SEARCH_POSTS, "q=marmalade&sort=top", None).await;
+    assert_eq!((status, authors(&body)), (200, both), "{body}");
+    let base = serve_blocks(&h, 200, &[OTHER]).await;
+    let (_, body) = call(&base, SEARCH_POSTS, "q=marmalade", None).await;
+    assert_eq!(authors(&body), [SUBJECT], "{body}");
+    let (status, body) = call(&base, SEARCH_POSTS, "q=marmalade&sort=oldest", None).await;
+    assert_eq!((status, body["error"].as_str()), (400, Some("InvalidRequest")), "{body}");
+    db.drop_db().await;
+}
