@@ -65,6 +65,7 @@ pub const GET_AUTHOR_REPOSTS: &str = "app.nearhorizon.refract.getAuthorReposts";
 pub const SEARCH_ACTORS: &str = "app.nearhorizon.refract.searchActors";
 pub const SEARCH_ACTORS_TYPEAHEAD: &str = "app.nearhorizon.refract.searchActorsTypeahead";
 pub const GET_COMMUNITIES: &str = "app.nearhorizon.refract.getCommunities";
+pub const GET_ENGAGEMENT: &str = "app.nearhorizon.refract.getEngagement";
 
 /// `getCommunities`' `Cache-Control`: the list changes only when the
 /// operator edits it.
@@ -110,6 +111,7 @@ pub fn router(state: RefractState) -> Router {
         .route(&crate::admin::usage::path("refract", SEARCH_ACTORS), get(search_actors))
         .route(&crate::admin::usage::path("refract", SEARCH_ACTORS_TYPEAHEAD), get(search_actors_typeahead))
         .route(&crate::admin::usage::path("refract", GET_COMMUNITIES), get(get_communities))
+        .route(&crate::admin::usage::path("refract", GET_ENGAGEMENT), get(get_engagement))
         .route_layer(axum::middleware::from_fn(time_read))
         .with_state(state)
 }
@@ -1065,6 +1067,60 @@ async fn search(s: &RefractState, peer: SocketAddr, headers: &HeaderMap, q: Opti
     .await;
     let result = visitor_state(s, &caller, result).await;
     metrics::counter!(METRIC_READS, "method" => label, "outcome" => if result.is_ok() { "ok" } else { "error" }).increment(1);
+    result
+}
+
+/// `refract.getEngagement`: the restored accounts that liked, reposted or
+/// follow `subject`, or their posts quoting it, newest first, for anyone
+/// signed in. `subject` is any record's URI, or for `kind=follow` any
+/// account. A visitor blocked either way by the subject's account, or left
+/// unanswered, gets an empty page; a restored account left unanswered is
+/// held back and named in `withheld`.
+pub async fn get_engagement(State(s): State<RefractState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, RawQuery(q): RawQuery) -> XrpcResult {
+    use crate::hydration::refract::EngagementKind;
+    let caller = gate(&s, &headers, peer, GET_ENGAGEMENT).await?;
+    let p = Params::parse(q.as_deref());
+    let kind = EngagementKind::parse(p.required("kind")?).ok_or_else(|| XrpcError::invalid("Error: kind must be like, repost, quote or follow"))?;
+    let asked = p.required("subject")?;
+    let limit = crate::hydration::feed::clamp_limit(p.u32("limit")?).min(100);
+    let cursor = p.one("cursor").map(str::to_string);
+    let h = &s.app.hydrator;
+    let hydration = |e: sqlx::Error| XrpcError::from(crate::hydration::HydrationError::from(e));
+    let (subject, owner) = if kind == EngagementKind::Follow {
+        let did = h.resolve_actor(&caller.req, asked).await.map_err(hydration)?.ok_or_else(|| XrpcError::invalid("Profile not found"))?;
+        (did.clone(), did)
+    } else {
+        let owner = uri_author(asked).filter(|_| at_uri(asked)).ok_or_else(|| XrpcError::invalid("Error: subject must be an at-uri with a DID"))?;
+        (asked.to_string(), owner.to_string())
+    };
+    let hidden = crate::hydration::normalize::is_private_uri(&subject) || h.gate(&caller.req, &subject).await.map_err(hydration)?.is_hidden();
+    let mut blocks = Blocks::new(&s, &caller);
+    if let Some(b) = blocks.as_mut() {
+        b.round(std::slice::from_ref(&owner)).await;
+    }
+    let (rows, next) = if hidden || blocks.as_ref().is_some_and(|b| b.blocked(&owner)) {
+        (Vec::new(), None)
+    } else {
+        let snapshot = h.refract_snapshot(&caller.req).await;
+        h.refract_engagement_rows(kind, &subject, &served(&snapshot), cursor.as_deref(), limit).await.map_err(hydration)?
+    };
+    if kind == EngagementKind::Quote {
+        let uris: Vec<String> = rows.iter().map(|(_, u, _)| u.clone()).collect();
+        s.refract.serve_check(&caller.req, &uris).await;
+    }
+    let mut dids: Vec<String> = rows.iter().map(|(d, ..)| d.clone()).collect();
+    dids.sort_unstable();
+    dids.dedup();
+    if let Some(b) = blocks.as_mut() {
+        b.round(&dids).await;
+    }
+    let withheld: Vec<(String, &'static str)> = dids.iter().filter(|d| blocks.as_ref().is_some_and(|b| b.unanswered(d))).map(|d| (d.clone(), "unanswered")).collect();
+    let result = with_blocks(&mut blocks, &dids, || async {
+        h.refract_engagement(&caller.viewer, &caller.req, kind, &rows, next.as_deref(), &withheld).await.map(Json).map_err(Into::into)
+    })
+    .await;
+    let result = visitor_state(&s, &caller, result).await;
+    metrics::counter!(METRIC_READS, "method" => "getEngagement", "outcome" => if result.is_ok() { "ok" } else { "error" }).increment(1);
     result
 }
 

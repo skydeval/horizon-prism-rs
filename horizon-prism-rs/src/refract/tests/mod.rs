@@ -3,6 +3,7 @@
 mod checks;
 mod config;
 mod endpoints;
+mod engagement;
 mod feeds;
 mod notifications;
 mod reads;

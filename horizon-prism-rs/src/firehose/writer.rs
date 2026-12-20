@@ -2642,7 +2642,7 @@ impl Writer {
         // the live stream or a catch-up notify members in their own table,
         // in every mode; a backfill or an index request never does.
         if sets.is_restored(author) && matches!(options.source, WriteSource::Firehose | WriteSource::CatchUp) {
-            self.refract_notify(conn, u, sets).await?;
+            self.refract_notify(conn, u, sets, live).await?;
         }
         eff.growth_added = growth::apply(conn, plan).await?;
         Ok((OpOutcome::Written, eff))
@@ -2717,16 +2717,16 @@ impl Writer {
             && sets.in_scope(author)
             && Utc::now().signed_duration_since(p.created_at) <= self.subscribed_post_max_age
         {
-            insert_subscribed_post(conn, author, &u.uri, &u.cid, p.reply_parent.is_some(), p.created_at, root).await?;
+            insert_subscribed_post(conn, "notifications", author, &u.uri, &u.cid, p.reply_parent.is_some(), p.created_at, root).await?;
         }
         Ok(())
     }
 
     /// `refract_notifications` for a restored author's record (refract
     /// design §5.3): the reasons `notifications_for` gives, each checked
-    /// against the recipient's thread mutes, and the via-repost reasons; no
-    /// `subscribed-post`.
-    async fn refract_notify(&self, conn: &mut PgConnection, u: &Upsert, sets: &ScopeSets) -> Result<(), OpError> {
+    /// against the recipient's thread mutes, the via-repost reasons, and
+    /// `subscribed-post` under the rules [`Self::notify`] applies.
+    async fn refract_notify(&self, conn: &mut PgConnection, u: &Upsert, sets: &ScopeSets, live: bool) -> Result<(), OpError> {
         const TABLE: &str = "refract_notifications";
         let author = u.input.author.as_str();
         let root = match &u.body {
@@ -2759,6 +2759,9 @@ impl Writer {
                         .execute(&mut *conn)
                         .await?;
                 }
+            }
+            Body::Post(p) if live && Utc::now().signed_duration_since(p.created_at) <= self.subscribed_post_max_age => {
+                insert_subscribed_post(conn, TABLE, author, &u.uri, &u.cid, p.reply_parent.is_some(), p.created_at, root).await?;
             }
             _ => {}
         }
@@ -4764,13 +4767,18 @@ async fn insert_via_notification_into(
 /// - the subscription is older than the post, at the second precision
 ///   clients stamp `createdAt` with: one made during the post's second
 ///   counts;
-/// - the author has been backfilled once, so its declaration is stored if
-///   it has one;
+/// - the author has been backfilled once (a restored account outside S by
+///   its own job, which leaves no `sync_state` row), so its declaration is
+///   stored if it has one;
 /// - the author's declaration still allows the subscriber (no record means
 ///   followers; a subscriber it refuses is skipped and its row is kept);
 /// - no other notification for this record went to that member.
+///
+/// Into `table`: `notifications`, or Refract's `refract_notifications`.
+#[allow(clippy::too_many_arguments)]
 async fn insert_subscribed_post(
     conn: &mut PgConnection,
+    table: &str,
     author: &str,
     record_uri: &str,
     record_cid: &str,
@@ -4778,8 +4786,8 @@ async fn insert_subscribed_post(
     created_at: DateTime<Utc>,
     record_root: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO notifications (recipient_did, author_did, reason, record_uri, record_cid) \
+    sqlx::query(&format!(
+        "INSERT INTO {table} (recipient_did, author_did, reason, record_uri, record_cid) \
          SELECT s.subscriber_did, $1, 'subscribed-post', $2, $3 \
          FROM activity_subscriptions s \
          CROSS JOIN (SELECT COALESCE((SELECT r.allow_subscriptions FROM actor_self_records r, dids rd \
@@ -4789,17 +4797,18 @@ async fn insert_subscribed_post(
            AND CASE WHEN $4 THEN s.reply ELSE s.post END \
            AND s.created_at < date_trunc('second', $5::timestamptz) + interval '1 second' \
            AND EXISTS (SELECT 1 FROM members m WHERE m.did = s.subscriber_did) \
-           AND EXISTS (SELECT 1 FROM sync_state y WHERE y.did = $1 AND y.last_resync_at IS NOT NULL) \
+           AND (EXISTS (SELECT 1 FROM sync_state y WHERE y.did = $1 AND y.last_resync_at IS NOT NULL) \
+                OR EXISTS (SELECT 1 FROM backfill_jobs j WHERE j.did = $1 AND j.depth = 'refract' AND j.state = 'done')) \
            AND d.allow IN ('followers', 'mutuals') \
            AND EXISTS (SELECT 1 FROM follows f WHERE f.author = (SELECT fa.id FROM dids fa WHERE fa.did = s.subscriber_did) \
                        AND f.subject = (SELECT fs.id FROM dids fs WHERE fs.did = $1)) \
            AND (d.allow <> 'mutuals' \
                 OR EXISTS (SELECT 1 FROM follows f WHERE f.author = (SELECT fa.id FROM dids fa WHERE fa.did = $1) \
                            AND f.subject = (SELECT fs.id FROM dids fs WHERE fs.did = s.subscriber_did))) \
-           AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.recipient_did = s.subscriber_did AND n.record_uri = $2) \
+           AND NOT EXISTS (SELECT 1 FROM {table} n WHERE n.recipient_did = s.subscriber_did AND n.record_uri = $2) \
            AND NOT EXISTS (SELECT 1 FROM thread_mutes t WHERE t.viewer_did = s.subscriber_did AND t.root_uri IN ($2, $6::text)) \
-         ON CONFLICT DO NOTHING",
-    )
+         ON CONFLICT DO NOTHING"
+    ))
     .bind(author)
     .bind(record_uri)
     .bind(record_cid)

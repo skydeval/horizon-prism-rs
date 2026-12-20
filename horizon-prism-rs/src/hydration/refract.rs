@@ -272,7 +272,11 @@ impl Hydrator {
                     && after.listable(u)
                     && !after.blocked(uri_author(u).unwrap_or_default())
                 {
-                    fetched.insert(u.to_string(), v.clone());
+                    // An AppView's `getPosts` sends no `$type`; a reply ref
+                    // is a union and needs it.
+                    let mut view = v.clone();
+                    view["$type"] = json!("app.bsky.feed.defs#postView");
+                    fetched.insert(u.to_string(), view);
                 }
             }
         }
@@ -426,6 +430,32 @@ pub(super) fn view_record(post: &Value) -> Value {
     }
     v
 }
+
+/// What `refract.getEngagement` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngagementKind {
+    Like,
+    Repost,
+    Quote,
+    Follow,
+}
+
+impl EngagementKind {
+    /// The `kind` parameter read; `None` for any other value.
+    #[must_use]
+    pub fn parse(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "like" => Self::Like,
+            "repost" => Self::Repost,
+            "quote" => Self::Quote,
+            "follow" => Self::Follow,
+            _ => return None,
+        })
+    }
+}
+
+/// One record of an engagement page: its author, its URI, its `created_at`.
+pub type EngagementRow = (String, String, chrono::DateTime<chrono::Utc>);
 
 /// The longest `q` the Refract actor searches take, in characters.
 pub const SEARCH_Q_MAX: usize = 100;
@@ -633,6 +663,116 @@ impl Hydrator {
         .await?;
         let next = (items.len() == usize::try_from(limit).unwrap_or(usize::MAX)).then(|| items.last().map(|i| local_cursor(i.sort_at, &i.uri))).flatten();
         Ok((items, next))
+    }
+
+    /// A page of `refract.getEngagement`: the records of `kind` by DIDs in
+    /// `restored` that name `subject` (a record's URI, or for a follow the
+    /// account's DID), newest first, as `(author, record URI, created_at)`;
+    /// and the next cursor. An account is listed once, at its newest like,
+    /// repost or follow of the subject; every quoting post is listed.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn refract_engagement_rows(
+        &self,
+        kind: EngagementKind,
+        subject: &str,
+        restored: &[String],
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<(Vec<EngagementRow>, Option<String>), sqlx::Error> {
+        use crate::db::ids::{COLL_LIKE, COLL_POST, COLL_REPOST};
+        let (table, coll) = match kind {
+            EngagementKind::Like => ("likes", COLL_LIKE),
+            EngagementKind::Repost => ("reposts", COLL_REPOST),
+            EngagementKind::Quote => ("posts", COLL_POST),
+            EngagementKind::Follow => ("follows", 4),
+        };
+        // The subject's key is read first and written into the query as
+        // integers, so the planner sees how many rows it names.
+        let names = if kind == EngagementKind::Follow {
+            let id: Option<i32> = sqlx::query_scalar("SELECT id FROM dids WHERE did = $1").bind(subject).fetch_optional(self.pool()).await?;
+            let Some(id) = id else {
+                return Ok((Vec::new(), None));
+            };
+            format!("subject = {id}")
+        } else {
+            let Some((author, subj_coll, rkey)) = self.whole_key(subject).await? else {
+                return Ok((Vec::new(), None));
+            };
+            let slot = if kind == EngagementKind::Quote { "quote" } else { "subj" };
+            format!("{slot}_author = {author} AND t.{slot}_rkey = {rkey} AND t.{slot}_coll = {subj_coll}")
+        };
+        let once = if kind == EngagementKind::Quote {
+            String::new()
+        } else {
+            let same = names.replace("t.", "x.");
+            format!("AND NOT EXISTS (SELECT 1 FROM {table} x WHERE x.author = t.author AND x.{same} AND (x.created_at, x.rkey) > (t.created_at, t.rkey))")
+        };
+        let (at, after) = parse_local_cursor(cursor);
+        let rows: Vec<EngagementRow> = sqlx::query_as(&format!(
+            "SELECT d.did, at_uri(t.author, {coll}::smallint, t.rkey), t.created_at \
+             FROM {table} t JOIN dids d ON d.id = t.author \
+             WHERE t.{names} AND t.author = ANY(ARRAY(SELECT id FROM dids WHERE did = ANY($1))) {once} \
+               AND ($2::timestamptz IS NULL OR (t.created_at, t.author, t.rkey) < ($2, \
+                    COALESCE((SELECT k.author FROM ref_of($3) k), '-2147483648'::integer), \
+                    COALESCE((SELECT k.rkey FROM ref_of($3) k), '-9223372036854775808'::bigint))) \
+             ORDER BY t.created_at DESC, t.author DESC, t.rkey DESC LIMIT $4"
+        ))
+        .bind(restored)
+        .bind(at)
+        .bind(after.unwrap_or_default())
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await?;
+        let next = (rows.len() == usize::try_from(limit).unwrap_or(usize::MAX)).then(|| rows.last().map(|(_, u, t)| local_cursor(*t, u))).flatten();
+        Ok((rows, next))
+    }
+
+    /// The body of `refract.getEngagement` for `rows`: `items` (who, when
+    /// and the record) for likes, reposts and follows; `posts` for quotes.
+    /// Less what the moderation gate hides and the accounts blocked either
+    /// way.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn refract_engagement(
+        &self,
+        viewer: &Viewer,
+        req: &Requester,
+        kind: EngagementKind,
+        rows: &[EngagementRow],
+        cursor: Option<&str>,
+        withheld: &[(String, &'static str)],
+    ) -> Result<PublicEmit<Value>, HydrationError> {
+        let held: Vec<Value> = withheld.iter().map(|(id, reason)| json!({"id": id, "reason": reason})).collect();
+        let mut out = json!({"withheld": held});
+        if kind == EngagementKind::Quote {
+            let uris: Vec<String> = rows.iter().map(|(_, u, _)| u.clone()).collect();
+            let ctx = self.post_context_for(Some(viewer), req, &uris, CountMode::List, &[], &[]).await?;
+            let posts: Vec<Value> = rows
+                .iter()
+                .filter(|(did, u, _)| ctx.gates.get(u).is_none_or(|g| g.listable()) && !ctx.profiles.viewer.blocked_either_way(did))
+                .filter_map(|(_, u, _)| ctx.post_view(u))
+                .collect();
+            out["posts"] = Value::Array(posts);
+        } else {
+            let dids: Vec<String> = rows.iter().map(|(d, ..)| d.clone()).collect();
+            let gates = self.gate_many(req, &dids).await?;
+            let ctx = self.profile_context(viewer, req, &dids, None, super::Tiers::List).await?;
+            let items: Vec<Value> = rows
+                .iter()
+                .filter(|(did, ..)| !gates.get(did).is_some_and(|g| g.is_hidden()) && !ctx.viewer.blocked_either_way(did))
+                .map(|(did, uri, at)| json!({"uri": uri, "indexedAt": ts(*at), "actor": ctx.view(did, ProfileKind::View)}))
+                .collect();
+            out["items"] = Value::Array(items);
+        }
+        if let Some(c) = cursor {
+            out["cursor"] = json!(c);
+        }
+        Ok(Self::emit(out))
     }
 
     /// A page of the Refract actor searches: the DIDs of `restored` whose

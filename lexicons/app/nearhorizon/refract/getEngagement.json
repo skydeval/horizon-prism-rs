@@ -1,0 +1,129 @@
+{
+  "lexicon": 1,
+  "id": "app.nearhorizon.refract.getEngagement",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Only the accounts this AppView serves for a listed community among those that liked, reposted or follow a subject, or their posts quoting it, newest first. The subject is any account's. An account is listed once for likes, reposts and follows. An account the moderation gate hides and one the caller blocks or is blocked by are left out after the page is cut, so a page can be short and still carry a cursor. A visitor blocked either way by the subject's account gets an empty page. Any signed-in caller.",
+      "parameters": {
+        "type": "params",
+        "required": [
+          "subject",
+          "kind"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "For like, repost and quote, the record's at-uri, its authority a DID. For follow, the account, by DID or handle."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "like",
+              "repost",
+              "quote",
+              "follow"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "servedAs": {
+              "type": "string",
+              "knownValues": [
+                "member",
+                "visitor"
+              ],
+              "description": "The form this answer was served in: `member` (a ready member, with its stored viewer state) or `visitor` (anyone else)."
+            },
+            "viewerChecked": {
+              "type": "ref",
+              "ref": "app.nearhorizon.refract.defs#viewerChecked"
+            },
+            "withheld": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "app.nearhorizon.refract.defs#withheld"
+              },
+              "description": "Accounts of this page held back for a reason that is not final: `unanswered`, a visitor's block check with the account got no answer."
+            },
+            "cursor": {
+              "type": "string"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#item"
+              },
+              "description": "Present for like, repost and follow."
+            },
+            "posts": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "app.bsky.feed.defs#postView"
+              },
+              "description": "Present for quote."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "NotEnabled"
+        },
+        {
+          "name": "AuthRequired"
+        },
+        {
+          "name": "InvalidToken"
+        },
+        {
+          "name": "RateLimitExceeded"
+        },
+        {
+          "name": "InvalidRequest",
+          "description": "kind is not one of the four, subject is malformed, or the account does not resolve."
+        }
+      ]
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "uri",
+        "indexedAt",
+        "actor"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "The like, repost or follow record."
+        },
+        "indexedAt": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "actor": {
+          "type": "ref",
+          "ref": "app.bsky.actor.defs#profileView"
+        }
+      }
+    }
+  }
+}

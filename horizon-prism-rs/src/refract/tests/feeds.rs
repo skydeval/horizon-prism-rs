@@ -69,6 +69,9 @@ async fn t8o_t8u_author_feed() {
     assert!(!all.to_string().contains("3kgone"), "an unfetchable subject drops the repost");
     let reply = items.iter().find(|i| i["post"]["uri"].as_str().is_some_and(|u| u.ends_with("3kreply"))).expect("reply");
     assert_eq!(reply["reply"]["parent"]["record"]["text"], "upstream");
+    for slot in ["root", "parent"] {
+        assert_eq!(reply["reply"][slot]["$type"], "app.bsky.feed.defs#postView", "{slot}: a fetched view is tagged");
+    }
     let image = items.iter().find(|i| i["post"]["uri"].as_str().is_some_and(|u| u.ends_with("3kp00"))).expect("image");
     assert!(image["post"]["embed"]["images"][0]["thumb"].as_str().expect("thumb").starts_with("https://pds.example.com/"), "{image}");
     assert_eq!(image["post"]["restored"]["community"], "community-a");

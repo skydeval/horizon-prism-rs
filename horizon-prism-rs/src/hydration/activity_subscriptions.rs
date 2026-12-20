@@ -4,7 +4,7 @@
 //!
 //! - Turning a subscription off always works: no check, no readiness.
 //! - Turning one on needs a ready member, a subject this AppView indexes
-//!   (in scope), room under the member's cap, and the subject's permission:
+//!   (in scope, or restored), room under the member's cap, and the subject's permission:
 //!   its `app.bsky.notification.declaration`, where no record means
 //!   "followers".
 //! - No fetch is made for the declaration. A subject whose declaration is
@@ -64,6 +64,13 @@ impl Hydrator {
         })
     }
 
+    /// Whether `subject`'s new posts are stored here as they come: it is
+    /// in S, or restored.
+    async fn subscribable(&self, subject: &str) -> bool {
+        let scope = self.scope().read_guard().await;
+        scope.in_scope(subject) || scope.is_restored(subject)
+    }
+
     /// `app.bsky.notification.putActivitySubscription`.
     ///
     /// # Errors
@@ -92,7 +99,7 @@ impl Hydrator {
         if !viewer.hydrate {
             return Ok(Err(ViewError::not_ready_for(self.pool(), viewer.did.as_deref(), self.reindex_retry_secs()).await?));
         }
-        if !self.in_scope(subject).await {
+        if !self.subscribable(subject).await {
             metrics::counter!(METRIC_OUT_OF_SCOPE, "action" => "rejected").increment(1);
             return Ok(Err(invalid(
                 "this account is not indexed by this service's community, so a subscription would never notify",
@@ -117,7 +124,7 @@ impl Hydrator {
         // guard, either sees the row or runs first, and then this request
         // finds the subject gone.
         let guard = self.scope().read_guard().await;
-        if !guard.in_scope(subject) {
+        if !(guard.in_scope(subject) || guard.is_restored(subject)) {
             drop(guard);
             metrics::counter!(METRIC_OUT_OF_SCOPE, "action" => "rejected").increment(1);
             return Ok(Err(invalid(
@@ -199,6 +206,7 @@ mod tests {
     const CAROL: &str = "did:plc:cccccccccccccccccccccccc";
     const DAVE: &str = "did:plc:dddddddddddddddddddddddd";
     const OUTSIDE: &str = "did:plc:oooooooooooooooooooooooo";
+    const RESTORED: &str = "did:plc:rrrrrrrrrrrrrrrrrrrrrrrr";
 
     /// B-43, B-75: the checks of `putActivitySubscription`, and the listing.
     #[tokio::test]
@@ -214,6 +222,7 @@ mod tests {
         for d in [ME, BOB, CAROL, DAVE] {
             sets.scope.insert(d.into());
         }
+        std::sync::Arc::make_mut(&mut sets.restored).insert(RESTORED.into(), "community-a".into());
         let h = hydrator(p, sets);
         let me = Viewer {
             did: Some(ME.into()),
@@ -242,6 +251,8 @@ mod tests {
         assert_eq!(refused(put(ME, true, false).await), "InvalidRequest");
         assert_eq!(refused(put("bob.test", true, false).await), "InvalidRequest");
         assert!(put(OUTSIDE, true, false).await.expect_err("outside").message.contains("not indexed"));
+        // A restored account outside S passes the scope check.
+        assert!(put(RESTORED, true, false).await.expect_err("not followed").message.contains("does not allow"));
         // No declaration means followers: refused until the member follows.
         assert_eq!(refused(put(BOB, true, false).await), "InvalidRequest");
         follow(ME, BOB).await;

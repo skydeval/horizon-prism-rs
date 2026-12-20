@@ -41,6 +41,11 @@ released.
   Bans page, after an inline Confirm, or with `admin refract end`. A
   removed account is not added again by discovery; adding it back (Add
   back, or `admin refract check`) clears that. **Upgrade:** migration 0124.
+- `app.nearhorizon.refract.getEngagement`: the restored accounts among the
+  likes, reposts, quotes or followers of any subject. `getMembership` lists
+  `refract.engagement` while Refract is on.
+- `refract.listNotifications` includes `subscribed-post`: new posts by a
+  restored account a member subscribed to.
 
 ### Changed
 

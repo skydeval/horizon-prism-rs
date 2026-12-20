@@ -847,6 +847,7 @@ pub(crate) async fn sweep_subscriptions(pool: &PgPool) -> Result<u64, sqlx::Erro
             "DELETE FROM activity_subscriptions a WHERE a.ctid IN ( \
                SELECT a2.ctid FROM activity_subscriptions a2 \
                WHERE NOT EXISTS (SELECT 1 FROM scope_dids s WHERE s.did = a2.subject_did) \
+                 AND NOT EXISTS (SELECT 1 FROM refract_dids r WHERE r.did = a2.subject_did AND r.state IN ('restored', 'grace', 'ending')) \
                LIMIT 10000)",
         )
         .execute(pool)
@@ -1304,7 +1305,13 @@ mod tests {
                 .execute(&db.pool)
                 .await
                 .expect("insert scope");
-            for subject in [DID, gone] {
+            let restored = "did:plc:rrrrrrrrrrrrrrrrrrrrrrrr";
+            sqlx::query("INSERT INTO refract_dids (did, community, pds_host, state, source) VALUES ($1, 'community-a', '127.0.0.1', 'restored', 'fill')")
+                .bind(restored)
+                .execute(&db.pool)
+                .await
+                .expect("restored");
+            for subject in [DID, gone, restored] {
                 sqlx::query("INSERT INTO activity_subscriptions (subscriber_did, subject_did, post, reply) VALUES ('did:plc:m', $1, true, false)")
                     .bind(subject)
                     .execute(&db.pool)
@@ -1313,11 +1320,12 @@ mod tests {
             }
             let report = run_public(&db.pool).await;
             assert!(report.deleted.contains(&("activity_subscriptions", 1)));
-            let left: Vec<String> = sqlx::query_scalar("SELECT subject_did FROM activity_subscriptions")
+            let left: Vec<String> = sqlx::query_scalar("SELECT subject_did FROM activity_subscriptions ORDER BY (subject_did = $1) DESC")
+                .bind(DID)
                 .fetch_all(&db.pool)
                 .await
                 .expect("left");
-            assert_eq!(left, [DID]);
+            assert_eq!(left, [DID, restored], "a restored account outside S keeps its subscribers");
             db.drop_db().await;
         }
 

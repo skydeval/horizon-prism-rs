@@ -112,6 +112,49 @@ async fn t11_written_from_the_stream_and_read_by_members() {
     db.drop_db().await;
 }
 
+/// A member subscribed to a restored account is told of its new posts: not
+/// of a reply it did not ask for, an old post, or a backfilled one, nor
+/// once it stops following the account.
+#[tokio::test]
+async fn subscribed_posts_of_a_restored_account() {
+    let Some(db) = fresh_db("refract_notifications_subscribed").await else {
+        return;
+    };
+    let p = &db.pool;
+    let w = writer(p, sets(PublicMode::Off));
+    for sql in [
+        format!("INSERT INTO members (did, source, ready_at) VALUES ('{MEMBER}', 'admin', now())"),
+        format!("INSERT INTO backfill_jobs (did, depth, state) VALUES ('{SUBJECT}', 'refract', 'done')"),
+        format!("INSERT INTO activity_subscriptions (subscriber_did, subject_did, post, reply, created_at) VALUES ('{MEMBER}', '{SUBJECT}', true, false, now() - interval '1 hour')"),
+    ] {
+        sqlx::query(&sql).execute(p).await.expect("setup");
+    }
+    crate::test_support::graph::follow(p, MEMBER, SUBJECT, "3kfollowing").await;
+    let new = |rkey: &str, at: chrono::DateTime<chrono::Utc>| {
+        create("app.bsky.feed.post", rkey, json!({"$type": "app.bsky.feed.post", "text": "hi", "createdAt": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)}))
+    };
+    let now = chrono::Utc::now();
+    let other = format!("at://{SUBJECT}/app.bsky.feed.post/3kfresh");
+    let mut reply = new("3kreply", now);
+    if let Some(r) = reply.record.as_mut() {
+        r["reply"] = json!({"root": {"uri": other, "cid": CID}, "parent": {"uri": other, "cid": CID}});
+    }
+    w.apply(SUBJECT, "3krev2222222a", &[new("3kfresh", now), new("3kold", now - chrono::TimeDelta::days(30)), reply], options(WriteSource::Firehose)).await.expect("apply");
+    w.apply(SUBJECT, "3krev2222222b", &[new("3kfilled", now)], options(WriteSource::Backfill)).await.expect("backfill");
+    let told = || async {
+        sqlx::query_scalar::<_, String>("SELECT record_uri FROM refract_notifications WHERE reason = 'subscribed-post' ORDER BY id").fetch_all(p).await.expect("told")
+    };
+    assert_eq!(told().await, std::slice::from_ref(&other));
+    assert_eq!(count(p, "SELECT count(*) FROM notifications").await, 0);
+    let h = hydrator_with(p, sets(PublicMode::Off), Arc::new(FixedUpstream::default()));
+    let got = list(&h, &Viewer { did: Some(MEMBER.into()), hydrate: true }, true).await;
+    assert_eq!(got["notifications"][0]["reason"], "subscribed-post", "{got}");
+    sqlx::query("DELETE FROM follows").execute(p).await.expect("unfollow");
+    w.apply(SUBJECT, "3krev2222222c", &[new("3kafter", now)], options(WriteSource::Firehose)).await.expect("apply");
+    assert_eq!(told().await, [other], "not while the member does not follow it");
+    db.drop_db().await;
+}
+
 /// T-11b: a record with a gone label, or an author pending removal, is left
 /// out of the list (the gate) and of the count (SQL).
 #[tokio::test]
