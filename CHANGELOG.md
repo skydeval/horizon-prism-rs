@@ -48,6 +48,12 @@ released.
   posts. `getMembership` lists `refract.searchPosts` while Refract is on.
 - `refract.listNotifications` includes `subscribed-post`: new posts by a
   restored account a member subscribed to.
+- Operators can ban servers, domains and IP ranges (`pds.example.social`,
+  `*.example.social`, `203.0.113.0/24`): their accounts, connections to and
+  from them, and posts linking to them. An account ban can also block, for a
+  limited time, the addresses the account used when calling Prism directly.
+  Prism keeps those addresses for 30 days after last use, only for this. The
+  Bans and Blocks pages show the operator's own bans first.
 
 ### Changed
 

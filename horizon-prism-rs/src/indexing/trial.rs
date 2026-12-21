@@ -715,6 +715,11 @@ pub fn class_of(table: &str) -> Option<Class> {
         // Poll notifications and their seen times, and public posts' links
         // to their polls: whatever the breadth.
         "nearhorizon_poll_notifications" | "nearhorizon_poll_notification_seen" | "nearhorizon_poll_links" => Class::ModeIndependent,
+        // Host bans, the accounts they cover, remembered addresses and
+        // flagged returns: the operator's, whatever the breadth.
+        "host_bans" | "host_banned_dids" | "host_banned_accounts" | "caller_addresses" | "returning_accounts" => Class::ModeIndependent,
+        // PDS hosts' addresses, resolved again whenever needed.
+        "pds_host_addresses" => Class::Cache,
         // The moderation services' tables, likewise.
         _ if crate::moderation::TABLES.contains(&table) => Class::ModeIndependent,
         _ if prefixed.iter().any(|p| table.starts_with(p)) => Class::ModeIndependent,

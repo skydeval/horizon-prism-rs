@@ -339,6 +339,19 @@ pub async fn run() -> Result<Stopped, StartupError> {
         .load_full(&pool, &cfg.file.full, &cfg.file.firehose.relay_labels.values().cloned().collect::<Vec<_>>())
         .await
         .map_err(|e| StartupError::new(1, format!("loading full indexing's sets: {e}")))?;
+    // Host bans: the process's set, loaded before the first writer or
+    // fetch; its banned accounts are the scope sets' own. Not loaded,
+    // nothing banned could be refused, so the start stops.
+    let host_bans = crate::host_bans::HostBans::global().clone();
+    host_bans.attach_dids(scope.host_banned());
+    host_bans.reload(&pool).await.map_err(|e| StartupError::new(1, format!("loading the host bans: {e}")))?;
+    let host_ban_deps = crate::host_bans::HostBanDeps {
+        bans: host_bans.clone(),
+        lookup: Some(nets.internal().lookup()),
+        trusted_proxy: Some(cfg.file.http.trusted_proxy),
+        settings: cfg.file.host_bans.clone(),
+    };
+    let host_ban_upkeep = crate::host_bans::spawn_upkeep(pool.clone(), host_ban_deps.clone(), crate::host_bans::services_of(&cfg.file));
     if !crate::aggregations::policy::grows_on_interaction(cfg.file.scope.policy) {
         tracing::info!(
             event = "scope_windows_unused",
@@ -359,6 +372,18 @@ pub async fn run() -> Result<Stopped, StartupError> {
     let policy: Arc<dyn PersistencePolicy> = Arc::new(scope.clone());
     // Internal by default; each request-path user takes its own view.
     let resolver = IdentityResolver::new(nets.clone(), pool.clone(), IdentitySettings::from_app(&cfg), policy, Intent::Internal);
+    // Host bans read callers Prism has not stored from the identity cache,
+    // and remember direct callers' addresses for account bans.
+    host_bans.set_identity(resolver.cache().clone());
+    host_bans.set_lookup(nets.internal().lookup());
+    let (recorder, recorded) = crate::host_bans::addresses::Recorder::new();
+    host_bans.set_recorder(recorder.clone());
+    let host_ban_writer = crate::host_bans::addresses::spawn_writer(
+        crate::host_bans::addresses::WriterDeps { pool: pool.clone(), bans: host_bans.clone(), lookup: Some(nets.internal().lookup()), identity: Some(resolver.cache().clone()) },
+        cfg.file.host_bans.clone(),
+        recorder,
+        recorded,
+    );
     // Refract's startup (refract design §4.2): the config task's clearing
     // commits, then its in-memory sets are loaded, before the first writer.
     crate::refract::Refract::new(
@@ -484,6 +509,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
             max_items: cfg.file.lists.subscribed_max_items,
             tombstones_max_per_owner: cfg.file.lists.subscription_tombstones_max_per_owner,
         });
+    // An account a recompute unbans gets its jobs again through this writer.
+    host_bans.set_refiller(writer.clone(), cfg.file.lists.sync_min_interval_secs);
     let purger = Purger::new(pool.clone(), scope.clone(), Arc::clone(&private))
         .with_sync_min_interval_secs(cfg.file.lists.sync_min_interval_secs)
         .with_applier(applier.clone())
@@ -501,6 +528,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
         takedown_reconciler.copies().set_feed(hub.tap());
     }
     tasks.extend(system_accounts_catch_up);
+    tasks.push(host_ban_upkeep);
+    tasks.push(host_ban_writer);
     if let Some(task) = public_task {
         tasks.push(public.spawn(task));
     }
@@ -1184,6 +1213,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             },
             refract: Some(refract.clone()),
             labels: crate::admin_executor::LabelDeps { service: label_service.clone() },
+            host_bans: host_ban_deps.clone(),
         })
         .spawn(),
     );

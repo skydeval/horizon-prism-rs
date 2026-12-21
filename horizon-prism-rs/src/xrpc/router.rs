@@ -94,6 +94,10 @@ async fn global_limit(
     let exempt = (request.uri().path() == HEALTH_PATH && matches!(*request.method(), Method::GET | Method::HEAD))
         || crate::private_tier::umbrae::routes::notify_exempt(request.method(), request.uri().path());
     if exempt {
+        // A request from an account ban's address never reaches a handler.
+        if request.extensions().get::<crate::host_bans::inbound::MarkedFrom>().is_some() {
+            return crate::host_bans::inbound::refusal(request.uri().path());
+        }
         return next.run(request).await;
     }
     let ip = request_ip(&s, &headers, peer);
@@ -128,8 +132,38 @@ async fn global_limit(
         ChargeKey::Ip(key) => s.limits.check_ip(Class::Global, *key),
     };
     match charged {
-        Ok(()) => backstop::scope(selected, next.run(request)).await,
+        // A request from an account ban's address, charged: its token is
+        // checked here and it is refused; no handler runs.
+        Ok(()) => match request.extensions().get::<crate::host_bans::inbound::MarkedFrom>().cloned() {
+            Some(marked) => {
+                let path = request.uri().path().to_string();
+                backstop::scope(selected, async move { crate::host_bans::inbound::check_marked(&s, crate::host_bans::HostBans::global(), &marked, &headers, &path).await }).await
+            }
+            None => backstop::scope(selected, next.run(request)).await,
+        },
         Err(limited) => XrpcError::from(limited).into_response(),
+    }
+}
+
+/// Requests from addresses a host ban blocks: inside
+/// CORS, outside the global limit; the health path is exempt.
+async fn address_block(State(s): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, mut request: Request, next: Next) -> Response {
+    use crate::host_bans::inbound::{MarkedFrom, Verdict, refusal, verdict};
+    if request.uri().path() == HEALTH_PATH {
+        return next.run(request).await;
+    }
+    let bans = crate::host_bans::HostBans::global();
+    let ip = request_ip(&s, &headers, peer);
+    match verdict(bans, ip, headers.contains_key(AUTHORIZATION)) {
+        Verdict::Pass => next.run(request).await,
+        Verdict::Refuse => {
+            bans.refused(crate::host_bans::Refused::Inbound);
+            refusal(request.uri().path())
+        }
+        Verdict::Mark(banned) => {
+            request.extensions_mut().insert(MarkedFrom(banned));
+            next.run(request).await
+        }
     }
 }
 
@@ -278,7 +312,8 @@ pub fn finalize_with(routes: Router, state: AppState, cfg: FinalConfig, usage: U
         .layer(middleware::from_fn(requested_labelers))
         .layer(middleware::from_fn_with_state(cfg, finish))
         .layer(middleware::from_fn_with_state(gate, public_gate))
-        .layer(middleware::from_fn_with_state(state, global_limit))
+        .layer(middleware::from_fn_with_state(state.clone(), global_limit))
+        .layer(middleware::from_fn_with_state(state, address_block))
         .layer(middleware::from_fn_with_state(usage, crate::admin::usage::count))
         .layer(cors())
 }

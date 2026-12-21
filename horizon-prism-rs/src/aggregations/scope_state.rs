@@ -86,6 +86,11 @@ pub struct ScopeSets {
     /// refuses. Set only under the write guard, through
     /// [`ScopeState::set_takedowns`], which keeps the mirror in step.
     pub takedowns: Arc<Takedowns>,
+    /// The accounts a host ban covers, whose creates and updates are not
+    /// admitted: shared by every snapshot and with `host_bans::HostBans`,
+    /// changed without the scope lock after the write that changes
+    /// `host_banned_accounts` commits.
+    pub host_banned: Arc<ExcludedSet>,
     /// What full indexing admits: the enabled groups, and the accounts
     /// excluded after their Refract restoration ended.
     pub full: FullSets,
@@ -335,6 +340,9 @@ pub struct ScopeState {
     trial_exit_mirror: Arc<std::sync::atomic::AtomicBool>,
     /// A full trial's counters, which writers add to.
     trial_counters: Arc<crate::indexing::trial::TrialCounters>,
+    /// `ScopeSets.host_banned`, the same shared set, readable without the
+    /// guard.
+    host_banned: Arc<ExcludedSet>,
 }
 
 impl ScopeState {
@@ -343,7 +351,9 @@ impl ScopeState {
         let mirror = AtomicU8::new(sets.public.mode.as_u8());
         let takedown_mirror = Mirror::new(Arc::clone(&sets.takedowns));
         let breadth = AtomicU8::new(sets.public.breadth.as_u8());
+        let host_banned = Arc::clone(&sets.host_banned);
         Self {
+            host_banned,
             sets: Arc::new(RwLock::new(sets)),
             policy,
             max_follow_scope_per_member,
@@ -355,6 +365,13 @@ impl ScopeState {
             trial_exit_mirror: Arc::default(),
             trial_counters: Arc::default(),
         }
+    }
+
+    /// The accounts a host ban covers, read without the guard: the set
+    /// `ScopeSets.host_banned` shares.
+    #[must_use]
+    pub fn host_banned(&self) -> Arc<ExcludedSet> {
+        Arc::clone(&self.host_banned)
     }
 
     fn touched_set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
@@ -657,6 +674,8 @@ impl ScopeState {
         fresh.refract_hidden = Arc::clone(&sets.refract_hidden);
         // Takedowns too are applied in commit order under the guard.
         fresh.takedowns = Arc::clone(&sets.takedowns);
+        // The banned accounts' set is shared with the host bans: kept.
+        fresh.host_banned = Arc::clone(&sets.host_banned);
         *sets = fresh;
         Ok(())
     }
@@ -723,6 +742,12 @@ async fn load_sets(pool: &PgPool, private: &dyn PrivateTier) -> Result<ScopeSets
         candidates: HashMap::new(),
         refract_hidden: Arc::default(),
         takedowns: Arc::new(crate::moderation::takedowns::load(pool).await?),
+        host_banned: {
+            let banned: Vec<String> = sqlx::query_scalar("SELECT did FROM host_banned_accounts").fetch_all(pool).await?;
+            let set = ExcludedSet::default();
+            set.replace(banned.into_iter().collect());
+            Arc::new(set)
+        },
         full: FullSets::default(),
         trial: None,
     };

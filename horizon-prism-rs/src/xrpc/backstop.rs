@@ -422,6 +422,9 @@ pub struct Selected {
     /// attached one for a ready-member viewer (design-v3 §5.14.5). Empty
     /// for every other request, which then makes no lookup.
     farsight: Arc<OnceLock<Lookup>>,
+    /// The request's client address (`rate_limit::client_ip`), set for
+    /// every selection: what host bans remember a direct caller by.
+    client_ip: Option<IpAddr>,
 }
 
 impl Selected {
@@ -432,6 +435,7 @@ impl Selected {
             req: Requester::new(ChargeKey::ip(ip)),
             pre: None,
             farsight: Arc::default(),
+            client_ip: Some(ip),
         }
     }
 
@@ -444,6 +448,7 @@ impl Selected {
             req: Requester::new(ChargeKey::ip(ip)),
             pre: Some(Arc::new((authorization.to_string(), caller))),
             farsight: Arc::default(),
+            client_ip: Some(ip),
         }
     }
 
@@ -456,6 +461,12 @@ impl Selected {
     #[must_use]
     pub fn farsight(&self) -> Option<Lookup> {
         self.farsight.get().cloned()
+    }
+
+    /// The request's client address.
+    #[must_use]
+    pub fn client_ip(&self) -> Option<IpAddr> {
+        self.client_ip
     }
 
     /// The caller the backstop verified `authorization` to, so a handler
@@ -542,6 +553,7 @@ impl Backstop {
                 req: Requester::new(ChargeKey::member(&claims.iss)),
                 pre,
                 farsight: Arc::default(),
+                client_ip: Some(ip),
             })
         };
         match auth.verify_in_memory(authorization, method, &key.doc).await {

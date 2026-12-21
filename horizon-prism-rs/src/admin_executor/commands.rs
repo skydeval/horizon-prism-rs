@@ -159,6 +159,17 @@ pub enum AdminCommand {
     /// member and everyone below them now; with `codes`, their unused codes
     /// invalidated too.
     InvitesDisableBranch { did: String, codes: bool },
+    /// `host ban add`: a host, domain or address range banned here, with
+    /// its switches.
+    HostBanAdd { pattern: String, accounts: bool, connections: bool, links: bool, expires_at: Option<chrono::DateTime<chrono::Utc>>, note: String },
+    /// `host ban remove`: one entry lifted; `expired` when the sweeper
+    /// lifts it at its expiry.
+    HostBanRemove { id: i64, expired: bool },
+    /// `account ban addresses`: the addresses a banned account called from
+    /// directly, blocked for `days`.
+    AccountBanAddresses { did: String, days: u32 },
+    /// `account ban addresses remove`: those blocks lifted.
+    AccountBanAddressesRemove { did: String },
 }
 
 /// The most bonus invites one grant gives.
@@ -257,6 +268,13 @@ impl AdminCommand {
             Self::InvitesInvalidate { did, code } => ("invites invalidate", json!({ "did": did, "code": code })),
             Self::InvitesGrant { did, count } => ("invites grant", json!({ "did": did, "count": count })),
             Self::InvitesDisableBranch { did, codes } => ("invites disable-branch", json!({ "did": did, "codes": codes })),
+            Self::HostBanAdd { pattern, accounts, connections, links, expires_at, note } => (
+                "host ban add",
+                json!({ "pattern": pattern, "accounts": accounts, "connections": connections, "links": links, "expires_at": expires_at.map(|t| t.to_rfc3339()), "note": note }),
+            ),
+            Self::HostBanRemove { id, expired } => ("host ban remove", json!({ "id": id, "expired": expired })),
+            Self::AccountBanAddresses { did, days } => ("account ban addresses", json!({ "did": did, "days": days })),
+            Self::AccountBanAddressesRemove { did } => ("account ban addresses remove", json!({ "did": did })),
         }
     }
 
@@ -497,6 +515,47 @@ impl AdminCommand {
                     .ok_or_else(|| InvalidCommand(format!("{command}: count must be 1 to {MAX_GRANT}")))?,
             },
             "invites disable-branch" => Self::InvitesDisableBranch { did: did()?, codes: args.get("codes").and_then(Value::as_bool).unwrap_or(false) },
+            "host ban add" => {
+                let pattern = s("pattern")?;
+                if crate::host_bans::canonical(&pattern).as_deref() != Some(pattern.as_str()) {
+                    return Err(InvalidCommand(format!("{command}: {pattern:?} is not a host, *.host pattern or address range as stored")));
+                }
+                let flag = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
+                let (accounts, connections, links) = (flag("accounts"), flag("connections"), flag("links"));
+                if !(accounts || connections || links) {
+                    return Err(InvalidCommand(format!("{command}: at least one of accounts, connections and links")));
+                }
+                if links && crate::host_bans::looks_like_address(&pattern) {
+                    return Err(InvalidCommand(format!("{command}: links is for host entries only")));
+                }
+                let expires_at = match args.get("expires_at") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(t)) => Some(
+                        chrono::DateTime::parse_from_rfc3339(t).map_err(|_| InvalidCommand(format!("{command}: expires_at must be an RFC 3339 time")))?.with_timezone(&chrono::Utc),
+                    ),
+                    Some(_) => return Err(InvalidCommand(format!("{command}: expires_at must be a time"))),
+                };
+                let note = match args.get("note") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(Value::String(n)) if n.chars().count() <= MAX_NOTE => n.clone(),
+                    Some(_) => return Err(InvalidCommand(format!("{command}: note must be text of at most {MAX_NOTE} characters"))),
+                };
+                Self::HostBanAdd { pattern, accounts, connections, links, expires_at, note }
+            }
+            "host ban remove" => Self::HostBanRemove {
+                id: args.get("id").and_then(Value::as_i64).filter(|n| *n > 0).ok_or_else(|| InvalidCommand(format!("{command}: id must be an entry's id")))?,
+                expired: args.get("expired").and_then(Value::as_bool).unwrap_or(false),
+            },
+            "account ban addresses" => Self::AccountBanAddresses {
+                did: did()?,
+                days: args
+                    .get("days")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| (1..=3650).contains(n))
+                    .ok_or_else(|| InvalidCommand(format!("{command}: days must be 1 to 3650")))?,
+            },
+            "account ban addresses remove" => Self::AccountBanAddressesRemove { did: did()? },
             other => return Err(InvalidCommand(format!("unknown command {other:?}"))),
         })
     }
@@ -557,6 +616,12 @@ impl AdminCommand {
             // The raised list holds no record of the account's.
             | Self::RaisedLimitsAdd { .. }
             | Self::RaisedLimitsRemove { .. }
+            // Host bans hold no record of an account's; an account ban's
+            // addresses are the operator's.
+            | Self::HostBanAdd { .. }
+            | Self::HostBanRemove { .. }
+            | Self::AccountBanAddresses { .. }
+            | Self::AccountBanAddressesRemove { .. }
             // A prime writes nothing here, so it waits on no purge.
             | Self::FarsightPrime { .. }
             // Its handler waits on a purge of the viewer itself.
@@ -648,6 +713,8 @@ pub struct Handlers {
     pub refract: Option<crate::refract::Refract>,
     /// The label service, when `moderation.label_service` names one.
     pub labels: LabelDeps,
+    /// Host bans: the set in force, the lookup and `[host_bans]`.
+    pub host_bans: crate::host_bans::HostBanDeps,
 }
 
 /// What the label commands need: the label service, when one is set.
@@ -808,8 +875,140 @@ impl Handlers {
                 .await
                 .map(|b| Outcome::Done(json!({ "did": did, "accounts": b.accounts, "codes": b.codes, "cut": b.cut })))
                 .map_err(|e| e.to_string()),
+            AdminCommand::HostBanAdd { pattern, accounts, connections, links, expires_at, note } => {
+                let switches = crate::host_bans::Switches { accounts: *accounts, connections: *connections, links: *links };
+                self.host_ban_add(pattern, switches, *expires_at, note, actor).await
+            }
+            AdminCommand::HostBanRemove { id, expired } => self.host_ban_remove(*id, *expired).await,
+            AdminCommand::AccountBanAddresses { did, days } => self.account_ban_addresses(did, *days, actor).await,
+            AdminCommand::AccountBanAddressesRemove { did } => self.account_ban_addresses_remove(did).await,
         };
         result.unwrap_or_else(Outcome::Failed)
+    }
+
+    /// `host ban add`: the entry committed, the set
+    /// reloaded so connections and links apply at once, then, with
+    /// **accounts** on, the add job in the background (an address entry's
+    /// PDS hosts resolved first).
+    async fn host_ban_add(&self, pattern: &str, switches: crate::host_bans::Switches, expires_at: Option<chrono::DateTime<chrono::Utc>>, note: &str, actor: &Actor) -> Result<Outcome, String> {
+        use crate::host_bans::{Target, read_target, store};
+        let deps = &self.host_bans;
+        let target = match read_target(pattern) {
+            Ok(t) => t,
+            Err(e) => return Ok(Outcome::Failed(e)),
+        };
+        if let (Target::Address(net), Some(proxy)) = (&target, deps.trusted_proxy)
+            && switches.connections
+            && net.contains(&crate::host_bans::unmap(proxy))
+        {
+            return Ok(Outcome::Failed("This range holds http.trusted_proxy: every request would look blocked. Ban a narrower range.".to_string()));
+        }
+        let new = store::NewEntry { target: target.clone(), switches, note: note.to_string(), added_by: actor.label().to_string(), expires_at, source_did: None };
+        let mut conn = self.pool.acquire().await.map_err(|e| e.to_string())?;
+        let Some(id) = store::insert(&mut conn, &new).await.map_err(|e| e.to_string())? else {
+            return Ok(Outcome::Failed("Already banned; lift it first to change it.".to_string()));
+        };
+        drop(conn);
+        deps.bans.reload(&self.pool).await.map_err(|e| e.to_string())?;
+        if switches.accounts {
+            deps.bans.set_finding(id, true);
+            let (pool, bans, lookup, settings) = (self.pool.clone(), deps.bans.clone(), deps.lookup.clone(), deps.settings.clone());
+            let address = matches!(target, Target::Address(_));
+            tokio::spawn(async move {
+                if address && let Some(lookup) = lookup {
+                    let c = usize::try_from(settings.resolve_concurrency).unwrap_or(16);
+                    if let Err(error) = crate::host_bans::addresses::fill_pds_hosts(&pool, lookup, c, settings.address_refresh_hours).await {
+                        tracing::warn!(event = "host_ban_resolve_failed", %error, "resolving PDS hosts for an address ban failed");
+                    }
+                    let _ = bans.reload(&pool).await;
+                }
+                match store::add_job(&pool, &bans, id).await {
+                    Ok(n) => tracing::info!(event = "host_ban_accounts_found", id, accounts = n, "a host ban's accounts are found"),
+                    Err(error) => {
+                        bans.set_finding(id, false);
+                        tracing::warn!(event = "host_ban_add_job_failed", id, %error, "finding a host ban's accounts failed; the next start tries again");
+                    }
+                }
+            });
+        }
+        tracing::info!(event = "host_ban_added", id, pattern = %new.pattern(), switches = %switches.words(), "a host ban was added");
+        Ok(Outcome::Done(json!({ "id": id, "pattern": new.pattern(), "switches": switches.words(), "finding": switches.accounts })))
+    }
+
+    /// `host ban remove`: the entry and its rows gone, the set reloaded,
+    /// and the accounts left with no ban refilled.
+    async fn host_ban_remove(&self, id: i64, expired: bool) -> Result<Outcome, String> {
+        use crate::host_bans::store;
+        let deps = &self.host_bans;
+        let removed = store::remove(&self.pool, &[id]).await.map_err(|e| e.to_string())?;
+        deps.bans.reload(&self.pool).await.map_err(|e| e.to_string())?;
+        let mut pattern = None;
+        let mut lifted = Vec::new();
+        for r in removed {
+            if let Some(e) = r.entry {
+                pattern = Some((e.pattern, e.source_did));
+            }
+            lifted.extend(r.lifted);
+        }
+        for did in &lifted {
+            deps.bans.patch(did, false);
+        }
+        let refilled = crate::host_bans::refill_lifted(&self.writer, self.sync_min_interval_secs, &lifted).await.map_err(|e| e.to_string())?;
+        let Some((pattern, source)) = pattern else {
+            return Ok(Outcome::Done(json!({ "id": id, "removed": false, "expired": expired })));
+        };
+        tracing::info!(event = "host_ban_lifted", id, pattern = %if source.is_some() { "an address from an account ban".to_string() } else { pattern.clone() }, lifted = lifted.len(), expired, "a host ban was lifted");
+        Ok(Outcome::Done(json!({ "id": id, "removed": true, "pattern": if source.is_some() { Value::Null } else { Value::String(pattern) }, "source_did": source, "lifted": lifted.len(), "refilled": refilled, "expired": expired })))
+    }
+
+    /// `account ban addresses`: one **connections** entry per address
+    /// `did` called from directly, shared ones and the trusted proxy's left
+    /// out, each ending after `days`.
+    async fn account_ban_addresses(&self, did: &str, days: u32, actor: &Actor) -> Result<Outcome, String> {
+        use crate::host_bans::{Switches, Target, addresses, store};
+        let deps = &self.host_bans;
+        let nets = addresses::remembered(&self.pool, did, &deps.settings).await.map_err(|e| e.to_string())?;
+        let expires_at = chrono::Utc::now() + chrono::TimeDelta::days(i64::from(days));
+        let mut blocked = 0u32;
+        let mut skipped = 0u32;
+        let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
+        for net in nets.usable {
+            if deps.trusted_proxy.is_some_and(|p| net.contains(&crate::host_bans::unmap(p))) {
+                skipped += 1;
+                continue;
+            }
+            let new = store::NewEntry {
+                target: Target::Address(net),
+                switches: Switches { connections: true, ..Switches::default() },
+                note: String::new(),
+                added_by: actor.label().to_string(),
+                expires_at: Some(expires_at),
+                source_did: Some(did.to_string()),
+            };
+            if store::insert(&mut tx, &new).await.map_err(|e| e.to_string())?.is_some() {
+                blocked += 1;
+            } else {
+                // Already blocked from this ban: its end moves.
+                sqlx::query("UPDATE host_bans SET expires_at = greatest(expires_at, $3) WHERE source_did = $1 AND pattern = $2")
+                    .bind(did)
+                    .bind(net.to_string())
+                    .bind(expires_at)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().await.map_err(|e| e.to_string())?;
+        deps.bans.reload(&self.pool).await.map_err(|e| e.to_string())?;
+        Ok(Outcome::Done(json!({ "did": did, "blocked": blocked, "shared": nets.shared, "skipped": skipped, "days": days })))
+    }
+
+    /// `account ban addresses remove`: every entry from `did`'s ban gone.
+    async fn account_ban_addresses_remove(&self, did: &str) -> Result<Outcome, String> {
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM host_bans WHERE source_did = $1").bind(did).fetch_all(&self.pool).await.map_err(|e| e.to_string())?;
+        crate::host_bans::store::remove(&self.pool, &ids).await.map_err(|e| e.to_string())?;
+        self.host_bans.bans.reload(&self.pool).await.map_err(|e| e.to_string())?;
+        Ok(Outcome::Done(json!({ "did": did, "lifted": ids.len() })))
     }
 
     /// `settings set` (admin-ui design §8.3): the transaction of

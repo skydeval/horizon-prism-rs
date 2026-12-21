@@ -1,0 +1,48 @@
+{#- Bans · Refract's operator sections (`admin::pages::host_bans`, as
+    `bans` and `add`), above the page break. -#}
+{% import "macros.html" as m %}
+<h2>Banned servers</h2>
+{% call m::refreshed(nav, "host-bans", true) %}{% endcall %}
+<p class="muted">Servers, domains and address ranges whose accounts are taken down here. They follow the server: an account
+that moves away, with a handle that no longer matches, is not banned any more. Nothing is deleted; lifting a ban brings it all back.</p>
+<details class="people" id="host-bans-fold"{% if !bans.servers.is_empty() %} open{% endif %}>
+<summary>Banned servers · {{ bans.servers.len() }}</summary>
+{% if !bans.servers.is_empty() %}<p class="filter"><label for="host-bans-filter">Filter</label> <input type="search" id="host-bans-filter" data-filter="host-bans-rows" spellcheck="false" autocomplete="off"></p>{% endif %}
+<ul class="people" id="host-bans-rows">
+{% for e in bans.servers %}<li data-name="{{ e.pattern }}"><span class="who"><code>{{ e.pattern }}</code> <span class="pill">{{ e.words }}</span> · accounts: {{ e.accounts }} · <span class="muted">by {{ e.by }}, {{ e.when }}{% if !e.expires.is_empty() %}, until {{ e.expires }}{% endif %}</span>{% if !e.note.is_empty() %} · <span class="muted">{{ e.note }}</span>{% endif %}</span><form class="inline" method="post" action="/admin/host-bans/remove">{% call m::meta(nav, "host-bans") %}{% endcall %}<input type="hidden" name="id" value="{{ e.id }}"><button class="secondary" type="submit">Lift…</button></form></li>
+{% else %}<li class="muted">No server is banned.</li>
+{% endfor %}</ul>
+</details>
+{% call m::end_refreshed("host-bans") %}{% endcall %}
+{% include "host_ban_add.html" %}
+
+<h2>Banned accounts</h2>
+{% call m::section(nav, "account-bans") %}{% endcall %}
+<p class="muted">The operator's own account takedowns, the same as the Labels page's. With a label service set up, a ban is sent to it.</p>
+<form class="stack" method="post" action="/admin/account-bans/add">
+{% call m::meta(nav, "account-bans") %}{% endcall %}
+<label for="account-bans-input">Ban an account, by handle or DID</label>
+<input type="text" id="account-bans-input" name="input" value="{{ bans.ban_input }}"{% call m::invalid(nav, "account-bans", "input") %}{% endcall %} placeholder="alice.example.social" spellcheck="false" autocomplete="off" required>
+<label><input type="checkbox" name="addresses"{% if bans.ban_addresses %} checked{% endif %}> Also block the addresses this account used in the last 30 days</label>
+<p class="hint">Mobile carriers and universities share addresses; a block can stop other people too. It ends on its own after {{ bans.days }} days. Shared addresses are never blocked.</p>
+<div class="row"><button type="submit">Ban…</button></div>
+</form>
+<details class="people" id="account-bans-fold"{% if !bans.accounts.is_empty() %} open{% endif %}>
+<summary>Banned accounts · {{ bans.accounts.len() }}</summary>
+{% if !bans.accounts.is_empty() %}<p class="filter"><label for="account-bans-filter">Filter by handle</label> <input type="search" id="account-bans-filter" data-filter="account-bans-rows" spellcheck="false" autocomplete="off"></p>{% endif %}
+<ul class="people" id="account-bans-rows">
+{% for a in bans.accounts %}<li data-name="{{ a.who }}"><span class="who">{{ a.who }} · <span class="muted">{{ a.when }}</span>{% if let Some(line) = a.addresses %} <span class="pill">{{ line }}</span>{% endif %}</span><form class="inline" method="post" action="/admin/account-bans/remove">{% call m::meta(nav, "account-bans") %}{% endcall %}<input type="hidden" name="did" value="{{ a.did }}"><input type="hidden" name="source" value="{{ a.source }}"><button class="secondary" type="submit">Lift…</button></form></li>
+{% else %}<li class="muted">No account is banned.</li>
+{% endfor %}</ul>
+</details>
+{% call m::end_section("account-bans") %}{% endcall %}
+
+<h2>Possible returning accounts</h2>
+{% call m::refreshed(nav, "returning-accounts", true) %}{% endcall %}
+<p class="muted">Accounts that called from an address of a banned account's: refused there (blocked), or seen there with no block
+(same address). A flag never bans anyone. Shared addresses never flag anyone.</p>
+<ul class="people" id="returning-accounts-rows">
+{% for r in bans.returning %}<li><span class="who">{{ r.who }} · an address of {{ r.banned }}'s ban · <span class="pill">{{ r.kind }}</span> · <span class="muted">{{ r.when }}</span></span><a class="button secondary" href="/admin/communities?ban={{ r.did }}#account-bans">Ban…</a><form class="inline" method="post" action="/admin/returning/dismiss">{% call m::meta(nav, "returning-accounts") %}{% endcall %}<input type="hidden" name="did" value="{{ r.did }}"><input type="hidden" name="banned" value="{{ r.banned_did }}"><button class="secondary" type="submit">Dismiss</button></form></li>
+{% else %}<li class="muted">No account is flagged.</li>
+{% endfor %}</ul>
+{% call m::end_refreshed("returning-accounts") %}{% endcall %}

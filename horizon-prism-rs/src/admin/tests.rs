@@ -43,6 +43,8 @@ mod umbrae_bans_pages;
 mod handles_pages;
 // Member invites.
 mod invites_pages;
+// Host bans on Bans · Refract and Blocks · Farsight.
+mod host_bans_pages;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

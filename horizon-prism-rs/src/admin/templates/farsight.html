@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ title }}</h1>
+{% include "host_bans_blocks.html" %}
+
+<hr class="page-break">
+<h2 id="farsight">Farsight</h2>
 <p class="muted">Farsight tells Prism which block lists apply between accounts, so a block made through a list is
 respected everywhere Prism shows posts.</p>
 {% call m::refreshed(nav, "blocks-status", false) %}{% endcall %}

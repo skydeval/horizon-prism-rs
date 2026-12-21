@@ -1,0 +1,39 @@
+{#- Blocks · Farsight's operator sections (`admin::pages::host_bans`, as
+    `blocks` and `add`), above the page break. -#}
+{% import "macros.html" as m %}
+<h2>Blocked hosts</h2>
+{% call m::refreshed(nav, "host-blocks", true) %}{% endcall %}
+<p class="muted">Servers and domains Prism never connects to, whose relay events it drops, or whose links it hides. A ban with
+every switch on is on the Bans page too; lifting it from either removes it.</p>
+<details class="people" id="host-blocks-fold"{% if !blocks.hosts.is_empty() %} open{% endif %}>
+<summary>Blocked hosts · {{ blocks.hosts.len() }}</summary>
+{% if !blocks.hosts.is_empty() %}<p class="filter"><label for="host-blocks-filter">Filter</label> <input type="search" id="host-blocks-filter" data-filter="host-blocks-rows" spellcheck="false" autocomplete="off"></p>{% endif %}
+<ul class="people" id="host-blocks-rows">
+{% for e in blocks.hosts %}<li data-name="{{ e.pattern }}"><span class="who"><code>{{ e.pattern }}</code> <span class="pill">{{ e.words }}</span> · <span class="muted">by {{ e.by }}, {{ e.when }}{% if !e.expires.is_empty() %}, until {{ e.expires }}{% endif %}</span>{% if !e.note.is_empty() %} · <span class="muted">{{ e.note }}</span>{% endif %}</span><form class="inline" method="post" action="/admin/host-bans/remove">{% call m::meta(nav, "host-blocks") %}{% endcall %}<input type="hidden" name="id" value="{{ e.id }}"><button class="secondary" type="submit">Lift…</button></form></li>
+{% else %}<li class="muted">No host is blocked.</li>
+{% endfor %}</ul>
+</details>
+{% call m::end_refreshed("host-blocks") %}{% endcall %}
+{% include "host_ban_add.html" %}
+
+<h2>Blocked addresses</h2>
+{% call m::refreshed(nav, "address-blocks", true) %}{% endcall %}
+<p class="muted">Addresses and ranges Prism neither connects to nor answers. An account ban's addresses are grouped under it.</p>
+<ul class="people" id="address-blocks-rows">
+{% for e in blocks.addresses %}<li><span class="who"><code>{{ e.pattern }}</code> <span class="pill">{{ e.words }}</span> · <span class="muted">by {{ e.by }}, {{ e.when }}{% if !e.expires.is_empty() %}, until {{ e.expires }}{% endif %}</span>{% if !e.note.is_empty() %} · <span class="muted">{{ e.note }}</span>{% endif %}</span><form class="inline" method="post" action="/admin/host-bans/remove">{% call m::meta(nav, "address-blocks") %}{% endcall %}<input type="hidden" name="id" value="{{ e.id }}"><button class="secondary" type="submit">Lift…</button></form></li>
+{% endfor %}
+{% for g in blocks.groups %}<li><span class="who">{{ g.line() }}{% if !g.in_force %} <span class="pill">(account ban not in force)</span>{% endif %}</span><form class="inline" method="post" action="/admin/host-bans/remove-group">{% call m::meta(nav, "address-blocks") %}{% endcall %}<input type="hidden" name="did" value="{{ g.did }}"><button class="secondary" type="submit">Lift…</button></form></li>
+{% endfor %}
+{% if blocks.addresses.is_empty() && blocks.groups.is_empty() %}<li class="muted">No address is blocked.</li>{% endif %}
+</ul>
+{% call m::end_refreshed("address-blocks") %}{% endcall %}
+
+<h2>Blocked now</h2>
+{% call m::refreshed(nav, "blocked-now", false) %}{% endcall %}
+{% if blocks.now.is_empty() %}<p class="muted">Nothing configured is blocked.</p>{% else %}
+<div class="banner bad">Blocked here, though Prism is set up to use it: {% for n in blocks.now %}{{ n }}{% if !loop.last %}, {% endif %}{% endfor %}.</div>
+{% endif %}
+<p class="muted">Since Prism started:</p>
+{% for (label, n) in blocks.counts %}<div class="fact"><span class="l">{{ label }}</span><span class="v">{{ n }}</span></div>
+{% endfor %}
+{% call m::end_refreshed("blocked-now") %}{% endcall %}

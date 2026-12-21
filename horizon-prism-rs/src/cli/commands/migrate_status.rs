@@ -287,6 +287,8 @@ mod tests {
             "0128_public_poll_votes",
             // Poll notifications, and public posts' links to their polls.
             "0129_poll_notifications",
+            // Host bans: servers, domains and address ranges.
+            "0130_host_bans",
         ];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}  applied")).chain(["status: up to date".to_string()]).collect();
         assert_eq!(out, expected.join("\n"));

@@ -303,8 +303,11 @@ async fn the_label_view_is_probed_by_index_inside_the_walk() {
         ),
     )
     .await;
+    // And as many accounts a host ban covers.
+    exec(&pool, "INSERT INTO host_banned_accounts (did, did_id) SELECT 'did:plc:hostbanned' || g, -g FROM generate_series(1, 5000) g").await;
     exec(&pool, "ANALYZE labels").await;
     exec(&pool, "ANALYZE external_labels").await;
+    exec(&pool, "ANALYZE host_banned_accounts").await;
     exec(&pool, "ANALYZE moderation_sources").await;
     let explain = |sql: String| {
         let pool = pool.clone();
@@ -322,7 +325,7 @@ async fn the_label_view_is_probed_by_index_inside_the_walk() {
     scans(&before, "labels", "top", &mut old);
     eprintln!("over labels alone: {old:#?}");
     let whole = |found: &[Scan]| found.iter().filter(|s| s.node == "Seq Scan").map(|s| s.within.clone()).collect::<Vec<_>>();
-    for relation in ["labels", "external_labels"] {
+    for relation in ["labels", "external_labels", "host_banned_accounts"] {
         let mut found = Vec::new();
         scans(&plan, relation, "top", &mut found);
         eprintln!("{relation}: {found:#?}");

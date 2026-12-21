@@ -203,6 +203,9 @@ impl Subscriber {
         let endpoint = doc.endpoint.ok_or("the labeler's document names no #atproto_labeler endpoint")?;
         let url = stream_url(&endpoint, progress.cursor).ok_or("the labeler's endpoint is not https")?;
         let mut keys = Keys { current: doc.key, ..Keys::default() };
+        if let Some(why) = crate::host_bans::dial_refused(crate::host_bans::HostBans::global(), url.as_str(), true).await {
+            return Err(why);
+        }
         let connector = self.tls.clone().map(tokio_tungstenite::Connector::Rustls);
         let (mut ws, _) = tokio::time::timeout(Duration::from_secs(30), tokio_tungstenite::connect_async_tls_with_config(url.as_str(), None, false, connector))
             .await

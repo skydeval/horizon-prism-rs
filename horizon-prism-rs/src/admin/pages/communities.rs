@@ -1,7 +1,7 @@
-//! Bans · Refract, its Communities tab (`/admin/communities`): the
-//! accounts
-//! Prism keeps serving because a listed community still hosts them after
-//! Bluesky took them down.
+//! Bans · Refract, its Communities tab (`/admin/communities`): first the
+//! operator's own bans (`host_bans`), then a page break and Refract: the
+//! accounts Prism keeps serving because a listed community still hosts
+//! them after Bluesky took them down.
 //!
 //! - The feature switch `refract.enabled`, and each community with its
 //!   fields and the counts of its accounts by state.
@@ -155,6 +155,15 @@ struct CommunitiesPage {
     adding: CardForm,
     /// Visitors' own likes, and Refract's request limit.
     settings: SettingsBlock,
+    /// The operator's own bans, above the page break.
+    bans: super::host_bans::BansSections,
+    add: super::host_bans::AddForm,
+}
+
+/// A returning account's Ban: the account to put in the ban form.
+#[derive(Deserialize, Default)]
+pub struct BanQuery {
+    ban: Option<String>,
 }
 
 #[derive(Template)]
@@ -248,10 +257,15 @@ fn view(c: &RefractCommunity, counts: &HashMap<(String, String), i64>) -> Commun
 }
 
 /// `GET /admin/communities`.
-pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<OpenQuery>) -> Response {
+pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<OpenQuery>, Query(b): Query<BanQuery>) -> Response {
     let op = match require(&state, &headers, peer, Need::Page, None).await {
         Ok(op) => op,
         Err(response) => return response,
+    };
+    let prefill = b.ban.filter(|d| proto_blue::syntax::Did::is_valid(d));
+    let bans = match super::host_bans::bans_sections(&state, &op, prefill.as_deref()).await {
+        Ok(b) => b,
+        Err(e) => return super::internal_error(&state, &e),
     };
     let (enabled, list) = running(&state);
     let counts = match counts(&state).await {
@@ -307,6 +321,8 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
                 .filter(|d| d.value("original").unwrap_or_default().is_empty())
                 .map_or_else(|| CardForm { tier: "1".to_string(), enabled: true, ..CardForm::default() }, CardForm::typed),
             settings,
+            add: super::host_bans::AddForm::of(&op),
+            bans,
         },
     )
 }

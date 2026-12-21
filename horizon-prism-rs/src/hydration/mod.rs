@@ -1121,6 +1121,15 @@ impl Hydrator {
                 "cts": ts(cts),
             }));
         }
+        // A post linking to a host a host ban's **links** covers: a
+        // synthetic `!hide` by this Prism, so apps collapse it.
+        let bans = crate::host_bans::HostBans::global();
+        if bans.load().any_links() {
+            let now = Utc::now();
+            for uri in crate::host_bans::links::hidden_posts(self.pool(), bans, subjects).await? {
+                out.entry(uri.clone()).or_default().push(json!({ "src": self.inner.cfg.labeler_did, "uri": uri, "val": "!hide", "cts": ts(now) }));
+            }
+        }
         let mut srcs: Vec<String> = self.inner.label_service.iter().cloned().collect();
         if let Some(named) = crate::moderation::accepted::shown_services() {
             srcs.extend(named.iter().filter(|d| !srcs.contains(d)).cloned().collect::<Vec<_>>());

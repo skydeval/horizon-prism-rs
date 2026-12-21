@@ -28,6 +28,7 @@ pub mod edits;
 pub mod farsight;
 pub mod firehose;
 pub mod honest_501;
+pub mod host_bans;
 pub mod hydration;
 pub mod identity;
 pub mod indexing;

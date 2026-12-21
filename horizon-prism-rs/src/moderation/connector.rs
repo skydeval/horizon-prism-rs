@@ -69,6 +69,10 @@ impl GuardedConnector {
         }
         let host = parsed.host_str().ok_or_else(|| failed("no host"))?.trim_start_matches('[').trim_end_matches(']').to_string();
         let port = parsed.port_or_known_default().unwrap_or(443);
+        // A host ban by name; an address ban fails the guarded lookup below.
+        if let Some(why) = crate::host_bans::dial_refused(crate::host_bans::HostBans::global(), url, false).await {
+            return Err(failed(why));
+        }
         let addrs = self.transport.guarded_addrs(&host).await.map_err(failed)?;
         let mut tcp = None;
         let mut last = String::from("no address");

@@ -129,6 +129,15 @@ pub struct AllAddressesBlocked {
     pub host: String,
 }
 
+/// A host ban's refusal of a lookup: an answer for `host` is in a range
+/// with **connections** on, so the whole lookup fails (a dual-stack host
+/// never gets through on its other family).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("host {host} is banned here")]
+pub struct HostBannedLookup {
+    pub host: String,
+}
+
 /// A DNS lookup backend. The production one is hickory; tests use fixed answers.
 pub trait HostLookup: Send + Sync + 'static {
     /// Resolve `host` to its IP addresses.
@@ -275,6 +284,8 @@ impl HostLookup for HickoryLookup {
 pub struct GuardedResolver<L: HostLookup> {
     lookup: Arc<L>,
     quiet: bool,
+    /// Host bans: an answer in a banned range fails the lookup.
+    bans: crate::host_bans::HostBans,
 }
 
 impl<L: HostLookup> GuardedResolver<L> {
@@ -282,7 +293,15 @@ impl<L: HostLookup> GuardedResolver<L> {
         Self {
             lookup: Arc::new(lookup),
             quiet: false,
+            bans: crate::host_bans::HostBans::global().clone(),
         }
+    }
+
+    /// The same resolver, checking `bans`.
+    #[must_use]
+    pub fn with_bans(mut self, bans: crate::host_bans::HostBans) -> Self {
+        self.bans = bans;
+        self
     }
 
     /// A resolver whose refusals are logged without the host.
@@ -290,6 +309,7 @@ impl<L: HostLookup> GuardedResolver<L> {
         Self {
             lookup: Arc::new(lookup),
             quiet: true,
+            bans: crate::host_bans::HostBans::global().clone(),
         }
     }
 }
@@ -299,8 +319,13 @@ impl<L: HostLookup> Resolve for GuardedResolver<L> {
         let lookup = Arc::clone(&self.lookup);
         let host = name.as_str().to_string();
         let quiet = self.quiet;
+        let bans = self.bans.clone();
         Box::pin(async move {
             let resolved = lookup.lookup(host.clone()).await?;
+            if bans.refuse_answers(&resolved) {
+                bans.refused(crate::host_bans::Refused::Fetch);
+                return Err(Box::new(HostBannedLookup { host }) as BoxError);
+            }
             let kept = filter_resolved_logged(&host, resolved, quiet).map_err(|e| Box::new(e) as BoxError)?;
             // Port 0 is replaced by the scheme's port (or the URL's explicit port).
             let addrs: Addrs = Box::new(kept.into_iter().map(|ip| SocketAddr::new(ip, 0)));

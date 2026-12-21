@@ -138,6 +138,8 @@ pub enum RejectReason {
     Suspended,
     /// Full indexing's arm, for a deleted account.
     Deleted,
+    /// A host ban covers the author's account.
+    HostBanned,
 }
 
 impl RejectReason {
@@ -153,6 +155,7 @@ impl RejectReason {
             Self::Aside => "aside",
             Self::Suspended => "suspended",
             Self::Deleted => "deleted",
+            Self::HostBanned => "host_banned",
         }
     }
 }
@@ -178,7 +181,11 @@ impl Admission {
 /// admission-checked (§5.5).
 #[must_use]
 pub fn admit(input: &AdmissionInput, sets: &ScopeSets) -> Admission {
-    admit_in(input, sets, (sets.public.mode, sets.public.breadth))
+    let decision = admit_in(input, sets, (sets.public.mode, sets.public.breadth));
+    if decision == Admission::Reject(RejectReason::HostBanned) {
+        crate::host_bans::HostBans::global().refused(crate::host_bans::Refused::Record);
+    }
+    decision
 }
 
 /// [`admit`] under another mode and breadth over the same sets: a full
@@ -195,6 +202,11 @@ fn admit_in(input: &AdmissionInput, sets: &ScopeSets, view: View) -> Admission {
     // may write it.
     if sets.takedowns.refuses(&input.uri) {
         return Admission::Reject(RejectReason::TakenDown);
+    }
+    // A host ban's account: its creates and updates are not admitted;
+    // its deletes still apply, since deletes are never checked here.
+    if !sets.host_banned.is_empty() && sets.host_banned.contains(&input.author) {
+        return Admission::Reject(RejectReason::HostBanned);
     }
     let decision = admit_by_rules(input, sets, view);
     // Refract's restored-subject rule (refract-reposts design §1), in every
@@ -444,6 +456,18 @@ mod tests {
         s.public.mode = PublicMode::Off;
         assert_eq!(admit(&other, &s), Admission::Reject(RejectReason::TakenDown), "no grow-only store");
         assert_eq!(RejectReason::TakenDown.as_str(), "taken_down");
+    }
+
+    /// A host ban's account: none of its creates or updates is admitted,
+    /// a member's included; others' records naming it are.
+    #[test]
+    fn a_host_banned_author_is_refused() {
+        let s = sets();
+        s.host_banned.insert(MEMBER);
+        assert_eq!(admit(&input(MEMBER, RecordKind::Post, &[]), &s), Admission::Reject(RejectReason::HostBanned));
+        assert_eq!(admit(&input(MEMBER, RecordKind::Profile, &[]), &s), Admission::Reject(RejectReason::HostBanned));
+        assert!(admit(&input(SCOPED, RecordKind::Like, &[MEMBER]), &s).is_admitted());
+        assert_eq!(RejectReason::HostBanned.as_str(), "host_banned");
     }
 
     #[test]

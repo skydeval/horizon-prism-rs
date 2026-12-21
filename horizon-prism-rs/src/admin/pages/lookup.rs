@@ -402,6 +402,32 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
     }
     membership.push(fact("Has kryphocron posts here", if owner { "yes" } else { "no" }));
     membership.push(fact("Taken down here", takedown_words(&rows.takedown)));
+    // Host bans: the patterns and reasons, never an address.
+    match crate::host_bans::store::reasons(&state.pool, &did).await {
+        Ok(r) if !r.is_empty() => {
+            let words: Vec<String> = r.iter().map(|(p, why)| crate::host_bans::store::reason_words(p, why)).collect();
+            membership.push(fact("Banned here by server", words.join("; ")));
+        }
+        Ok(_) => membership.push(fact("Banned here by server", "no")),
+        Err(e) => return super::internal_error(&state, &e),
+    }
+    let flagged: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT r.banned_did FROM returning_accounts r WHERE r.did_id = (SELECT id FROM dids WHERE did = $1) AND r.dismissed_at IS NULL ORDER BY r.seen_at DESC",
+    )
+    .bind(&did)
+    .fetch_all(&state.pool)
+    .await;
+    match flagged {
+        Ok(banned) if !banned.is_empty() => {
+            let mut line = format!("yes: an address of {}'s ban", banned.join(", "));
+            if let Err(e) = crate::admin::people::swap_dids(&state, vec![&mut line]).await {
+                return super::internal_error(&state, &e);
+            }
+            membership.push(fact("Possible returning account", line));
+        }
+        Ok(_) => {}
+        Err(e) => return super::internal_error(&state, &e),
+    }
     if member {
         membership.push(fact("Blocks remembered from Farsight", count(rows.remembered as f64)));
     }

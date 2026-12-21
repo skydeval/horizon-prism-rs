@@ -390,6 +390,9 @@ td.actions button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 
 .row { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 1.25rem; }
 
+/* A page break: the operator's own sections above, a product's below. */
+.layout hr.page-break { border: 0; border-top: 2px solid var(--line); margin: 2.5rem 0 1.5rem; }
+
 /* A people list (the Amp list): the add field, then a fold with a filter
    and one row per person with its Remove beside it. */
 .layout form.add { display: flex; gap: 0.5rem 0.75rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 0; }

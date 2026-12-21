@@ -234,6 +234,8 @@ mod tests {
                 .expect("external");
         }
 
+        // 0130 appended a column to the view, which 0091's replace cannot drop.
+        sqlx::query("DROP VIEW enforced_labels").execute(p).await.expect("drop view");
         sqlx::raw_sql(include_str!("../../../migrations/0091_umbrae_space_uris.sql")).execute(p).await.expect("0091 runs");
 
         let space: String = sqlx::query_scalar("SELECT uri FROM private_spaces WHERE id = $1").bind(id).fetch_one(p).await.expect("space");

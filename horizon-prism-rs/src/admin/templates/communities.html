@@ -3,6 +3,10 @@
 {% block main_class %} class="wide"{% endblock %}
 {% block content %}
 <h1>{{ title }}</h1>
+{% include "host_bans_bans.html" %}
+
+<hr class="page-break">
+<h2 id="refract">Refract</h2>
 {% include "tabs.html" %}
 <p class="muted">Accounts Bluesky took down that a community listed here still hosts and has not banned stay visible
 through this Prism, marked with their community. Each change below saves the whole list at once and applies

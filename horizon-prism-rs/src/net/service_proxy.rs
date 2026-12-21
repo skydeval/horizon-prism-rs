@@ -115,6 +115,11 @@ impl<L: HostLookup> Resolve for ServiceResolver<L> {
         let host = name.as_str().to_string();
         Box::pin(async move {
             let resolved = lookup.lookup(host.clone()).await?;
+            let bans = crate::host_bans::HostBans::global();
+            if bans.refuse_answers(&resolved) {
+                bans.refused(crate::host_bans::Refused::Fetch);
+                return Err(Box::new(super::resolver::HostBannedLookup { host }) as BoxError);
+            }
             let kept = guard.admit(&host, resolved).map_err(|e| {
                 tracing::warn!(event = "service_proxy_target_refused", host, "no usable address for the proxy target");
                 Box::new(e) as BoxError
@@ -250,6 +255,11 @@ impl ServiceProxyClient {
     /// [`ForwardError`] when the target gave no usable answer in time.
     pub async fn forward(&self, call: Forward<'_>) -> Result<Upstream, ForwardError> {
         if self.refused_literal {
+            return Err(ForwardError::Transport);
+        }
+        // A host ban on the service's host: the same answer as an
+        // unreachable target.
+        if crate::host_bans::dial_refused(crate::host_bans::HostBans::global(), &self.origin, false).await.is_some() {
             return Err(ForwardError::Transport);
         }
         let mut target = format!("{}/xrpc/{}", self.origin, call.nsid);

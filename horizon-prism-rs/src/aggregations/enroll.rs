@@ -197,7 +197,16 @@ impl AutoEnroller {
         let Some(host) = pds_host(&endpoint) else {
             return Ok(self.refuse(did, "no_pds").await);
         };
-        let patterns = if live.enroll_pds_patterns.is_empty() { self.community_patterns.as_slice() } else { live.enroll_pds_patterns.as_slice() };
+        // A host ban covering the account, by its stored rows or by what
+        // was just resolved: refused, never cached, so a lift applies at
+        // the next call.
+        let bans = crate::host_bans::HostBans::global();
+        if self.scope.host_banned().contains(did) || bans.load().covers(did, Some(&endpoint), info.claimed_handle.as_deref()) {
+            bans.refused(crate::host_bans::Refused::Enrol);
+            metrics::counter!(METRIC_REFUSED, "reason" => "host_banned").increment(1);
+            return Ok(Enrollment::Refused("host_banned"));
+        }
+        let patterns =if live.enroll_pds_patterns.is_empty() { self.community_patterns.as_slice() } else { live.enroll_pds_patterns.as_slice() };
         if !patterns.iter().any(|p| host_matches(&host, p)) {
             return Ok(self.refuse(did, "pds_not_community").await);
         }

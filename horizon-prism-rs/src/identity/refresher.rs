@@ -394,6 +394,12 @@ impl IdentityRefresher {
                 metrics::counter!(METRIC_OUTCOMES, "outcome" => "recheck").increment(1);
                 self.reschedule(&row.did, delay, 0, true).await
             }
+            // A host ban is a settled answer: the row is finished and the
+            // account's status left as it was; never a deletion suspicion.
+            Err(IdentityError::Net(crate::net::NetError::HostBanned { .. })) => {
+                metrics::counter!(METRIC_OUTCOMES, "outcome" => "host_banned").increment(1);
+                self.finish(&row.did, row.reasons).await
+            }
             Err(error) => {
                 let attempt = row.attempts.saturating_add(1);
                 if attempt >= MAX_ATTEMPTS {
@@ -510,6 +516,9 @@ impl IdentityRefresher {
                 .execute(&self.pool)
                 .await?;
         }
+        // Host bans follow the account's server and claimed handle: its
+        // rows are recomputed from the entries now.
+        crate::host_bans::store::recompute_logged(&self.pool, crate::host_bans::HostBans::global(), did, info.claimed_handle.as_deref()).await;
 
         // 3. Account status from the just-resolved PDS.
         if reasons & (RefreshReason::ACCOUNT | RefreshReason::TOMBSTONE) != 0 {

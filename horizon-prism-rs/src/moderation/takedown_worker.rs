@@ -64,6 +64,58 @@ impl Default for Settings {
     }
 }
 
+/// Who an account is in the scope sets, for a refill.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub member: bool,
+    pub owner: bool,
+    pub restored: bool,
+}
+
+impl Standing {
+    /// `did`'s standing in `sets`.
+    #[must_use]
+    pub fn of(sets: &crate::aggregations::ScopeSets, did: &str) -> Self {
+        Self { member: sets.is_member(did), owner: sets.is_owner(did), restored: sets.is_restored(did) }
+    }
+}
+
+/// Refill an account whose records were not admitted for a while (a
+/// takedown ended, a host ban lifted), in the caller's transaction: its
+/// readiness cleared, its jobs queued, its list sync asked. A non-member's
+/// jobs are `scope` and `private`, so a caller checks S first.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn refill_account(tx: &mut sqlx::PgConnection, private: &dyn crate::private_tier::PrivateTier, did: &str, standing: Standing, sync_min_interval_secs: u32) -> Result<(), sqlx::Error> {
+    if standing.member || standing.owner {
+        clear_readiness(&mut *tx, private, did).await?;
+    }
+    if standing.member {
+        jobs::enqueue(&mut *tx, did, Depth::Member).await?;
+    } else {
+        jobs::enqueue(&mut *tx, did, Depth::Scope).await?;
+        jobs::enqueue(&mut *tx, did, Depth::Private).await?;
+    }
+    if standing.restored {
+        jobs::enqueue(&mut *tx, did, Depth::Refract).await?;
+    }
+    triggers::request_if_active(&mut *tx, did, list_sync::HIGH, sync_min_interval_secs).await?;
+    Ok(())
+}
+
+/// After a refill commits: the plural fill made due, and the account's
+/// Umbrae posts come back from state at their spaces' next syncs.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn refill_after(pool: &PgPool, umbrae: Option<&crate::private_tier::umbrae::Umbrae>, did: &str) -> Result<(), sqlx::Error> {
+    let _ = crate::plural::fill::account_event(pool, did).await?;
+    crate::private_tier::umbrae::takedown::restore_author(pool, umbrae, did).await
+}
+
 /// One row in work.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Row {
@@ -427,25 +479,13 @@ impl TakedownWorker {
     /// transaction; then its plural fill made due.
     async fn requeue_did(&self, row: &Row) -> Result<(), String> {
         let did = row.subject.as_str();
-        let (member, owner, restored) = {
+        let standing = {
             let sets = self.writer.scope().read_guard().await;
-            (sets.is_member(did), sets.is_owner(did), sets.is_restored(did))
+            Standing::of(&sets, did)
         };
         let run = async {
             let mut tx = self.pool.begin().await?;
-            if member || owner {
-                clear_readiness(&mut tx, self.writer.private().as_ref(), did).await?;
-            }
-            if member {
-                jobs::enqueue(&mut tx, did, Depth::Member).await?;
-            } else {
-                jobs::enqueue(&mut tx, did, Depth::Scope).await?;
-                jobs::enqueue(&mut tx, did, Depth::Private).await?;
-            }
-            if restored {
-                jobs::enqueue(&mut tx, did, Depth::Refract).await?;
-            }
-            triggers::request_if_active(&mut tx, did, list_sync::HIGH, self.settings.sync_min_interval_secs).await?;
+            refill_account(&mut tx, self.writer.private().as_ref(), did, standing, self.settings.sync_min_interval_secs).await?;
             let finished = finish_sql(&mut tx, row, "restored", RestoreAnswer::Found).await?;
             tx.commit().await?;
             Ok::<_, sqlx::Error>(finished)
@@ -453,10 +493,7 @@ impl TakedownWorker {
         let finished = run.await.map_err(|e| e.to_string())?;
         if finished {
             metrics::counter!(METRIC_RESTORES, "kind" => "did", "outcome" => "restored").increment(1);
-            crate::plural::fill::account_event(&self.pool, did).await.map_err(|e| e.to_string())?;
-            // The account's hidden posts come back from state at their
-            // spaces' next syncs.
-            crate::private_tier::umbrae::takedown::restore_author(&self.pool, self.umbrae.get().map(AsRef::as_ref), did).await.map_err(|e| e.to_string())?;
+            refill_after(&self.pool, self.umbrae.get().map(AsRef::as_ref), did).await.map_err(|e| e.to_string())?;
         }
         Ok(())
     }

@@ -611,6 +611,13 @@ impl Hydrator {
                 filters.push(Filter::Array(column, Match::None, values));
             }
         }
+        // A host ban's `*.` link patterns: their posts are left out (their
+        // parent-domain expansion matches every subdomain); bare patterns
+        // are left to the gate, which drops them from the page.
+        let (banned_domains, _) = crate::host_bans::links::patterns(crate::host_bans::HostBans::global());
+        if !banned_domains.is_empty() {
+            filters.push(Filter::Array("link_domains", Match::None, banned_domains));
+        }
 
         // Record embeds and thread position. A private-tier value never
         // reaches a comparison.

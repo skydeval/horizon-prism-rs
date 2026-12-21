@@ -101,6 +101,8 @@ pub struct NetConfig {
     pub user_agent: String,
     /// Origins (`scheme://host[:port]`) allowed over plain `http`.
     pub http_allowed_origins: Vec<String>,
+    /// The host bans every check reads: the process's set by default.
+    pub bans: crate::host_bans::HostBans,
     /// The listed test origins and their intents (Phase B only).
     #[cfg(feature = "standin-hosts")]
     pub standin: Vec<(super::standin::StandinOrigin, Vec<crate::config::StandinIntent>)>,
@@ -132,6 +134,7 @@ impl NetConfig {
         Self {
             user_agent: user_agent(public_hostname),
             http_allowed_origins,
+            bans: crate::host_bans::HostBans::global().clone(),
             #[cfg(feature = "standin-hosts")]
             standin: Vec::new(),
         }
@@ -155,9 +158,17 @@ pub(crate) fn test_user_agent(intent: Intent) -> String {
     format!("prism-test/{}", intent.as_str())
 }
 
+/// The words of a host ban's refusal, which callers holding only an
+/// error's text look for.
+pub const HOST_BANNED: &str = "is banned here";
+
 /// Outbound call failures.
 #[derive(Debug, thiserror::Error)]
 pub enum NetError {
+    /// A host ban stops Prism connecting to this host or address: a
+    /// settled answer, never retried as transient.
+    #[error("host {host} is banned here")]
+    HostBanned { host: String },
     #[error("invalid URL {url:?}: {reason}")]
     InvalidUrl { url: String, reason: String },
     #[error("scheme not allowed for {url:?}: only https (and the configured PLC origin over http)")]
@@ -201,6 +212,9 @@ impl NetError {
         if let Some(blocked) = guard_refusal(&e) {
             return Self::BlockedAddress { host: blocked.host.clone() };
         }
+        if let Some(banned) = ban_refusal(&e) {
+            return Self::HostBanned { host: banned.host.clone() };
+        }
         if e.is_timeout() {
             Self::Timeout
         } else if e.is_redirect() {
@@ -227,6 +241,25 @@ fn guard_refusal(error: &reqwest::Error) -> Option<&AllAddressesBlocked> {
             .and_then(|inner| inner.downcast_ref::<AllAddressesBlocked>())
         {
             return Some(blocked);
+        }
+        cause = e.source();
+    }
+    None
+}
+
+/// The host bans' lookup refusal, if it is what failed `error`.
+fn ban_refusal(error: &reqwest::Error) -> Option<&super::resolver::HostBannedLookup> {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(e) = cause {
+        if let Some(banned) = e.downcast_ref::<super::resolver::HostBannedLookup>() {
+            return Some(banned);
+        }
+        if let Some(banned) = e
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .and_then(|inner| inner.downcast_ref::<super::resolver::HostBannedLookup>())
+        {
+            return Some(banned);
         }
         cause = e.source();
     }
@@ -308,6 +341,9 @@ enum Hop {
 #[derive(Debug, Clone)]
 struct UrlPolicy {
     http_allowed_origins: Arc<Vec<String>>,
+    /// Host bans: a host or address entry with **connections** on refuses
+    /// the URL, on the first hop and on every redirect.
+    bans: crate::host_bans::HostBans,
     /// Test-only: accept `http` and loopback so fake upstreams can be served
     /// on 127.0.0.1. Never set outside `#[cfg(test)]`.
     allow_loopback: bool,
@@ -368,6 +404,9 @@ impl UrlPolicy {
                 host: ip.to_string(),
             });
         }
+        if let Some(host) = self.bans.refuse_url(url) {
+            return Err(NetError::HostBanned { host });
+        }
         no_credentials(url)
     }
 }
@@ -424,6 +463,7 @@ impl NetClient {
     fn build<L: HostLookup>(config: &NetConfig, intent: Intent, lookup: L, follow: bool, quiet: bool) -> Result<Self, NetError> {
         let policy = UrlPolicy {
             http_allowed_origins: Arc::new(config.http_allowed_origins.clone()),
+            bans: config.bans.clone(),
             allow_loopback: false,
             #[cfg(feature = "standin-hosts")]
             standin: super::standin::Standins::for_intent(&config.standin, intent),
@@ -438,6 +478,7 @@ impl NetClient {
                 }
                 match policy.check(attempt.url(), Hop::Redirect) {
                     Ok(()) => attempt.follow(),
+                    Err(NetError::HostBanned { host }) => attempt.error(super::resolver::HostBannedLookup { host }),
                     Err(e) => {
                         let reason = e.to_string();
                         attempt.error(reason)
@@ -452,7 +493,7 @@ impl NetClient {
         };
         let http = builder
             .no_proxy()
-            .dns_resolver(Arc::new(if quiet { GuardedResolver::quiet(lookup) } else { GuardedResolver::new(lookup) }))
+            .dns_resolver(Arc::new(if quiet { GuardedResolver::quiet(lookup) } else { GuardedResolver::new(lookup) }.with_bans(config.bans.clone())))
             .redirect(redirect_policy)
             // No `Referer` on a redirect: a hop never names the URL before it.
             .referer(false)
@@ -483,6 +524,7 @@ impl NetClient {
             http,
             policy: UrlPolicy {
                 http_allowed_origins: Arc::new(Vec::new()),
+                bans: crate::host_bans::HostBans::new(),
                 allow_loopback: true,
                 #[cfg(feature = "standin-hosts")]
                 standin: super::standin::Standins::default(),
@@ -504,6 +546,7 @@ impl NetClient {
             http,
             policy: UrlPolicy {
                 http_allowed_origins: Arc::new(Vec::new()),
+                bans: crate::host_bans::HostBans::new(),
                 allow_loopback: true,
                 #[cfg(feature = "standin-hosts")]
                 standin: super::standin::Standins::default(),
@@ -538,6 +581,7 @@ impl NetClient {
             http: builder.build().expect("test client"),
             policy: UrlPolicy {
                 http_allowed_origins: Arc::new(Vec::new()),
+                bans: crate::host_bans::HostBans::new(),
                 allow_loopback: true,
                 #[cfg(feature = "standin-hosts")]
                 standin: super::standin::Standins::default(),

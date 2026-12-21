@@ -55,10 +55,25 @@ impl Transport {
     pub async fn guarded_addrs(&self, host: &str) -> Result<Vec<IpAddr>, String> {
         let host = host.trim_start_matches('[').trim_end_matches(']');
         if let Ok(ip) = host.parse::<IpAddr>() {
+            if crate::host_bans::HostBans::global().load().outbound_address(ip) {
+                return Err(format!("host {ip} {}", super::client::HOST_BANNED));
+            }
             return if super::is_blocked(ip) { Err(format!("{ip} is in a blocked range")) } else { Ok(vec![ip]) };
         }
         let found = self.addrs.lookup(host.to_string()).await.map_err(|e| e.to_string())?;
+        let bans = crate::host_bans::HostBans::global();
+        if bans.refuse_answers(&found) {
+            bans.refused(crate::host_bans::Refused::Fetch);
+            return Err(format!("host {host} {}", super::client::HOST_BANNED));
+        }
         filter_resolved(host, found).map_err(|e| e.to_string())
+    }
+
+    /// The intent's address lookup, unguarded: its caller filters the
+    /// answers (host bans' PDS addresses).
+    #[must_use]
+    pub fn lookup(&self) -> Arc<dyn HostLookup> {
+        Arc::clone(&self.addrs)
     }
 
     /// The intent's resolver, for TXT records (a handle's `_atproto` name).

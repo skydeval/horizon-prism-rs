@@ -1,4 +1,5 @@
-//! Blocks · Farsight (`/admin/blocks`): Farsight's own report in brief
+//! Blocks · Farsight (`/admin/blocks`): first the operator's own blocks
+//! (`host_bans`), then a page break and Farsight's own report in brief
 //! and what Prism holds itself, the content of `admin farsight status`,
 //! read directly (it writes nothing) and kept for 30 seconds; whether
 //! Farsight is down; the fallback and the memory of blocks; then their
@@ -69,6 +70,9 @@ struct FarsightPage {
     memory: Vec<Fact>,
     /// The fallback, the memory and the lookup rate.
     settings: SettingsBlock,
+    /// The operator's own blocks, above the page break.
+    blocks: super::host_bans::BlocksSections,
+    add: super::host_bans::AddForm,
 }
 
 fn yes_no(v: Option<&Value>) -> String {
@@ -94,7 +98,13 @@ pub async fn page(State(state): State<AdminState>, ConnectInfo(peer): ConnectInf
         Ok(b) => b,
         Err(e) => return super::internal_error(&state, &e),
     };
+    let blocks = match super::host_bans::blocks_sections(&state).await {
+        Ok(b) => b,
+        Err(e) => return super::internal_error(&state, &e),
+    };
     let mut page = FarsightPage {
+        blocks,
+        add: super::host_bans::AddForm::of(&op),
         css: css(),
         nav: Some(Nav::page(&op, PageId::Blocks)),
         title: "Blocks".to_string(),

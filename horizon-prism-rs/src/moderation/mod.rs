@@ -240,6 +240,11 @@ pub async fn gate_many_suspended(
         .iter()
         .filter_map(|(d, s)| status_reason(s).map(|r| (d.as_str(), r)))
         .collect();
+    // Posts linking to a host a host ban's **links** covers: collapsed as
+    // `!hide` collapses a post.
+    let bans = crate::host_bans::HostBans::global();
+    let linked = crate::host_bans::links::hidden_posts(pool, bans, subjects).await?;
+    bans.hidden_posts(linked.len() as u64);
     Ok(subjects
         .iter()
         .map(|s| {
@@ -252,7 +257,7 @@ pub async fn gate_many_suspended(
                 Gate::Hidden(HiddenReason::Suspended)
             } else if refract.record_hidden(s) {
                 Gate::Hidden(HiddenReason::RecordRemoved)
-            } else if record_subject(s) && hide.contains(s.as_str()) {
+            } else if record_subject(s) && (hide.contains(s.as_str()) || linked.contains(s)) {
                 Gate::Collapsed
             } else {
                 Gate::Visible

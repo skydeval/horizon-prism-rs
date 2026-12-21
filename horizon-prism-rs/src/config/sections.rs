@@ -3196,6 +3196,32 @@ impl Default for UmbraeOpenAccessConfig {
     }
 }
 
+/// `[host_bans]`: the operator's bans of servers, domains and address
+/// ranges, and the addresses kept to block a banned account's return.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HostBansConfig {
+    /// PDS hosts resolved at once when an address entry needs them.
+    pub resolve_concurrency: u32,
+    /// Hours before a PDS host's or a service's addresses are resolved
+    /// again.
+    pub address_refresh_hours: u32,
+    /// Days an account ban's address blocks last.
+    pub ban_address_days: u32,
+    /// Days a remembered address and a returning-account flag are kept
+    /// after they were last seen.
+    pub address_retention_days: u32,
+    /// An address remembered for more accounts than this is shared: never
+    /// blocked from a ban, never flagging anyone.
+    pub shared_address_dids: u32,
+}
+
+impl Default for HostBansConfig {
+    fn default() -> Self {
+        Self { resolve_concurrency: 16, address_refresh_hours: 6, ban_address_days: 30, address_retention_days: 30, shared_address_dids: 5 }
+    }
+}
+
 /// `[umbrae.bans]`: how long a banned account's Umbrae posts are kept for
 /// moderators only. A live admin setting.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -3357,6 +3383,7 @@ pub struct FileConfig {
     pub umbrae: UmbraeConfig,
     pub verification: VerificationConfig,
     pub music: MusicConfig,
+    pub host_bans: HostBansConfig,
     /// The B-5 bench's head source; only under `bench-heads`.
     #[cfg(feature = "bench-heads")]
     pub bench: BenchConfig,

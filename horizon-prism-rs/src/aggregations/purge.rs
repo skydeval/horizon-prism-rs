@@ -467,6 +467,9 @@ impl Purger {
         // A deleted account's verification records, issued or received.
         if kind == PurgeKind::AccountDeleted {
             crate::verification::forget(&mut tx, did).await?;
+            // Its remembered addresses and returning-account flags, as
+            // the flagged account and as the banned one: personal data.
+            crate::host_bans::addresses::forget(&mut tx, did).await?;
         }
         // Invites: a member who leaves loses its unused codes and ends its
         // lineage row, its inviter charged for a sanction; a deleted

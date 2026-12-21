@@ -1,0 +1,21 @@
+{#- The host ban add form (`admin::pages::host_bans::AddForm`, as `add`),
+    the same section on Bans · Refract and Blocks · Farsight. -#}
+{% import "macros.html" as m %}
+{% call m::section(nav, "host-ban-add") %}{% endcall %}<div class="card">
+<h3>Ban a server, a domain or an address</h3>
+<form class="stack" method="post" action="/admin/host-bans/add">
+{% call m::meta(nav, "host-ban-add") %}{% endcall %}
+<label for="host-ban-pattern">Server, domain, address or range</label>
+<input type="text" id="host-ban-pattern" name="pattern" value="{{ add.pattern }}"{% call m::invalid(nav, "host-ban-add", "pattern") %}{% endcall %} placeholder="pds.example.social, *.example.social, 203.0.113.0/24" spellcheck="false" autocomplete="off" required>
+<p class="hint"><code>*.example.social</code> covers <code>example.social</code> itself and everything under it.</p>
+<label><input type="checkbox" name="accounts"{% if add.accounts %} checked{% endif %}> Accounts: every account on it, or whose handle is under it, is taken down here</label>
+<label><input type="checkbox" name="connections"{% if add.connections %} checked{% endif %}> Connections: Prism never connects to it, drops relay events that came through it, and refuses requests from an address range</label>
+<p class="hint">Handles under a blocked domain cannot be checked over HTTPS. The account rule uses the handle an account claims, so nobody is unbanned by it.</p>
+<label><input type="checkbox" name="links"{% if add.links %} checked{% endif %}{% call m::invalid(nav, "host-ban-add", "links") %}{% endcall %}> Links: posts linking to it are hidden (servers and domains only, not addresses)</label>
+<label for="host-ban-expires">Ends on (optional)</label>
+<input type="date" id="host-ban-expires" name="expires" value="{{ add.expires }}"{% call m::invalid(nav, "host-ban-add", "expires") %}{% endcall %}>
+<label for="host-ban-note">Note, for operators only (optional)</label>
+<input type="text" id="host-ban-note" name="note" value="{{ add.note }}"{% call m::invalid(nav, "host-ban-add", "note") %}{% endcall %} maxlength="300">
+<div class="row"><button type="submit">Ban…</button></div>
+</form>
+</div>{% call m::end_section("host-ban-add") %}{% endcall %}

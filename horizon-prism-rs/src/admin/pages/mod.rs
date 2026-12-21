@@ -12,6 +12,7 @@ pub mod commands;
 pub mod communities;
 pub mod farsight;
 pub mod health;
+pub mod host_bans;
 pub mod home;
 pub mod indexing;
 pub mod instance;
@@ -786,6 +787,15 @@ pub fn describe(command: &str, args: &Value) -> String {
         "refract end" => format!("Remove {} from Refract", arg(args, "did")),
         "refract keep" if args.get("keep") == Some(&Value::Bool(false)) => format!("Release the pending end {}", arg(args, "scope")),
         "refract keep" => format!("Keep the pending end {}", arg(args, "scope")),
+        "host ban add" => {
+            let on = |k: &str| args.get(k).and_then(Value::as_bool) == Some(true);
+            let switches = crate::host_bans::Switches { accounts: on("accounts"), connections: on("connections"), links: on("links") };
+            format!("Ban {} ({})", arg(args, "pattern"), switches.words())
+        }
+        "host ban remove" if args.get("expired") == Some(&Value::Bool(true)) => "Lift a server ban at its expiry".to_string(),
+        "host ban remove" => "Lift a server ban".to_string(),
+        "account ban addresses" => format!("Block the addresses {} called from", arg(args, "did")),
+        "account ban addresses remove" => format!("Lift the address blocks from {}'s ban", arg(args, "did")),
         other => other.to_string(),
     }
 }
@@ -936,6 +946,37 @@ pub fn outcome(command: &str, state: &str, result: Option<&Value>) -> String {
                 n("list_blocks"),
                 n("list_mutes")
             )
+        }
+        ("host ban add", _) => {
+            let pattern = r.get("pattern").and_then(Value::as_str).unwrap_or("?");
+            let words = r.get("switches").and_then(Value::as_str).unwrap_or("");
+            let finding = if r.get("finding") == Some(&Value::Bool(true)) { " Its accounts are being found in the background." } else { "" };
+            format!("Banned {pattern} ({words}).{finding}")
+        }
+        ("host ban remove", _) if r.get("removed") == Some(&Value::Bool(false)) => "It was already lifted; nothing changed.".to_string(),
+        ("host ban remove", _) => {
+            let n = r.get("lifted").and_then(Value::as_u64).unwrap_or(0);
+            let accounts = if n > 0 { format!(" {n} account{} no longer banned.", if n == 1 { " is" } else { "s are" }) } else { String::new() };
+            match (r.get("pattern").and_then(Value::as_str), r.get("source_did").and_then(Value::as_str)) {
+                (Some(p), _) => format!("Lifted the ban on {p}.{accounts}"),
+                (None, Some(did)) => format!("Lifted one address block from {did}'s ban."),
+                (None, None) => format!("Lifted.{accounts}"),
+            }
+        }
+        ("account ban addresses", _) => {
+            let n = |k: &str| r.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let shared = if n("shared") > 0 { format!(" {} shared address{} left out.", n("shared"), if n("shared") == 1 { "" } else { "es" }) } else { String::new() };
+            format!(
+                "Blocked {} address{} from {}'s ban, for {} days.{shared}",
+                n("blocked"),
+                if n("blocked") == 1 { "" } else { "es" },
+                r.get("did").and_then(Value::as_str).unwrap_or("?"),
+                n("days")
+            )
+        }
+        ("account ban addresses remove", _) => {
+            let n = r.get("lifted").and_then(Value::as_u64).unwrap_or(0);
+            format!("Lifted {n} address block{}.", if n == 1 { "" } else { "s" })
         }
         ("deadletter replay", _) => "Tried again: the record was read from its server and processed.".to_string(),
         ("deadletter drop", _) => "Dismissed.".to_string(),

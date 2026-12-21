@@ -738,6 +738,9 @@ impl BackfillSource for NetSource {
                 // A tombstoned DID is gone for good (actionable-warnings
                 // design §3.1).
                 IdentityError::Tombstoned(_) => PrepareError::negative(format!("resolve: {e}")),
+                // A host ban is a settled answer: the job ends unavailable,
+                // and the account's next identity event queues it again.
+                IdentityError::Net(crate::net::NetError::HostBanned { .. }) => PrepareError::negative(format!("resolve: {e}")),
                 _ => PrepareError::Failed(format!("resolve: {e}")),
             })?;
         let info = extract_info(&fetched.doc, did);
@@ -749,7 +752,7 @@ impl BackfillSource for NetSource {
         let response = self
             .pds_get(&pds, "com.atproto.sync.getRepoStatus", &[("did", did)], BodyCap::REPO_STATUS)
             .await
-            .map_err(PrepareError::Failed)?;
+            .map_err(|e| if e.contains(crate::net::client::HOST_BANNED) { PrepareError::negative(e) } else { PrepareError::Failed(e) })?;
         let status = response.status.as_u16();
         if !response.is_success() {
             if is_repo_not_found(status, &response.body) {
@@ -788,6 +791,8 @@ impl BackfillSource for NetSource {
         .execute(&self.pool)
         .await
         .map_err(|e| PrepareError::Failed(e.to_string()))?;
+        // Host bans follow the account's server and claimed handle.
+        crate::host_bans::store::recompute_logged(&self.pool, crate::host_bans::HostBans::global(), did, info.claimed_handle.as_deref()).await;
         if !repo.active {
             return Err(PrepareError::inactive(&account));
         }

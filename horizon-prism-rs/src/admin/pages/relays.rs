@@ -75,8 +75,12 @@ fn host_of(url: &str) -> String {
 fn relay_rows(cfg: &FileConfig, now: Option<&Snapshot>, at: DateTime<Utc>) -> Vec<RelayRow> {
     let fh = &cfg.firehose;
     let mut hosts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let bans = crate::host_bans::HostBans::global().load();
     for (url, label) in &fh.relay_labels {
-        hosts.entry(label.clone()).or_default().push(host_of(url));
+        let host = host_of(url);
+        // A host ban drops what this relay sends.
+        let host = if bans.service_blocked(url) { format!("{host} (blocked here)") } else { host };
+        hosts.entry(label.clone()).or_default().push(host);
     }
     if let Some(s) = now {
         for (label, _) in s.by(crate::firehose::watermark::METRIC_DELAY, "relay") {

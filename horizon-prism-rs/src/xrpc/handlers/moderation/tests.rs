@@ -490,7 +490,7 @@ fn every_entry_point_authenticates_through_the_probe() {
     }
     direct.sort();
     direct.dedup();
-    assert_eq!(direct, ["serve/health.rs", "system_accounts/handlers.rs", "xrpc/auth.rs"], "only the listed verifications");
+    assert_eq!(direct, ["host_bans/inbound.rs", "serve/health.rs", "system_accounts/handlers.rs", "xrpc/auth.rs"], "only the listed verifications");
 }
 
 #[test]

@@ -1582,6 +1582,22 @@ impl Consumer {
             Ok(e) => e,
             Err(error) => return Ok(Work::Undecodable(error)),
         };
+        // An event that came through a relay a host ban blocks is acked
+        // with its watermark, as a dropped duplicate is, and nothing else:
+        // no tier, coverage, copy key, gap or identity work.
+        let bans = crate::host_bans::HostBans::global();
+        if let Some(relay) = event.relay()
+            && bans.load().any_connections()
+            && bans.load().service_blocked(relay)
+        {
+            let label = self.watermarks.label_for(event.relay()).to_string();
+            bans.refused(crate::host_bans::Refused::RelayEvent);
+            let watermark = match &event {
+                Event::Commit(c) => contribution(entry.id_ms(), c.time).map(|c| (label, c)),
+                _ => None,
+            };
+            return Ok(Work::Done(Done { watermark, ..Done::nothing() }));
+        }
         // The relay reader's stamp, remembered per relay label.
         let label = self.watermarks.label_for(event.relay()).to_string();
         if let Some(queue) = &self.back_on_primary {

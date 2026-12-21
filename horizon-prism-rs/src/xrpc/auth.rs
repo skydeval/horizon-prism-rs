@@ -163,6 +163,14 @@ pub const CALLER_TAKEN_DOWN_SQL: &str = "SELECT EXISTS (SELECT 1 FROM enforced_l
 /// `caller`, unless its account is taken down here: then `400
 /// AccountTakedown`. One indexed statement per authenticated request.
 async fn refuse_taken_down(state: &AppState, caller: VerifiedCaller) -> Result<VerifiedCaller, XrpcError> {
+    let bans = crate::host_bans::HostBans::global();
+    // The caller's address, remembered for an account ban, before any refusal, so a banned account's attempts count too.
+    crate::host_bans::addresses::remember(bans, &caller.did);
+    // A host ban, stored (no query) or by the caller's cached document.
+    if state.hydrator.scope().host_banned().contains(&caller.did) || bans.is_banned(&caller.did) || crate::host_bans::caller_covered(bans, &caller.did).await {
+        bans.refused(crate::host_bans::Refused::Caller);
+        return Err(XrpcError::new(axum::http::StatusCode::BAD_REQUEST, "AccountTakedown", "This account's server is banned here."));
+    }
     #[cfg(test)]
     crate::test_support::noted::note("caller_takedown_probe");
     let down: bool = sqlx::query_scalar(CALLER_TAKEN_DOWN_SQL).bind(&caller.did).fetch_one(state.hydrator.pool()).await?;

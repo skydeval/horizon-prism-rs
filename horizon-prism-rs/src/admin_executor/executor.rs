@@ -296,6 +296,7 @@ pub(crate) mod tests {
             settings,
             refract: None,
             labels: crate::admin_executor::LabelDeps::default(),
+            host_bans: crate::host_bans::HostBanDeps::default(),
         };
         Some((db, AdminExecutor::new(handlers), scope))
     }
@@ -885,6 +886,83 @@ pub(crate) mod tests {
         assert_eq!(r["lifted"], false);
         let rows: Vec<String> = sqlx::query_scalar("SELECT command FROM admin_commands ORDER BY id").fetch_all(p).await.expect("rows");
         assert_eq!(rows, ["umbrae ban", "umbrae ban", "umbrae unban", "umbrae unban"], "each is in the Audit log");
+        db.drop_db().await;
+    }
+
+    /// Host bans through the queue: an add bans at once and finds its
+    /// accounts in the background; a lift refills only the accounts no
+    /// entry still covers; a CLI-queued range holding the trusted proxy
+    /// fails; an account ban's addresses leave the shared ones out; an
+    /// expiry lifts by itself.
+    #[tokio::test]
+    async fn host_bans_through_the_queue() {
+        use crate::host_bans::HostBanDeps;
+        let mut sets = ScopeSets::default();
+        sets.scope.insert(OTHER.to_string());
+        let Some((db, mut exec, _)) = setup("admin_host_bans", sets).await else {
+            return;
+        };
+        let p = &db.pool;
+        let deps = HostBanDeps { trusted_proxy: Some("10.9.9.9".parse().expect("ip")), ..HostBanDeps::default() };
+        let bans = deps.bans.clone();
+        exec.handlers_mut().host_bans = deps;
+        crate::test_support::actors::put(p, OTHER, &[("pds_endpoint", "'https://pds.example.social'")]).await;
+        crate::test_support::actors::put(p, "did:plc:hostbanstwo", &[("pds_endpoint", "'https://other.test'"), ("handle", "'two.example.social'")]).await;
+        let add = |pattern: &str, accounts: bool| AdminCommand::HostBanAdd { pattern: pattern.to_string(), accounts, connections: true, links: false, expires_at: None, note: String::new() };
+        let r = done(run(&exec, p, add("*.example.social", true)).await);
+        assert_eq!(r["finding"], true);
+        let id = r["id"].as_i64().expect("id");
+        assert!(bans.load().connection_host("relay.example.social").is_some(), "connections apply at once");
+        for _ in 0..100 {
+            if !bans.finding(id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(bans.is_banned(OTHER) && bans.is_banned("did:plc:hostbanstwo"));
+        let r = done(run(&exec, p, add("pds.example.social", true)).await);
+        let second = r["id"].as_i64().expect("id");
+        for _ in 0..100 {
+            if !bans.finding(second) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let failed = run(&exec, p, add("*.example.social", false)).await;
+        assert!(matches!(failed, Finished::Failed(ref v) if v["error"].as_str().is_some_and(|e| e.contains("Already banned"))), "{failed:?}");
+        // The first lifted: OTHER stays banned by the second.
+        let jobs = || count(p, "SELECT count(*) FROM backfill_jobs");
+        let before = jobs().await;
+        let r = done(run(&exec, p, AdminCommand::HostBanRemove { id, expired: false }).await);
+        assert_eq!((r["pattern"].as_str(), r["lifted"].as_u64()), (Some("*.example.social"), Some(1)));
+        assert!(bans.is_banned(OTHER) && !bans.is_banned("did:plc:hostbanstwo"));
+        assert_eq!(jobs().await, before, "an account outside the data scope needs no refill");
+        let r = done(run(&exec, p, AdminCommand::HostBanRemove { id: second, expired: true }).await);
+        assert_eq!(r["refilled"], 1, "OTHER is in S: its jobs are queued again");
+        assert!(jobs().await > before);
+        // The trusted proxy's range, queued by the CLI.
+        let proxy = run(&exec, p, add("10.9.0.0/16", false)).await;
+        assert!(matches!(proxy, Finished::Failed(ref v) if v["error"].as_str().is_some_and(|e| e.contains("trusted_proxy"))), "{proxy:?}");
+        // An account ban's addresses: one shared with six accounts.
+        for i in 0..6 {
+            let did = format!("did:plc:shared{i}");
+            sqlx::query("INSERT INTO dids (did) VALUES ($1) ON CONFLICT DO NOTHING").bind(&did).execute(p).await.expect("did");
+            sqlx::query("INSERT INTO caller_addresses (did_id, net) SELECT id, '198.51.100.0/24'::cidr FROM dids WHERE did = $1").bind(&did).execute(p).await.expect("shared");
+        }
+        for net in ["198.51.100.0/24", "203.0.113.7/32", "10.9.9.9/32"] {
+            sqlx::query("INSERT INTO caller_addresses (did_id, net) SELECT id, $2::cidr FROM dids WHERE did = $1").bind(OTHER).bind(net).execute(p).await.expect("own");
+        }
+        let r = done(run(&exec, p, AdminCommand::AccountBanAddresses { did: OTHER.into(), days: 30 }).await);
+        assert_eq!((r["blocked"].as_u64(), r["shared"].as_u64(), r["skipped"].as_u64()), (Some(1), Some(1), Some(1)), "{r}");
+        assert_eq!(bans.load().from_ban_address("203.0.113.7".parse().expect("ip")), Some(OTHER));
+        // Expired: the sweeper's command lifts it.
+        sqlx::query("UPDATE host_bans SET expires_at = now() - interval '1 minute' WHERE source_did = $1").bind(OTHER).execute(p).await.expect("expire");
+        let expired = crate::host_bans::store::expired(p).await.expect("expired");
+        assert_eq!(expired.len(), 1);
+        done(run(&exec, p, AdminCommand::HostBanRemove { id: expired[0], expired: true }).await);
+        assert_eq!(bans.load().from_ban_address("203.0.113.7".parse().expect("ip")), None);
+        let rows: Vec<String> = sqlx::query_scalar("SELECT command FROM admin_commands ORDER BY id").fetch_all(p).await.expect("rows");
+        assert!(rows.iter().all(|c| c.starts_with("host ban") || c.starts_with("account ban")), "{rows:?}");
         db.drop_db().await;
     }
 

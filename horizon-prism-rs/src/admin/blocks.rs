@@ -47,10 +47,11 @@ const LOOKUP: &[(&str, Kind)] =
 const INVITES: &[(&str, Kind)] =
     &[("invites-status", Refreshed), ("invites-search", Section), ("invites-member", Section), ("invites-disabled", Both), ("invites-flagged", Refreshed), SETTINGS];
 const LABELS: &[(&str, Kind)] = &[("label-add", Section), ("labels-services", Both), ("labels-waiting", Refreshed), ("labels-list", Both), SETTINGS];
-const BLOCKS: &[(&str, Kind)] = &[("blocks-status", Refreshed), SETTINGS];
+const BLOCKS: &[(&str, Kind)] =
+    &[("host-blocks", Both), ("host-ban-add", Section), ("address-blocks", Both), ("blocked-now", Refreshed), ("blocks-status", Refreshed), SETTINGS];
 const ASTER: &[(&str, Kind)] = &[("aster-moderators", Refreshed), SETTINGS];
 const MUSIC: &[(&str, Kind)] = &[SETTINGS, ("amp-list", Section), ("music-actions", Section), ("music-marks", Refreshed)];
-const COMMUNITIES: &[(&str, Kind)] = &[("tabs", Refreshed), ("refract-files", Both), ("refract-switch", Both), ("refract-list", Section), ("refract-pending", Refreshed), SETTINGS];
+const COMMUNITIES: &[(&str, Kind)] = &[("host-bans", Both), ("host-ban-add", Section), ("account-bans", Section), ("returning-accounts", Both), ("tabs", Refreshed), ("refract-files", Both), ("refract-switch", Both), ("refract-list", Section), ("refract-pending", Refreshed), SETTINGS];
 const ACCOUNTS: &[(&str, Kind)] = &[("tabs", Refreshed), ("account-add", Section), ("accounts-filter", Section), ("accounts-list", Both)];
 const PENDING: &[(&str, Kind)] = &[("tabs", Refreshed), ("pending-list", Both)];
 const ACCOUNT: &[(&str, Kind)] = &[("account-state", Refreshed), ("account-actions", Section), ("account-labels", Refreshed), ("account-events", Refreshed)];

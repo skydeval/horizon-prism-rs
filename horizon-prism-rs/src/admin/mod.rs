@@ -212,6 +212,8 @@ pub struct Inner {
     /// Look up's check of Bluesky's view; none until
     /// [`AdminState::with_bluesky`].
     pub bluesky: Option<Arc<pages::lookup_bluesky::BlueskyCheck>>,
+    /// The host bans in force: the process's set.
+    pub host_bans: crate::host_bans::HostBans,
 }
 
 /// The admin router's state. Cheap to clone.
@@ -261,6 +263,7 @@ impl AdminState {
             drafts: auth::Drafts::default(),
             live_labels: None,
             bluesky: None,
+            host_bans: crate::host_bans::HostBans::global().clone(),
         }))
     }
 
@@ -604,6 +607,12 @@ pub fn router(state: AdminState) -> Router {
         .route("/communities/remove", route(post(pages::communities::remove)))
         .route("/communities/keep", route(post(pages::communities::keep)))
         .route("/communities/pending", route(get(pages::communities::pending_page)))
+        .route("/host-bans/add", route(post(pages::host_bans::add)))
+        .route("/host-bans/remove", route(post(pages::host_bans::remove)))
+        .route("/host-bans/remove-group", route(post(pages::host_bans::remove_group)))
+        .route("/account-bans/add", route(post(pages::host_bans::account_add)))
+        .route("/account-bans/remove", route(post(pages::host_bans::account_remove)))
+        .route("/returning/dismiss", route(post(pages::host_bans::dismiss)))
         .route("/thread-lens", route(get(pages::thread_lens::page)))
         .route("/modules/aster", route(get(pages::aster::page)))
         .route("/modules/music", route(get(pages::music::page)))

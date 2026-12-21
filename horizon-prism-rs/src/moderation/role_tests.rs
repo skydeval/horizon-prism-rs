@@ -259,6 +259,8 @@ async fn exec(pool: &PgPool, sql: &str) {
 async fn migration_0072_over_0071() {
     let Some(db) = fresh_db("moderation_migration_0072").await else { return };
     let p = &db.pool;
+    // 0130 appended a column, which a replace cannot drop.
+    exec(p, "DROP VIEW enforced_labels").await;
     exec(p, VIEW_0070).await;
     exec(p, "ALTER TABLE moderation_sources DROP COLUMN role").await;
     exec(p, "DELETE FROM _sqlx_migrations WHERE version = 72").await;
