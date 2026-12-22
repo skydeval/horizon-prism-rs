@@ -137,6 +137,19 @@ impl Transports {
         })
     }
 
+    /// The internal transport's client with no host bans: Refract's. The
+    /// communities an operator lists are reached even under a host ban's
+    /// **connections**, since listing one is the operator's
+    /// own choice.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Build`] when the resolver or the client cannot be built.
+    pub fn unbanned_internal_client(config: &NetConfig, nameservers: &NetSectionConfig) -> Result<NetClient, NetError> {
+        let config = NetConfig { bans: crate::host_bans::HostBans::new(), ..config.clone() };
+        NetClient::with_lookup(&config, Intent::Internal, lookup_for(Intent::Internal, nameservers)?)
+    }
+
     /// Public request handlers, and the fixed upstreams (cascade AppViews,
     /// Slingshot, Constellation, PLC) whatever the request's mode.
     #[must_use]

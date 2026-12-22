@@ -557,6 +557,7 @@ pub enum Refused {
     Fetch,
     RelayEvent,
     Caller,
+    /// A like, repost or follow by a banned account.
     Record,
     Enrol,
     Inbound,

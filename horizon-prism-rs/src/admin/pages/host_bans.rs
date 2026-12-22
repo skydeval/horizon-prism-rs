@@ -309,7 +309,7 @@ pub async fn blocks_sections(state: &AdminState) -> Result<BlocksSections, sqlx:
         ("Refused fetches".to_string(), t.fetch.load(Ordering::Relaxed)),
         ("Dropped relay events".to_string(), t.relay_event.load(Ordering::Relaxed)),
         ("Refused callers".to_string(), t.caller.load(Ordering::Relaxed)),
-        ("Refused records".to_string(), t.record.load(Ordering::Relaxed)),
+        ("Refused likes, reposts and follows".to_string(), t.record.load(Ordering::Relaxed)),
         ("Refused enrolments".to_string(), t.enrol.load(Ordering::Relaxed)),
         ("Refused inbound requests".to_string(), t.inbound.load(Ordering::Relaxed)),
         ("Hidden linking posts".to_string(), t.hidden_posts.load(Ordering::Relaxed)),

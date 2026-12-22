@@ -320,6 +320,10 @@ pub async fn run() -> Result<Stopped, StartupError> {
     // The three `net` transports (design-v4 §II-8.5), and what the startup
     // warning says of the internal resolver (§11 G-9 "Upstream DNS").
     let nets = Transports::new(&NetConfig::from_app(&cfg), &cfg.file.net).map_err(|e| StartupError::new(1, format!("net client: {e}")))?;
+    // Refract's client: the communities it lists are reached even under a
+    // host ban's connections.
+    let refract_client =
+        Transports::unbanned_internal_client(&NetConfig::from_app(&cfg), &cfg.file.net).map_err(|e| StartupError::new(1, format!("net client: {e}")))?;
     for warning in crate::net::transport::warnings(&cfg.file.net) {
         tracing::warn!(event = "net_nameservers_config", %warning, "internal lookups may be visible to others who query the same resolver");
     }
@@ -391,7 +395,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         scope.clone(),
         live.clone(),
         cfg.file.refract.clone(),
-        crate::refract::net::RefractNet::new(nets.internal().client().clone(), Vec::new(), None, &cfg.file.refract),
+        crate::refract::net::RefractNet::new(refract_client.clone(), Vec::new(), None, &cfg.file.refract),
         &resolver,
     )
     .startup()
@@ -1173,8 +1177,8 @@ pub async fn run() -> Result<Stopped, StartupError> {
         live.clone(),
         cfg.file.refract.clone(),
         crate::refract::net::RefractNet::new(
-            nets.internal().client().clone(),
-            crate::appview_clients::from_config(&cfg.file.constellation, nets.internal().client(), &glue.service_key),
+            refract_client.clone(),
+            crate::appview_clients::from_config(&cfg.file.constellation, &refract_client, &glue.service_key),
             Some(&cascade),
             &cfg.file.refract,
         ),

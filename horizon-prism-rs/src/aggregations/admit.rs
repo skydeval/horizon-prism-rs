@@ -138,7 +138,7 @@ pub enum RejectReason {
     Suspended,
     /// Full indexing's arm, for a deleted account.
     Deleted,
-    /// A host ban covers the author's account.
+    /// A like, repost or follow by an account a host ban covers.
     HostBanned,
 }
 
@@ -203,9 +203,14 @@ fn admit_in(input: &AdmissionInput, sets: &ScopeSets, view: View) -> Admission {
     if sets.takedowns.refuses(&input.uri) {
         return Admission::Reject(RejectReason::TakenDown);
     }
-    // A host ban's account: its creates and updates are not admitted;
-    // its deletes still apply, since deletes are never checked here.
-    if !sets.host_banned.is_empty() && sets.host_banned.contains(&input.author) {
+    // A host ban's account: its likes, reposts and follows, which would
+    // count on others' posts and profiles, are not admitted. Everything
+    // else goes through the rules below and is stored, hidden by the
+    // gates. Deletes are never checked here.
+    if matches!(input.kind, RecordKind::Like | RecordKind::Repost | RecordKind::Follow)
+        && !sets.host_banned.is_empty()
+        && sets.host_banned.contains(&input.author)
+    {
         return Admission::Reject(RejectReason::HostBanned);
     }
     let decision = admit_by_rules(input, sets, view);
@@ -458,14 +463,18 @@ mod tests {
         assert_eq!(RejectReason::TakenDown.as_str(), "taken_down");
     }
 
-    /// A host ban's account: none of its creates or updates is admitted,
-    /// a member's included; others' records naming it are.
+    /// A host ban's account: its posts and profile go through the ordinary
+    /// rules and are stored (hidden by the gates); its likes, reposts and
+    /// follows are not admitted. Others' records naming it are.
     #[test]
-    fn a_host_banned_author_is_refused() {
+    fn a_host_banned_author_keeps_its_posts_not_its_interactions() {
         let s = sets();
         s.host_banned.insert(MEMBER);
-        assert_eq!(admit(&input(MEMBER, RecordKind::Post, &[]), &s), Admission::Reject(RejectReason::HostBanned));
-        assert_eq!(admit(&input(MEMBER, RecordKind::Profile, &[]), &s), Admission::Reject(RejectReason::HostBanned));
+        assert!(admit(&input(MEMBER, RecordKind::Post, &[]), &s).is_admitted());
+        assert!(admit(&input(MEMBER, RecordKind::Profile, &[]), &s).is_admitted());
+        for kind in [RecordKind::Like, RecordKind::Repost, RecordKind::Follow] {
+            assert_eq!(admit(&input(MEMBER, kind, &[SCOPED]), &s), Admission::Reject(RejectReason::HostBanned), "{kind:?}");
+        }
         assert!(admit(&input(SCOPED, RecordKind::Like, &[MEMBER]), &s).is_admitted());
         assert_eq!(RejectReason::HostBanned.as_str(), "host_banned");
     }
