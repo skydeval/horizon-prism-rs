@@ -61,6 +61,10 @@ Lexicons for the `app.nearhorizon.*` methods are in [`lexicons/`](lexicons/). Th
 
 Horizon-Prism-rs is not a fork of aurora-prism. It was built based on it: almost a successor, but not quite.
 
+## How it's built
+
+Horizon-Prism is designed, directed and maintained by skydeval, with AI coding agents writing most of the code. The test suite runs in CI against real Postgres and Redis.
+
 ## License
 
 [MPL-2.0](LICENSE).
