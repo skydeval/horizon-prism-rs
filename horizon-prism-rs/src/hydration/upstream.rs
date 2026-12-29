@@ -1369,16 +1369,17 @@ mod tests {
             let sets = ScopeSets { public: PublicState { mode, generation: 1, last_fill_since: None, ..PublicState::default() }, ..ScopeSets::default() };
             ScopeState::new(sets, ScopePolicy::MembersAndOneHop, 10_000)
         };
-        let req = Requester::test();
+        // Each read is its own request: building the clients is slow on a busy
+        // machine and must not use up the request's deadline.
         // On, or no scope given: the record from Slingshot, no AppView call.
         for up in [community(None), community(Some(scope_in(PublicMode::On)))] {
-            assert_eq!(up.profile(&req, LOCAL).await.expect("profile")["displayName"], "Outsider");
+            assert_eq!(up.profile(&Requester::test(), LOCAL).await.expect("profile")["displayName"], "Outsider");
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         // Any other mode: the cascade answers.
         for (i, mode) in [PublicMode::Filling, PublicMode::Draining, PublicMode::Off, PublicMode::Held].into_iter().enumerate() {
             let up = community(Some(scope_in(mode)));
-            assert_eq!(up.profile(&req, LOCAL).await.expect("profile")["displayName"], "From AppView", "{mode:?}");
+            assert_eq!(up.profile(&Requester::test(), LOCAL).await.expect("profile")["displayName"], "From AppView", "{mode:?}");
             assert_eq!(calls.load(Ordering::SeqCst), i + 1, "{mode:?}");
         }
     }
