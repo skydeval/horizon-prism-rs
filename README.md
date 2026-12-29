@@ -59,7 +59,7 @@ Lexicons for the `app.nearhorizon.*` methods are in [`lexicons/`](lexicons/). Th
 
 ## Background
 
-Horizon-Prism-rs is not a fork of aurora-prism. It was built based on it: almost a successor, but not quite.
+Horizon-Prism is a spiritual descendant of [Aurora-Prism](https://github.com/dollspace-gay/Aurora-Prism), the TypeScript AppView by Doll (dollspace). skydeval started with a fork of it, then took on the challenge of having the whole thing rebuilt in Rust, with Kryphocron built in and Umbrae added later. This repository is that rebuild. Aurora-Prism is its own project and continues separately.
 
 ## How it's built
 
