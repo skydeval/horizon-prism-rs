@@ -6800,12 +6800,15 @@ mod tests {
             let p = &db.pool;
             let w = writer(p, true);
             set_public(&w, PublicMode::Off, None).await;
+            // Growth takes only replies inside the reply window, so the date
+            // is the run's own.
+            let created_at = Utc::now().to_rfc3339();
             let reply = |rkey: &str| RawOp {
                 action: Action::Create,
                 collection: "app.bsky.feed.post".into(),
                 rkey: rkey.into(),
                 cid: Some(format!("bafy{rkey}")),
-                record: Some(json!({"text": "hi", "createdAt": "2026-09-26T00:00:00Z", "reply": {
+                record: Some(json!({"text": "hi", "createdAt": created_at, "reply": {
                     "root": {"uri": format!("at://{SUBJECT}/app.bsky.feed.post/1"), "cid": "c"},
                     "parent": {"uri": format!("at://{SUBJECT}/app.bsky.feed.post/1"), "cid": "c"}}})),
             };

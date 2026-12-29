@@ -262,8 +262,9 @@ async fn only_the_member_itself_reads_and_writes_its_settings() {
     let wrong = mint(&signing_key(3), ALICE, &aud, Some(PUT_SETTINGS));
     let r = client.get(format!("{base}/xrpc/{GET_SETTINGS}")).header("authorization", format!("Bearer {wrong}")).send().await.expect("request");
     assert_eq!(r.status().as_u16(), 401, "lxm is the method");
-    // A bad put: the error, nothing written.
-    let (status, _, v) = call(0, ALICE, Some(json!({"settings": {"x": {"value": 1, "updatedAt": "2027-01-01T00:00:00Z"}}}))).await;
+    // A bad put, dated ahead of the clock: the error, nothing written.
+    let ahead = (Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+    let (status, _, v) = call(0, ALICE, Some(json!({"settings": {"x": {"value": 1, "updatedAt": ahead}}}))).await;
     assert_eq!((status, v["error"].as_str()), (400, Some("InvalidRequest")), "{v}");
     let (_, _, v) = call(0, ALICE, None).await;
     assert!(v["settings"].get("x").is_none());

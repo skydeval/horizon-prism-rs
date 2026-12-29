@@ -310,6 +310,9 @@ impl Fixture {
             &cfg,
             CursorKey::new(cursor_key),
         )
+        // One search page reaches the dated fixtures whenever the tests run;
+        // [`Self::search_server`] sets the bounds under test.
+        .with_search(&PrivateSearchConfig { span_hours: 24 * 36_500, max_age_days: 36_500, ..PrivateSearchConfig::default() })
     }
 
     /// [`Self::state`] with another private cursor key (a rotated key, T-19).
