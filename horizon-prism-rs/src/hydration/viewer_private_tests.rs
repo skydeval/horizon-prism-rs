@@ -330,31 +330,23 @@ fn touches_private_table(body: &str) -> bool {
 /// rule, not a list, so this finds the call sites itself.
 #[test]
 fn every_private_table_query_with_a_requester_fetches_viewer_private() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut checked = Vec::new();
     let mut missing = Vec::new();
-    for dir in ["hydration", "xrpc/handlers", "xrpc"] {
-        let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+    for f in crate::test_support::source::files() {
+        let (dir, file) = f.rel.rsplit_once('/').unwrap_or(("", &f.rel));
+        if !["hydration", "xrpc/handlers", "xrpc"].contains(&dir) || file == "viewer_private_tests.rs" {
             continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let file = path.file_name().and_then(|f| f.to_str()).unwrap_or_default().to_string();
-            if path.extension().and_then(|e| e.to_str()) != Some("rs") || file == "viewer_private_tests.rs" {
+        }
+        for func in functions(&f.text) {
+            if !func.signature.contains("&Requester") || !touches_private_table(func.body) {
                 continue;
             }
-            let source = std::fs::read_to_string(&path).expect("source");
-            for f in functions(&source) {
-                if !f.signature.contains("&Requester") || !touches_private_table(f.body) {
-                    continue;
-                }
-                if EXEMPT.iter().any(|(ef, en, _)| *ef == file && *en == f.name) {
-                    continue;
-                }
-                checked.push(format!("{file}:{}", f.name));
-                if !f.body.contains(".viewer_private(") {
-                    missing.push(format!("{file}:{}", f.name));
-                }
+            if EXEMPT.iter().any(|(ef, en, _)| *ef == file && *en == func.name) {
+                continue;
+            }
+            checked.push(format!("{file}:{}", func.name));
+            if !func.body.contains(".viewer_private(") {
+                missing.push(format!("{file}:{}", func.name));
             }
         }
     }

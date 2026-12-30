@@ -3564,7 +3564,7 @@ mod tests {
         .execute(p)
         .await
         .expect("seed");
-        sqlx::raw_sql(include_str!("../../migrations/0036_unavailable_jobs.sql")).execute(p).await.expect("0036");
+        sqlx::raw_sql(&crate::test_support::source::migration("0036_unavailable_jobs.sql")).execute(p).await.expect("0036");
         type Row = (String, String, String, i32, i64, bool);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT did, depth, state, attempts, generation, updated_at < '2026-10-20T00:00:00Z' FROM backfill_jobs ORDER BY did, depth",

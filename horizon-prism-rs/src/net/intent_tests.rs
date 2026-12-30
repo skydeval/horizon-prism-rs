@@ -4,23 +4,6 @@
 //! request's mode, and only `src/services/proxy*` uses a `service_proxy`
 //! client.
 
-use std::path::{Path, PathBuf};
-
-/// Every `.rs` file under `dir`, recursively.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(path);
-        }
-    }
-}
-
 /// Files that are test modules as a whole: a `tests.rs`, and every file
 /// under a `tests/` directory (the submodules of a `#[cfg(test)] mod
 /// tests`, such as B-5's release runner, which drives `serve` over HTTP).
@@ -53,18 +36,8 @@ fn code_lines(text: &str) -> Vec<String> {
 
 /// The non-test code of every source file, as `(path under src/, lines)`.
 fn source_lines() -> Vec<(String, Vec<String>)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
-    let mut out = Vec::new();
-    for path in files {
-        let relative = path.strip_prefix(&root).expect("under src").to_string_lossy().replace('\\', "/");
-        if test_only(&relative) {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).expect("source");
-        out.push((relative, code_lines(&text)));
-    }
+    let out: Vec<(String, Vec<String>)> =
+        crate::test_support::source::files().into_iter().filter(|f| !test_only(&f.rel)).map(|f| (f.rel, code_lines(&f.text))).collect();
     assert!(out.len() > 50, "the source tree was not found");
     out
 }
@@ -493,14 +466,7 @@ fn the_gating_rule_reads_its_fixtures() {
 /// `HPRS_REQUIRE_REPO_TEXT=1`.
 #[test]
 fn the_dockerfile_refuses_a_standin_or_testing_binary() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/Dockerfile");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        assert!(
-            std::env::var("HPRS_REQUIRE_REPO_TEXT").as_deref() != Ok("1"),
-            "{} not found and HPRS_REQUIRE_REPO_TEXT=1",
-            path.display()
-        );
-        eprintln!("{} not found; skipping the Dockerfile check", path.display());
+    let Some(text) = crate::test_support::repo_text("docker/Dockerfile") else {
         return;
     };
     let lines: Vec<&str> = text.lines().map(str::trim).collect();

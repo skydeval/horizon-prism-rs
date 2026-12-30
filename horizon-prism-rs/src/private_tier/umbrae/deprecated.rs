@@ -68,7 +68,7 @@ mod tests {
     /// replacement is itself deprecated or removed.
     #[test]
     fn listed_methods_and_replacements_are_served() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/private_tier/umbrae");
+        let src = crate::test_support::source::path("private_tier/umbrae");
         let mut text = String::new();
         for entry in std::fs::read_dir(&src).expect("read").flatten() {
             let p = entry.path();

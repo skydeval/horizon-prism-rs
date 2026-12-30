@@ -104,14 +104,7 @@ mod tests {
     /// alone skips this, unless `HPRS_REQUIRE_REPO_TEXT=1`.
     #[test]
     fn readme_carries_the_rules() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/README.md");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            assert!(
-                std::env::var("HPRS_REQUIRE_REPO_TEXT").as_deref() != Ok("1"),
-                "{} not found and HPRS_REQUIRE_REPO_TEXT=1",
-                path.display()
-            );
-            eprintln!("{} not found; skipping the README rules check", path.display());
+        let Some(text) = crate::test_support::repo_text("docker/README.md") else {
             return;
         };
         let lines: Vec<&str> = text.lines().map(str::trim).collect();

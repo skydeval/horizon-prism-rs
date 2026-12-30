@@ -1827,8 +1827,7 @@ mod tests {
     /// `cid`.
     #[test]
     fn t_p3_the_shared_fallback_equals_the_old_one() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/private_tier/tests/fixtures/content_parity.json");
-        let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json");
+        let doc: Value = serde_json::from_str(&crate::test_support::source::text("private_tier/tests/fixtures/content_parity.json")).expect("json");
         let mut inputs: Vec<(String, Value)> = Vec::new();
         for case in doc["cases"].as_array().expect("cases") {
             let mut record = json!({});

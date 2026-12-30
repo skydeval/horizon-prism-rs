@@ -1863,9 +1863,7 @@ async fn t42_caught_up_following_audiences_wait_for_the_firehose() {
 /// build tree with the crate alone skips this.
 #[test]
 fn t42_the_caught_up_lexicon_names_following_audiences() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lexicons/app/nearhorizon/index/requestRecord.json");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        eprintln!("{} not found; skipping the lexicon text check", path.display());
+    let Some(text) = crate::test_support::repo_text("lexicons/app/nearhorizon/index/requestRecord.json") else {
         return;
     };
     let v: Value = serde_json::from_str(&text).expect("json");

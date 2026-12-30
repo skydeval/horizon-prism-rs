@@ -136,21 +136,9 @@ async fn count_triggers_only_log_and_nothing_disables_them() {
     assert!(logged.0 >= 4 && logged.1 >= 1, "{logged:?}");
     drop(lag);
     // The code: no trigger switched off, no source table truncated.
-    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
-        for e in std::fs::read_dir(dir).expect("dir").flatten() {
-            let path = e.path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|x| x == "rs" || x == "sql") {
-                out.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap_or_default().to_lowercase()));
-            }
-        }
-    }
-    let mut files = Vec::new();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    walk(&root.join("src"), &mut files);
-    for (name, text) in &files {
-        if name.ends_with("counts/tests.rs") {
+    for f in crate::test_support::source::files() {
+        let (name, text) = (f.rel, f.text.to_lowercase());
+        if name == "counts/tests.rs" {
             continue;
         }
         // Replica mode skips triggers: only where no counted table is written.
@@ -698,7 +686,7 @@ async fn a_database_at_0068_migrates_to_the_count_log() {
     let p = &db.pool;
     let dir = std::env::temp_dir().join(format!("hprs-migrations-0068-{}", db.name()));
     std::fs::create_dir_all(&dir).expect("dir");
-    for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).expect("migrations").flatten() {
+    for e in std::fs::read_dir(crate::test_support::source::migrations()).expect("migrations").flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.as_str() < "0069" {
             std::fs::copy(e.path(), dir.join(&name)).expect("copy");

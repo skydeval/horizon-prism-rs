@@ -1114,24 +1114,12 @@ mod tests {
         assert!(skipped <= u64::from(BUCKET_PER_SEC) * 2, "the arriving lane is sampled: {skipped}");
     }
 
-    fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).expect("dir") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                rs_files(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push(path);
-            }
-        }
-    }
-
     /// T-F10: the tap sits below the admin UI, `FeedOp`'s one content field
     /// is the snippet, and only `writer.rs` builds a `FeedOp` (and this
     /// file's test helper).
     #[test]
     fn t_f10_layering() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let me = std::fs::read_to_string(src.join("firehose/feed.rs")).expect("feed.rs");
+        let me = crate::test_support::source::text("firehose/feed.rs");
         assert!(!me.contains(&format!("crate::{}", "admin")) && !me.contains(&format!("super::super::{}", "admin")));
         // The struct's fields: one may borrow text, and it is `text`.
         let def = &me[me.find("pub struct FeedOp<'a> {").expect("definition")..];
@@ -1146,14 +1134,10 @@ mod tests {
         // Constructors.
         let literal = format!("{} {{", "FeedOp");
         let testing_at = me.find("pub(crate) mod testing {").expect("testing module");
-        let mut files = Vec::new();
-        rs_files(&src, &mut files);
         let mut writer_builds = 0;
-        for file in files {
-            let text = std::fs::read_to_string(&file).expect("read");
-            for (at, _) in text.match_indices(&literal) {
-                let name = file.strip_prefix(&src).expect("under src").to_string_lossy().replace('\\', "/");
-                match name.as_str() {
+        for file in crate::test_support::source::files() {
+            for (at, _) in file.text.match_indices(&literal) {
+                match file.rel.as_str() {
                     "firehose/writer.rs" => writer_builds += 1,
                     "firehose/feed.rs" => assert!(at > testing_at, "feed.rs builds a FeedOp outside its test helper"),
                     other => panic!("{other} builds a FeedOp"),

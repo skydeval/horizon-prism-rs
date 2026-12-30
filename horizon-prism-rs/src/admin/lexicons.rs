@@ -115,8 +115,7 @@ mod tests {
     /// and each one parses and names the NSID its path gives.
     #[test]
     fn the_compiled_set_is_the_folder() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("lexicons");
-        assert!(root.is_dir(), "the lexicons/ folder must sit beside the crate for this test");
+        let root = crate::test_support::repo_path("lexicons").expect("the lexicons/ folder must sit beside the code for this test");
         fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).expect("dir").flatten() {
                 let p = entry.path();

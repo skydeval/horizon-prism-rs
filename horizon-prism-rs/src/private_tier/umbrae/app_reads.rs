@@ -494,7 +494,7 @@ mod tests {
         ];
         let words: Vec<String> = collections.iter().map(|c| format!("'{}'", record_word(c).expect("served").0)).collect();
         assert_eq!(RECORD_WORDS_SQL, format!("r.checked IN ({})", words.join(", ")));
-        let migration = include_str!("../../../migrations/0119_umbrae_record_sort.sql");
+        let migration = crate::test_support::source::migration("0119_umbrae_record_sort.sql");
         assert!(migration.contains(&format!("WHERE {}", RECORD_WORDS_SQL.trim_start_matches("r."))), "the index's predicate");
     }
 }

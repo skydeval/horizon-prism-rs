@@ -223,8 +223,7 @@ mod tests {
     }
 
     fn fixture() -> Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/private_tier/tests/fixtures/content_parity.json");
-        serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("fixture json")
+        serde_json::from_str(&crate::test_support::source::text("private_tier/tests/fixtures/content_parity.json")).expect("fixture json")
     }
 
     fn hex(bytes: &[u8]) -> String {

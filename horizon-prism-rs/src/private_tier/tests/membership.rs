@@ -69,7 +69,7 @@ async fn t_m4_membership_is_the_only_owner_gate() {
     assert!(!h.owner_ready(EVE).await);
 
     // 0052: a non-member's audience goes; her post stays.
-    sqlx::raw_sql(include_str!("../../../migrations/0052_audiences_held.sql")).execute(h.pool()).await.expect("0052");
+    sqlx::raw_sql(&crate::test_support::source::migration("0052_audiences_held.sql")).execute(h.pool()).await.expect("0052");
     let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM private_audiences WHERE uri = '{aud}'")).fetch_one(h.pool()).await.expect("rows");
     assert_eq!(rows, 0, "deleted by 0052");
 

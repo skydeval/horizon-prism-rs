@@ -1792,20 +1792,7 @@ mod tests {
     /// `src/` outside the admin module.
     #[test]
     fn t_a13_watched_series_are_emitted() {
-        fn walk(dir: &std::path::Path, out: &mut String) {
-            for entry in std::fs::read_dir(dir).expect("dir").flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    if !path.ends_with("admin") {
-                        walk(&path, out);
-                    }
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push_str(&std::fs::read_to_string(&path).expect("read"));
-                }
-            }
-        }
-        let mut source = String::new();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut source);
+        let source: String = crate::test_support::source::files().into_iter().filter(|f| !f.rel.starts_with("admin/")).map(|f| f.text).collect();
         for name in WATCHED.iter().chain(crate::admin::stats::STATS_SERIES) {
             assert!(source.contains(&format!("\"{name}\"")), "{name} is not named outside src/admin");
         }

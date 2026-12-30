@@ -310,7 +310,7 @@ async fn t_a5_existing_rows() {
     let post = f.private_post(ALICE, "3kpostold222", &aud, None).await;
     f.ready_all().await;
     exec(&f.pool, &format!("UPDATE private_audiences SET indexed_at = '2026-09-01T00:00:00Z', created_at = now(), updated_at = now() WHERE uri = '{aud}'")).await;
-    sqlx::raw_sql(include_str!("../../../migrations/0052_audiences_held.sql")).execute(&f.pool).await.expect("0052");
+    sqlx::raw_sql(&crate::test_support::source::migration("0052_audiences_held.sql")).execute(&f.pool).await.expect("0052");
     let base = served(&f).await;
     assert_eq!(readable(&base, BOB, &[&post]).await, std::slice::from_ref(&post));
     let (status, body, _) = list(&base, ALICE, "").await;
@@ -861,7 +861,7 @@ async fn t_a17_the_migration() {
     let post = f.private_post(ALICE, "3kta17post22", &weird, None).await;
     f.ready_all().await;
     assert!(!oracle_admits(&f.pool, BOB, &post).await, "an unknown mode serves no one before");
-    sqlx::raw_sql(include_str!("../../../migrations/0052_audiences_held.sql")).execute(&f.pool).await.expect("0052");
+    sqlx::raw_sql(&crate::test_support::source::migration("0052_audiences_held.sql")).execute(&f.pool).await.expect("0052");
     let rows: Vec<(String, Option<String>, Option<String>)> =
         sqlx::query_as("SELECT rkey, mode, name FROM private_audiences ORDER BY rkey").fetch_all(&f.pool).await.expect("rows");
     let r = |rkey: &str, mode: &str, name: Option<&str>| (rkey.to_string(), Some(mode.to_string()), name.map(str::to_string));

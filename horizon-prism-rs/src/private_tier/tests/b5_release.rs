@@ -55,7 +55,7 @@ const REFRESH: Duration = Duration::from_secs(300);
 /// The deploy build's binary: `HPRS_B5_SERVE_BIN`, else the release target.
 fn serve_bin() -> PathBuf {
     std::env::var("HPRS_B5_SERVE_BIN").map_or_else(
-        |_| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/horizon-prism-rs"),
+        |_| crate::test_support::source::workspace().join("target/release/horizon-prism-rs"),
         PathBuf::from,
     )
 }
@@ -64,7 +64,7 @@ fn serve_bin() -> PathBuf {
 /// `target/bench-heads/release`.
 fn bench_bin() -> PathBuf {
     std::env::var("HPRS_B5_BENCH_BIN").map_or_else(
-        |_| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/bench-heads/release/horizon-prism-rs"),
+        |_| crate::test_support::source::workspace().join("target/bench-heads/release/horizon-prism-rs"),
         PathBuf::from,
     )
 }

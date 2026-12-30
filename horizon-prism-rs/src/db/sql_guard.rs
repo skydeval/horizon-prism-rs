@@ -15,12 +15,12 @@
 //! finding in an allowed file fails as well as one anywhere else.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 
-use crate::test_support::source::short_gates;
+use crate::test_support::source::{File, files, short_gates};
 
 /// The allowed findings: (check, file under `src/`, how many, why).
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
@@ -375,26 +375,11 @@ fn sql_stream(text: &str) -> (String, Vec<usize>) {
     (String::from_utf8_lossy(&sql).into_owned(), at)
 }
 
-/// Every non-test `.rs` file under `src/`.
+/// Every non-test `.rs` file of the workspace.
 fn sources() -> Vec<Source> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    let mut dirs = vec![root.clone()];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).expect("read src") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    let mut read: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
+    let mut read: Vec<(PathBuf, String, String)> = Vec::new();
     let mut excluded: Vec<PathBuf> = Vec::new();
-    for path in files {
-        let raw = std::fs::read_to_string(&path).expect("read source");
+    for File { path, rel, text: raw } in files() {
         let (text, outlined) = strip_test_modules(&strip_comments(&short_gates(&raw)));
         // An out-of-line test module `x` is `x.rs` or `x/` beside a `mod.rs`
         // or `lib.rs`, and under the file's own directory otherwise.
@@ -408,12 +393,11 @@ fn sources() -> Vec<Source> {
             excluded.push(base.join(format!("{name}.rs")));
             excluded.push(base.join(name));
         }
-        read.push((path, text, outlined));
+        read.push((path, rel, text));
     }
     read.into_iter()
         .filter(|(path, _, _)| !excluded.iter().any(|x| path == x || path.starts_with(x)))
-        .map(|(path, text, _)| {
-            let rel = path.strip_prefix(&root).expect("under src").to_string_lossy().replace('\\', "/");
+        .map(|(_, rel, text)| {
             let (sql, at) = sql_stream(&text);
             Source { rel, text, sql, at }
         })

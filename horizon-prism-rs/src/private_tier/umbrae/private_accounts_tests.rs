@@ -2181,6 +2181,6 @@ async fn private_records_by_sort_at() {
 fn private_record_words_match_the_sort_index() {
     let words: Vec<String> = pa::WORDS.iter().map(|w| format!("'{w}'")).collect();
     assert_eq!(super::super::private_serve::PA_WORDS_SQL, format!("checked IN ({})", words.join(", ")));
-    let migration = include_str!("../../../migrations/0120_umbrae_private_record_sort.sql");
+    let migration = crate::test_support::source::migration("0120_umbrae_private_record_sort.sql");
     assert!(migration.contains(&format!("WHERE {};", super::super::private_serve::PA_WORDS_SQL)), "the index's predicate");
 }

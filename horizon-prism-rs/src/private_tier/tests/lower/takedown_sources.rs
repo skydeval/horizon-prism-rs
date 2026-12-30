@@ -367,8 +367,8 @@ async fn t3a_the_migration_fills_sources() {
         row_in(s, state).await;
     }
 
-    let migration = include_str!("../../../../migrations/0073_takedown_sources.sql");
-    sqlx::raw_sql(migration).execute(p).await.expect("fill");
+    let migration = crate::test_support::source::migration("0073_takedown_sources.sql");
+    sqlx::raw_sql(&migration).execute(p).await.expect("fill");
     let src = |s: String| async move { sources(p, &s).await.expect("row").1 };
     assert_eq!(src(standing.clone()).await, [SERVICE]);
     assert!(src(kryphocron.clone()).await.is_empty());
@@ -383,7 +383,7 @@ async fn t3a_the_migration_fills_sources() {
     negation_only(p, SERVICE_2, &exact).await;
     sqlx::query("INSERT INTO takedowns (subject, state, sources) VALUES ($1, 'restoring', $2)").bind(&exact).bind(vec![SERVICE.to_string()]).execute(p).await.expect("row");
     exec(p, &format!("UPDATE takedowns SET sources = '{{}}' WHERE subject = '{restore}'")).await;
-    sqlx::raw_sql(migration).execute(p).await.expect("again");
+    sqlx::raw_sql(&migration).execute(p).await.expect("again");
     assert_eq!(src(exact).await, [SERVICE]);
     assert_eq!(src(restore).await, [SERVICE, SERVICE_2]);
     assert_eq!(src(standing).await, [SERVICE]);

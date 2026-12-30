@@ -1,22 +1,12 @@
 //! Umbrae's tests that span its parts.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// Every `.rs` file under `dir`.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read src").flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
+use crate::test_support::source;
 
 /// Runs the private-table check in `dir`: whether it passed, and its output.
 fn table_check(dir: &Path) -> (bool, String) {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check-private-tables.sh");
+    let script = source::workspace().join("scripts/check-private-tables.sh");
     let out = std::process::Command::new("sh").arg(&script).current_dir(dir).output().expect("run the check");
     (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
 }
@@ -27,8 +17,7 @@ fn table_check(dir: &Path) -> (bool, String) {
 /// can't read the names from.
 #[test]
 fn t16_the_table_check_covers_every_private_table() {
-    let krate = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let (ok, out) = table_check(krate);
+    let (ok, out) = table_check(&source::workspace());
     assert!(ok, "{out}");
 
     // In two parts: the check reads this file too.
@@ -45,7 +34,7 @@ fn t16_the_table_check_covers_every_private_table() {
     write("src/other.rs", "");
     let (ok, out) = table_check(&dir);
     assert!(!ok && out.contains("no migrations"), "{out}");
-    for entry in std::fs::read_dir(krate.join("migrations")).expect("migrations").flatten() {
+    for entry in std::fs::read_dir(source::migrations()).expect("migrations").flatten() {
         write(&format!("migrations/{}", entry.file_name().to_string_lossy()), &std::fs::read_to_string(entry.path()).expect("migration"));
     }
     let (ok, out) = table_check(&dir);
@@ -638,20 +627,17 @@ mod serving {
 #[test]
 fn t11_logs_name_nothing_private() {
     let field = regex::Regex::new(r"[(,]\s*(%|\?)?(did|uri|space|repo|author|token|val|subject)\b\s*(=|,|\))").expect("re");
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src.join("private_tier/umbrae"), &mut files);
     let mut checked = 0;
-    for f in files.iter().filter(|f| !f.ends_with("tests.rs") && !f.ends_with("fake.rs")) {
-        let text = std::fs::read_to_string(f).expect("read");
+    for f in source::files().iter().filter(|f| f.rel.starts_with("private_tier/umbrae/") && !f.path.ends_with("tests.rs") && !f.path.ends_with("fake.rs")) {
+        let text = &f.text;
         for (i, _) in text.match_indices("tracing::") {
             let call = &text[i..text[i..].find(");").map_or(text.len(), |e| i + e)];
             checked += 1;
-            assert!(!field.is_match(call), "{}: {call}", f.display());
+            assert!(!field.is_match(call), "{}: {call}", f.rel);
         }
     }
     assert!(checked > 5, "the scan saw the module's log lines");
-    let worker = std::fs::read_to_string(src.join("moderation/takedown_worker.rs")).expect("read");
+    let worker = source::text("moderation/takedown_worker.rs");
     for (i, _) in worker.match_indices("tracing::") {
         let call = &worker[i..worker[i..].find(");").map_or(worker.len(), |e| i + e)];
         if call.contains("subject") {
@@ -863,9 +849,8 @@ mod labelers {
         assert!(u.labels_for(CAROL, &[POST.to_string()]).await.expect("labels").is_empty());
         assert!(u.labelers_view(CAROL).await.expect("view")["labelers"].as_array().expect("a").is_empty());
         // The source never resolves an id: the module names no resolver.
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/private_tier/umbrae");
         for f in ["labelers.rs", "labels.rs"] {
-            let text = std::fs::read_to_string(src.join(f)).expect("read");
+            let text = crate::test_support::source::text(&format!("private_tier/umbrae/{f}"));
             for word in ["IdentityResolver", "did_cache", "self.dir", "Directory::resolve", "resolver", "load_labels", "actors"] {
                 assert!(!text.contains(word), "{f} names {word}");
             }

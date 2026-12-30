@@ -667,7 +667,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hprs-migrations-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
-        for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).expect("migrations").flatten() {
+        for e in std::fs::read_dir(crate::test_support::source::migrations()).expect("migrations").flatten() {
             let file = e.file_name().to_string_lossy().to_string();
             if file.as_str() < upto {
                 std::fs::copy(e.path(), dir.join(&file)).expect("copy");
@@ -801,8 +801,8 @@ mod tests {
         use sha2::Digest;
         let known = known_migrations(&MIGRATOR);
         for k in &known {
-            let path = format!("{}/migrations/{}.sql", env!("CARGO_MANIFEST_DIR"), k.name());
-            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let path = format!("{}.sql", k.name());
+            let bytes = crate::test_support::source::migration(&path).into_bytes();
             assert_eq!(sha2::Sha384::digest(&bytes).as_slice(), k.checksum.as_slice(), "{path}");
         }
         for (v, _) in RECHECKED {

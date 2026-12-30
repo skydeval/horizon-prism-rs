@@ -52,21 +52,154 @@ pub mod noted {
     }
 }
 
-/// A file of the repository, by its path from the root: the nearest folder
-/// above this crate that has it. `None` when it isn't there, unless
-/// `HPRS_REQUIRE_REPO_TEXT=1` says it must be.
+/// A file or folder of the repository, by its path from the root: the
+/// nearest folder above this crate that has it. `None` when it isn't there,
+/// unless `HPRS_REQUIRE_REPO_TEXT=1` says it must be.
 #[must_use]
-pub fn repo_text(rel: &str) -> Option<String> {
-    let found = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().map(|d| d.join(rel)).find(|p| p.is_file());
-    if let Some(p) = found {
-        return Some(std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
+pub fn repo_path(rel: &str) -> Option<std::path::PathBuf> {
+    let found = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().map(|d| d.join(rel)).find(|p| p.exists());
+    if found.is_none() {
+        assert!(std::env::var("HPRS_REQUIRE_REPO_TEXT").as_deref() != Ok("1"), "{rel} is not in the repository");
+        eprintln!("{rel} not found in a build tree with the code alone; its check is skipped");
     }
-    assert!(std::env::var("HPRS_REQUIRE_REPO_TEXT").as_deref() != Ok("1"), "{rel} is not in the repository");
-    None
+    found
 }
 
-/// Reading Rust source for the checks over it.
+/// The text of a file of the repository ([`repo_path`]).
+#[must_use]
+pub fn repo_text(rel: &str) -> Option<String> {
+    repo_path(rel).map(|p| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
+}
+
+/// Reading the workspace's own source for the checks over it. A path is
+/// given from a crate's `src/`, whichever crate holds it.
 pub mod source {
+    use std::path::{Path, PathBuf};
+
+    /// A `.rs` file: where it is, its path under its crate's `src/`, and its
+    /// text.
+    pub struct File {
+        pub path: PathBuf,
+        pub rel: String,
+        pub text: String,
+    }
+
+    /// The workspace's folder: the nearest one above this crate with a
+    /// `Cargo.lock`.
+    ///
+    /// # Panics
+    ///
+    /// When there is none.
+    #[must_use]
+    pub fn workspace() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().find(|d| d.join("Cargo.lock").is_file()).expect("the workspace's Cargo.lock").to_path_buf()
+    }
+
+    /// The `src/` folder of every member, the root package's first, as the
+    /// workspace's manifest lists them.
+    ///
+    /// # Panics
+    ///
+    /// When a listed member has no `src/`, or a crate under `crates/` isn't
+    /// listed.
+    #[must_use]
+    pub fn members() -> Vec<PathBuf> {
+        let root = workspace();
+        let text = std::fs::read_to_string(root.join("Cargo.toml")).expect("the workspace's manifest");
+        let manifest: toml::Table = text.parse().expect("a manifest");
+        let listed: Vec<String> = manifest
+            .get("workspace")
+            .and_then(|w| w.get("members"))
+            .and_then(toml::Value::as_array)
+            .map(|m| m.iter().map(|v| v.as_str().expect("a member's path").to_string()).collect())
+            .unwrap_or_default();
+        for entry in std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten() {
+            let name = format!("crates/{}", entry.file_name().to_string_lossy());
+            assert!(!entry.path().is_dir() || listed.contains(&name), "{name} is not a member of the workspace");
+        }
+        let mut out = vec![root.join("src")];
+        out.extend(listed.iter().map(|m| root.join(m).join("src")));
+        for dir in &out {
+            assert!(dir.is_dir(), "{} is missing", dir.display());
+        }
+        out
+    }
+
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<File>) {
+        for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let rel = path.strip_prefix(root).expect("under src").to_string_lossy().replace('\\', "/");
+                let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                out.push(File { path, rel, text });
+            }
+        }
+    }
+
+    /// Every `.rs` file of every member, in order of path.
+    ///
+    /// # Panics
+    ///
+    /// When a member has none, or the whole is too small to be the source.
+    #[must_use]
+    pub fn files() -> Vec<File> {
+        let mut out = Vec::new();
+        for src in members() {
+            let before = out.len();
+            walk(&src, &src, &mut out);
+            assert!(out.len() > before, "{} holds no source", src.display());
+        }
+        assert!(out.len() > 50, "the source tree was not found");
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        out
+    }
+
+    /// The one member's file or folder at `rel` under `src/`.
+    ///
+    /// # Panics
+    ///
+    /// When no member has it, or several do.
+    #[must_use]
+    pub fn path(rel: &str) -> PathBuf {
+        let found: Vec<PathBuf> = members().into_iter().map(|m| m.join(rel)).filter(|p| p.exists()).collect();
+        assert_eq!(found.len(), 1, "{rel} is in one crate: {found:?}");
+        found.into_iter().next().expect("one")
+    }
+
+    /// The text of the file at [`path`].
+    ///
+    /// # Panics
+    ///
+    /// When it can't be read.
+    #[must_use]
+    pub fn text(rel: &str) -> String {
+        std::fs::read_to_string(path(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    /// The folder of the migrations.
+    ///
+    /// # Panics
+    ///
+    /// When no member has one, or several do.
+    #[must_use]
+    pub fn migrations() -> PathBuf {
+        let found: Vec<PathBuf> = members().iter().filter_map(|m| m.parent()).map(|c| c.join("migrations")).filter(|d| d.is_dir()).collect();
+        assert_eq!(found.len(), 1, "one crate holds the migrations: {found:?}");
+        found.into_iter().next().expect("one")
+    }
+
+    /// The text of the migration in `file`.
+    ///
+    /// # Panics
+    ///
+    /// When it can't be read.
+    #[must_use]
+    pub fn migration(file: &str) -> String {
+        std::fs::read_to_string(migrations().join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
+    }
+
     /// The attribute lines that keep what follows out of the binary that
     /// ships: a test module's, and a shared test helper's.
     pub const GATES: [&str; 2] = ["#[cfg(test)]", "#[cfg(any(test, feature = \"testing\"))]"];
@@ -90,6 +223,17 @@ pub mod source {
     pub fn short_gates(text: &str) -> String {
         let [short, long] = GATES;
         text.replace(long, &format!("{short:<width$}", width = long.len()))
+    }
+
+    #[test]
+    fn the_workspace_is_read_whole() {
+        let files = files();
+        for rel in ["main.rs", "test_support.rs", "admin/mod.rs", "firehose/writer.rs", "private_tier/mod.rs", "serve/mod.rs"] {
+            let found: Vec<&File> = files.iter().filter(|f| f.rel == rel).collect();
+            assert_eq!(found.len(), 1, "{rel}");
+            assert_eq!(found[0].text, text(rel));
+        }
+        assert!(migration("0001_initial.sql").to_lowercase().contains("create table"));
     }
 
     #[test]

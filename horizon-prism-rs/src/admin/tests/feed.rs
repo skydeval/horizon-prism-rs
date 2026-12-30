@@ -744,9 +744,8 @@ async fn t_f13_a_stable_card_and_its_help() {
 /// tier appear in no file of the live feed (§6.2).
 #[test]
 fn the_live_feed_names_no_private_table() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for file in ["firehose/feed.rs", "admin/live/mod.rs", "admin/live/stream.rs", "admin/static/live.js", "admin/templates/home.html"] {
-        let text = std::fs::read_to_string(root.join(file)).expect(file);
+        let text = crate::test_support::source::text(file);
         for table in ["posts", "audiences", "blocks", "tombstones", "threadgates", "postgates", "notifications", "bookmarks"] {
             assert!(!text.contains(&format!("private_{table}")), "{file} names private_{table}");
         }

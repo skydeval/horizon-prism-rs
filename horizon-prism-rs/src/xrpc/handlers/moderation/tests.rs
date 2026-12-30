@@ -267,7 +267,6 @@ async fn a_taken_down_caller_is_refused() {
 /// proof.
 #[test]
 fn every_entry_point_authenticates_through_the_probe() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for (file, needle) in [
         ("xrpc/auth.rs", "authenticate(state, authorization, method)"),
         ("xrpc/handlers/membership.rs", "authenticate(&s, authorization, GET_MEMBERSHIP)"),
@@ -278,27 +277,19 @@ fn every_entry_point_authenticates_through_the_probe() {
         ("plural/handlers.rs", "authenticate(&s.app, authorization, method)"),
         ("services/proxy.rs", "authenticate_for(&self.app, Some(raw), &self.nsid, Some(fragments))"),
     ] {
-        let text = std::fs::read_to_string(root.join(file)).expect(file);
+        let text = crate::test_support::source::text(file);
         assert!(text.contains(needle), "{file} authenticates through the probe");
     }
     let mut direct = Vec::new();
-    let mut dirs = vec![root.clone()];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).expect("dir") {
-            let path = entry.expect("entry").path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-            if path.is_dir() {
-                if name != "tests" {
-                    dirs.push(path);
-                }
-            } else if path.extension().is_some_and(|e| e == "rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
-                let text = std::fs::read_to_string(&path).expect("read");
-                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
-                for needle in [".auth.verify(", ".auth.verify_for("] {
-                    if text.contains(needle) {
-                        direct.push(path.strip_prefix(&root).expect("under src").to_string_lossy().replace('\\', "/"));
-                    }
-                }
+    for f in crate::test_support::source::files() {
+        let name = f.rel.rsplit('/').next().unwrap_or_default();
+        if f.rel.split('/').any(|c| c == "tests") || name == "tests.rs" || name.ends_with("_tests.rs") {
+            continue;
+        }
+        let text = f.text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
+        for needle in [".auth.verify(", ".auth.verify_for("] {
+            if text.contains(needle) {
+                direct.push(f.rel.clone());
             }
         }
     }

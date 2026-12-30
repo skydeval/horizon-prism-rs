@@ -4,7 +4,6 @@
 //! old paths, where Cancel goes, the docs' page table, and every table's
 //! box and cell classes.
 
-use std::path::Path as FsPath;
 
 use super::*;
 use crate::admin::menu::{self, GROUP_REDIRECTS, MENU, PAGES, REDIRECTS, TABS};
@@ -541,12 +540,7 @@ fn the_sidebar_colours_contrast() {
 /// `docs/admin.md`'s page table follows the menu, with Appearance last.
 #[test]
 fn the_docs_follow_the_menu() {
-    let path = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../docs/admin.md");
-    // A build tree with the crate alone skips this, unless
-    // HPRS_REQUIRE_REPO_TEXT=1.
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        assert!(std::env::var("HPRS_REQUIRE_REPO_TEXT").as_deref() != Ok("1"), "{} not found and HPRS_REQUIRE_REPO_TEXT=1", path.display());
-        eprintln!("{} not found; skipping the docs' page table check", path.display());
+    let Some(text) = crate::test_support::repo_text("docs/admin.md") else {
         return;
     };
     assert!(!text.to_lowercase().contains("private posts"), "the docs say kryphocron");
@@ -574,7 +568,7 @@ fn the_docs_follow_the_menu() {
 /// width attribute.
 #[test]
 fn every_template_table_is_boxed() {
-    let dir = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("src/admin/templates");
+    let dir = crate::test_support::source::path("admin/templates");
     for entry in std::fs::read_dir(&dir).expect("templates") {
         let path = entry.expect("entry").path();
         let text = std::fs::read_to_string(&path).expect("template");

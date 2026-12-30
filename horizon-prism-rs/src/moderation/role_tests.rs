@@ -85,7 +85,7 @@ async fn the_rust_and_sql_bindings_agree() {
     assert!(kryphocron_subject(&kpost(A, "x")) && !kryphocron_subject(A) && !kryphocron_subject(&format!("at://{A}/tools.kryphocronx.feed.post/x")));
     // The view's latest definition: hidden posts and reposts, in the
     // at:space/ form, are a kryphocron role's too.
-    let migration = include_str!("../../migrations/0091_umbrae_space_uris.sql");
+    let migration = crate::test_support::source::migration("0091_umbrae_space_uris.sql");
     assert!(migration.contains(&BOUND_ROLE[1..BOUND_ROLE.len() - 1]), "the view holds the same rule");
     db.drop_db().await;
 }
@@ -320,30 +320,14 @@ fn only_moderation_and_admin_read_external_labels() {
 /// Every `.rs` file under `src/` that is not a test file, as its path under
 /// `src/` and its text before the first test gate.
 fn non_test_code() -> Vec<(String, String)> {
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).expect("dir") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push(path);
-            }
-        }
-    }
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    walk(&src, &mut files);
     let mut out = Vec::new();
-    for path in files {
-        let rel = path.strip_prefix(&src).expect("under src").to_string_lossy().replace('\\', "/");
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let test_file = rel.split('/').any(|c| c == "tests") || name.ends_with("tests.rs") || name == "testing.rs" || name == "test_support.rs";
-        if test_file {
-            continue;
+    for f in crate::test_support::source::files() {
+        let name = f.rel.rsplit('/').next().unwrap_or_default();
+        let test_file = f.rel.split('/').any(|c| c == "tests") || name.ends_with("tests.rs") || name == "testing.rs" || name == "test_support.rs";
+        if !test_file {
+            let code = crate::test_support::source::before_gate(&f.text).to_string();
+            out.push((f.rel, code));
         }
-        let text = std::fs::read_to_string(&path).expect("read");
-        let code = crate::test_support::source::before_gate(&text).to_string();
-        out.push((rel, code));
     }
     out
 }

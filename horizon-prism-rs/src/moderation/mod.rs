@@ -418,17 +418,17 @@ mod tests {
     #[test]
     fn public_reads_test_status_through_the_one_fragment() {
         let files = [
-            ("search", include_str!("../hydration/search.rs")),
-            ("suggestions", include_str!("../hydration/suggestions.rs")),
-            ("trends", include_str!("../hydration/trends.rs")),
-            ("starter_packs", include_str!("../hydration/starter_packs.rs")),
-            ("notifications", include_str!("../hydration/notifications.rs")),
-            ("actor", include_str!("../hydration/actor.rs")),
-            ("lens", include_str!("../hydration/lens.rs")),
+            ("search", crate::test_support::source::text("hydration/search.rs")),
+            ("suggestions", crate::test_support::source::text("hydration/suggestions.rs")),
+            ("trends", crate::test_support::source::text("hydration/trends.rs")),
+            ("starter_packs", crate::test_support::source::text("hydration/starter_packs.rs")),
+            ("notifications", crate::test_support::source::text("hydration/notifications.rs")),
+            ("actor", crate::test_support::source::text("hydration/actor.rs")),
+            ("lens", crate::test_support::source::text("hydration/lens.rs")),
         ];
         let mut seen = 0;
         for (name, src) in files {
-            let code = crate::test_support::source::before_gate(src);
+            let code = crate::test_support::source::before_gate(&src);
             for (i, _) in code.match_indices("account_status") {
                 let call = ["hidden_status_sql(", "push_hidden_status("].iter().filter_map(|c| code[..i].rfind(c)).max();
                 let inside = call.is_some_and(|at| !code[at..i].contains(';'));

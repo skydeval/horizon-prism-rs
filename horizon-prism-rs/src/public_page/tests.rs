@@ -435,7 +435,7 @@ fn fnv(word: &str) -> u64 {
 
 /// The text of every file under `src/public_page/`.
 pub(super) fn source_words() -> Vec<(String, String)> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/public_page");
+    let dir = crate::test_support::source::path("public_page");
     let mut out = Vec::new();
     let mut stack = vec![dir];
     while let Some(d) = stack.pop() {
@@ -506,8 +506,8 @@ async fn the_favicon() {
     // `img-src 'self'` covers it in both policies.
     assert!(CSP.contains("img-src 'self'") && CSP_LIVE.contains("img-src 'self'"));
     let link = "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">";
-    let admin_base = include_str!("../admin/templates/base.html");
-    let public_base = include_str!("templates/public_base.html");
+    let admin_base = crate::test_support::source::text("admin/templates/base.html");
+    let public_base = crate::test_support::source::text("public_page/templates/public_base.html");
     let old = concat!("M12 2 3", " 20h18z");
     for (name, text) in [("admin base", admin_base), ("public base", public_base)] {
         assert!(text.contains(link), "{name}");

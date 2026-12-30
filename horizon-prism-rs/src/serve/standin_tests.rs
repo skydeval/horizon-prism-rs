@@ -8,14 +8,14 @@
 //! Every run is refused before Postgres, Redis or the metrics port is
 //! touched, so the database and Redis URLs point at nothing.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use crate::net::standin::MARKER;
 
 fn standin_bin() -> PathBuf {
     std::env::var("HPRS_STANDIN_BIN").map_or_else(
-        |_| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/standin/horizon-prism-rs"),
+        |_| crate::test_support::source::workspace().join("target/standin/horizon-prism-rs"),
         PathBuf::from,
     )
 }

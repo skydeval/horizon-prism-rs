@@ -8,7 +8,6 @@
 //!
 //! It lives here because it names the private tables.
 
-use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
@@ -81,20 +80,6 @@ const BOOKKEEPING: &[(&str, &str)] = &[
 /// Where a takedown token may be minted.
 const MINTS: &[&str] = &["firehose/writer.rs", "subscriptions/sync.rs", "plural/fill.rs", "thread_outline/flush.rs", "private_tier/value.rs"];
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(path);
-        }
-    }
-}
-
 fn test_only(relative: &str) -> bool {
     let file = relative.rsplit('/').next().unwrap_or_default();
     file == "tests.rs"
@@ -126,19 +111,8 @@ fn code_of(text: &str) -> String {
 
 /// Every source file as `(path under src/, whole text)`.
 fn tree() -> Vec<(String, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
-    let mut out: Vec<(String, String)> = files
-        .into_iter()
-        .map(|path| {
-            let relative = path.strip_prefix(&root).expect("under src").to_string_lossy().replace('\\', "/");
-            let text = std::fs::read_to_string(&path).expect("source");
-            (relative, text)
-        })
-        .collect();
+    let mut out: Vec<(String, String)> = crate::test_support::source::files().into_iter().map(|f| (f.rel, f.text)).collect();
     out.sort();
-    assert!(out.len() > 50, "the source tree was not found");
     out
 }
 

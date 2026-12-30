@@ -752,10 +752,7 @@ fn lean_decode_microbenchmark() {
 /// crate alone skips this, unless `HPRS_REQUIRE_REPO_TEXT=1`.
 #[test]
 fn trim_arithmetic() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/firehose/bsky.toml");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        assert!(std::env::var("HPRS_REQUIRE_REPO_TEXT").as_deref() != Ok("1"), "{} not found", path.display());
-        eprintln!("{} not found; skipping", path.display());
+    let Some(text) = crate::test_support::repo_text("docker/firehose/bsky.toml") else {
         return;
     };
     let v: toml::Table = text.parse().expect("toml");

@@ -97,10 +97,8 @@ mod tests {
     /// answers, and `permissions.umbrae` in getMembership's.
     #[test]
     fn the_lexicons_name_open_umbrae() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lexicons/app/nearhorizon");
-        let read = |f: &str| -> Option<Value> { std::fs::read_to_string(dir.join(f)).ok().map(|t| serde_json::from_str(&t).expect("valid JSON")) };
+        let read = |f: &str| -> Option<Value> { crate::test_support::repo_text(&format!("lexicons/app/nearhorizon/{f}")).map(|t| serde_json::from_str(&t).expect("valid JSON")) };
         let (Some(public), Some(membership)) = (read("server/getPublicFeatures.json"), read("actor/getMembership.json")) else {
-            eprintln!("lexicons not found; skipping");
             return;
         };
         let known = &public["defs"]["main"]["output"]["schema"]["properties"]["features"]["items"]["knownValues"];

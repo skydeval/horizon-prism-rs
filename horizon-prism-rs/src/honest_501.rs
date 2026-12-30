@@ -706,11 +706,9 @@ mod tests {
     /// crate; a build tree with the crate alone skips this.
     #[test]
     fn lexicon_files_match_their_paths_and_cover_the_served_methods() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lexicons");
-        if !root.is_dir() {
-            eprintln!("{} not found; skipping the lexicon files check", root.display());
+        let Some(root) = crate::test_support::repo_path("lexicons") else {
             return;
-        }
+        };
         let mut files = Vec::new();
         json_files(&root, &mut files);
         let mut ids = BTreeSet::new();

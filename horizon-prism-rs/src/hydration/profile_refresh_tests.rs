@@ -279,25 +279,16 @@ async fn t2_t3_viewer_private_mutes_fill_only_the_viewers_cache() {
 /// mode checks; `getProfiles` never feeds it.
 #[test]
 fn t4_only_public_tier_three_pushes() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut pushes = Vec::new();
-    let mut stack = vec![root];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("dir").flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") && !path.ends_with("profile_refresh_tests.rs") {
-                let source = std::fs::read_to_string(&path).expect("source");
-                if source.contains("profile_queue.push(") {
-                    pushes.push((path.clone(), source.matches("profile_queue.push(").count()));
-                }
-            }
+    let mut pushes: Vec<(String, usize, String)> = Vec::new();
+    for f in crate::test_support::source::files() {
+        let n = f.text.matches("profile_queue.push(").count();
+        if n > 0 && f.rel != "hydration/profile_refresh_tests.rs" {
+            pushes.push((f.rel, n, f.text));
         }
     }
-    assert_eq!(pushes.len(), 1, "{pushes:?}");
-    assert!(pushes[0].0.ends_with("hydration/profile_refresh.rs") && pushes[0].1 == 1, "{pushes:?}");
-    let source = std::fs::read_to_string(&pushes[0].0).expect("source");
+    let named: Vec<(&str, usize)> = pushes.iter().map(|(rel, n, _)| (rel.as_str(), *n)).collect();
+    assert_eq!(named, [("hydration/profile_refresh.rs", 1)]);
+    let source = &pushes[0].2;
     let body = &source[source.find("async fn remote_profiles").expect("remote_profiles")..];
     let body = &body[..body.find("\n    }\n").expect("end")];
     let early = body.find("if req.is_local_only()").expect("local-only return");
@@ -305,7 +296,7 @@ fn t4_only_public_tier_three_pushes() {
     let push = body.find("profile_queue.push(").expect("push");
     let guard = body[..push].rfind("if shared {").expect("guarded");
     assert!(early < shared && shared < guard && guard < push);
-    let actor = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hydration/actor.rs")).expect("actor");
+    let actor = crate::test_support::source::text("hydration/actor.rs");
     let get_profiles = &actor[actor.find("pub async fn get_profiles").expect("get_profiles")..];
     let get_profiles = &get_profiles[..get_profiles.find("\n    }\n").expect("end")];
     assert!(!get_profiles.contains("remote_profiles") && !get_profiles.contains("profile_queue"));
