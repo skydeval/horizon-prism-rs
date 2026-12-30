@@ -872,6 +872,9 @@ async fn on_while_draining_waits_for_the_sweep() {
     assert_eq!(setting(p).await.0, json!("kryphocron_only"));
     // The sweep runs to its end, which spawns the fill.
     let resumed = SweepState { after: before["sweep"]["after"].clone(), ..sweep };
+    // The fill it spawns is held at its first write, so the row still reads
+    // as the sweep's end left it.
+    let (_, resume) = pi.hooks.arm("fill_write");
     pi.clone().run_sweep(1, resumed).await;
     let t = transition(p).await;
     assert_eq!((&t["phase"], &t["generation"], &t["pending"]), (&json!("filling"), &json!(2), &Value::Null));
@@ -879,6 +882,7 @@ async fn on_while_draining_waits_for_the_sweep() {
     assert_eq!(t["last_fill_since"], t["fill"]["since"]);
     assert_eq!(setting(p).await.0, json!("community"));
     assert_eq!(pi.hooks.spawned().first(), Some(&"fill"), "the sweep's end spawned the fill");
+    resume.notify_one();
     eventually("on", async || scope.public_mode() == PublicMode::On).await;
     assert_eq!(pi.hooks.spawned(), ["fill", "checker"]);
 
