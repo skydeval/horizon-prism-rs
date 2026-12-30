@@ -91,6 +91,12 @@ fn datetime(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
 }
 
+/// The everyone-space labelers in the order they were added, for the
+/// Communities page.
+pub(crate) async fn everyone_labelers_added(pool: &sqlx::PgPool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT did FROM private_umbrae_everyone_labelers ORDER BY added_at, did").fetch_all(pool).await
+}
+
 impl Umbrae {
     /// `c`'s labeler, when held as a community labeler.
     pub(crate) fn community_labeler(&self, c: &Community) -> Option<Arc<Labeler>> {

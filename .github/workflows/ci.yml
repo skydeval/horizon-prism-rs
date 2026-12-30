@@ -25,21 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Private tables are named only under src/private_tier/
-        run: |
-          rc=0
-          grep -rlE 'private_(posts|audiences|tombstones|owner_ready|owner_eligible|bookmarks|threadgates|postgates|quote_refs|notifications|notification_seen|notification_prefs|activity_subscriptions|post_fanout|root_gate_fetches|appearance)' --include='*.rs' src > /tmp/private_refs || rc=$?
-          if [ "$rc" -gt 1 ]; then echo "grep failed ($rc)"; exit 1; fi
-          leaks="$(grep -v '^src/private_tier/' /tmp/private_refs || true)"
-          if [ -n "$leaks" ]; then echo "private-tier table referenced outside src/private_tier/:"; echo "$leaks"; exit 1; fi
-
-      - name: System-account tables are named only under src/system_accounts/
-        run: |
-          rc=0
-          grep -rl 'sysacct_' --include='*.rs' src > /tmp/sysacct_refs || rc=$?
-          if [ "$rc" -gt 1 ]; then echo "grep failed ($rc)"; exit 1; fi
-          leaks="$(grep -v '^src/system_accounts/' /tmp/sysacct_refs || true)"
-          if [ -n "$leaks" ]; then echo "system-accounts table referenced outside src/system_accounts/:"; echo "$leaks"; exit 1; fi
+      - name: Private and system-account tables are named only in their own folders
+        run: sh scripts/check-private-tables.sh
 
   clippy:
     runs-on: ubuntu-24.04
@@ -67,7 +54,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      # Thin-local LTO holds the whole crate in memory; the tests don't need it.
+      # Thin-local LTO only costs build time here; the tests don't need it.
       CARGO_PROFILE_RELEASE_LTO: "off"
     steps:
       - name: Free runner disk

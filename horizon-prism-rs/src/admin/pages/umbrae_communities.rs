@@ -145,7 +145,7 @@ const EVERYONE_LABELERS: &str = "everyone-labelers";
 
 /// The everyone-space labelers, by current handle.
 async fn everyone_labelers(state: &AdminState) -> Result<PeopleList, sqlx::Error> {
-    let dids: Vec<String> = sqlx::query_scalar("SELECT did FROM private_umbrae_everyone_labelers ORDER BY added_at, did").fetch_all(&state.pool).await?;
+    let dids: Vec<String> = crate::private_tier::umbrae::space_labels::everyone_labelers_added(&state.pool).await?;
     let handles = crate::admin::people::handles(state, &dids).await?;
     let rows = dids.iter().map(|d| Person { did: d.clone(), handle: handles.get(d).cloned(), note: String::new() }).collect();
     Ok(PeopleList {

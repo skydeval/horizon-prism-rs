@@ -14,44 +14,52 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The Dockerfile's private-table pattern, or `None` without the file.
-fn dockerfile_pattern() -> Option<regex::Regex> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/Dockerfile");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        eprintln!("{} not found; skipping the private-table pattern check", path.display());
-        return None;
-    };
-    let line = text.lines().find(|l| l.contains("grep -rlE 'private_(")).expect("the Dockerfile greps for private tables");
-    let start = line.find("grep -rlE '").expect("pattern start") + "grep -rlE '".len();
-    let end = start + line[start..].find('\'').expect("pattern end");
-    Some(regex::Regex::new(&line[start..end]).expect("the pattern is a regex"))
+/// Runs the private-table check in `dir`: whether it passed, and its output.
+fn table_check(dir: &Path) -> (bool, String) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check-private-tables.sh");
+    let out = std::process::Command::new("sh").arg(&script).current_dir(dir).output().expect("run the check");
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
 }
 
-/// T-16: the image's private-table check names every Umbrae table; it
-/// fails on a file outside `src/private_tier/` that names one, and passes
-/// on the real tree.
+/// T-16: the private-table check passes on the real tree. It fails on a
+/// file outside the tier that names a table, whichever migration made the
+/// table, on a system-accounts table named elsewhere, and on a tree it
+/// can't read the names from.
 #[test]
-fn t16_the_image_check_covers_umbrae_tables() {
-    let Some(pattern) = dockerfile_pattern() else {
-        return;
+fn t16_the_table_check_covers_every_private_table() {
+    let krate = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (ok, out) = table_check(krate);
+    assert!(ok, "{out}");
+
+    // In two parts: the check reads this file too.
+    let accounts = concat!("sys", "acct_lists");
+    let dir = std::env::temp_dir().join(format!("hprs-table-check-{}", std::process::id()));
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
     };
-    for table in ["private_spaces", "private_space_records", "private_space_members", "private_space_writers", "private_space_labels", "private_space_asks", "private_space_gone", "private_space_mentions", "private_umbrae_seen", "private_umbrae_blocks", "private_umbrae_threadgates", "private_umbrae_postgates", "private_umbrae_list_items", "private_umbrae_communities", "private_umbrae_community_members", "private_umbrae_community_invites", "private_umbrae_feed_authors", "private_umbrae_feed_posts", "private_umbrae_list_subscriptions", "private_umbrae_mutes", "private_umbrae_private_seen", "private_umbrae_notify_targets", "private_umbrae_follow_notes", "private_umbrae_prefs_history", "private_umbrae_grandfathered", "private_umbrae_poll_votes", "private_inline_polls", "private_post_versions", "private_umbrae_post_versions"] {
-        assert!(pattern.is_match(table), "{table} is not in the pattern");
+    write("src/private_tier/mod.rs", "// private_posts");
+    write("src/system_accounts/mod.rs", accounts);
+    write("src/other.rs", "");
+    let (ok, out) = table_check(&dir);
+    assert!(!ok && out.contains("no migrations"), "{out}");
+    for entry in std::fs::read_dir(krate.join("migrations")).expect("migrations").flatten() {
+        write(&format!("migrations/{}", entry.file_name().to_string_lossy()), &std::fs::read_to_string(entry.path()).expect("migration"));
     }
-    let fixture = "async fn leak(pool: &PgPool) { sqlx::query(\"DELETE FROM private_space_records\").execute(pool).await; }";
-    assert!(pattern.is_match(fixture), "a fixture outside the tier naming a table fails");
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let tier = src.join("private_tier");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
-    let leaks: Vec<String> = files
-        .iter()
-        .filter(|f| !f.starts_with(&tier))
-        .filter(|f| pattern.is_match(&std::fs::read_to_string(f).unwrap_or_default()))
-        .map(|f| f.display().to_string())
-        .collect();
-    assert!(leaks.is_empty(), "private tables named outside src/private_tier/: {leaks:?}");
-    assert!(files.len() > 100, "the walk found the tree");
+    let (ok, out) = table_check(&dir);
+    assert!(ok, "{out}");
+    for table in ["private_posts", "private_space_records", "private_umbrae_follow_requests", "private_umbrae_private_accounts", "private_umbrae_everyone_labelers", "private_post_versions", accounts] {
+        write("src/other.rs", &format!("const Q: &str = \"DELETE FROM {table}\";"));
+        let (ok, out) = table_check(&dir);
+        assert!(!ok && out.contains("src/other.rs"), "{table}: {out}");
+    }
+    write("src/other.rs", "");
+    write("migrations/9999_new.sql", "CREATE TABLE IF NOT EXISTS private_brand_new (id int);");
+    write("src/other.rs", "// private_brand_new");
+    let (ok, out) = table_check(&dir);
+    assert!(!ok && out.contains("private_brand_new"), "a new table is covered: {out}");
+    std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
 /// The `[umbrae]` checks: the labeler service one of the moderation
