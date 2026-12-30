@@ -221,7 +221,7 @@ fn renumbered(old: i64) -> Option<i64> {
 /// Migrations whose comments were reworded after builds applied them:
 /// (version, SHA-384 of the file as first applied, in hex). Each row's
 /// statements are unchanged; see the module docs.
-pub const RECHECKED: [(i64, &str); 20] = [
+pub const RECHECKED: [(i64, &str); 22] = [
     (75, "cd813658bd65439a1be3ddff183c089e712d6734902afd97551f1a26da40a4d24148419c2c7402259fbc179368798a67"),
     (77, "252c6eb18c0b9adad6b5a29758b38b82e92c7d27d8e4b56c7fa85f1bc1b4057f01a001da2adff67f4b2cc404157f4c89"),
     (78, "ada8c81afa598977b98147e421e4f186336b4df0d78995fc770f0834e4ec4c9b3aa244903c9d38a66d59f1cf60962604"),
@@ -242,6 +242,8 @@ pub const RECHECKED: [(i64, &str); 20] = [
     (97, "b1fcc4ea3a8318ec361bc9ff977fe3b84697efe10ff8e4e4cd4a0855fb00412af2fc1996c37eae79fd34c080cc25567d"),
     (99, "0ec7494e1ba48ace776b0db6ef415f1e14e0ce82673708ea87e769d4754d5c96c945e28a4103cc424697d32a99825099"),
     (105, "460965452faff2b7fc6dd324ac32911e83e2b1eed22ce6c03d649ef76a1bf2a3b4777fe1847b59c6e66509fbfd866894"),
+    (126, "2afdb663b69e02252e9f9bd1cee781c64c7a2aed2cb37d47e37b022a945d243b7cda64d4d73be408bcc45145abe9c69a"),
+    (127, "db89574299d445ab21c890b6bd0c73e9e544c4768bbfa19211877cd65246b4591a8ee139d15c2beac17e04112a6d8047"),
 ];
 
 /// The checksum migration `version` carried before its comments were
