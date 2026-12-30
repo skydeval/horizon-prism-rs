@@ -246,7 +246,7 @@ pub(crate) struct Umbrae {
     /// The public views, once started: scope growth from hidden follows.
     pub(crate) hydrator: std::sync::OnceLock<crate::hydration::Hydrator>,
     /// The live settings, once started: the communities' switches.
-    pub(crate) live: std::sync::OnceLock<crate::admin::settings::LiveSettings>,
+    pub(crate) live: std::sync::OnceLock<crate::config::live::LiveSettings>,
     /// The communities kept here, in memory: the access answers, the
     /// mapping from a space key, and the roles.
     pub(crate) communities: ArcSwap<communities::Kept>,

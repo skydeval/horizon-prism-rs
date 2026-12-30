@@ -6,7 +6,7 @@
 //! content, and keeps its audiences.
 
 use super::*;
-use crate::moderation::takedowns::testing::{StubPds, label, negate, row, settle, worker};
+use crate::moderation::takedowns::testing::{KRYPHOCRON_SERVICE, StubPds, label, label_from, negate, negate_from, row, settle, worker};
 
 async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.expect(sql)
@@ -106,7 +106,7 @@ fn shape(v: &Value) -> Value {
 #[tokio::test]
 async fn a_kryphocron_restore_reads_no_tombstone() {
     use crate::moderation::takedowns::restore_states;
-    use crate::moderation::takedowns::testing::{KRYPHOCRON_SERVICE, SERVICE, run};
+    use crate::moderation::takedowns::testing::{SERVICE, run};
     use crate::test_support::noted::Noted;
     use crate::xrpc::handlers::moderation::state_json;
 
@@ -186,5 +186,106 @@ async fn the_rollout_skips_a_taken_down_owner() {
     assert_eq!(queued, 0);
     exec(p, "UPDATE takedowns SET state = 'restoring'").await;
     assert_eq!(KryphocronPrivateTier.enqueue_following_verification(p).await.expect("rollout"), 1);
+    db.drop_db().await;
+}
+
+/// A held Umbrae record by `repo` in the fixture space, as a sync stores it;
+/// its URI.
+async fn hold(pool: &PgPool, space_id: i64, repo: &str, collection: &str, rkey: &str, checked: &str) -> String {
+    let uri = format!("{UMBRAE_SPACE}/{repo}/{collection}/{rkey}");
+    sqlx::query(
+        "INSERT INTO private_space_records (space_id, repo, collection, rkey, uri, cid, value, checked, created_at) \
+         VALUES ($1, $2, $3, $4, $5, 'bafyheld', $6, $7, now())",
+    )
+    .bind(space_id)
+    .bind(repo)
+    .bind(collection)
+    .bind(rkey)
+    .bind(&uri)
+    .bind(b"stored bytes".to_vec())
+    .bind(checked)
+    .execute(pool)
+    .await
+    .expect("held record");
+    uri
+}
+
+const UMBRAE_SPACE: &str = "at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3mbbbbbbbbbb2";
+
+/// A held record's `checked` word, CID and value length.
+async fn held_as(pool: &PgPool, uri: &str) -> (String, String, i32) {
+    sqlx::query_as("SELECT checked, cid, length(value) FROM private_space_records WHERE uri = $1").bind(uri).fetch_one(pool).await.expect("row")
+}
+
+async fn umbrae_space(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("INSERT INTO private_spaces (uri, authority, kind) VALUES ($1, $2, 'group') RETURNING id")
+        .bind(UMBRAE_SPACE)
+        .bind(ALICE)
+        .fetch_one(pool)
+        .await
+        .expect("space")
+}
+
+/// Umbrae off: a taken-down Umbrae post is withheld all the same, its row
+/// and CID kept and its value emptied; others' stay. Its restore waits.
+#[tokio::test]
+async fn an_umbrae_post_is_withheld_with_umbrae_off() {
+    let test = "takedowns-umbrae-off-post";
+    let Some(db) = fresh_db(test).await else {
+        return;
+    };
+    let f = fixture(&db.pool, test).await;
+    let p = &f.pool;
+    let space = umbrae_space(p).await;
+    let post = hold(p, space, BOB, "tools.umbrae.post", "3mbaaaaaaaaa2", "post").await;
+    let other = hold(p, space, BOB, "tools.umbrae.post", "3mbaaaaaaaab2", "post").await;
+    let (reconciler, worker) = worker(p, &f.writer, &StubPds::new(REV));
+    label_from(p, KRYPHOCRON_SERVICE, &post, "!takedown").await;
+    settle(&reconciler, &worker).await;
+    assert_eq!(row(p, &post).await.map(|r| r.0), Some("active".to_string()));
+    assert_eq!(held_as(p, &post).await, ("withheld".to_string(), "bafyheld".to_string(), 0));
+    assert_eq!(held_as(p, &other).await.0, "post");
+    // The takedown ends: with Umbrae off nothing can fetch it, so it waits.
+    negate_from(p, KRYPHOCRON_SERVICE, &post, "!takedown").await;
+    reconciler.reconcile_all(&[]).await.expect("reconcile");
+    worker.run_due(true).await.expect("uri lane");
+    let (state, answer): (String, Option<String>) = sqlx::query_as("SELECT state, last_answer FROM takedowns WHERE subject = $1").bind(&post).fetch_one(p).await.expect("takedown");
+    assert_eq!((state.as_str(), answer.as_deref()), ("restoring", Some(crate::moderation::takedown_worker::UMBRAE_WAITING)));
+    assert_eq!(held_as(p, &post).await.0, "withheld");
+    db.drop_db().await;
+}
+
+/// Umbrae off: a taken-down account's Umbrae posts, likes, reposts and
+/// profile are withheld in every space; its group records and others'
+/// posts stay.
+#[tokio::test]
+async fn an_accounts_umbrae_records_are_withheld_with_umbrae_off() {
+    let test = "takedowns-umbrae-off-account";
+    let Some(db) = fresh_db(test).await else {
+        return;
+    };
+    let f = fixture(&db.pool, test).await;
+    let p = &f.pool;
+    let space = umbrae_space(p).await;
+    let mut gone = Vec::new();
+    for (collection, rkey, checked) in [
+        ("tools.umbrae.post", "3mbaaaaaaaaa2", "post"),
+        ("tools.umbrae.like", "3mbaaaaaaaab2", "like"),
+        ("tools.umbrae.repost", "3mbaaaaaaaac2", "repost"),
+        ("tools.umbrae.profile", "self", "profile"),
+    ] {
+        gone.push(hold(p, space, BOB, collection, rkey, checked).await);
+    }
+    let group = hold(p, space, BOB, "tools.umbrae.group", "self", "other").await;
+    let other = hold(p, space, CAROL, "tools.umbrae.post", "3mbaaaaaaaad2", "post").await;
+    let (reconciler, worker) = worker(p, &f.writer, &StubPds::new(REV));
+    label(p, BOB, "!takedown").await;
+    settle(&reconciler, &worker).await;
+    assert_eq!(row(p, BOB).await.map(|r| r.0), Some("active".to_string()));
+    for uri in &gone {
+        assert_eq!(held_as(p, uri).await, ("withheld".to_string(), "bafyheld".to_string(), 0), "{uri}");
+    }
+    assert_eq!(held_as(p, &group).await.0, "other");
+    assert_eq!(held_as(p, &other).await.0, "post");
     db.drop_db().await;
 }

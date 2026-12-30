@@ -48,7 +48,7 @@ pub struct SystemAccountsState {
 
 /// The five routes, merged into the app by `serve`.
 pub fn router(state: SystemAccountsState) -> Router {
-    let path = |nsid: &str| crate::admin::usage::path("account", nsid);
+    let path = |nsid: &str| crate::usage::path("account", nsid);
     Router::new()
         .route(&path(GET_SYSTEM_ACCOUNTS), get(get_system_accounts))
         .route(&path(ADD_SYSTEM_ACCOUNT), post(add_system_account))

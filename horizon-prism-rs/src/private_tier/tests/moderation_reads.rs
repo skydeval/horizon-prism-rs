@@ -709,7 +709,7 @@ async fn routed_in_every_mode_and_charged_by_the_callers_did() {
         assert!(crate::honest_501::public_method(method).is_none());
         let served = SERVED.iter().find(|s| s.nsid == method).expect("served");
         assert_eq!((served.family, served.anonymous), (Family::Moderation, false));
-        assert!(crate::admin::usage::registered().iter().any(|(n, r)| n == method && *r == "private"), "{method}");
+        assert!(crate::usage::registered().iter().any(|(n, r)| n == method && *r == "private"), "{method}");
         for mode in [PublicMode::On, PublicMode::Off, PublicMode::Draining, PublicMode::Held, PublicMode::Filling] {
             set_mode(app.hydrator.scope(), mode).await;
             let (status, _, v) = call(&base, method, "", None).await;

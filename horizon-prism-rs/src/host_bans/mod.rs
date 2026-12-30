@@ -20,7 +20,6 @@ pub mod links;
 pub mod store;
 pub mod upkeep;
 
-pub use upkeep::{services_of, spawn_upkeep};
 
 #[cfg(test)]
 mod tests;

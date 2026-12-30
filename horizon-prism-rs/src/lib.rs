@@ -26,6 +26,7 @@ pub mod constellation;
 pub mod counts;
 pub mod cursor_key;
 pub mod db;
+pub mod disk;
 pub mod edits;
 pub mod farsight;
 pub mod firehose;
@@ -36,6 +37,7 @@ pub mod identity;
 pub mod indexing;
 pub mod invites;
 pub(crate) mod kryphocron_glue;
+pub mod metrics_text;
 pub mod microcosm;
 pub mod moderation;
 pub mod net;
@@ -51,7 +53,9 @@ pub mod system_accounts;
 pub mod test_build;
 pub mod thread_outline;
 pub mod threadlens;
+pub mod usage;
 pub mod verification;
+pub mod words;
 pub mod xrpc;
 
 #[cfg(any(test, feature = "testing"))]

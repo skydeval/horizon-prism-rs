@@ -18,7 +18,7 @@ use super::engine::{ALICE, BOB, CAROL, delegate, setup};
 use crate::aggregations::{ScopeSets, ScopeState};
 use crate::config::ScopePolicy;
 use crate::firehose::writer::{Action, ApplyOptions, OpOutcome, RawOp, WriteSource, Writer};
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_tier::KryphocronPrivateTier;
 use crate::private_tier::poll_notices;
 use crate::private_tier::polls::{self, NSID_POLL, NSID_VOTE, PollSource, Read, check, vote_rkey};
 use crate::test_support::TestDb;
@@ -780,7 +780,7 @@ async fn public_votes_are_scope_independent() {
     let uri = poll_uri("3kpollpub2225");
     w.learn(&uri, &poll_value(&["a", "b"])).await;
     let scope = ScopeState::new(ScopeSets::default(), ScopePolicy::MembersAndOneHop, 10_000);
-    let writer = Writer::new(w.u.pool.clone(), scope, Arc::new(DisabledPrivateTier));
+    let writer = Writer::new(w.u.pool.clone(), scope, Arc::new(KryphocronPrivateTier));
     let options = ApplyOptions { advance_applied_rev: true, dead_letter_readiness: true, attempts: 1, live: true, subscription_rules: true, source: WriteSource::Firehose };
     let report = writer.apply(EVE, &super::super::fake::tid(1), &[public_op(&uri, Some(vote(&uri, 1)))], options).await.expect("apply");
     assert_eq!(report.outcomes, [OpOutcome::Skipped("unindexed")]);
@@ -949,7 +949,7 @@ async fn posts_link_their_polls() {
     w.learn(&uri, &poll_value(&["a", "b"])).await;
     w.public(EVE, &uri, Some(0)).await;
     let scope = ScopeState::new(ScopeSets::default(), ScopePolicy::MembersAndOneHop, 10_000);
-    let writer = Writer::new(w.u.pool.clone(), scope, Arc::new(DisabledPrivateTier));
+    let writer = Writer::new(w.u.pool.clone(), scope, Arc::new(KryphocronPrivateTier));
     let options = ApplyOptions { advance_applied_rev: true, dead_letter_readiness: true, attempts: 1, live: true, subscription_rules: true, source: WriteSource::Firehose };
     let post = |rkey: &str, target: &str| RawOp {
         action: Action::Create,

@@ -498,7 +498,7 @@ async fn t8_routed_and_charged_with_get_memberships() {
     let scope = s.hydrator.scope().clone();
     let base = serve(s).await;
     // Registered once the router is built, whichever test runs first.
-    assert!(crate::admin::usage::registered().iter().any(|(n, r)| n == GET_RESTORE_STATES && *r == "app"));
+    assert!(crate::usage::registered().iter().any(|(n, r)| n == GET_RESTORE_STATES && *r == "app"));
     for mode in [PublicMode::On, PublicMode::Off, PublicMode::Draining, PublicMode::Held, PublicMode::Filling] {
         set_mode(&scope, mode).await;
         let (status, _, v) = call(&base, GET_RESTORE_STATES, "", None).await;

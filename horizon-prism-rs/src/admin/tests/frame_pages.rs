@@ -652,10 +652,10 @@ async fn seed(h: &Harness) {
         .execute(p)
         .await
         .expect("file notice");
-    let _ = crate::admin::usage::path("app", "app.bsky.feed.getTimeline");
-    let _ = crate::admin::usage::path("test", "test.frame.neverUsed");
+    let _ = crate::usage::path("app", "app.bsky.feed.getTimeline");
+    let _ = crate::usage::path("test", "test.frame.neverUsed");
     h.usage.load_registry();
-    h.usage.record("app.bsky.feed.getTimeline", crate::admin::usage::Class::Ok);
+    h.usage.record("app.bsky.feed.getTimeline", crate::usage::Class::Ok);
 }
 
 /// The configuration of the frame's page tests: a relay and a listed

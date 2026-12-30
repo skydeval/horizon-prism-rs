@@ -35,7 +35,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::AppendHeaders;
 use serde_json::{Value, json};
 
-use crate::admin::settings::LiveSettings;
+use crate::config::live::LiveSettings;
 use crate::aggregations::enroll::{Enrollment, REFUSED_RATE};
 use crate::config::{CommunityConfig, PrivateAnyPdsConfig, PrivateReadConfig, ThreadLensAccess};
 use crate::hydration::PublicEmit;
@@ -752,7 +752,7 @@ mod tests {
             fetcher.set_key(did, signing_key(u8::try_from(i).expect("small") + 3));
         }
         let (auth, _drainer) = verifier(fetcher, 100, 16);
-        let live = crate::admin::settings::LiveSettings::default();
+        let live = crate::config::live::LiveSettings::default();
         let read = PrivateReadConfig { membership_valid_for_secs: 600, ..PrivateReadConfig::default() };
         let state = AppState {
             hydrator: hydrator(p, ScopeSets::default()),
@@ -1003,7 +1003,7 @@ mod tests {
         let fetcher = StubFetcher::default();
         fetcher.set_key(ALICE, signing_key(3));
         let (auth, _drainer) = verifier(fetcher, 10, 4);
-        let live = crate::admin::settings::LiveSettings::default();
+        let live = crate::config::live::LiveSettings::default();
         let state = AppState {
             hydrator: hydrator(&db.pool, ScopeSets::default()),
             auth: Arc::new(auth),
@@ -1057,7 +1057,7 @@ mod tests {
         let fetcher = StubFetcher::default();
         fetcher.set_key(ALICE, signing_key(3));
         let (auth, _drainer) = verifier(fetcher, 10, 4);
-        let live = crate::admin::settings::LiveSettings::default();
+        let live = crate::config::live::LiveSettings::default();
         let state = AppState {
             hydrator: hydrator(p, ScopeSets::default()),
             auth: Arc::new(auth),
@@ -1113,7 +1113,7 @@ mod tests {
         fetcher.set_key(ALICE, signing_key(3));
         fetcher.set_key(BOB, signing_key(4));
         let (auth, _drainer) = verifier(fetcher, 10, 4);
-        let live = crate::admin::settings::LiveSettings::default();
+        let live = crate::config::live::LiveSettings::default();
         let bans = crate::private_tier::umbrae_bans::Bans::default();
         let state = AppState {
             hydrator: hydrator(&db.pool, ScopeSets::default()),
@@ -1155,7 +1155,7 @@ mod tests {
         let cfg = app_config("[community]\nauto_enroll = false\n");
         let scope = hydrator(p, ScopeSets::default()).scope().clone();
         let resolver = IdentityResolver::new(Transports::loopback_for_tests(), p.clone(), IdentitySettings::from_app(&cfg), Arc::new(scope.clone()), Intent::Internal);
-        let live = crate::admin::settings::LiveSettings::new(&cfg.file);
+        let live = crate::config::live::LiveSettings::new(&cfg.file);
         let enroller = AutoEnroller::new(&cfg, p.clone(), scope, Arc::new(KryphocronPrivateTier), resolver).with_live(live.clone());
         assert_eq!(enroller.check(ALICE).await.expect("check"), Enrollment::Refused("disabled"));
         assert_eq!(enroller.cached_refusal_for_tests(ALICE).await, Some("disabled"));

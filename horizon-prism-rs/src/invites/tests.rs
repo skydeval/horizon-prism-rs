@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 use super::bank::{self, CreateRefusal, Membership};
 use super::*;
-use crate::admin::settings::LiveSettings;
+use crate::config::live::LiveSettings;
 use crate::aggregations::membership::add_member;
 use crate::aggregations::purge::RemovalContext;
 use crate::aggregations::{MarkerGuard, PurgeKind, Purger, ScopeSets};

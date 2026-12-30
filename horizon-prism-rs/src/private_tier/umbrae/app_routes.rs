@@ -29,7 +29,7 @@ use crate::xrpc::errors::XrpcError;
 /// The routes, on the hidden-post side.
 pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     use axum::routing::{get, post};
-    let p = |nsid: &str| crate::admin::usage::path("private", nsid);
+    let p = |nsid: &str| crate::usage::path("private", nsid);
     router
         .route(&p(umbrae_lexicons::COMMUNITY_GET_TIMELINE), get(community_timeline))
         .route(&p(umbrae_lexicons::COMMUNITY_GET_FEED_POSTS), get(community_feed_posts))
@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn every_method_is_registered() {
         let _ = super::routes(axum::Router::new());
-        let registered = crate::admin::usage::registered();
+        let registered = crate::usage::registered();
         for nsid in super::SERVED {
             assert!(registered.iter().any(|(n, r)| n == nsid && *r == "private"), "{nsid}");
         }

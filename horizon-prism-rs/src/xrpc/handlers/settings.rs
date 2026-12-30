@@ -319,8 +319,8 @@ pub async fn put_settings(State(app): State<AppState>, ConnectInfo(peer): Connec
 /// The routes, merged into the app by `serve`.
 pub fn router(app: AppState) -> Router {
     Router::new()
-        .route(&crate::admin::usage::path("settings", GET_SETTINGS), get(get_settings))
-        .route(&crate::admin::usage::path("settings", PUT_SETTINGS), post(put_settings))
+        .route(&crate::usage::path("settings", GET_SETTINGS), get(get_settings))
+        .route(&crate::usage::path("settings", PUT_SETTINGS), post(put_settings))
         .with_state(app)
 }
 

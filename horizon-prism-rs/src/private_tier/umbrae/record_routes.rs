@@ -33,12 +33,12 @@ pub const GET_FEED_SKELETON: &str = umbrae_lexicons::FEED_GET_SKELETON;
 pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     use axum::routing::{get, post};
     router
-        .route(&crate::admin::usage::path("private", GET_VERIFICATIONS), post(get_verifications))
-        .route(&crate::admin::usage::path("private", GET_FEED_GENERATORS), post(get_feed_generators))
-        .route(&crate::admin::usage::path("private", GET_STARTER_PACKS), post(get_starter_packs))
-        .route(&crate::admin::usage::path("private", GET_STARTER_PACK), post(get_starter_pack))
-        .route(&crate::admin::usage::path("private", GET_LIST_OPT_OUTS), post(get_list_opt_outs))
-        .route(&crate::admin::usage::path("private", GET_FEED_SKELETON), get(get_feed_skeleton))
+        .route(&crate::usage::path("private", GET_VERIFICATIONS), post(get_verifications))
+        .route(&crate::usage::path("private", GET_FEED_GENERATORS), post(get_feed_generators))
+        .route(&crate::usage::path("private", GET_STARTER_PACKS), post(get_starter_packs))
+        .route(&crate::usage::path("private", GET_STARTER_PACK), post(get_starter_pack))
+        .route(&crate::usage::path("private", GET_LIST_OPT_OUTS), post(get_list_opt_outs))
+        .route(&crate::usage::path("private", GET_FEED_SKELETON), get(get_feed_skeleton))
 }
 
 #[derive(serde::Deserialize, Default)]

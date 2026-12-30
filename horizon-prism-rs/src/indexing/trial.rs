@@ -993,8 +993,8 @@ pub async fn baseline(pool: &PgPool, free: Option<(u64, u64)>, from: ScopeValue)
 /// The database volume's free and total bytes.
 #[must_use]
 pub fn volume(data_dir: &std::path::Path) -> Option<(u64, u64)> {
-    crate::admin::stats::space(std::path::Path::new(crate::admin::stats::POSTGRES_MOUNT))
-        .or_else(|| crate::admin::stats::space(data_dir))
+    crate::disk::space(std::path::Path::new(crate::disk::POSTGRES_MOUNT))
+        .or_else(|| crate::disk::space(data_dir))
         .map(|s| (s.free, s.total))
 }
 

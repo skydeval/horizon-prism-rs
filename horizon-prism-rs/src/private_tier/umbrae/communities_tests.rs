@@ -102,7 +102,7 @@ async fn world(name: &str) -> Option<World> {
     let host = Host::new();
     let (wire, dir) = host.parts();
     let u = Umbrae::new(db.pool.clone(), config(), "prism.example", Some(StateKey::new(&[9; 32])), wire, dir, Some(keys()), Writers::new(None, None));
-    let live = crate::admin::settings::LiveSettings::default();
+    let live = crate::config::live::LiveSettings::default();
     live.update(|v| {
         v.umbrae_communities_enabled = true;
         v.umbrae_communities_everyone = true;

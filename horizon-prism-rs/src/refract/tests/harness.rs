@@ -15,7 +15,7 @@ use proto_blue::crypto::{K256Keypair, Keypair, Signer};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::admin::settings::LiveSettings;
+use crate::config::live::LiveSettings;
 use crate::aggregations::{ScopeSets, ScopeState};
 use crate::appview_clients::{AppViewAuth, AppViewClient};
 use crate::config::{FileConfig, LabelSource, RefractCommunity, ScopePolicy};

@@ -2,7 +2,6 @@
 //! overlay of saved values on `app.toml`, the startup rule and the
 //! `settings set` transaction, and the live values.
 
-pub mod live;
 pub mod overlay;
 pub mod registry;
 pub mod store;
@@ -17,7 +16,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-pub use live::{LiveSettings, LiveValues, RestartHandle};
+pub use crate::config::live::{self, LiveSettings, LiveValues, RestartHandle};
 
 use crate::config::{
     ENV_CORRELATION_KEY_HEX, ENV_DATABASE_URL, ENV_FARSIGHT_TOKEN, ENV_PRIVATE_CURSOR_KEY_HEX, ENV_REDIS_URL, ENV_SERVICE_SIGNING_KEY_HEX,

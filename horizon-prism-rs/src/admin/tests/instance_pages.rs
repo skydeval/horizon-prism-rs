@@ -10,7 +10,7 @@ use super::*;
 use crate::admin::health::{HealthInputs, MetricsText, Ring, Snapshot};
 use crate::config::{LabelSource, RefractCommunity};
 use crate::indexing::{PublicMode, PublicState};
-use crate::serve::health::AuditLatch;
+use crate::admin::probes::AuditLatch;
 
 /// Metrics that say what the test says.
 struct Fixed(String);
@@ -96,7 +96,7 @@ async fn instance_page_and_lexicons() {
     let url = |path: &str| format!("{}{path}", h.base);
     // A method some router registered, so the page lists it. Not under
     // `app`: t_a12 routes every `app` method of the process-wide registry.
-    let _ = crate::admin::usage::path("test", "test.instance.served");
+    let _ = crate::usage::path("test", "test.instance.served");
     {
         let mut sets = h.scope.write_guard().await;
         h.scope.set_public(&mut sets, PublicState { mode: PublicMode::Filling, generation: 2, last_fill_since: None, ..PublicState::default() });

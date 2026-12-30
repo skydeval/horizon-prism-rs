@@ -34,7 +34,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::admin::settings::LiveSettings;
+use crate::config::live::LiveSettings;
 use crate::config::{BadgeConfig, TrustedVerifier, VerificationConfig, VerifierKind};
 use crate::firehose::backfill::ListPage;
 use crate::firehose::writer::{Action, RawOp};
@@ -794,8 +794,8 @@ pub async fn get_subject_badges(
 /// The routes, merged into the app by `serve`.
 pub fn router(app: crate::xrpc::AppState) -> axum::Router {
     axum::Router::new()
-        .route(&crate::admin::usage::path("verification", GET_BADGES), axum::routing::get(get_badges))
-        .route(&crate::admin::usage::path("verification", GET_SUBJECT_BADGES), axum::routing::get(get_subject_badges))
+        .route(&crate::usage::path("verification", GET_BADGES), axum::routing::get(get_badges))
+        .route(&crate::usage::path("verification", GET_SUBJECT_BADGES), axum::routing::get(get_subject_badges))
         .with_state(app)
 }
 

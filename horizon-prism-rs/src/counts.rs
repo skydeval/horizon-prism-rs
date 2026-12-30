@@ -548,8 +548,8 @@ pub(crate) async fn health_at(status: &FoldStatus, pool: &PgPool, now: Instant, 
         let rates = match (v.fold_rate, v.ingest_rate) {
             (Some(f), Some(i)) => format!(
                 ": the counts folder folds {} changes a second, ingest makes {}",
-                crate::admin::health::count(f.round()),
-                crate::admin::health::count(i.round())
+                crate::words::count(f.round()),
+                crate::words::count(i.round())
             ),
             _ => String::new(),
         };
@@ -560,7 +560,7 @@ pub(crate) async fn health_at(status: &FoldStatus, pool: &PgPool, now: Instant, 
             .ok();
         #[allow(clippy::cast_precision_loss)]
         let log = match (v.log_rows, size) {
-            (Some(n), Some(b)) => format!(" The log holds {} changes ({:.0} MB).", crate::admin::health::count(n as f64), b as f64 / 1_048_576.0),
+            (Some(n), Some(b)) => format!(" The log holds {} changes ({:.0} MB).", crate::words::count(n as f64), b as f64 / 1_048_576.0),
             _ => String::new(),
         };
         return Health::Warning(format!("Counts are {} behind ingest{rates}. Nothing is lost; counts catch up when ingest slows.{cause}{log}", span(behind)));

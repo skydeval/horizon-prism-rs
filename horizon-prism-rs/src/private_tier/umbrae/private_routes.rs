@@ -24,7 +24,7 @@ use crate::xrpc::errors::XrpcError;
 /// The routes, on the hidden-post side.
 pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     use axum::routing::{get, post};
-    let p = |nsid: &str| crate::admin::usage::path("private", nsid);
+    let p = |nsid: &str| crate::usage::path("private", nsid);
     router
         .route(&p(pa::REGISTER), post(register))
         .route(&p(pa::UNREGISTER), post(unregister))

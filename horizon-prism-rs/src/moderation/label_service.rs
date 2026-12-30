@@ -374,7 +374,7 @@ impl CheckState {
     #[must_use]
     pub fn words(&self, service: &str, prism: &str) -> String {
         match &self.outcome {
-            CheckOutcome::Ok(_) => format!("Prism can send labels and takedowns ({}).", crate::admin::pages::when(self.at)),
+            CheckOutcome::Ok(_) => format!("Prism can send labels and takedowns ({}).", crate::words::when(self.at)),
             CheckOutcome::Missing(names) => format!("Prism's role on {service} lacks {}: ask its operator to add them.", names.join(", ")),
             CheckOutcome::NotMember => not_member_words(service, prism),
             CheckOutcome::Refused => format!("{service} did not accept Prism's token. Check that {prism}'s document is reachable and Prism's clock is right."),

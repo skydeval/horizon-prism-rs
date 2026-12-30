@@ -21,7 +21,7 @@ use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::lexicons::{self, Lexicon};
 use crate::admin::menu::PageId;
-use crate::admin::usage;
+use crate::usage;
 use crate::config::FileConfig;
 use crate::indexing::PublicMode;
 

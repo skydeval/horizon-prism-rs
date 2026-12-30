@@ -395,9 +395,9 @@ pub async fn revoke(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> {
 /// `MethodNotImplemented` while its module is off.
 pub fn router(app: AppState) -> Router {
     Router::new()
-        .route(&crate::admin::usage::path("music", GET_LISTS), get(get_lists))
-        .route(&crate::admin::usage::path("music", PUT_LISTS), post(put_lists))
-        .route(&crate::admin::usage::path("music", GET_SHARED_SONGS), get(get_shared_songs))
+        .route(&crate::usage::path("music", GET_LISTS), get(get_lists))
+        .route(&crate::usage::path("music", PUT_LISTS), post(put_lists))
+        .route(&crate::usage::path("music", GET_SHARED_SONGS), get(get_shared_songs))
         .with_state(app)
 }
 

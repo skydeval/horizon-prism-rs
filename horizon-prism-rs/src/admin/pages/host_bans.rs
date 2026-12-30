@@ -298,7 +298,7 @@ pub async fn blocks_sections(state: &AdminState) -> Result<BlocksSections, sqlx:
     let set = state.host_bans.load();
     let f = &state.settings.running;
     let mut now: Vec<String> = Vec::new();
-    for (name, url) in crate::host_bans::services_of(f) {
+    for (name, url) in crate::host_bans::upkeep::services_of(f) {
         if set.service_blocked(&url) && !now.contains(&name) {
             let private = name.strip_prefix("relay ").is_some_and(|l| f.firehose.private_relays.iter().any(|p| p == l));
             now.push(if private { format!("{name} (it gates private reads)") } else { name });
@@ -529,14 +529,14 @@ pub async fn add(State(state): State<AdminState>, ConnectInfo(peer): ConnectInfo
         }]);
         let mut probe = probe;
         let current = state.host_bans.load();
-        let addrs: HashMap<String, Vec<std::net::IpAddr>> = crate::host_bans::services_of(&state.settings.running)
+        let addrs: HashMap<String, Vec<std::net::IpAddr>> = crate::host_bans::upkeep::services_of(&state.settings.running)
             .iter()
             .filter_map(|(_, u)| crate::host_bans::ban_host(u))
             .filter_map(|h| current.service_addrs(&h).map(|a| (h, a.to_vec())))
             .collect();
         probe = probe.with_service_addrs(addrs);
         let mut named: Vec<String> = Vec::new();
-        for (name, url) in crate::host_bans::services_of(&state.settings.running) {
+        for (name, url) in crate::host_bans::upkeep::services_of(&state.settings.running) {
             if probe.service_blocked(&url) && !named.contains(&name) {
                 named.push(name);
             }

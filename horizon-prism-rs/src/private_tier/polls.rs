@@ -1112,10 +1112,10 @@ pub(crate) async fn eligible(
 pub fn router(state: PollsState) -> Router {
     use super::poll_notices as notices;
     Router::new()
-        .route(&crate::admin::usage::path("polls", GET_POLLS), get(get_polls))
-        .route(&crate::admin::usage::path("polls", notices::LIST_NOTIFICATIONS), get(notices::list_notifications))
-        .route(&crate::admin::usage::path("polls", notices::GET_UNREAD_COUNT), get(notices::get_unread_count))
-        .route(&crate::admin::usage::path("polls", notices::UPDATE_SEEN), axum::routing::post(notices::update_seen))
+        .route(&crate::usage::path("polls", GET_POLLS), get(get_polls))
+        .route(&crate::usage::path("polls", notices::LIST_NOTIFICATIONS), get(notices::list_notifications))
+        .route(&crate::usage::path("polls", notices::GET_UNREAD_COUNT), get(notices::get_unread_count))
+        .route(&crate::usage::path("polls", notices::UPDATE_SEEN), axum::routing::post(notices::update_seen))
         .with_state(state)
 }
 

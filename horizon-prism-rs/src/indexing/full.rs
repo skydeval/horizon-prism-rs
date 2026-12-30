@@ -366,8 +366,8 @@ pub const GROWTH_BYTES_PER_DAY: u64 = 12 * 1_000_000_000;
 /// visible, else the data directory's disk.
 #[must_use]
 pub fn database_free_bytes(data_dir: &std::path::Path) -> Option<u64> {
-    crate::admin::stats::space(std::path::Path::new(crate::admin::stats::POSTGRES_MOUNT))
-        .or_else(|| crate::admin::stats::space(data_dir))
+    crate::disk::space(std::path::Path::new(crate::disk::POSTGRES_MOUNT))
+        .or_else(|| crate::disk::space(data_dir))
         .map(|s| s.free)
 }
 

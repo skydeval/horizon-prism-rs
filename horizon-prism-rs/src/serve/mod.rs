@@ -58,7 +58,8 @@ use crate::xrpc::backstop::{Backstop, VerifyLimits};
 use crate::xrpc::member_keys::MemberKeys;
 use crate::xrpc::pools::{HostBuckets, RequesterLimit, Shares};
 use crate::xrpc::{AppState, RateLimits};
-use health::{AuditLatch, HealthState, PROBE_TIMEOUT};
+use crate::admin::probes::{AuditLatch, PROBE_TIMEOUT};
+use health::HealthState;
 
 /// Exit code for configuration errors and the migration gate (EX_CONFIG).
 pub const EXIT_CONFIG: u8 = 78;
@@ -191,7 +192,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
     for name in [
         crate::private_tier::handlers::METRIC_UNFLOORED,
         crate::private_tier::handlers::METRIC_STAGES,
-        crate::admin::usage::METRIC_SECONDS,
+        crate::usage::METRIC_SECONDS,
         crate::sync::head_prober::METRIC_CHECK_SECONDS,
         crate::private_tier::fanout::METRIC_SECONDS,
         crate::refract::handlers::METRIC_READ_SECONDS,
@@ -358,7 +359,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         trusted_proxy: Some(cfg.file.http.trusted_proxy),
         settings: cfg.file.host_bans.clone(),
     };
-    let host_ban_upkeep = crate::host_bans::spawn_upkeep(pool.clone(), host_ban_deps.clone(), crate::host_bans::services_of(&cfg.file));
+    let host_ban_upkeep = crate::host_bans::upkeep::spawn_upkeep(pool.clone(), host_ban_deps.clone(), crate::host_bans::upkeep::services_of(&cfg.file));
     if !crate::aggregations::policy::grows_on_interaction(cfg.file.scope.policy) {
         tracing::info!(
             event = "scope_windows_unused",
@@ -1615,7 +1616,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
     // through the internal one (§5.10).
     // Endpoint usage (admin-ui design §10.3): counted whether or not the UI
     // is on, since `xrpc_requests_total` is exported either way.
-    let usage = crate::admin::usage::Usage::default();
+    let usage = crate::usage::Usage::default();
     let admin_routes = if let Some(hub) = &live_hub {
         let settings = crate::admin::settings::SettingsContext::new(
             cfg.file.clone(),

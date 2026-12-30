@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::admin::health::{HealthInputs, MetricsText};
-use crate::admin::usage::Class;
+use crate::usage::Class;
 
 /// A page past the ten-pages-a-second limit.
 async fn get(b: &Browser, url: &str) -> Page {
@@ -45,8 +45,8 @@ async fn stats_page_and_the_disk_tile() {
     sqlx::query("INSERT INTO members (did, source, ready_at) VALUES ($1, 'admin', now())").bind(BOB).execute(h.pool()).await.expect("member");
 
     // Endpoint usage: one method used twice, one registered and never used.
-    let _ = crate::admin::usage::path("test", "test.stats.neverUsed");
-    let _ = crate::admin::usage::path("app", "app.bsky.feed.getTimeline");
+    let _ = crate::usage::path("test", "test.stats.neverUsed");
+    let _ = crate::usage::path("app", "app.bsky.feed.getTimeline");
     h.usage.load_registry();
     h.usage.record("app.bsky.feed.getTimeline", Class::Ok);
     h.usage.record("app.bsky.feed.getTimeline", Class::RateLimited);

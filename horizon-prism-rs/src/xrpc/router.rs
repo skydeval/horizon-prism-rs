@@ -23,7 +23,7 @@ use super::pools::{ChargeKey, Exhausted, Pool};
 use super::errors::{NotReadyHint, XrpcError};
 use super::handlers::{actor, bookmarks, did_web, drafts, feed, graph, index, labels, membership, moderation, mutes, notifications, repo, search, timeline, unspecced};
 use super::rate_limit::Class;
-use crate::admin::usage::Usage;
+use crate::usage::Usage;
 use crate::honest_501::{self, PublicMessages, Verb};
 
 /// The health route: exempt from the backstop for `GET` and `HEAD` (§6.3;
@@ -314,14 +314,14 @@ pub fn finalize_with(routes: Router, state: AppState, cfg: FinalConfig, usage: U
         .layer(middleware::from_fn_with_state(gate, public_gate))
         .layer(middleware::from_fn_with_state(state.clone(), global_limit))
         .layer(middleware::from_fn_with_state(state, address_block))
-        .layer(middleware::from_fn_with_state(usage, crate::admin::usage::count))
+        .layer(middleware::from_fn_with_state(usage, crate::usage::count))
         .layer(cors())
 }
 
 /// A route path of the main router, registered for the admin UI's endpoint
 /// usage (admin-ui design §10.3).
 fn xrpc(nsid: &str) -> String {
-    crate::admin::usage::path("app", nsid)
+    crate::usage::path("app", nsid)
 }
 
 /// The public routes, without fallbacks or layers: [`finalize`] adds those
@@ -414,7 +414,7 @@ pub fn router(state: AppState) -> Router {
 /// path and the PDS source); merged into the app by `serve`.
 pub fn index_router(state: index::IndexState) -> Router {
     Router::new()
-        .route(&crate::admin::usage::path("index", index::REQUEST_RECORD), post(index::request_record))
+        .route(&crate::usage::path("index", index::REQUEST_RECORD), post(index::request_record))
         .with_state(state)
 }
 
@@ -842,7 +842,7 @@ mod tests {
     /// registered.
     #[tokio::test]
     async fn t_a12_endpoint_usage() {
-        use crate::admin::usage::{self, Class, Usage};
+        use crate::usage::{self, Class, Usage};
         use crate::hydration::testing::set_mode;
         use crate::indexing::PublicMode;
 

@@ -422,7 +422,7 @@ async fn community_refusals() {
     let m = umbrae_lexicons::COMMUNITY_GET_TIMELINE;
     let (status, e) = (w.get)(m, "key=club".to_string(), CAROL).await;
     assert_eq!((status, e["error"].as_str()), (503, Some("Unavailable")), "{e}");
-    let live = crate::admin::settings::LiveSettings::default();
+    let live = crate::config::live::LiveSettings::default();
     live.update(|v| v.umbrae_communities_enabled = true);
     let _ = w.u.live.set(live);
     let (status, e) = (w.get)(m, "key=club".to_string(), CAROL).await;

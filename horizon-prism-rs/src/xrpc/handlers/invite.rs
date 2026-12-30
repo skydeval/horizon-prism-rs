@@ -231,10 +231,10 @@ async fn join_without_enroller(app: &AppState, did: &str, code: &str) -> Result<
 /// The routes, merged into the app by `serve`.
 pub fn router(app: AppState) -> Router {
     Router::new()
-        .route(&crate::admin::usage::path("invite", GET_STATUS), get(get_status))
-        .route(&crate::admin::usage::path("invite", CREATE_CODE), post(create_code))
-        .route(&crate::admin::usage::path("invite", LIST_CODES), get(list_codes))
-        .route(&crate::admin::usage::path("invite", REDEEM), post(redeem))
+        .route(&crate::usage::path("invite", GET_STATUS), get(get_status))
+        .route(&crate::usage::path("invite", CREATE_CODE), post(create_code))
+        .route(&crate::usage::path("invite", LIST_CODES), get(list_codes))
+        .route(&crate::usage::path("invite", REDEEM), post(redeem))
         .with_state(app)
 }
 

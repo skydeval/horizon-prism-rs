@@ -515,7 +515,7 @@ impl Crawler {
         if self.full.at_budget == AtBudget::None {
             return Ok(false);
         }
-        let space = crate::admin::stats::space(std::path::Path::new(crate::admin::stats::POSTGRES_MOUNT)).or_else(|| crate::admin::stats::space(&self.data_dir));
+        let space = crate::disk::space(std::path::Path::new(crate::disk::POSTGRES_MOUNT)).or_else(|| crate::disk::space(&self.data_dir));
         let Some(space) = space.filter(|s| s.total > 0) else {
             return Ok(false);
         };

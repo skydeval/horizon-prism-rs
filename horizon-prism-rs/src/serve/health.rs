@@ -17,7 +17,6 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Json;
@@ -32,6 +31,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
 
+use crate::admin::probes::{AuditLatch, probe_db, probe_redis};
 use crate::db::schema_backfill::SchemaStatus;
 use crate::indexing::PublicIndexing;
 use crate::firehose::consumer::ConsumerStatus;
@@ -40,32 +40,8 @@ use crate::xrpc::errors::XrpcError;
 use crate::xrpc::rate_limit::{Class, client_ip};
 use crate::xrpc::{Authenticator, RateLimits};
 
-/// Per-probe timeout.
-pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The `lxm` a detail token must carry.
 pub const METHOD: &str = "_health";
-
-/// The audit latch (§6.5): shared with `GlueContext::audit_latched`, set when
-/// the user audit sink panicked. `audit_ok = !latched`.
-#[derive(Debug, Clone, Default)]
-pub struct AuditLatch(Arc<AtomicBool>);
-
-impl AuditLatch {
-    /// Report the glue's latch flag.
-    #[must_use]
-    pub fn from_flag(flag: Arc<AtomicBool>) -> Self {
-        Self(flag)
-    }
-
-    #[must_use]
-    pub fn latched(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    pub fn latch(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
 
 /// Handler state.
 #[derive(Clone)]
@@ -83,7 +59,7 @@ pub struct HealthState {
     pub schema: SchemaStatus,
     /// The public-indexing switch (public-indexing design §10).
     pub public: PublicIndexing,
-    /// Each probe's timeout: [`PROBE_TIMEOUT`], or longer in a test that
+    /// Each probe's timeout: [`crate::admin::probes::PROBE_TIMEOUT`], or longer in a test that
     /// checks the answers rather than the bound.
     pub probe_timeout: Duration,
 }
@@ -156,24 +132,6 @@ pub fn body(db: bool, redis: bool, audit_ok: bool, watermarks: &Watermarks, gap_
     }
 }
 
-/// `SELECT 1` within `within`; the admin UI's Health reads it too.
-pub(crate) async fn probe_db(pool: &PgPool, within: Duration) -> bool {
-    matches!(
-        tokio::time::timeout(within, sqlx::query("SELECT 1").execute(pool)).await,
-        Ok(Ok(_))
-    )
-}
-
-/// `PING` within `within`; the admin UI's Health reads it too.
-pub(crate) async fn probe_redis(redis: &ConnectionManager, within: Duration) -> bool {
-    let mut conn = redis.clone();
-    let ping = redis::cmd("PING");
-    matches!(
-        tokio::time::timeout(within, ping.query_async::<String>(&mut conn)).await,
-        Ok(Ok(_))
-    )
-}
-
 /// Whether the caller presented a verifying token and is an operator. A
 /// failed or slow operator lookup answers as anonymous.
 async fn authorized(state: &HealthState, authorization: Option<&str>) -> bool {
@@ -219,7 +177,7 @@ async fn health(State(state): State<HealthState>, ConnectInfo(peer): ConnectInfo
 
 /// The placeholder router.
 pub fn router(state: HealthState) -> Router {
-    Router::new().route(&crate::admin::usage::path("health", "_health"), get(health)).with_state(state)
+    Router::new().route(&crate::usage::path("health", "_health"), get(health)).with_state(state)
 }
 
 #[cfg(test)]

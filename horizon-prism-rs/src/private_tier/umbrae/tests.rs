@@ -1024,7 +1024,7 @@ mod labelers {
         const DAN: &str = "did:plc:umbraedanddddddddddddddddd";
         const OP: &str = "did:plc:operator";
         let Some((db, u, l, stub)) = setup("umbrae_labelers_community").await else { return };
-        let _ = u.live.set(crate::admin::settings::LiveSettings::default());
+        let _ = u.live.set(crate::config::live::LiveSettings::default());
         let live = u.live.get().expect("live");
         live.update(|v| v.umbrae_communities_enabled = true);
         super::serving::people(&u.pool, &[CAROL, DAN]).await;

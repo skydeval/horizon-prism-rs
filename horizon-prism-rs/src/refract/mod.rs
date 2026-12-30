@@ -38,7 +38,7 @@ pub use purge::forget_account;
 pub use snapshot::{Captured, CollectionRule, HideReasons, RefractCheck, RefractHidden, RefractSnapshot, RefractView};
 pub use state::State;
 
-use crate::admin::settings::LiveSettings;
+use crate::config::live::LiveSettings;
 use crate::aggregations::ScopeState;
 use crate::config::RefractConfig;
 use crate::identity::IdentityResolver;

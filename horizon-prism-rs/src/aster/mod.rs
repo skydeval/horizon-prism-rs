@@ -142,12 +142,12 @@ pub struct AsterState {
 /// The routes, merged into the app by `serve`.
 pub fn router(state: AsterState) -> Router {
     Router::new()
-        .route(&crate::admin::usage::path("aster", GET_POST_THREAD), post(reads::get_post_thread))
-        .route(&crate::admin::usage::path("aster", GET_PROFILE), post(reads::get_profile))
-        .route(&crate::admin::usage::path("aster", GET_AUTHOR_FEED), post(reads::get_author_feed))
-        .route(&crate::admin::usage::path("aster", GET_PRIVATE_AUTHOR_FEED), post(reads::get_private_author_feed))
-        .route(&crate::admin::usage::path("aster", GET_FOLLOWERS), post(reads::get_followers))
-        .route(&crate::admin::usage::path("aster", GET_FOLLOWS), post(reads::get_follows))
+        .route(&crate::usage::path("aster", GET_POST_THREAD), post(reads::get_post_thread))
+        .route(&crate::usage::path("aster", GET_PROFILE), post(reads::get_profile))
+        .route(&crate::usage::path("aster", GET_AUTHOR_FEED), post(reads::get_author_feed))
+        .route(&crate::usage::path("aster", GET_PRIVATE_AUTHOR_FEED), post(reads::get_private_author_feed))
+        .route(&crate::usage::path("aster", GET_FOLLOWERS), post(reads::get_followers))
+        .route(&crate::usage::path("aster", GET_FOLLOWS), post(reads::get_follows))
         .with_state(state)
 }
 

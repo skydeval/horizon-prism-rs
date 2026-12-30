@@ -76,7 +76,7 @@ pub struct ThreadLensState {
     pub cfg: ThreadLensConfig,
     /// The settings that apply at once (admin-ui design §8.5):
     /// `threadlens.access`.
-    pub live: crate::admin::settings::LiveSettings,
+    pub live: crate::config::live::LiveSettings,
     /// Seals the paging cursors.
     pub cursor_key: CursorKey,
     /// The thread outline's reading side, when `[thread_outline]` is on
@@ -87,8 +87,8 @@ pub struct ThreadLensState {
 /// The Thread Lens routes, merged into the app by `serve`.
 pub fn router(state: ThreadLensState) -> Router {
     Router::new()
-        .route(&crate::admin::usage::path("threadlens", GET_THREAD), post(get_thread))
-        .route(&crate::admin::usage::path("threadlens", RESOLVE), post(resolve))
+        .route(&crate::usage::path("threadlens", GET_THREAD), post(get_thread))
+        .route(&crate::usage::path("threadlens", RESOLVE), post(resolve))
         .with_state(state)
 }
 

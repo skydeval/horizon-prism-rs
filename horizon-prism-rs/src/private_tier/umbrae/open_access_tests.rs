@@ -105,7 +105,7 @@ async fn a_non_member_writer_is_seen_once_farsight_shows_the_pair_clear() {
 /// The live switches: communities, everyone and private accounts on, open
 /// access as `open`.
 fn switches(u: &Umbrae, open: bool) {
-    let _ = u.live.set(crate::admin::settings::LiveSettings::default());
+    let _ = u.live.set(crate::config::live::LiveSettings::default());
     u.live.get().expect("live").update(|v| {
         v.umbrae_communities_enabled = true;
         v.umbrae_communities_everyone = true;
@@ -366,7 +366,7 @@ async fn cancel_invitation_over_http() {
     assert!(!named(CAROL).await, "off by default");
     assert_eq!(call(&base, INVITE, BOB, 3, false, json!({"key": "art", "did": CAROL, "nameInviter": true})).await, (200, json!({"state": "invited"})));
     assert!(named(CAROL).await);
-    assert!(crate::admin::usage::registered().iter().any(|(n, r)| n == CANCEL_INVITATION && *r == "private"));
+    assert!(crate::usage::registered().iter().any(|(n, r)| n == CANCEL_INVITATION && *r == "private"));
     // Communities off: 503.
     u.live.get().expect("live").update(|v| v.umbrae_communities_enabled = false);
     assert_eq!(call(&base, CANCEL_INVITATION, BOB, 3, false, ask).await.0, 503);

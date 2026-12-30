@@ -76,8 +76,8 @@ pub struct PluralState {
 /// The two routes, merged into the app by `serve`.
 pub fn router(state: PluralState) -> Router {
     Router::new()
-        .route(&crate::admin::usage::path("plural", GET_RECORDS), get(get_records))
-        .route(&crate::admin::usage::path("plural", LIST_MEMBERS), get(list_members))
+        .route(&crate::usage::path("plural", GET_RECORDS), get(get_records))
+        .route(&crate::usage::path("plural", LIST_MEMBERS), get(list_members))
         .with_state(state)
 }
 

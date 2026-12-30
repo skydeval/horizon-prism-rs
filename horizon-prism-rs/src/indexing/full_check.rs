@@ -114,7 +114,7 @@ fn phase_sums(handle: Option<&metrics_exporter_prometheus::PrometheusHandle>) ->
         return std::collections::BTreeMap::new();
     };
     let name = format!("{}_sum", crate::firehose::writer::METRIC_PHASE);
-    crate::admin::health::parse(&h.render(), |n| n == name)
+    crate::metrics_text::parse(&h.render(), |n| n == name)
         .into_iter()
         .filter_map(|s| Some((s.label("phase")?.to_string(), s.value)))
         .collect()

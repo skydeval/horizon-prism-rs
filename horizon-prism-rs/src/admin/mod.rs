@@ -33,11 +33,11 @@ pub mod oauth;
 pub mod operators;
 pub mod people;
 pub mod pages;
+pub mod probes;
 pub mod settings;
 pub mod setup_code;
 pub mod stats;
 pub mod theme;
-pub mod usage;
 
 use std::net::IpAddr;
 use std::ops::Deref;
@@ -59,6 +59,7 @@ use tokio::task::JoinHandle;
 
 use crate::aggregations::ScopeState;
 use crate::config::AppConfig;
+use crate::usage;
 use auth::Limits;
 use operators::OperatorIdentity;
 use settings::SettingsContext;

@@ -227,7 +227,7 @@ pub struct BlocksState {
 /// The route, merged into the app by `serve`.
 pub fn router(state: BlocksState) -> Router {
     Router::new()
-        .route(&crate::admin::usage::path("blocks", BLOCKS_CHECK), post(check))
+        .route(&crate::usage::path("blocks", BLOCKS_CHECK), post(check))
         .with_state(state)
 }
 

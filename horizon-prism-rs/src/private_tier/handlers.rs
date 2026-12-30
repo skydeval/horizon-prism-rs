@@ -269,7 +269,7 @@ impl PrivateState {
 }
 
 fn xrpc(nsid: &str) -> String {
-    crate::admin::usage::path("private", nsid)
+    crate::usage::path("private", nsid)
 }
 
 /// The private router, merged into the app by `serve`, with the moderation

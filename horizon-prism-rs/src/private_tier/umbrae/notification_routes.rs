@@ -55,7 +55,7 @@ const UNREAD_CAP: usize = umbrae::app::UNREAD_CAP;
 /// The routes, on the hidden-post side.
 pub(crate) fn routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     use axum::routing::{get, post};
-    let p = |nsid: &str| crate::admin::usage::path("private", nsid);
+    let p = |nsid: &str| crate::usage::path("private", nsid);
     router
         .route(&p(umbrae_lexicons::NOTIFICATION_LIST), get(list_notifications))
         .route(&p(umbrae_lexicons::NOTIFICATION_GET_UNREAD_COUNT), get(get_unread_count))
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn every_method_is_registered() {
         let _ = super::routes(axum::Router::new());
-        let registered = crate::admin::usage::registered();
+        let registered = crate::usage::registered();
         for nsid in SERVED {
             assert!(registered.iter().any(|(n, r)| n == nsid && *r == "private"), "{nsid}");
         }

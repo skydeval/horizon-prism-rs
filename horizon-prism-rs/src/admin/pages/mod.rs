@@ -50,6 +50,7 @@ use super::menu::{self, Crumb, Current, MENU, PageId, SECTIONS, TABS, Tab};
 use super::{ADMIN_JS_HREF, ADMIN_JS_SRI, AdminState, CSS_HREF, LivePage, blocks};
 use crate::admin_executor::AdminCommand;
 use crate::cli::dispatch::submit_as;
+pub use crate::words::when;
 
 /// Where a page's `<title>` comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -667,12 +668,6 @@ pub struct AccountRow {
 pub async fn accounts(state: &AdminState, dids: &[String]) -> Result<Vec<AccountRow>, sqlx::Error> {
     let handles = crate::admin::people::handles(state, dids).await?;
     Ok(dids.iter().map(|did| AccountRow { handle: handles.get(did).cloned().unwrap_or_default(), did: did.clone() }).collect())
-}
-
-/// A time as pages show it.
-#[must_use]
-pub fn when(t: DateTime<Utc>) -> String {
-    t.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 /// [`when`] for a time that may be missing.

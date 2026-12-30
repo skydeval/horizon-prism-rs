@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use arc_swap::ArcSwap;
 use tokio::sync::{Notify, watch};
 
-use crate::config::{FileConfig, InvitesConfig, MusicAccess, RefractCommunity, SuggestedTopic, ThreadLensAccess, UnspeccedConfig};
+use super::{FileConfig, InvitesConfig, MusicAccess, RefractCommunity, SuggestedTopic, ThreadLensAccess, UnspeccedConfig};
 
 /// The keys that apply at once (§8.5), besides `indexing.public_scope`,
 /// which has its own command.
@@ -255,7 +255,7 @@ impl fmt::Debug for LiveSettings {
 
 /// The restart from the admin UI (§8.5, C-A4): the `restart` command
 /// triggers it after its row is settled `done`; `serve` waits on it beside
-/// SIGTERM and then exits with [`crate::serve::EXIT_RESTART`].
+/// SIGTERM and then exits with `serve::EXIT_RESTART`.
 #[derive(Clone, Default)]
 pub struct RestartHandle {
     inner: Arc<(Notify, AtomicBool)>,

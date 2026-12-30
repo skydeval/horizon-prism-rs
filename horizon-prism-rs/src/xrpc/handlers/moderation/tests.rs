@@ -342,7 +342,7 @@ async fn routed_in_every_mode_and_charged_by_the_callers_did() {
     let scope = s.hydrator.scope().clone();
     let base = serve(s).await;
     // Registered for the admin UI's endpoint usage, as the main router's.
-    assert!(crate::admin::usage::registered().iter().any(|(n, r)| n == GET_MEMBERSHIPS && *r == "app"));
+    assert!(crate::usage::registered().iter().any(|(n, r)| n == GET_MEMBERSHIPS && *r == "app"));
     for mode in [PublicMode::On, PublicMode::Off, PublicMode::Draining, PublicMode::Held, PublicMode::Filling] {
         set_mode(&scope, mode).await;
         let (status, _, v) = call(&base, GET_MEMBERSHIPS, "", None).await;

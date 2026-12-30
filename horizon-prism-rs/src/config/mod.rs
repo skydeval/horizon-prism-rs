@@ -7,6 +7,8 @@
 
 mod env;
 pub mod lenient;
+pub mod live;
+pub mod public_page;
 mod sections;
 mod validate;
 

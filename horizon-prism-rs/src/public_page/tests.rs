@@ -190,7 +190,7 @@ async fn t_p2_no_database() {
     let status = status::Status::start(status::StatusInputs {
         pool: pool.clone(),
         redis: None,
-        audit: crate::serve::health::AuditLatch::default(),
+        audit: crate::admin::probes::AuditLatch::default(),
         relays: Vec::new(),
         feed: Arc::default(),
     })

@@ -201,7 +201,7 @@ pub async fn get_edits(State(app): State<AppState>, ConnectInfo(peer): ConnectIn
 
 /// The route, merged into the app by `serve`.
 pub fn router(app: AppState) -> Router {
-    Router::new().route(&crate::admin::usage::path("edits", GET_EDITS), get(get_edits)).with_state(app)
+    Router::new().route(&crate::usage::path("edits", GET_EDITS), get(get_edits)).with_state(app)
 }
 
 #[cfg(test)]

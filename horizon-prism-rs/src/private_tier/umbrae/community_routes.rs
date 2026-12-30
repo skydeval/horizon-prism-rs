@@ -98,19 +98,19 @@ pub const GET_COMMUNITIES: &str = "app.nearhorizon.umbrae.getCommunities";
 pub(crate) fn membership_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     use axum::routing::{get, post};
     router
-        .route(&crate::admin::usage::path("private", GET_COMMUNITY), get(get_community))
-        .route(&crate::admin::usage::path("private", LIST_MEMBERS), get(list_members))
-        .route(&crate::admin::usage::path("private", LIST_MINE), get(list_mine))
-        .route(&crate::admin::usage::path("private", REGISTER_SPACE), post(register_space))
-        .route(&crate::admin::usage::path("private", REGISTER_PROFILE), post(register_profile))
-        .route(&crate::admin::usage::path("private", REGISTER_BLOCKS), post(register_blocks))
-        .route(&crate::admin::usage::path("private", JOIN), post(join))
-        .route(&crate::admin::usage::path("private", LEAVE), post(leave))
-        .route(&crate::admin::usage::path("private", DECIDE), post(decide))
-        .route(&crate::admin::usage::path("private", INVITE), post(invite))
-        .route(&crate::admin::usage::path("private", REMOVE), post(remove))
-        .route(&crate::admin::usage::path("private", CANCEL_INVITATION), post(cancel_invitation))
-        .route(&crate::admin::usage::path("private", GET_COMMUNITIES), post(get_communities))
+        .route(&crate::usage::path("private", GET_COMMUNITY), get(get_community))
+        .route(&crate::usage::path("private", LIST_MEMBERS), get(list_members))
+        .route(&crate::usage::path("private", LIST_MINE), get(list_mine))
+        .route(&crate::usage::path("private", REGISTER_SPACE), post(register_space))
+        .route(&crate::usage::path("private", REGISTER_PROFILE), post(register_profile))
+        .route(&crate::usage::path("private", REGISTER_BLOCKS), post(register_blocks))
+        .route(&crate::usage::path("private", JOIN), post(join))
+        .route(&crate::usage::path("private", LEAVE), post(leave))
+        .route(&crate::usage::path("private", DECIDE), post(decide))
+        .route(&crate::usage::path("private", INVITE), post(invite))
+        .route(&crate::usage::path("private", REMOVE), post(remove))
+        .route(&crate::usage::path("private", CANCEL_INVITATION), post(cancel_invitation))
+        .route(&crate::usage::path("private", GET_COMMUNITIES), post(get_communities))
 }
 
 fn refusal(r: super::membership::Refusal) -> XrpcError {
@@ -357,9 +357,9 @@ pub const GET_FEED_POSTS: &str = "app.nearhorizon.umbrae.getFeedPosts";
 pub(crate) fn feed_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     use axum::routing::post;
     router
-        .route(&crate::admin::usage::path("private", GET_COMMUNITY_FEEDS), post(get_community_feeds))
-        .route(&crate::admin::usage::path("private", GET_COMMUNITY_FEED), post(get_community_feed))
-        .route(&crate::admin::usage::path("private", GET_FEED_POSTS), post(get_feed_posts))
+        .route(&crate::usage::path("private", GET_COMMUNITY_FEEDS), post(get_community_feeds))
+        .route(&crate::usage::path("private", GET_COMMUNITY_FEED), post(get_community_feed))
+        .route(&crate::usage::path("private", GET_FEED_POSTS), post(get_feed_posts))
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -438,9 +438,9 @@ pub const GET_LIST_SUBSCRIPTIONS: &str = "app.nearhorizon.umbrae.getListSubscrip
 pub(crate) fn list_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     use axum::routing::post;
     router
-        .route(&crate::admin::usage::path("private", GET_LISTS), post(get_lists))
-        .route(&crate::admin::usage::path("private", GET_LIST), post(get_list))
-        .route(&crate::admin::usage::path("private", GET_LIST_SUBSCRIPTIONS), post(get_list_subscriptions))
+        .route(&crate::usage::path("private", GET_LISTS), post(get_lists))
+        .route(&crate::usage::path("private", GET_LIST), post(get_list))
+        .route(&crate::usage::path("private", GET_LIST_SUBSCRIPTIONS), post(get_list_subscriptions))
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -524,9 +524,9 @@ pub const MAX_RELATIONSHIPS: usize = 25;
 pub(crate) fn actor_routes(router: Router<UmbraeState>) -> Router<UmbraeState> {
     use axum::routing::get;
     router
-        .route(&crate::admin::usage::path("private", ACTOR_GET_PROFILE), get(actor_get_profile))
-        .route(&crate::admin::usage::path("private", ACTOR_GET_PROFILE_BLOB), get(actor_get_profile_blob))
-        .route(&crate::admin::usage::path("private", ACTOR_GET_RELATIONSHIPS), get(actor_get_relationships))
+        .route(&crate::usage::path("private", ACTOR_GET_PROFILE), get(actor_get_profile))
+        .route(&crate::usage::path("private", ACTOR_GET_PROFILE_BLOB), get(actor_get_profile_blob))
+        .route(&crate::usage::path("private", ACTOR_GET_RELATIONSHIPS), get(actor_get_relationships))
 }
 
 /// The one answer for no profile, not allowed and not held.

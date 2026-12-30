@@ -235,7 +235,7 @@ pub struct HydrationConfig {
     pub trends: crate::config::TrendsConfig,
     /// The settings that apply at once (admin-ui design §8.5): `[unspecced]`
     /// and the trends' texts here; Thread Lens reads its access from it too.
-    pub live: crate::admin::settings::LiveSettings,
+    pub live: crate::config::live::LiveSettings,
     /// The block-list index, when `farsight.url` is set.
     pub farsight: Option<Farsight>,
     /// A member's budget of list mutes (`lists.subscribed_max_per_member`,
@@ -682,7 +682,7 @@ impl Hydrator {
 
     /// The settings that apply at once (admin-ui design §8.5).
     #[must_use]
-    pub fn live(&self) -> &crate::admin::settings::LiveSettings {
+    pub fn live(&self) -> &crate::config::live::LiveSettings {
         &self.inner.cfg.live
     }
 
@@ -1870,7 +1870,7 @@ pub(crate) mod testing {
             trends: crate::config::TrendsConfig { cache_ttl_secs: 0, ..Default::default() },
             live: {
                 // One listed community, so restored markers have one to name.
-                let live = crate::admin::settings::LiveSettings::default();
+                let live = crate::config::live::LiveSettings::default();
                 live.update(|v| v.refract_communities = vec![crate::config::RefractCommunity::example()]);
                 live
             },

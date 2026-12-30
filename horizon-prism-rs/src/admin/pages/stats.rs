@@ -18,7 +18,7 @@ use crate::admin::AdminState;
 use crate::admin::auth::{Need, require};
 use crate::admin::health::{Snapshot, count, timed_count};
 use crate::admin::stats::{self, PUBLIC_TABLES, HEADLINE};
-use crate::admin::usage::{self, Class};
+use crate::usage::{self, Class};
 use crate::firehose::feed::{Kind, Outcome, Source, Totals};
 
 const UNKNOWN: &str = "unknown";

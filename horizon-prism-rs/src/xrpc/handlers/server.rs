@@ -24,7 +24,7 @@ use axum::{Json, Router};
 use serde_json::json;
 
 use super::membership::{FEATURE_AMP, FEATURE_INVITES, FEATURE_UMBRAE_OPEN};
-use crate::admin::settings::LiveValues;
+use crate::config::live::LiveValues;
 use crate::config::MusicAccess;
 use crate::xrpc::AppState;
 use crate::xrpc::auth::request_ip;
@@ -64,7 +64,7 @@ pub async fn get_public_features(State(app): State<AppState>, ConnectInfo(peer):
 
 /// The route, merged into the app by `serve`.
 pub fn router(app: AppState) -> Router {
-    Router::new().route(&crate::admin::usage::path("server", GET_PUBLIC_FEATURES), get(get_public_features)).with_state(app)
+    Router::new().route(&crate::usage::path("server", GET_PUBLIC_FEATURES), get(get_public_features)).with_state(app)
 }
 
 #[cfg(test)]

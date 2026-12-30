@@ -142,7 +142,7 @@ pub struct Purger {
     system_accounts: crate::system_accounts::State,
     /// The live settings: `invites.auto_disable_after`, read in a removal's
     /// marker.
-    live: crate::admin::settings::LiveSettings,
+    live: crate::config::live::LiveSettings,
 }
 
 impl Purger {
@@ -156,20 +156,20 @@ impl Purger {
             applier: None,
             hook: Arc::default(),
             system_accounts: crate::system_accounts::State::Off,
-            live: crate::admin::settings::LiveSettings::default(),
+            live: crate::config::live::LiveSettings::default(),
         }
     }
 
     /// Read the invite settings from `live`, the values the admin UI swaps.
     #[must_use]
-    pub fn with_live(mut self, live: crate::admin::settings::LiveSettings) -> Self {
+    pub fn with_live(mut self, live: crate::config::live::LiveSettings) -> Self {
         self.live = live;
         self
     }
 
     /// The live settings it reads.
     #[must_use]
-    pub fn live(&self) -> &crate::admin::settings::LiveSettings {
+    pub fn live(&self) -> &crate::config::live::LiveSettings {
         &self.live
     }
 

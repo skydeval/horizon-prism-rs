@@ -16,7 +16,7 @@ use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
-use crate::serve::health::{AuditLatch, PROBE_TIMEOUT, probe_db, probe_redis};
+use crate::admin::probes::{AuditLatch, PROBE_TIMEOUT, probe_db, probe_redis};
 
 /// How often the snapshot is rebuilt.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(15);

@@ -27,7 +27,7 @@ use moka::future::Cache;
 use sqlx::PgPool;
 
 use super::ScopeState;
-use crate::admin::settings::LiveSettings;
+use crate::config::live::LiveSettings;
 use super::membership::{AddOutcome, AdmissionRefusal, Bounds, add_member_with, is_denied};
 use crate::config::AppConfig;
 use crate::identity::refresher::RepoStatus;

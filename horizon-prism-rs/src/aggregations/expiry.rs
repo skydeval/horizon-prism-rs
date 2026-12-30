@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 
 use super::purge::{MarkerGuard, MarkerOutcome, PurgeError, Purger};
 use super::scope_state::PurgeKind;
-use crate::admin::settings::LiveSettings;
+use crate::config::live::LiveSettings;
 
 /// Members removed by the expiry.
 pub const METRIC_EXPIRED: &str = "never_ready_expired_total";
