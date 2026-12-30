@@ -13,12 +13,13 @@ use super::super::duty::{ListBy, hidden_record};
 use super::super::engine::Synced;
 use super::super::fake::{Host, tid};
 use super::super::labelers::{LIST_LABELERS, Labelers, PULL_RECORDS};
-use super::super::takedown::{Removal, Restore, restore_state, withhold};
+use super::super::takedown::{restore_state, withhold};
 use super::super::Umbrae;
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::labelers::{A, OnlyService, SERVICE, listed, page};
 use super::serving::people;
 use crate::aster::holders::RevealHolders;
+use crate::moderation::takedown_worker::Restore;
 use crate::moderation::cairn::Calls;
 use crate::moderation::cairn::testing::Stub;
 use crate::moderation::label_service::LabelService;
@@ -107,7 +108,7 @@ async fn record_versions_for_hidden_reposts() {
     assert!(w.u.record_versions(&uri, "post", None, same).await.expect("read").is_err(), "a repost is no post");
     // A twin's takedown of the repost URI withholds it: not held.
     sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&w.r1).execute(&w.u.pool).await.expect("takedown");
-    assert_eq!(withhold(&w.u.pool, Removal::for_lane(), &w.r1).await.expect("withhold"), 1);
+    assert_eq!(withhold(&w.u.pool, &w.r1).await.expect("withhold"), 1);
     assert_eq!(w.checked(&w.r1).await, "withheld");
     assert!(w.u.record_versions(&uri, kind, None, same).await.expect("read").is_err(), "a withheld repost is not held");
     w.sync().await;
@@ -146,7 +147,7 @@ async fn quotes_of_a_hidden_post_are_listed() {
     // A quote of another post, or of nothing held, lists nothing.
     assert!(w.u.list_hidden(ListBy::QuoteOf(&w.uri(BOB, POST, 302)), ("infinity", ""), 25).await.expect("list").is_empty());
     // Withheld: not listed.
-    withhold(&w.u.pool, Removal::for_lane(), &q2).await.expect("withhold");
+    withhold(&w.u.pool, &q2).await.expect("withhold");
     let left = w.u.list_hidden(ListBy::QuoteOf(&w.e1), ("infinity", ""), 25).await.expect("list");
     assert_eq!(left.iter().map(|i| i.1.clone()).collect::<Vec<_>>(), [q1]);
     w.db.drop_db().await;
@@ -219,7 +220,7 @@ async fn repost_labels_follow_the_repost_and_its_post() {
     // The getLabels subject check takes a hidden repost.
     assert!(matches!(umbrae_lexicons::label_subject(&w.r1), Some(umbrae_lexicons::LabelSubject::HiddenRepost(_))));
     // Withheld: its subject is gone from the row, so no one sees its label.
-    withhold(&w.u.pool, Removal::for_lane(), &w.r1).await.expect("withhold");
+    withhold(&w.u.pool, &w.r1).await.expect("withhold");
     let got = w.u.labels_for(ALICE, &asked).await.expect("labels");
     assert_eq!((vals(&got, &w.r1), vals(&got, &w.e1)), (Vec::<String>::new(), vec!["rude".to_string()]));
     // The repost record gone entirely: still nobody.

@@ -506,7 +506,7 @@ impl PublicIndexing {
     /// when the generation moves on.
     pub(super) async fn run_steps(self, generation: u64, list: SweepList, start: usize) {
         let private = loop {
-            match crate::private_tier::retention::row_authors(&self.pool).await {
+            match crate::private_contract::sql::row_authors(&self.pool).await {
                 Ok(p) => break p,
                 Err(error) => {
                     tracing::error!(event = "public_sweep_failed", %error, "reading the private-tier row authors failed; retrying");

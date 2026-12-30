@@ -24,7 +24,7 @@ use super::ScopeState;
 use super::policy::REASON_MEMBER;
 use crate::db::locks::lock_dids_shared;
 use crate::firehose::jobs::{self, Depth};
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 use crate::subscriptions::references::{Budget, adopt_member};
 
 /// What adding a member did.

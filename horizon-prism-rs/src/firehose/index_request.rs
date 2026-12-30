@@ -29,7 +29,7 @@ use super::writer::{
     Action, ApplyOptions, ListedRevs, METRIC_SETTLE_UNCOVERED, OpOutcome, RawOp, Raise, Skipped, Transient, WriteSource, Writer,
     advance_applied_rev_with_follows, raise_listed_rev, read_follows_clears,
 };
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 
 /// What the write path did (`requestRecord` output `status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

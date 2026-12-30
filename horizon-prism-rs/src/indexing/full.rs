@@ -295,7 +295,7 @@ impl crate::db::retention::RetentionTask for SuspendedPurge {
         if dids.is_empty() {
             return Ok(report);
         }
-        let steps = crate::db::retention::scope_steps(crate::private_tier::retention::row_authors(pool).await?);
+        let steps = crate::db::retention::scope_steps(crate::private_contract::sql::row_authors(pool).await?);
         let mut totals: std::collections::BTreeMap<&'static str, u64> = std::collections::BTreeMap::new();
         for did in &dids {
             for step in steps.iter().filter(|s| s.candidates.is_some()) {

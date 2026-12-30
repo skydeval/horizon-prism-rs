@@ -331,7 +331,7 @@ async fn t_o5_the_gap_transaction_moves_complete_since_forward_only() {
     use crate::aggregations::{ScopeSets, ScopeState};
     use crate::config::ScopePolicy;
     use crate::firehose::gap::{GapCause, run_gap_transaction, run_gap_transaction_clearing};
-    use crate::private_tier::{DisabledPrivateTier, PrivateTier};
+    use crate::private_contract::{DisabledPrivateTier, PrivateTier};
     let Some(db) = fresh_db("to5_gap_complete_since").await else {
         return;
     };

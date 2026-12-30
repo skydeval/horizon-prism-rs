@@ -36,7 +36,7 @@ async fn takedowns_remove_private_copies_and_fetch_them_again() {
     let pds = StubPds::new(REV);
     pds.put(&t, "bafy3ktpost22222", &t_record);
     pds.put(&reply, "bafy3kpubreply22", &reply_record);
-    let (reconciler, worker) = worker(p, &f.writer, &pds);
+    let (reconciler, worker) = worker(p, &f.writer, &pds, Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(p.clone(), Arc::default())));
 
     // The public reply: its row stays, without the record.
     label(p, &reply, "!takedown").await;
@@ -131,7 +131,7 @@ async fn a_kryphocron_restore_reads_no_tombstone() {
     crate::test_support::posts::tombstone(p, &public, REV2).await;
 
     let pds = StubPds::new(REV);
-    let (reconciler, worker) = worker(p, &f.writer, &pds);
+    let (reconciler, worker) = worker(p, &f.writer, &pds, Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(p.clone(), Arc::default())));
     let subjects = [held.clone(), in_scope.clone(), never.clone(), like.clone()];
     for s in subjects.iter().chain(std::iter::once(&public)) {
         label(p, s, "!takedown").await;
@@ -239,7 +239,7 @@ async fn an_umbrae_post_is_withheld_with_umbrae_off() {
     let space = umbrae_space(p).await;
     let post = hold(p, space, BOB, "tools.umbrae.post", "3mbaaaaaaaaa2", "post").await;
     let other = hold(p, space, BOB, "tools.umbrae.post", "3mbaaaaaaaab2", "post").await;
-    let (reconciler, worker) = worker(p, &f.writer, &StubPds::new(REV));
+    let (reconciler, worker) = worker(p, &f.writer, &StubPds::new(REV), Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(p.clone(), Arc::default())));
     label_from(p, KRYPHOCRON_SERVICE, &post, "!takedown").await;
     settle(&reconciler, &worker).await;
     assert_eq!(row(p, &post).await.map(|r| r.0), Some("active".to_string()));
@@ -278,7 +278,7 @@ async fn an_accounts_umbrae_records_are_withheld_with_umbrae_off() {
     }
     let group = hold(p, space, BOB, "tools.umbrae.group", "self", "other").await;
     let other = hold(p, space, CAROL, "tools.umbrae.post", "3mbaaaaaaaad2", "post").await;
-    let (reconciler, worker) = worker(p, &f.writer, &StubPds::new(REV));
+    let (reconciler, worker) = worker(p, &f.writer, &StubPds::new(REV), Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(p.clone(), Arc::default())));
     label(p, BOB, "!takedown").await;
     settle(&reconciler, &worker).await;
     assert_eq!(row(p, BOB).await.map(|r| r.0), Some("active".to_string()));

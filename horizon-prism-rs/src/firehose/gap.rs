@@ -27,7 +27,7 @@ use sqlx::{PgConnection, PgPool};
 
 use super::jobs::{self, Depth};
 use crate::aggregations::ScopeState;
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 
 /// Metric: gaps handled.
 pub const METRIC_GAPS: &str = "firehose_trim_gap_total";
@@ -283,7 +283,7 @@ mod tests {
     use super::*;
     use crate::aggregations::ScopeSets;
     use crate::config::ScopePolicy;
-    use crate::private_tier::DisabledPrivateTier;
+    use crate::private_contract::DisabledPrivateTier;
     use crate::test_support::fresh_db;
 
     const MEMBER: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";

@@ -223,7 +223,7 @@ pub async fn redeem(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<
 /// A redeem's join without the network checks, where no enroller runs:
 /// only tests build an app without one.
 async fn join_without_enroller(app: &AppState, did: &str, code: &str) -> Result<Redeemed, sqlx::Error> {
-    let private: std::sync::Arc<dyn crate::private_tier::PrivateTier> = std::sync::Arc::new(crate::private_tier::DisabledPrivateTier);
+    let private: std::sync::Arc<dyn crate::private_contract::PrivateTier> = std::sync::Arc::new(crate::private_contract::DisabledPrivateTier);
     let budget = crate::subscriptions::references::Budget { max_references: 25, max_owners: 10 };
     invites::admit_redeemer(app.hydrator.pool(), app.hydrator.scope(), &private, budget, &app.membership.live.load(), did, code).await
 }

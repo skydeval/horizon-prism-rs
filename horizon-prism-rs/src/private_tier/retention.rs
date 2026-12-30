@@ -22,7 +22,8 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use sqlx::PgPool;
 
-use super::{owners, schema};
+use super::owners;
+pub(crate) use crate::private_contract::sql::row_authors;
 use crate::aggregations::ScopeState;
 use crate::db::retention::{
     BATCH_PAUSE, BATCH_SIZE, CANDIDATE_PAGE, LOCK_DID_SQL, METRIC_DELETED_ROWS, RetentionReport, RetentionSettings,
@@ -266,14 +267,4 @@ impl RetentionTask for PrivateRetention {
         report.deleted.push(("private_appearance", appearance));
         Ok(report)
     }
-}
-
-/// DIDs that still author private rows (the public `actors` step keeps
-/// them, §4.4).
-///
-/// # Errors
-///
-/// Database errors.
-pub(crate) async fn row_authors(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
-    schema::row_authors(pool).await
 }

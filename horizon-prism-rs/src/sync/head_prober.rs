@@ -29,7 +29,7 @@ use crate::firehose::jobs::{self, Depth};
 use crate::firehose::watermark::Watermarks;
 use crate::firehose::writer::clear_readiness;
 use crate::net::{BodyCap, NetClient, RequestOptions, Transports};
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 
 pub const METRIC_CHECKS: &str = "sync_head_check_total";
 pub const METRIC_CHECK_SECONDS: &str = "sync_head_check_seconds";
@@ -566,7 +566,7 @@ mod tests {
     use super::*;
     use crate::aggregations::ScopeSets;
     use crate::config::ScopePolicy;
-    use crate::private_tier::DisabledPrivateTier;
+    use crate::private_contract::DisabledPrivateTier;
     use crate::sync::budgets::BudgetRates;
     use crate::test_support::fresh_db;
 

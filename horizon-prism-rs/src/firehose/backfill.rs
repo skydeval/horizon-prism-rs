@@ -2716,7 +2716,7 @@ mod tests {
     use crate::config::ScopePolicy;
     use crate::firehose::jobs;
     use crate::microcosm::LinkingRecord;
-    use crate::private_tier::DisabledPrivateTier;
+    use crate::private_contract::DisabledPrivateTier;
     use crate::test_support::fresh_db;
 
     fn rec(did: &str, collection: &str, rkey: &str, value: Value) -> ListedRecord {
@@ -3113,7 +3113,8 @@ mod tests {
     /// table.
     #[tokio::test]
     async fn the_private_plan_keeps_gates_of_postprivate_records() {
-        use crate::private_tier::{KryphocronPrivateTier, PrivateTier};
+        use crate::private_contract::PrivateTier;
+        use crate::private_tier::KryphocronPrivateTier;
         let Some(db) = fresh_db("backfill_private_gates").await else {
             return;
         };

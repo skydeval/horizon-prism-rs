@@ -124,26 +124,26 @@ const ACTOR_COUNTS_SQL: &str = "SELECT u.did, c.followers_count FROM unnest($1::
 /// with the first such list: `list_blocks` naming a `lists` row of purpose
 /// `modlist` (the reference's collection compared) that has a `list_items`
 /// row for `me`. Never while the list's subscriber follows `me` (the list
-/// follow exemption, `private_tier::subscriber_follows`).
+/// follow exemption, `private_contract::sql::subscriber_follows`).
 static INBOUND_LIST_BLOCKS_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| inbound_list_blocks_sql(&crate::private_tier::subscriber_follows("ba.did", "$1")));
+    std::sync::LazyLock::new(|| inbound_list_blocks_sql(&crate::private_contract::sql::subscriber_follows("ba.did", "$1")));
 
 /// [`INBOUND_LIST_BLOCKS_SQL`] for a public answer (`getRelationships`,
 /// which anyone may ask about anyone): only a stored public follow lifts a
 /// list block, so the answer never reveals an Umbrae follow.
 static INBOUND_LIST_BLOCKS_PUBLIC_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| inbound_list_blocks_sql(&crate::private_tier::follow_edge("ba.did", "$1")));
+    std::sync::LazyLock::new(|| inbound_list_blocks_sql(&crate::private_contract::sql::follow_edge("ba.did", "$1")));
 
 /// The other side of [`INBOUND_LIST_BLOCKS_PUBLIC_SQL`]: of `dids`, those
 /// whose list block of `me` a stored public follow of `me` cancels, with
 /// every such list's URI (`getRelationships`' `blockedByListExcepted`).
 static INBOUND_EXCEPTED_PUBLIC_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| inbound_lists_by_did_sql(&crate::private_tier::follow_edge("ba.did", "$1")));
+    std::sync::LazyLock::new(|| inbound_lists_by_did_sql(&crate::private_contract::sql::follow_edge("ba.did", "$1")));
 
 /// [`INBOUND_LIST_BLOCKS_PUBLIC_SQL`] with every list, not the first
 /// (`getRelationships`' `blockedByLists`).
 static INBOUND_LISTS_PUBLIC_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| inbound_lists_by_did_sql(&format!("NOT {}", crate::private_tier::follow_edge("ba.did", "$1"))));
+    std::sync::LazyLock::new(|| inbound_lists_by_did_sql(&format!("NOT {}", crate::private_contract::sql::follow_edge("ba.did", "$1"))));
 
 /// Of `dids`, those holding a list block of `me` where `condition` holds,
 /// with every such list's URI.
@@ -327,7 +327,7 @@ impl super::Hydrator {
 /// through a moderation list, each way (`in`: the other blocks `$1`; `out`:
 /// `$1` blocks the other), with the list for a list block. A list block
 /// never applies while its subscriber follows the other side (the list
-/// follow exemption, `private_tier::subscriber_follows`); a direct block
+/// follow exemption, `private_contract::sql::subscriber_follows`); a direct block
 /// always does.
 static PAIR_BLOCKS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
@@ -345,8 +345,8 @@ static PAIR_BLOCKS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
            JOIN lists l ON l.author = i.author AND l.rkey = i.list_rkey AND l.purpose = $4 \
            JOIN list_blocks lb ON lb.author = (SELECT id FROM me) AND lb.subj_coll = $3 AND lb.subj_author = l.author AND lb.subj_rkey = l.rkey \
            WHERE NOT {i_follow}",
-        they_follow = crate::private_tier::subscriber_follows("t.did", "$1"),
-        i_follow = crate::private_tier::subscriber_follows("$1", "t.did"),
+        they_follow = crate::private_contract::sql::subscriber_follows("t.did", "$1"),
+        i_follow = crate::private_contract::sql::subscriber_follows("$1", "t.did"),
     )
 });
 
@@ -390,7 +390,7 @@ pub(crate) async fn local_pair_blocks(pool: &sqlx::PgPool, of: &str, others: &[S
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Follows {
     /// As the list follow exemption counts a follow
-    /// (`private_tier::subscriber_follows`): public, or an Umbrae follow in
+    /// (`private_contract::sql::subscriber_follows`): public, or an Umbrae follow in
     /// the subscriber's only-me space.
     Any,
     /// A stored public follow only: for an answer anyone may ask for
@@ -405,8 +405,8 @@ async fn follows_with(pool: &sqlx::PgPool, me: &str, others: &[String], which: F
         return Ok((HashSet::new(), HashSet::new()));
     }
     let edge = |a: &str, b: &str| match which {
-        Follows::Any => crate::private_tier::subscriber_follows(a, b),
-        Follows::Public => crate::private_tier::follow_edge(a, b),
+        Follows::Any => crate::private_contract::sql::subscriber_follows(a, b),
+        Follows::Public => crate::private_contract::sql::follow_edge(a, b),
     };
     let sql = format!("SELECT u.d, {}, {} FROM unnest($2::text[]) AS u (d)", edge("u.d", "$1"), edge("$1", "u.d"));
     let rows: Vec<(String, bool, bool)> = sqlx::query_as(&sql).bind(me).bind(others).fetch_all(pool).await?;

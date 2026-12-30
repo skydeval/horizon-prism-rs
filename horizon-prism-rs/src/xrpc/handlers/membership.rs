@@ -40,7 +40,7 @@ use crate::aggregations::enroll::{Enrollment, REFUSED_RATE};
 use crate::config::{CommunityConfig, PrivateAnyPdsConfig, PrivateReadConfig, ThreadLensAccess};
 use crate::hydration::PublicEmit;
 use crate::hydration::hint::{MembershipStatus, membership};
-use crate::private_tier::{DisabledPrivateTier, PrivateTier};
+use crate::private_contract::{DisabledPrivateTier, PrivateTier};
 use crate::xrpc::AppState;
 use crate::xrpc::auth::{authenticate, member_state, request_ip};
 use crate::xrpc::errors::XrpcError;
@@ -150,7 +150,7 @@ pub struct MembershipSettings {
     /// `[umbrae] enabled`: [`FEATURE_UMBRAE_READ`] is listed.
     pub umbrae: bool,
     /// The Umbrae bans: a banned requester's `permissions.umbrae` is false.
-    pub umbrae_bans: crate::private_tier::umbrae_bans::Bans,
+    pub umbrae_bans: crate::private_contract::bans::Bans,
     /// System accounts serve (system-accounts design §1 D-9, amendment 1):
     /// `account.systemAccounts` is listed, for every caller. Read on every
     /// call: it turns on when the catch-up is done.
@@ -196,7 +196,7 @@ impl MembershipSettings {
             reindex_retry_secs: CommunityConfig::default().reindex_retry_secs,
             plural_read: crate::config::PluralConfig::default().enabled,
             umbrae: false,
-            umbrae_bans: crate::private_tier::umbrae_bans::Bans::default(),
+            umbrae_bans: crate::private_contract::bans::Bans::default(),
             system_accounts: crate::system_accounts::Serving::fixed(false),
             moderation_services: std::sync::Arc::from(Vec::new()),
             kryphocron_services: std::sync::Arc::from(Vec::new()),
@@ -243,7 +243,7 @@ impl MembershipSettings {
 
     /// The Umbrae ban set `serve` shares with the gates.
     #[must_use]
-    pub fn with_umbrae_bans(mut self, bans: crate::private_tier::umbrae_bans::Bans) -> Self {
+    pub fn with_umbrae_bans(mut self, bans: crate::private_contract::bans::Bans) -> Self {
         self.umbrae_bans = bans;
         self
     }
@@ -1114,7 +1114,7 @@ mod tests {
         fetcher.set_key(BOB, signing_key(4));
         let (auth, _drainer) = verifier(fetcher, 10, 4);
         let live = crate::config::live::LiveSettings::default();
-        let bans = crate::private_tier::umbrae_bans::Bans::default();
+        let bans = crate::private_contract::bans::Bans::default();
         let state = AppState {
             hydrator: hydrator(&db.pool, ScopeSets::default()),
             auth: Arc::new(auth),

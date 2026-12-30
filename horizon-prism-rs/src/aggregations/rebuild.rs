@@ -37,7 +37,7 @@ use super::scope_state::{PurgeKind, ScopeState};
 use crate::config::UtcTimeOfDay;
 use crate::db::locks::lock_dids_shared;
 use crate::firehose::jobs::Depth;
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 
 /// DIDs per upsert transaction (bounded advisory-lock count, §6.11.7).
 pub const UPSERT_BATCH: usize = 500;
@@ -207,7 +207,7 @@ impl Rebuild {
             // While Umbrae's hidden-post side runs, a member's hidden follows
             // count with their public ones, toward the same cap
             // (hidden-following-feed design §3).
-            let followed: Vec<String> = match crate::private_tier::umbrae::routes::hidden_follow_edges_sql() {
+            let followed: Vec<String> = match crate::private_contract::sql::hidden_follow_edges_sql() {
                 None => {
                     sqlx::query_scalar(
                         "SELECT DISTINCT fs.did FROM ( \
@@ -983,7 +983,7 @@ mod tests {
             exec(p, &format!("INSERT INTO scope_dids (did, reasons) VALUES ('{d}', 1)")).await;
         }
         let scope = ScopeState::new(crate::aggregations::ScopeSets::default(), crate::config::ScopePolicy::MembersAndOneHop, 10);
-        let rebuild = Rebuild::new(p.clone(), scope, Arc::new(crate::private_tier::DisabledPrivateTier), 0);
+        let rebuild = Rebuild::new(p.clone(), scope, Arc::new(crate::private_contract::DisabledPrivateTier), 0);
         rebuild.repair_counts().await.expect("repair");
         let likes = crate::test_support::interactions::post_counts(p, &format!("at://{LIKED}/app.bsky.feed.post/1")).await.map(|c| c.0);
         assert_eq!(likes, Some(1));
@@ -1057,7 +1057,7 @@ mod tests {
             );
         }
         exec(p, "UPDATE post_counts SET like_count = 42").await;
-        let rebuild = Rebuild::new(p.clone(), scope, Arc::new(crate::private_tier::DisabledPrivateTier), 0);
+        let rebuild = Rebuild::new(p.clone(), scope, Arc::new(crate::private_contract::DisabledPrivateTier), 0);
         let mut holder = p.begin().await.expect("tx");
         sqlx::query("LOCK TABLE actor_counts IN ROW EXCLUSIVE MODE").execute(&mut *holder).await.expect("hold");
         tokio::time::timeout(Duration::from_secs(10), rebuild.repair_counts()).await.expect("no table lock waits on the holder").expect("repair");

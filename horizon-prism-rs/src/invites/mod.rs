@@ -24,7 +24,7 @@ use sqlx::{PgConnection, PgPool};
 use crate::config::live::LiveValues;
 use crate::aggregations::ScopeState;
 use crate::aggregations::membership::{AddOutcome, Admission, AdmissionRefusal, Admit, add_member_with, bounds, is_member};
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 use crate::subscriptions::references::Budget;
 
 /// The current inviter of `$1`: the inviter on the lineage row of the

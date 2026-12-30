@@ -161,7 +161,8 @@ mod tests {
     use crate::aggregations::membership::{AddOutcome, add_member};
     use crate::aggregations::{ScopeSets, ScopeState};
     use crate::config::ScopePolicy;
-    use crate::private_tier::{KryphocronPrivateTier, PrivateTier};
+    use crate::private_contract::PrivateTier;
+    use crate::private_tier::KryphocronPrivateTier;
     use crate::subscriptions::references::Budget;
     use crate::test_support::{fresh_db, hooks, series};
 

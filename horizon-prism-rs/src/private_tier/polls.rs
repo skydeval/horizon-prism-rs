@@ -74,6 +74,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::identity::IdentityResolver;
 use crate::identity::resolver::extract_info;
 use crate::net::{BodyCap, RequestOptions};
+pub use crate::private_contract::NSID_VOTE;
 use crate::xrpc::AppState;
 use crate::xrpc::auth::{Params, authenticate, request_ip};
 use crate::xrpc::errors::XrpcError;
@@ -82,8 +83,6 @@ use crate::xrpc::rate_limit::Family;
 
 /// The poll record.
 pub const NSID_POLL: &str = "app.nearhorizon.poll";
-/// The vote record, in the voter's only-me space.
-pub const NSID_VOTE: &str = "app.nearhorizon.poll.vote";
 pub const GET_POLLS: &str = "app.nearhorizon.poll.getPolls";
 /// URIs one call may ask for.
 pub const MAX_URIS: usize = 25;

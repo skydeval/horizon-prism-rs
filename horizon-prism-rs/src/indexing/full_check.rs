@@ -412,7 +412,7 @@ async fn full_writer(pool: &PgPool) -> Writer {
         let mut guard = scope.write_guard().await;
         scope.set_public(&mut guard, PublicState { mode: PublicMode::On, breadth: Breadth::Full, generation: 1, ..PublicState::default() });
     }
-    Writer::new(pool.clone(), scope, Arc::new(crate::private_tier::DisabledPrivateTier))
+    Writer::new(pool.clone(), scope, Arc::new(crate::private_contract::DisabledPrivateTier))
 }
 
 /// One synthetic commit: its repo, rev and ops.

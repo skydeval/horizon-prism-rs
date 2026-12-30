@@ -15,7 +15,8 @@ use crate::config::ScopePolicy;
 use crate::firehose::backfill::PrepareError;
 use crate::firehose::writer::{Action, ApplyOptions, ApplyReport, OpOutcome, RawOp, WriteSource, Writer};
 use crate::moderation::takedown_worker::TakedownWorker;
-use crate::private_tier::{KryphocronPrivateTier, PrivateTier};
+use crate::private_contract::PrivateTier;
+use crate::private_tier::KryphocronPrivateTier;
 use crate::test_support::{TestDb, fresh_db};
 
 pub(super) const ALICE: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -65,7 +66,7 @@ async fn env_with(test: &str, feed: Option<crate::firehose::feed::FeedTap>) -> O
         None => writer,
     };
     let pds = StubPds::new(R1);
-    let (reconciler, worker) = worker(p, &writer, &pds);
+    let (reconciler, worker) = worker(p, &writer, &pds, Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(p.clone(), Arc::default())));
     Some(Env { db, scope, writer, reconciler, worker, pds })
 }
 

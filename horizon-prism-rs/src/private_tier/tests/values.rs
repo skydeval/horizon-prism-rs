@@ -327,7 +327,7 @@ async fn values_verify_at_ingest_and_are_repaired_from_the_pds() {
     use crate::moderation::takedowns::testing::{StubPds, label, run, worker};
     let taken = f.private_post(ALICE, "3kvalue99999", &aud, None).await;
     pds.put(&taken, "bafy3kvalue99999", &bad_pds);
-    let (reconciler, takedown_worker) = worker(p, &f.writer, &StubPds::new(REV));
+    let (reconciler, takedown_worker) = worker(p, &f.writer, &StubPds::new(REV), Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(p.clone(), Arc::default())));
     label(p, &taken, "!takedown").await;
     reconciler.reconcile_all(&[]).await.expect("reconcile");
     let (gets, lists) = pds.calls();

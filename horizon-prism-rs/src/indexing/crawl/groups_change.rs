@@ -176,7 +176,7 @@ pub async fn step(pool: &PgPool, crawl_generation: i64) -> Result<bool, sqlx::Er
         };
         let at = usize::try_from(job.get("step").and_then(Value::as_i64).unwrap_or(0)).unwrap_or(0);
         let tables = swept_tables(group);
-        let steps: Vec<Step> = crate::db::retention::scope_steps(crate::private_tier::retention::row_authors(pool).await?)
+        let steps: Vec<Step> = crate::db::retention::scope_steps(crate::private_contract::sql::row_authors(pool).await?)
             .into_iter()
             .filter(|s| tables.contains(&s.table))
             .collect();

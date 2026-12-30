@@ -13,14 +13,11 @@ use serde_json::json;
 use super::Kind;
 use super::access::UmbraeAccess;
 use super::routes::{UmbraeState, private_json};
+pub use crate::private_contract::routes::CHECK_ACCESS_PATH;
 use crate::xrpc::auth::Params;
 use crate::xrpc::errors::XrpcError;
 
 pub const CHECK_ACCESS: &str = "com.atproto.managedspace.checkAccess";
-/// Its path, exempt from the per-IP backstop while mounted: a PDS asks it
-/// for every member it hosts.
-pub const CHECK_ACCESS_PATH: &str = "/xrpc/com.atproto.managedspace.checkAccess";
-
 /// The `aud` fragments a managing-app call may carry beside a bare `aud`.
 pub(crate) fn app_fragments() -> Vec<String> {
     vec![super::communities::APP_SERVICE_ID.to_string()]

@@ -281,7 +281,7 @@ impl Judge {
                JOIN subscribed_lists l ON l.list_uri = r.list_uri \
                JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
                WHERE r.member_did = $1 AND r.source = 'block' AND {APPLIES} AND i.subject_did = ANY($2) AND NOT {follows}",
-            follows = crate::private_tier::subscriber_follows("$1", "i.subject_did"),
+            follows = crate::private_contract::sql::subscriber_follows("$1", "i.subject_did"),
         ))
         .bind(&self.viewer)
         .bind(authors)
@@ -315,7 +315,7 @@ impl Judge {
     /// Only pairs with the viewer are read. On failure the round's authors
     /// are never `Clear`, and false is returned.
     async fn hidden(&mut self, authors: &[String]) -> bool {
-        match crate::private_tier::umbrae::blocklists::involving(&self.pool, &self.viewer, authors).await {
+        match crate::private_contract::blocklists::involving(&self.pool, &self.viewer, authors).await {
             Ok(rows) => {
                 for (owner, blocked, _) in rows {
                     if owner == self.viewer {
@@ -626,7 +626,7 @@ mod tests {
         db.drop_db().await;
     }
 
-    use crate::private_tier::umbrae::blocklists::test_hide as hide;
+    use crate::private_contract::blocklists::testing::test_hide as hide;
 
     /// Farsight vouches for every author here; Prism's hidden blocks still
     /// apply, either way, as local blocks: the viewer's own a plain block
@@ -691,7 +691,7 @@ mod tests {
         later.baseline(&dids(&[A])).await.expect("baseline");
         assert!(later.bridging());
         assert_eq!(later.verdict(A), Some(Verdict::Clear));
-        crate::private_tier::umbrae::blocklists::test_break_hidden(p).await;
+        crate::private_contract::blocklists::testing::test_break_hidden(p).await;
         assert!(later.round(&dids(&[B, C])).await.expect("round"));
         assert_eq!((later.verdict(B), later.verdict(C)), (Some(Verdict::Undetermined), Some(Verdict::BlockedByYou)));
         assert_eq!(later.verdict(A), Some(Verdict::Clear));

@@ -4,9 +4,10 @@
 //! private_uri, public_uri}`, `umbrae_lexicons::validate_private_record`,
 //! `umbrae::private::can_view_private`).
 
-use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
+use umbrae_core::uri::SpaceRecordUri;
 use umbrae_lexicons::{PrivateRecord, PublicUri, Target};
 
+pub use crate::private_contract::uri::is_private_space;
 pub use umbrae_lexicons::{
     BSKY_LIKE as LIKE, BSKY_POST as POST, BSKY_REPOST as REPOST, PRIVATE_GET_ACCESS as GET_ACCESS, PRIVATE_GET_ADMITTING as GET_ADMITTING, PRIVATE_GET_TIMELINE as GET_TIMELINE, PRIVATE_GET_BLOB as GET_BLOB, PRIVATE_GET_RECORDS as GET_RECORDS,
     PRIVATE_LIST_INTERACTIONS as LIST_INTERACTIONS, PRIVATE_LIST_RECORDS as LIST_RECORDS, PRIVATE_LIST_REQUESTS as LIST_REQUESTS, PRIVATE_REGISTER as REGISTER,
@@ -33,12 +34,6 @@ pub const NOT_FOUND_DEF: &str = "tools.umbrae.private.getRecords#notFound";
 /// collections. The rules (`pa_rules`) and approvals (`pa_approval`) are
 /// held but never served, to the owner neither.
 pub const WORDS: [&str; 5] = ["pa_post", "pa_repost", "pa_like", "pa_threadgate", "pa_postgate"];
-
-/// Whether `space` is a private account's space: the type at `self`.
-#[must_use]
-pub fn is_private_space(space: &SpaceRef) -> bool {
-    space.space_type() == PRIVATE_SPACE_TYPE && space.skey() == PRIVATE_SKEY
-}
 
 /// A reference in either form as the private record it names: an
 /// `at:space` URI of a private space as given, or an `at://` URI as its

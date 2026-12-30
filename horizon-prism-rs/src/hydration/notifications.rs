@@ -71,7 +71,7 @@ fn exclusions() -> String {
                           FROM posts p, ref_of(n.record_uri) k WHERE k.coll = 1 AND p.author = k.author AND p.rkey = k.rkey), \
                        (SELECT ref_text(p.root_author, p.root_coll, p.root_rkey, 1::smallint, p.author, p.rkey, 1::smallint) \
                           FROM posts p, ref_of(n.reason_subject) k WHERE k.coll = 1 AND p.author = k.author AND p.rkey = k.rkey)))",
-        follows = crate::private_tier::subscriber_follows("$1", "n.author_did"),
+        follows = crate::private_contract::sql::subscriber_follows("$1", "n.author_did"),
     )
 }
 

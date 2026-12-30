@@ -289,7 +289,7 @@ async fn a_follow_never_lifts_a_block_of_one() {
     assert_eq!((s.erin_ctx, s.bob_ctx, s.erin_sees, s.bob_sees), (Tri::Yes, Tri::Yes, false, false), "a public block: {s:?}");
     sqlx::query("DELETE FROM blocks").execute(&w.u.pool).await.expect("unblock");
     assert_eq!(w.state().await, CLEAR);
-    blocklists::test_hide(&w.u.pool, ERIN, BOB, true).await;
+    crate::private_contract::blocklists::testing::test_hide(&w.u.pool, ERIN, BOB, true).await;
     let s = w.state().await;
     assert_eq!((s.erin_ctx, s.bob_ctx, s.erin_sees, s.bob_sees, s.listed), (Tri::Yes, Tri::Yes, false, false, true), "a block space's: {s:?}");
     assert!(blocklists::hidden_only(&w.u.pool, &[(ERIN.to_string(), BOB.to_string())]).await.expect("hidden").contains(&(ERIN.to_string(), BOB.to_string())));
@@ -304,7 +304,7 @@ async fn a_follow_leaves_the_block_space_pair() {
     w.host.put(&w.em, ERIN, LIST, &tid(20), &json!({"$type": LIST, "purpose": "block", "name": "blocks", "createdAt": AT}));
     w.host.put(&w.em, ERIN, LISTITEM, &tid(21), &json!({"$type": LISTITEM, "subject": BOB, "list": tid(20), "createdAt": AT}));
     w.sync_me().await;
-    blocklists::test_hide(&w.u.pool, ERIN, BOB, true).await;
+    crate::private_contract::blocklists::testing::test_hide(&w.u.pool, ERIN, BOB, true).await;
     let pair = [(ERIN.to_string(), BOB.to_string())];
     assert!(blocklists::hidden_only(&w.u.pool, &pair).await.expect("hidden").is_empty(), "listed too");
     w.follow(ERIN, BOB).await;

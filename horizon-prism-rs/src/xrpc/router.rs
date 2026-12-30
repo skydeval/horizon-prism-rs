@@ -92,7 +92,7 @@ async fn global_limit(
     next: Next,
 ) -> Response {
     let exempt = (request.uri().path() == HEALTH_PATH && matches!(*request.method(), Method::GET | Method::HEAD))
-        || crate::private_tier::umbrae::routes::notify_exempt(request.method(), request.uri().path());
+        || crate::private_contract::routes::notify_exempt(request.method(), request.uri().path());
     if exempt {
         // A request from an account ban's address never reaches a handler.
         if request.extensions().get::<crate::host_bans::inbound::MarkedFrom>().is_some() {
@@ -244,8 +244,8 @@ fn cors() -> CorsLayer {
         HeaderName::from_static("atproto-accept-labelers"),
     ];
     // Umbrae's direct calls, while it runs.
-    if crate::private_tier::umbrae::routes::mounted() {
-        allowed.push(HeaderName::from_static(crate::private_tier::umbrae::routes::DIRECT_HEADER));
+    if crate::private_contract::routes::mounted() {
+        allowed.push(HeaderName::from_static(crate::private_contract::routes::DIRECT_HEADER));
     }
     CorsLayer::new()
         .allow_origin(Any)

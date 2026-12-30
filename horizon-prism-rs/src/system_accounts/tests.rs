@@ -601,7 +601,7 @@ async fn deletion_reaches_a_did_known_only_as_a_listed_account() {
     use crate::config::ScopePolicy;
     use crate::firehose::router::route_identity;
     use crate::firehose::stream::IdentityKind;
-    use crate::private_tier::DisabledPrivateTier;
+    use crate::private_contract::DisabledPrivateTier;
 
     let Some(w) = world("sysacct_deletion", true, &[A, B, C, D]).await else {
         return;
@@ -711,7 +711,7 @@ async fn locked_events_are_applied_when_the_key_is_back() {
     use crate::config::ScopePolicy;
     use crate::firehose::router::route_identity;
     use crate::firehose::stream::IdentityKind;
-    use crate::private_tier::DisabledPrivateTier;
+    use crate::private_contract::DisabledPrivateTier;
 
     let Some(w) = world("sysacct_locked_catch_up", true, &[A, B, C, D]).await else {
         return;

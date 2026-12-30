@@ -120,7 +120,7 @@ mod tests {
     use crate::hydration::testing::{hydrator, post};
     use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     use crate::microcosm::LinksPage;
-    use crate::private_tier::DisabledPrivateTier;
+    use crate::private_contract::DisabledPrivateTier;
     use crate::test_support::fresh_db;
     use crate::xrpc::RateLimits;
     use crate::xrpc::router::index_router;

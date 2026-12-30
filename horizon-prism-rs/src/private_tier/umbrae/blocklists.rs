@@ -38,6 +38,8 @@ use umbrae_core::uri::{SpaceRecordUri, SpaceRef};
 use umbrae::list::{ListAction, list_action};
 use umbrae_lexicons::{ExemptionKind, ListRef, ListSubscription, Record};
 
+pub(crate) use crate::private_contract::blocklists::{in_effect, involving};
+
 /// SQL: the author DID of the record URI in `col`: a hidden record's
 /// author segment, a public record's authority.
 pub(crate) fn author_sql(col: &str) -> String {
@@ -49,17 +51,6 @@ pub(crate) fn author_sql(col: &str) -> String {
 pub(crate) fn not_listed_by(repo: &str, subjects: &[&str]) -> String {
     let owners: Vec<String> = subjects.iter().map(|s| author_sql(s)).collect();
     format!("NOT EXISTS (SELECT 1 FROM private_umbrae_blocks ub WHERE ub.blocked = {repo} AND ub.owner IN ({}) AND {})", owners.join(", "), in_effect("ub"))
-}
-
-/// SQL: the held pair `ub` (an alias of `private_umbrae_blocks`) is in
-/// effect. A block space's pair always is: a block of one account is never
-/// lifted. A list's pair, by the owner's own list or one it subscribes to,
-/// only while the owner doesn't follow the listed account: the list follow
-/// exemption (`schema::subscriber_follows`), read with the pair, so an
-/// unfollow applies the list again at once. Both ways: a pair is lifted by
-/// its owner's follow whichever side the viewer is.
-fn in_effect(ub: &str) -> String {
-    format!("({ub}.hidden OR NOT {})", crate::private_tier::schema::subscriber_follows(&format!("{ub}.owner"), &format!("{ub}.blocked")))
 }
 
 /// The author DID of a record URI, as [`author_sql`] reads it.
@@ -112,48 +103,6 @@ pub(crate) async fn hidden_only(pool: &PgPool, pairs: &[(String, String)]) -> Re
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().collect())
-}
-
-/// The listed pairs `(owner, blocked, hidden)` between `viewer` and any of
-/// `others`, either way: one statement. `hidden`: from the owner's block
-/// space (Umbrae v0.10.6), a notice only to the two accounts.
-///
-/// # Errors
-///
-/// Database errors.
-pub(crate) async fn involving(pool: &PgPool, viewer: &str, others: &[String]) -> Result<Vec<(String, String, bool)>, sqlx::Error> {
-    if others.is_empty() {
-        return Ok(Vec::new());
-    }
-    sqlx::query_as(&format!(
-        "SELECT ub.owner, ub.blocked, ub.hidden FROM private_umbrae_blocks ub WHERE ((ub.owner = $1 AND ub.blocked = ANY($2)) OR (ub.blocked = $1 AND ub.owner = ANY($2))) AND {}",
-        in_effect("ub")
-    ))
-    .bind(viewer)
-    .bind(others)
-    .fetch_all(pool)
-    .await
-}
-
-/// Tests outside the tier: `owner` blocks `blocked` by a held pair, a
-/// block space's when `space`, else a hidden block list's.
-#[cfg(any(test, feature = "testing"))]
-pub(crate) async fn test_hide(pool: &PgPool, owner: &str, blocked: &str, space: bool) {
-    let uri = format!("at:space/{owner}/tools.umbrae.space/{}", if space { "blocks" } else { "self" });
-    let id: i64 = sqlx::query_scalar("INSERT INTO private_spaces (uri, authority, kind) VALUES ($1, $2, $3) ON CONFLICT (uri) DO UPDATE SET kind = EXCLUDED.kind RETURNING id")
-        .bind(&uri)
-        .bind(owner)
-        .bind(if space { "blocks" } else { "only_me" })
-        .fetch_one(pool)
-        .await
-        .expect("space");
-    sqlx::query("INSERT INTO private_umbrae_blocks (space_id, owner, blocked, hidden) VALUES ($1, $2, $3, $4)").bind(id).bind(owner).bind(blocked).bind(space).execute(pool).await.expect("hidden block");
-}
-
-/// Tests outside the tier: the held pairs can't be read any more.
-#[cfg(any(test, feature = "testing"))]
-pub(crate) async fn test_break_hidden(pool: &PgPool) {
-    sqlx::query("ALTER TABLE private_umbrae_blocks RENAME TO private_umbrae_blocks_gone").execute(pool).await.expect("rename");
 }
 
 /// `tools.umbrae.actor.getRelationships` (Umbrae v0.10.8): for each of

@@ -21,7 +21,7 @@ use crate::db::{ScopeGuard, ScopeReadGuard};
 use crate::identity::PersistencePolicy;
 use crate::indexing::{Breadth, PublicMode, PublicState};
 use crate::moderation::takedowns::{Mirror, Takedowns};
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 
 /// A purge kind (§6.11.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -14,6 +14,7 @@ use sqlx::PgPool;
 
 use super::handlers::NOTIFICATION_REASONS;
 use super::pipeline::RecordAuthz;
+pub(crate) use crate::private_contract::sql::{follow_edge, subscriber_follows};
 use crate::firehose::classifier::{NSID_AUDIENCE, NSID_POST_PRIVATE};
 
 /// Pre-bind facts about a post (non-content): owner, audience URI and the
@@ -100,23 +101,6 @@ pub(super) async fn blocks_with(pool: &PgPool, a: &str, others: &[String]) -> Re
     }
     let sql = format!("SELECT u.d, {}, {} FROM unnest($2::text[]) AS u (d)", block_one_way("$1", "u.d"), block_one_way("u.d", "$1"));
     sqlx::query_as(&sql).bind(a).bind(others).fetch_all(pool).await
-}
-
-/// Authors of private rows (retention inputs, §4.4: their `actors` rows are
-/// kept), and the owners of retained appearance rows, so that a removed
-/// account's identity events stay routed and its deletion still purges the
-/// row (private-appearance amendment 1 §4.5).
-///
-/// # Errors
-///
-/// Database errors.
-pub(super) async fn row_authors(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT author_did FROM private_posts UNION SELECT owner_did FROM private_audiences \
-         UNION SELECT did FROM private_appearance WHERE retained_until IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await
 }
 
 /// The view's audience (P-3, §4.10; private-threads design §2.6): the
@@ -274,24 +258,6 @@ fn list_blocks(x: &str, y: &str) -> String {
     )
 }
 
-/// The list follow exemption: a block list or a mute list never applies to
-/// an account its subscriber follows. `subscriber` follows `subject` (SQL
-/// expressions of DID text) by a stored public follow ([`follow_edge`]) or
-/// by an Umbrae follow in the subscriber's own only-me space. Only the
-/// subscriber's follow counts; a block of one account is never lifted.
-/// Read with the block, so an unfollow applies the list again at once. The
-/// aliases are this builder's own. The public reads apply the same rule
-/// (`hydration`, Thread Lens, search, notifications, Refract).
-pub(crate) fn subscriber_follows(subscriber: &str, subject: &str) -> String {
-    format!(
-        "({public} OR EXISTS (SELECT 1 FROM private_space_records xuf JOIN private_spaces xus ON xus.id = xuf.space_id \
-           WHERE xuf.reply_parent = {subject} AND xuf.checked = 'follow' AND xuf.collection = '{coll}' AND xuf.repo = {subscriber} \
-             AND xus.authority = {subscriber} AND xus.kind = 'only_me' AND NOT xus.deleted AND NOT xus.pending))",
-        public = follow_edge(subscriber, subject),
-        coll = umbrae_lexicons::FOLLOW,
-    )
-}
-
 /// The account statuses the moderation gate hides
 /// (`moderation::status_reason`), as an SQL list.
 const HIDING_STATUSES: &str = "('deactivated', 'takendown', 'suspended', 'deleted')";
@@ -405,19 +371,6 @@ impl From<u32> for Chain {
 /// following-audience design §5.1).
 fn owner_follows(owner: &str, subject: &str) -> String {
     follow_edge(owner, subject)
-}
-
-/// A stored follow by `author` of `subject` (SQL expressions of DID text).
-/// `follows` holds account ids, so each side's id is looked up on its own
-/// and the pair probed by key. Joined to `dids` instead, a check inside an
-/// `OR` can be planned as a hashed subplan over every follow. The aliases
-/// are this builder's own, so callers' expressions never name them.
-pub(crate) fn follow_edge(author: &str, subject: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM follows fo \
-           WHERE fo.author = (SELECT foa.id FROM dids foa WHERE foa.did = {author}) \
-             AND fo.subject = (SELECT fos.id FROM dids fos WHERE fos.did = {subject}))"
-    )
 }
 
 /// A stored direct block by `author` of `subject` (SQL expressions of DID

@@ -138,7 +138,7 @@ impl Hydrator {
                  ORDER BY i.subject, b.created_at, b.rkey",
                 crate::db::ids::COLL_LISTBLOCK,
                 crate::db::ids::COLL_LIST,
-                follows = crate::private_tier::follow_edge("$1", "sd.did"),
+                follows = crate::private_contract::sql::follow_edge("$1", "sd.did"),
             ))
             .bind(&actor)
             .bind(&dids)
@@ -165,7 +165,7 @@ impl Hydrator {
                    AND {follows} \
                  GROUP BY sd.did",
                 list = crate::db::ids::COLL_LIST,
-                follows = crate::private_tier::follow_edge("$1", "sd.did"),
+                follows = crate::private_contract::sql::follow_edge("$1", "sd.did"),
             ))
             .bind(&actor)
             .bind(&dids)

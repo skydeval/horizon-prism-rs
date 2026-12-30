@@ -18,7 +18,7 @@ use super::public_sweep::{Batch, Cursor, Key, TABLES};
 use crate::aggregations::ScopeState;
 use crate::config::{IndexingConfig, PublicScope, ScopePolicy};
 use crate::firehose::writer::{Action, ApplyOptions, OpOutcome, RawOp, WriteSource, Writer};
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_contract::DisabledPrivateTier;
 use crate::test_support::fresh_db;
 
 /// A stranger, a member and another stranger, in key order.

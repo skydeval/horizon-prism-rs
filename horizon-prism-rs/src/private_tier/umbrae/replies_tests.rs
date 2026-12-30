@@ -13,7 +13,7 @@ use umbrae_core::uri::SpaceRef;
 
 use super::super::engine::Synced;
 use super::super::fake::{Host, tid};
-use super::super::takedown::{Removal, withhold};
+use super::super::takedown::withhold;
 use super::super::{Umbrae, readers, routes};
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::serving::people;
@@ -240,7 +240,7 @@ async fn hidden_parents() {
     exec(&w.u.pool, "DELETE FROM blocks").await;
     assert_eq!(w.count(ERIN, &w.b1).await, Some(2));
     // b1 withheld: [] and no count, for everyone.
-    withhold(&w.u.pool, Removal::for_lane(), &w.b1).await.expect("withhold");
+    withhold(&w.u.pool, &w.b1).await.expect("withhold");
     assert!(w.replies(ALICE, &w.b1, 6).await.is_empty());
     assert_eq!(w.count(ALICE, &w.b1).await, None);
     w.db.drop_db().await;

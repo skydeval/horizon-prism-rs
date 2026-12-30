@@ -1306,7 +1306,7 @@ impl Hydrator {
              JOIN subscribed_list_items i ON i.list_uri = r.list_uri \
              WHERE r.member_did = $1 AND {APPLIES} AND i.subject_did = ANY($2) AND NOT {follows} \
              ORDER BY i.subject_did, r.source, r.arrived_at, r.list_uri",
-            follows = crate::private_tier::subscriber_follows("$1", "i.subject_did"),
+            follows = crate::private_contract::sql::subscriber_follows("$1", "i.subject_did"),
         ))
         .bind(me)
         .bind(dids)

@@ -13,22 +13,48 @@
 //!   takedown set refuses now are withheld.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
+use async_trait::async_trait;
 use serde_json::Value;
 use sqlx::PgPool;
 
 use super::Umbrae;
 use super::engine::lock_space;
+use crate::moderation::takedown_worker::{HiddenTakedowns, Removal, Restore};
 
-/// A token only the takedown worker's lane makes, for a subject it is
-/// removing.
-pub struct Removal(());
+/// Umbrae posts as the takedown worker removes and restores them. Works
+/// whether or not Umbrae runs: `umbrae` is filled once it does, and only
+/// the two restore calls read it.
+#[derive(Clone)]
+pub(crate) struct Takedowns {
+    pool: PgPool,
+    umbrae: Arc<OnceLock<Arc<Umbrae>>>,
+}
 
-impl Removal {
-    /// For the takedown worker's removal of a hidden subject.
+impl Takedowns {
     #[must_use]
-    pub(crate) fn for_lane() -> Self {
-        Self(())
+    pub(crate) fn new(pool: PgPool, umbrae: Arc<OnceLock<Arc<Umbrae>>>) -> Self {
+        Self { pool, umbrae }
+    }
+}
+
+#[async_trait]
+impl HiddenTakedowns for Takedowns {
+    async fn withhold(&self, _removal: Removal, uri: &str) -> Result<u64, sqlx::Error> {
+        withhold(&self.pool, uri).await
+    }
+
+    async fn withhold_author(&self, _removal: Removal, did: &str) -> Result<u64, sqlx::Error> {
+        withhold_author(&self.pool, did).await
+    }
+
+    async fn restore_state(&self, uri: &str) -> Result<Restore, sqlx::Error> {
+        restore_state(&self.pool, self.umbrae.get().map(AsRef::as_ref), uri).await
+    }
+
+    async fn restore_author(&self, did: &str) -> Result<(), sqlx::Error> {
+        restore_author(&self.pool, self.umbrae.get().map(AsRef::as_ref), did).await
     }
 }
 
@@ -53,7 +79,7 @@ fn withhold_statement(filter: &str) -> String {
 /// # Errors
 ///
 /// Database errors.
-pub async fn withhold(pool: &PgPool, _removal: Removal, uri: &str) -> Result<u64, sqlx::Error> {
+pub(crate) async fn withhold(pool: &PgPool, uri: &str) -> Result<u64, sqlx::Error> {
     let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE uri = $1").bind(uri).fetch_all(pool).await?;
     let mut n = 0;
     for id in spaces {
@@ -75,7 +101,7 @@ pub async fn withhold(pool: &PgPool, _removal: Removal, uri: &str) -> Result<u64
 /// # Errors
 ///
 /// Database errors.
-pub async fn withhold_author(pool: &PgPool, _removal: Removal, did: &str) -> Result<u64, sqlx::Error> {
+pub(crate) async fn withhold_author(pool: &PgPool, did: &str) -> Result<u64, sqlx::Error> {
     let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE repo = $1 AND checked IN ('post', 'like', 'repost', 'profile', 'feed', 'pa_post', 'pa_like', 'pa_repost')").bind(did).fetch_all(pool).await?;
     let mut n = 0;
     for id in spaces {
@@ -92,26 +118,13 @@ pub async fn withhold_author(pool: &PgPool, _removal: Removal, did: &str) -> Res
     Ok(n)
 }
 
-/// How a hidden post's restore stands, for the takedown lane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Restore {
-    /// The row is a post again.
-    Found,
-    /// Not held after the refetch, or its space is gone.
-    NotFound,
-    /// The space has no live credential (or Umbrae is off): wait.
-    Waiting,
-    /// A sync was queued; look again.
-    Queued,
-}
-
 /// Whether the hidden post or repost at `uri` is held as itself again.
 /// Off, every restore waits.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub async fn restore_state(pool: &PgPool, umbrae: Option<&Umbrae>, uri: &str) -> Result<Restore, sqlx::Error> {
+pub(crate) async fn restore_state(pool: &PgPool, umbrae: Option<&Umbrae>, uri: &str) -> Result<Restore, sqlx::Error> {
     let Some((u, kind)) = super::duty::hidden_record(uri) else { return Ok(Restore::NotFound) };
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT space_id, checked FROM private_space_records WHERE uri = $1 ORDER BY checked = $2 DESC LIMIT 1").bind(uri).bind(kind).fetch_optional(pool).await?;
@@ -144,7 +157,7 @@ pub async fn restore_state(pool: &PgPool, umbrae: Option<&Umbrae>, uri: &str) ->
 /// # Errors
 ///
 /// Database errors.
-pub async fn restore_author(pool: &PgPool, umbrae: Option<&Umbrae>, did: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn restore_author(pool: &PgPool, umbrae: Option<&Umbrae>, did: &str) -> Result<(), sqlx::Error> {
     let Some(u) = umbrae else { return Ok(()) };
     let spaces: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT space_id FROM private_space_records WHERE repo = $1 AND checked = 'withheld'").bind(did).fetch_all(pool).await?;
     for id in spaces {
@@ -165,9 +178,9 @@ impl Umbrae {
         let mut n = 0;
         for s in subjects {
             n += if s.starts_with("did:") {
-                withhold_author(&self.pool, Removal::for_lane(), &s).await?
+                withhold_author(&self.pool, &s).await?
             } else if super::duty::hidden_record(&s).is_some() {
-                withhold(&self.pool, Removal::for_lane(), &s).await?
+                withhold(&self.pool, &s).await?
             } else {
                 0
             };

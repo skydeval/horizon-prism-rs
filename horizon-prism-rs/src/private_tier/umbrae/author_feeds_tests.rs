@@ -13,7 +13,7 @@ use umbrae_core::uri::SpaceRef;
 use super::super::cursor::{Keyset, PAD};
 use super::super::fake::{Host, tid};
 use super::super::serve::Page;
-use super::super::takedown::{Removal, withhold};
+use super::super::takedown::withhold;
 use super::super::{Umbrae, readers, routes};
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::serving::people;
@@ -195,10 +195,10 @@ async fn notifications_follow_access() {
     assert!(!w.notes(BOB).await.iter().any(|(_, u)| *u == a206));
     exec(&w.u.pool, "DELETE FROM labels").await;
     // A withheld source.
-    withhold(&w.u.pool, Removal::for_lane(), &e210).await.expect("withhold");
+    withhold(&w.u.pool, &e210).await.expect("withhold");
     assert!(!w.notes(BOB).await.iter().any(|(_, u)| *u == e210));
     // A withheld subject: the reply and like go; the mention stays.
-    withhold(&w.u.pool, Removal::for_lane(), &w.b1).await.expect("withhold");
+    withhold(&w.u.pool, &w.b1).await.expect("withhold");
     assert_eq!(w.notes(BOB).await, vec![("mention".to_string(), a206.clone())]);
     // Bob leaves the group: nothing.
     w.host.delete(&w.g, ALICE, MEMBER_RECORD, &did_to_record_key(BOB));
@@ -243,7 +243,7 @@ async fn mentions_follow_edits_withholding_and_backfill() {
     assert_eq!(page.items[0]["isRead"], true);
     // Withheld: the mention goes; restored: it comes back, cid_at kept.
     exec(&w.u.pool, &format!("INSERT INTO takedowns (subject, state) VALUES ('{e300}', 'active')")).await;
-    assert_eq!(withhold(&w.u.pool, Removal::for_lane(), &e300).await.expect("withhold"), 1, "the count is the rows withheld");
+    assert_eq!(withhold(&w.u.pool, &e300).await.expect("withhold"), 1, "the count is the rows withheld");
     assert!(w.mentions().await.is_empty(), "withholding deletes mentions");
     exec(&w.u.pool, "UPDATE takedowns SET state = 'restoring'").await;
     w.sync().await;

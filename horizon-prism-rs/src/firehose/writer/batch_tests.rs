@@ -42,7 +42,7 @@ async fn writer(pool: &PgPool) -> Writer {
         let mut guard = scope.write_guard().await;
         scope.set_public(&mut guard, PublicState { mode: PublicMode::On, generation: 1, ..PublicState::default() });
     }
-    Writer::new(pool.clone(), scope, Arc::new(crate::private_tier::DisabledPrivateTier))
+    Writer::new(pool.clone(), scope, Arc::new(crate::private_contract::DisabledPrivateTier))
 }
 
 fn tid(n: i64) -> String {
@@ -372,7 +372,7 @@ async fn full_writer(pool: &PgPool, bulk: bool) -> Writer {
         scope.set_public(&mut guard, PublicState { mode: PublicMode::On, breadth: crate::indexing::Breadth::Full, generation: 1, ..PublicState::default() });
     }
     sqlx::query("INSERT INTO members (did, source, ready_at) VALUES ($1, 'admin', now())").bind(MEMBER_F).execute(pool).await.expect("member");
-    Writer::new(pool.clone(), scope, Arc::new(crate::private_tier::DisabledPrivateTier)).with_bulk_arm(bulk)
+    Writer::new(pool.clone(), scope, Arc::new(crate::private_contract::DisabledPrivateTier)).with_bulk_arm(bulk)
 }
 
 /// One commit of the equivalence corpus: repo, rev, since, ops, tier.

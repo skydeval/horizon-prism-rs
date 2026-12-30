@@ -14,7 +14,7 @@ use crate::aggregations::Purger;
 use crate::firehose::backfill::{BackfillSource, ListPage, ListedRecord, PrepareError, XrpcFailure};
 use crate::firehose::writer::Writer;
 use crate::microcosm::LinksPage;
-use crate::moderation::takedown_worker::{Settings, TakedownWorker};
+use crate::moderation::takedown_worker::{HiddenTakedowns, Settings, TakedownWorker};
 
 /// The moderation service of these tests.
 pub(crate) const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
@@ -167,12 +167,13 @@ impl BackfillSource for StubPds {
     }
 }
 
-/// The reconciler and the worker over `writer`, fetching from `pds`.
-pub(crate) fn worker(pool: &PgPool, writer: &Writer, pds: &Arc<StubPds>) -> (Reconciler, TakedownWorker) {
+/// The reconciler and the worker over `writer`, fetching from `pds` and
+/// withholding through `hidden`.
+pub(crate) fn worker(pool: &PgPool, writer: &Writer, pds: &Arc<StubPds>, hidden: Arc<dyn HiddenTakedowns>) -> (Reconciler, TakedownWorker) {
     let reconciler = Reconciler::new(pool.clone(), writer.scope().clone());
     let purger = Purger::new(pool.clone(), writer.scope().clone(), Arc::clone(writer.private()));
     let source: Arc<dyn BackfillSource> = Arc::<StubPds>::clone(pds);
-    let worker = TakedownWorker::new(pool.clone(), writer.clone(), purger, source, &reconciler, Settings::default());
+    let worker = TakedownWorker::new(pool.clone(), writer.clone(), purger, source, &reconciler, hidden, Settings::default());
     (reconciler, worker)
 }
 

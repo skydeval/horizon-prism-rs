@@ -12,7 +12,7 @@ use super::{Hydrator, Viewer};
 use crate::aggregations::{ScopeSets, ScopeState};
 use crate::config::ScopePolicy;
 use crate::firehose::writer::{Action, ApplyOptions, OpOutcome, RawOp, WriteSource, Writer};
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_contract::DisabledPrivateTier;
 use crate::test_support::fresh_db;
 use crate::xrpc::pools::Requester;
 

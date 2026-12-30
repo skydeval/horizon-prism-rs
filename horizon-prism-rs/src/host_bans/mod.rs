@@ -481,7 +481,7 @@ pub async fn refill_lifted(writer: &crate::firehose::writer::Writer, sync_min_in
         let mut tx = pool.begin().await?;
         refill_account(&mut tx, writer.private().as_ref(), did, standing, sync_min_interval_secs).await?;
         tx.commit().await?;
-        refill_after(pool, None, did).await?;
+        refill_after(pool, did).await?;
         n += 1;
     }
     Ok(n)

@@ -1037,6 +1037,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
             purger.clone(),
             Arc::clone(&source),
             &takedown_reconciler,
+            Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(pool.clone(), Arc::clone(&umbrae_cell))),
             crate::moderation::takedown_worker::Settings {
                 waits: crate::moderation::restore::Waits {
                     takedown: chrono::TimeDelta::hours(i64::from(cfg.file.moderation.restore_wait_hours)),
@@ -1047,7 +1048,6 @@ pub async fn run() -> Result<Stopped, StartupError> {
             },
         )
         .with_dead_letters(redis.clone(), &fh.dead_letter_stream)
-        .with_umbrae(Arc::clone(&umbrae_cell))
         .spawn(),
     );
     // A record read from its author's PDS, for the moderation services'

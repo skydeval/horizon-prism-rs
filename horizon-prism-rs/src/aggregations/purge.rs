@@ -33,7 +33,7 @@ use crate::farsight::PurgeHook;
 use crate::firehose::jobs::{self, Depth};
 use crate::firehose::writer::SENTINEL_REV;
 use crate::identity::AccountLifecycle;
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 use crate::subscriptions::applier::Applier;
 use crate::subscriptions::references::drop_member;
 use crate::subscriptions::{jobs as list_sync, triggers};
@@ -697,7 +697,7 @@ impl Purger {
                 .await?
                 .rows_affected();
                 // Its public poll votes and counted votes.
-                n += crate::private_tier::polls::purge_public_votes(conn, did).await?;
+                n += self.private.purge_public_votes(conn, did).await?;
                 n += self.private.purge_did_batch(conn, did, BATCH).await?;
             }
             PurgeKind::OutOfScope => {
@@ -734,7 +734,7 @@ impl Purger {
                 .execute(&mut *conn)
                 .await?
                 .rows_affected();
-                n += crate::private_tier::polls::purge_public_votes(conn, did).await?;
+                n += self.private.purge_public_votes(conn, did).await?;
                 n += self.private.purge_taken_down_batch(conn, did, BATCH).await?;
             }
             PurgeKind::MemberRemoved => {
@@ -1091,7 +1091,7 @@ mod tests {
     use super::*;
     use crate::aggregations::ScopeSets;
     use crate::config::ScopePolicy;
-    use crate::private_tier::DisabledPrivateTier;
+    use crate::private_contract::DisabledPrivateTier;
     use crate::test_support::fresh_db;
 
     const MEMBER: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";

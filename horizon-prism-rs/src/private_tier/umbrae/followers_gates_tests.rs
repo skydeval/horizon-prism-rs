@@ -14,7 +14,7 @@ use umbrae_core::uri::SpaceRef;
 use super::super::engine::{Synced, V042_RESYNC_KEY};
 use super::super::fake::{Host, tid};
 use super::super::gates;
-use super::super::takedown::{Removal, withhold_author};
+use super::super::takedown::withhold_author;
 use super::super::{Umbrae, readers, routes};
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::serving::people;
@@ -296,9 +296,9 @@ async fn new_records_are_held_only_in_place() {
     let pg: Vec<(String, bool)> = sqlx::query_as("SELECT post_uri, disabled FROM private_umbrae_postgates").fetch_all(&w.u.pool).await.expect("postgates");
     assert_eq!(pg, vec![(p.clone(), true)]);
     // Gates and follows are never withheld; a profile is, with its author.
-    assert!(withhold_author(&w.u.pool, Removal::for_lane(), BOB).await.expect("withhold") >= 1);
+    assert!(withhold_author(&w.u.pool, BOB).await.expect("withhold") >= 1);
     assert_eq!(w.checked(&at(g, BOB, THREADGATE, &tid(20))).await, "threadgate");
-    assert!(withhold_author(&w.u.pool, Removal::for_lane(), ALICE).await.expect("withhold") >= 1);
+    assert!(withhold_author(&w.u.pool, ALICE).await.expect("withhold") >= 1);
     assert_eq!(w.checked(&at(f, ALICE, PROFILE, "self")).await, "withheld");
     assert_eq!(w.checked(&at(am, ALICE, FOLLOW, &tid(6))).await, "follow");
     w.db.drop_db().await;
@@ -374,7 +374,7 @@ async fn hidden_profiles() {
     w.sync(w.fid).await;
     assert!(!none(BOB, ALICE).await, "fresh again");
     // An author takedown withholds the profile.
-    withhold_author(&w.u.pool, Removal::for_lane(), ALICE).await.expect("withhold");
+    withhold_author(&w.u.pool, ALICE).await.expect("withhold");
     assert!(none(BOB, ALICE).await, "taken down");
     w.host.delete(&w.f, ALICE, PROFILE, "self");
     w.sync(w.fid).await;
@@ -853,7 +853,7 @@ async fn postgates() {
     w.sync(w.amid).await;
     assert_eq!(embed_type(&w.view(CAROL, &at(DAVE, 102)).await.expect("dave's")).as_deref(), Some("tools.umbrae.community.defs#blockedPost"));
     // A withheld quoted post: #viewNotFound before #viewDetached.
-    super::super::takedown::withhold(&w.u.pool, Removal::for_lane(), &t).await.expect("withhold");
+    super::super::takedown::withhold(&w.u.pool, &t).await.expect("withhold");
     assert_eq!(embed_type(&w.view(CAROL, &at(BOB, 101)).await.expect("q")).as_deref(), Some("app.bsky.embed.record#viewNotFound"));
     // An unknown rule keeps the postgate and disables nothing (Umbrae
     // v0.11.0).

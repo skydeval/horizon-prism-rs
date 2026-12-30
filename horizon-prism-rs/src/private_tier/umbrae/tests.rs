@@ -40,6 +40,7 @@ fn t16_the_table_check_covers_every_private_table() {
         std::fs::write(path, text).expect("write");
     };
     write("src/private_tier/mod.rs", "// private_posts");
+    write("src/private_contract/mod.rs", "// private_posts");
     write("src/system_accounts/mod.rs", accounts);
     write("src/other.rs", "");
     let (ok, out) = table_check(&dir);
@@ -552,7 +553,7 @@ mod serving {
         assert!(listed[0].2["value"].get("text").is_none(), "listing items carry no text");
         // A twin takedown of the post.
         sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(uri.to_string()).execute(&u.pool).await.expect("takedown");
-        super::super::takedown::withhold(&u.pool, super::super::takedown::Removal::for_lane(), &uri.to_string()).await.expect("withhold");
+        super::super::takedown::withhold(&u.pool, &uri.to_string()).await.expect("withhold");
         assert!(u.record_versions(&uri, "post", None, same).await.expect("read").is_err(), "a withheld post is not held");
         assert!(u.list_hidden(crate::private_tier::umbrae::duty::ListBy::Author(BOB), ("infinity", ""), 25).await.expect("list").is_empty());
         host.put(&space, BOB, "tools.umbrae.post", &tid(102), &post("another"));
@@ -564,10 +565,10 @@ mod serving {
         sqlx::query("UPDATE takedowns SET state = 'restoring' WHERE subject = $1").bind(uri.to_string()).execute(&u.pool).await.expect("end");
         u.sync_one(id, false).await.expect("sync");
         u.sync_one(id, false).await.expect("sync");
-        assert_eq!(super::super::takedown::restore_state(&u.pool, Some(&u), &uri.to_string()).await.expect("s"), super::super::takedown::Restore::Found);
+        assert_eq!(super::super::takedown::restore_state(&u.pool, Some(&u), &uri.to_string()).await.expect("s"), crate::moderation::takedown_worker::Restore::Found);
         // An author's takedown withholds their posts but not the group's records.
         sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(ALICE).execute(&u.pool).await.expect("takedown");
-        super::super::takedown::withhold_author(&u.pool, super::super::takedown::Removal::for_lane(), BOB).await.expect("withhold");
+        super::super::takedown::withhold_author(&u.pool, BOB).await.expect("withhold");
         let left: Vec<String> = sqlx::query_scalar("SELECT checked FROM private_space_records WHERE repo = $1 ORDER BY checked").bind(ALICE).fetch_all(&u.pool).await.expect("rows");
         assert!(left.iter().all(|c| c == "other"), "the authority's policy and members are never withheld: {left:?}");
         db.drop_db().await;
@@ -1354,7 +1355,7 @@ mod bookmarks {
         assert_eq!(subjects(&body(u.bookmarks(BOB, 30, None).await.expect("b"))).len(), 3, "Bob's unchanged");
         // A1 taken down: omitted.
         sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&w.a1).execute(&u.pool).await.expect("takedown");
-        super::super::takedown::withhold(&u.pool, super::super::takedown::Removal::for_lane(), &w.a1).await.expect("withhold");
+        super::super::takedown::withhold(&u.pool, &w.a1).await.expect("withhold");
         assert_eq!(subjects(&body(u.bookmarks(BOB, 30, None).await.expect("b"))), [w.m.clone(), w.a2.clone()]);
         // M deleted: omitted.
         w.host.delete(&w.bob_me, BOB, "tools.umbrae.post", &tid(103));

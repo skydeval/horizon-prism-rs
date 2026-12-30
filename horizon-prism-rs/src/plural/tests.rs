@@ -544,7 +544,7 @@ async fn t_f2_public_posts_keep_the_fronters_key() {
         sets.members.insert(did.into());
         sets.scope.insert(did.into());
     }
-    let w = Writer::new(p.clone(), ScopeState::new(sets.clone(), ScopePolicy::MembersAndOneHop, 10_000), Arc::new(crate::private_tier::DisabledPrivateTier));
+    let w = Writer::new(p.clone(), ScopeState::new(sets.clone(), ScopePolicy::MembersAndOneHop, 10_000), Arc::new(crate::private_contract::DisabledPrivateTier));
     let options = ApplyOptions { advance_applied_rev: false, dead_letter_readiness: false, attempts: 1, live: true, subscription_rules: false, source: WriteSource::Firehose };
     actor(p, ALICE, "alice.test", "Alice").await;
     actor(p, BOB, "bob.test", "Bob").await;

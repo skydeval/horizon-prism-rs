@@ -310,7 +310,7 @@ pub fn subject_did(subject: &str) -> Option<String> {
         return Some(subject.to_string());
     }
     if umbrae_core::uri::is_space_uri(subject) {
-        return crate::private_tier::umbrae::space_uri::record(subject).ok().map(|u| u.author().to_string());
+        return crate::private_contract::uri::record(subject).ok().map(|u| u.author().to_string());
     }
     uri_author(subject).map(str::to_string)
 }

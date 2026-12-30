@@ -17,6 +17,7 @@ use umbrae_core::uri::SpaceRecordUri;
 
 use super::{Umbrae, unix_now};
 use crate::hydration::ts;
+pub use crate::private_contract::uri::hidden_record;
 
 /// A moderation read's freshness bound.
 pub(crate) const FRESH: TimeDelta = TimeDelta::minutes(15);
@@ -28,34 +29,6 @@ pub(crate) const FRESH: TimeDelta = TimeDelta::minutes(15);
 #[must_use]
 pub fn hidden_post(uri: &str) -> Option<SpaceRecordUri> {
     hidden_record(uri).filter(|(_, c)| matches!(*c, "post" | "pa_post")).map(|(u, _)| u)
-}
-
-/// Whether `uri` is a hidden post's, a hidden repost's or a hidden
-/// profile's URI (a `tools.umbrae.post`, `tools.umbrae.repost` or
-/// `tools.umbrae.profile` in a `tools.umbrae.space`), with the `checked`
-/// word its held row carries. A hidden profile reaches moderation as a
-/// hidden post does (Umbrae v0.7.4), its audiences in its value.
-#[must_use]
-pub fn hidden_record(uri: &str) -> Option<(SpaceRecordUri, &'static str)> {
-    let u = super::space_uri::record(uri).ok()?;
-    if super::private_accounts::is_private_space(u.space()) {
-        let checked = match u.collection() {
-            super::private_accounts::POST => "pa_post",
-            super::private_accounts::REPOST => "pa_repost",
-            _ => return None,
-        };
-        return Some((u, checked));
-    }
-    if u.space().space_type() != umbrae::SPACE_TYPE {
-        return None;
-    }
-    let checked = match u.collection() {
-        umbrae_lexicons::POST => "post",
-        umbrae_lexicons::REPOST => "repost",
-        umbrae_lexicons::PROFILE => "profile",
-        _ => return None,
-    };
-    Some((u, checked))
 }
 
 /// A held hidden post, as the moderation reads take it.

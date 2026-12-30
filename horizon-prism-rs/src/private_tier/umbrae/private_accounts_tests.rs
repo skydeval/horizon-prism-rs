@@ -1584,7 +1584,7 @@ async fn umbrae_private_mentions_reach_the_admitted() {
     assert_eq!(w.targets().await, [m(&p3, CAROL), m(&p4, BOB), m(&p5, BOB)]);
     assert_eq!(w.notes(BOB).await, [mention(ALICE, &p5), mention(ALICE, &p4)], "at one time, by URI");
     sqlx::query("INSERT INTO takedowns (subject, state) VALUES ($1, 'active')").bind(&p4).execute(&w.u.pool).await.expect("takedown");
-    super::super::takedown::withhold(&w.u.pool, super::super::takedown::Removal::for_lane(), &p4).await.expect("withhold");
+    super::super::takedown::withhold(&w.u.pool, &p4).await.expect("withhold");
     assert_eq!(w.targets().await, [m(&p3, CAROL), m(&p5, BOB)], "withheld");
     assert_eq!(w.notes(BOB).await, [mention(ALICE, &p5)], "withheld");
     w.host.delete(&w.space, ALICE, POST, &tid(5));

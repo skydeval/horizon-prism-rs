@@ -33,7 +33,7 @@ use crate::config::AppConfig;
 use crate::identity::refresher::RepoStatus;
 use crate::identity::{IdentityResolver, ResolveIntent};
 use crate::net::{BodyCap, Intent, NetClient, RequestOptions};
-use crate::private_tier::PrivateTier;
+use crate::private_contract::PrivateTier;
 use crate::subscriptions::references::Budget;
 
 pub const METRIC_REFUSED: &str = "auto_enroll_refused_total";

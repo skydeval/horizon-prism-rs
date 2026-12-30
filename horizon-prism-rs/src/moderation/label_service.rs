@@ -193,7 +193,7 @@ impl LabelService {
                 return Ok(cid);
             }
         }
-        if let Some(cid) = crate::private_tier::moderation::held_cid(pool, uri).await.map_err(|e| e.to_string())? {
+        if let Some(cid) = crate::private_contract::held::held_cid(pool, uri).await.map_err(|e| e.to_string())? {
             return Ok(cid);
         }
         let mut parts = uri.trim_start_matches("at://").splitn(3, '/');

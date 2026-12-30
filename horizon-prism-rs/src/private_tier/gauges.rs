@@ -23,10 +23,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-/// `private_owners_not_ready_total`.
-pub const METRIC_OWNERS_NOT_READY: &str = "private_owners_not_ready_total";
-/// `private_tier_last_event_age_seconds`.
-pub const METRIC_LAST_EVENT_AGE: &str = "private_tier_last_event_age_seconds";
+pub use crate::private_contract::{METRIC_LAST_EVENT_AGE, METRIC_OWNERS_NOT_READY};
 
 /// When the live firehose last delivered a private-tier op, in unix
 /// milliseconds; 0 for never in this process.

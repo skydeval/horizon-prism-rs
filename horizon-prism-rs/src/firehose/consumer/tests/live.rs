@@ -21,7 +21,7 @@ use crate::aggregations::{ScopeSets, ScopeState};
 use crate::config::ScopePolicy;
 use crate::firehose::coverage::CoverageTracker;
 use crate::indexing::{PublicMode, PublicState};
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_contract::DisabledPrivateTier;
 use crate::test_support::{TestDb, fresh_db, hooks};
 
 pub(super) const MEMBER: &str = "did:plc:fhmemberaaaaaaaaaaaaaaaa";

@@ -17,20 +17,10 @@ use std::collections::BTreeMap;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use umbrae_core::drisl::{self, Value as D};
-use umbrae_core::uri::{SpaceRecordUri, SpaceRef, UriError, upgrade_legacy};
+use umbrae_core::uri::{SpaceRef, UriError, upgrade_legacy};
 use umbrae_sync::{Checked, SyncedRecord};
 
-/// A space record URI in either form.
-///
-/// # Errors
-///
-/// As [`SpaceRecordUri::parse`], never [`UriError::LegacyForm`].
-pub(crate) fn record(input: &str) -> Result<SpaceRecordUri, UriError> {
-    match SpaceRecordUri::parse(input) {
-        Err(UriError::LegacyForm) => SpaceRecordUri::parse_legacy(input),
-        other => other,
-    }
-}
+pub(crate) use crate::private_contract::uri::{accept_owned, record};
 
 /// A space URI in either form.
 ///
@@ -49,12 +39,6 @@ pub(crate) fn space(input: &str) -> Result<SpaceRef, UriError> {
 #[must_use]
 pub(crate) fn accept(input: &str) -> Cow<'_, str> {
     upgrade_legacy(input).map_or(Cow::Borrowed(input), Cow::Owned)
-}
-
-/// [`accept`] for an owned string.
-#[must_use]
-pub(crate) fn accept_owned(input: String) -> String {
-    upgrade_legacy(&input).unwrap_or(input)
 }
 
 /// Every whole string of `v` that is an old-form space URI, rewritten in
@@ -125,6 +109,7 @@ pub(crate) fn checked(record: &SyncedRecord) -> Cow<'_, Checked> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use umbrae_core::uri::SpaceRecordUri;
 
     use super::*;
 

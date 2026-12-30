@@ -13,7 +13,7 @@ use crate::firehose::writer::{Action, ApplyOptions, RawOp, WriteSource, Writer};
 use crate::hydration::testing::{FixedUpstream, hydrator_with};
 use crate::hydration::{Hydrator, Viewer};
 use crate::indexing::PublicMode;
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_contract::DisabledPrivateTier;
 use crate::refract::RefractHidden;
 use crate::test_support::fresh_db;
 use crate::xrpc::pools::Requester;

@@ -355,7 +355,7 @@ async fn record_versions_of_kryphocron_posts() {
     assert_eq!(versions(&base, &unverified, None).await.1["error"], "RecordNotFound");
     // Taken down by a moderation service: removed, so not found.
     use crate::moderation::takedowns::testing::{StubPds, label, run, worker};
-    let (reconciler, takedown_worker) = worker(p, &f.writer, &StubPds::new(REV));
+    let (reconciler, takedown_worker) = worker(p, &f.writer, &StubPds::new(REV), Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(p.clone(), Arc::default())));
     label(p, &verified, "!takedown").await;
     reconciler.reconcile_all(&[]).await.expect("reconcile");
     run(&takedown_worker).await;
@@ -634,7 +634,7 @@ async fn listing_private_posts() {
     exec(p, &format!("INSERT INTO labels (subject, val) VALUES ('{full}', '!takedown'), ('{ALICE}', '!hide')")).await;
     assert!(uris(&listing(&base, &alice).await.1).contains(&full));
     use crate::moderation::takedowns::testing::{StubPds, label, run, worker};
-    let (reconciler, takedown_worker) = worker(p, &f.writer, &StubPds::new(REV));
+    let (reconciler, takedown_worker) = worker(p, &f.writer, &StubPds::new(REV), Arc::new(crate::private_tier::umbrae::takedown::Takedowns::new(p.clone(), Arc::default())));
     label(p, &full, "!takedown").await;
     reconciler.reconcile_all(&[]).await.expect("reconcile");
     run(&takedown_worker).await;

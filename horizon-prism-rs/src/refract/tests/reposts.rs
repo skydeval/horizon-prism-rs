@@ -17,7 +17,7 @@ use crate::hydration::testing::{FixedUpstream, actor, exec, hydrator_with, post}
 use crate::hydration::{Hydrator, Viewer};
 use crate::indexing::PublicMode;
 use crate::microcosm::{LinkingRecord, LinksPage};
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_contract::DisabledPrivateTier;
 use crate::test_support::fresh_db;
 use crate::xrpc::pools::Requester;
 

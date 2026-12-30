@@ -26,6 +26,8 @@ use super::Umbrae;
 use super::delegations::{Entry, MAX_ENTRIES};
 use super::notify::{BODY_CAP, Confirmed, PER_SEC, Window};
 use super::access::UmbraeAccess;
+pub use crate::private_contract::routes::{CONFIRM_PATH, DIRECT_HEADER, NOTIFY_PATH};
+pub(crate) use crate::private_contract::routes::{set_mounted, set_notify_mounted};
 use crate::xrpc::AppState;
 use crate::xrpc::errors::XrpcError;
 
@@ -88,63 +90,6 @@ pub const GET_LABELS: &str = "app.nearhorizon.umbrae.getLabels";
 pub const MAX_SUBJECTS: usize = 100;
 pub const GET_UMBRAE_BLOB: &str = "tools.cairn.appview.getUmbraeBlob";
 pub const CHECK_COMMUNITY_MEMBERSHIP: &str = "tools.cairn.appview.checkCommunityMembership";
-/// The header that marks a direct call.
-pub const DIRECT_HEADER: &str = "atproto-umbrae-direct";
-/// The notify routes' paths.
-pub const CONFIRM_PATH: &str = "/xrpc/com.atproto.space.confirmRegistration";
-pub const NOTIFY_PATH: &str = "/xrpc/com.atproto.space.notifySpaceUpdate";
-
-static NOTIFY_MOUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static MOUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Umbrae's routes are mounted: its direct header is allowed.
-pub(crate) fn set_mounted() {
-    MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether Umbrae's routes are mounted (it runs).
-#[must_use]
-pub fn mounted() -> bool {
-    MOUNTED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// The notify routes are mounted: they leave the per-IP backstop.
-pub(crate) fn set_notify_mounted() {
-    NOTIFY_MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// SQL over every member-held hidden follow edge, `(author, subject,
-/// created_at, rkey)`, from held only-me spaces, a deleted account's left
-/// out: what the scope rebuild counts beside public follows. `None` while
-/// the hidden-post side is not running.
-#[must_use]
-pub fn hidden_follow_edges_sql() -> Option<&'static str> {
-    NOTIFY_MOUNTED.load(std::sync::atomic::Ordering::Relaxed).then_some(
-        "SELECT s.authority AS author, r.reply_parent AS subject, r.created_at AS created_at, r.rkey AS rkey \
-         FROM private_space_records r JOIN private_spaces s ON s.id = r.space_id \
-         WHERE s.kind = 'only_me' AND NOT s.deleted AND NOT s.pending AND r.repo = s.authority AND r.checked = 'follow' \
-           AND left(r.reply_parent, 4) = 'did:' AND NOT EXISTS (SELECT 1 FROM private_space_gone g WHERE g.did = r.reply_parent)",
-    )
-}
-
-/// Whether a request is to a mounted route the space hosts call, exempt
-/// from the per-IP global backstop as the health path is: one host sends
-/// them for every space it keeps. Each matches the verb it is routed by:
-/// `confirmRegistration` and `notifySpaceUpdate` by POST, `checkAccess` by
-/// GET (and HEAD, which a GET route serves).
-#[must_use]
-pub fn notify_exempt(method: &axum::http::Method, path: &str) -> bool {
-    use axum::http::Method;
-    if !NOTIFY_MOUNTED.load(std::sync::atomic::Ordering::Relaxed) {
-        return false;
-    }
-    match *method {
-        Method::POST => path == CONFIRM_PATH || path == NOTIFY_PATH,
-        Method::GET | Method::HEAD => path == super::community_routes::CHECK_ACCESS_PATH,
-        _ => false,
-    }
-}
-
 /// Handler state.
 #[derive(Clone)]
 pub(crate) struct UmbraeState {

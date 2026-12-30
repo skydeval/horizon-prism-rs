@@ -2391,7 +2391,8 @@ mod tests {
     async fn a_purge_clears_the_removed_members_remembered_blocks() {
         use crate::aggregations::scope_state::PurgeKind;
         use crate::aggregations::{Purger, ScopeSets, ScopeState};
-        use crate::private_tier::{KryphocronPrivateTier, PrivateTier};
+        use crate::private_contract::PrivateTier;
+        use crate::private_tier::KryphocronPrivateTier;
 
         let Some(db) = crate::test_support::fresh_db("farsight_memory_purge").await else {
             return;

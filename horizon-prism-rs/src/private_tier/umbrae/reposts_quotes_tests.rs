@@ -14,7 +14,7 @@ use super::super::cursor::Keyset;
 use super::super::engine::{Synced, V040_RESYNC_KEY, known_changes};
 use super::super::fake::{Host, tid};
 use super::super::serve::Page;
-use super::super::takedown::{Removal, withhold, withhold_author};
+use super::super::takedown::{withhold, withhold_author};
 use super::super::{Kind, Umbrae, readers, routes};
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::serving::people;
@@ -191,7 +191,7 @@ async fn reposts_are_held_in_their_subjects_space() {
     assert_eq!(w.checked(&w.uri(ERIN, REPOST, 201)).await, "invalid", "a subject in another space");
     assert_eq!(w.checked(&w.uri(ERIN, REPOST, 202)).await, "invalid", "a public subject");
     // An author takedown withholds the repost: value emptied, subject nulled.
-    assert!(withhold_author(&w.u.pool, Removal::for_lane(), ERIN).await.expect("withhold") >= 1);
+    assert!(withhold_author(&w.u.pool, ERIN).await.expect("withhold") >= 1);
     let (checked, value, parent): (String, Vec<u8>, Option<String>) =
         sqlx::query_as("SELECT checked, value, reply_parent FROM private_space_records WHERE uri = $1").bind(&r200).fetch_one(&w.u.pool).await.expect("row");
     assert_eq!((checked.as_str(), value.is_empty(), parent), ("withheld", true, None));
@@ -277,7 +277,7 @@ async fn repost_counts_and_feed_items() {
     assert_eq!(w.view(ALICE, &w.b1).await.expect("v")["repostCount"], 2);
     assert!(!w.feed(ALICE, None, 30).await.iter().any(|(_, r)| *r == e201));
     // A withheld subject, then a deleted one: no repost item stays.
-    withhold(&w.u.pool, Removal::for_lane(), &w.b1).await.expect("withhold");
+    withhold(&w.u.pool, &w.b1).await.expect("withhold");
     assert!(w.feed(ALICE, None, 30).await.iter().all(|(p, _)| *p != w.b1));
     w.host.delete(&w.g, BOB, POST, &tid(100));
     w.sync().await;
@@ -340,7 +340,7 @@ async fn quote_embeds_and_counts() {
     assert_eq!(collapsed["embed"]["record"]["$type"], "app.bsky.embed.record#viewRecord");
     exec(&w.u.pool, "DELETE FROM labels").await;
     // Withheld: viewNotFound.
-    withhold(&w.u.pool, Removal::for_lane(), &w.b1).await.expect("withhold");
+    withhold(&w.u.pool, &w.b1).await.expect("withhold");
     assert!(not_found(&w.view(ALICE, &q(300)).await.expect("v"), &w.b1));
     // One level: a quote of a quote carries no embed inside its viewRecord.
     w.host.put(&w.g, BOB, POST, &tid(306), &quote("quote of a quote", &q(302), &w.b1c));
@@ -384,7 +384,7 @@ async fn repost_and_quote_notifications() {
     }
     assert_eq!(w.unread(BOB).await, 3);
     // The subject withheld: the reply, quote and repost go; the mentions stay.
-    withhold(&w.u.pool, Removal::for_lane(), &w.b1).await.expect("withhold");
+    withhold(&w.u.pool, &w.b1).await.expect("withhold");
     let mut got = w.notes(BOB).await;
     got.sort();
     assert_eq!(got, vec![("mention".to_string(), a402.clone()), ("mention".to_string(), e403.clone())]);

@@ -534,7 +534,7 @@ fn timeline_excluded() -> String {
        WHERE m.viewer_did = $1 AND m.scope IN ('reposts', 'reposts_and_quotes')), \
      qm AS MATERIALIZED (SELECT d.id FROM mutes m JOIN dids d ON d.did = m.subject_did \
        WHERE m.viewer_did = $1 AND m.scope IN ('quotes', 'reposts_and_quotes'))",
-        follows = crate::private_tier::subscriber_follows("$1", "i.subject_did"),
+        follows = crate::private_contract::sql::subscriber_follows("$1", "i.subject_did"),
     )
 }
 

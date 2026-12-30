@@ -23,8 +23,9 @@ COPY horizon-prism-rs/ ./
 COPY lexicons/ /lexicons/
 
 # Private-table source check: private tables may only be named under
-# src/private_tier/, and the system accounts' tables only under
-# src/system_accounts/. Any other source file naming one fails the build.
+# src/private_tier/ and src/private_contract/, and the system accounts'
+# tables only under src/system_accounts/. Any other source file naming one
+# fails the build.
 RUN sh scripts/check-private-tables.sh
 
 # A deploy image never carries the stand-in exception: no cargo config or

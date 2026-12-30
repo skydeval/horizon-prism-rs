@@ -10,7 +10,8 @@ use super::*;
 use crate::aggregations::ScopeSets;
 use crate::config::ScopePolicy;
 use crate::firehose::writer::{Action, ApplyOptions, RawOp, WriteSource, Writer};
-use crate::private_tier::{DisabledPrivateTier, KryphocronPrivateTier, test_rows};
+use crate::private_contract::DisabledPrivateTier;
+use crate::private_tier::{KryphocronPrivateTier, test_rows};
 use crate::test_support::{TestDb, fresh_db, hooks};
 
 const M: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";

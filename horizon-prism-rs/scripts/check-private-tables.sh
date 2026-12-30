@@ -1,7 +1,8 @@
 #!/bin/sh
-# Private-tier tables may only be named under src/private_tier/, and the
-# system accounts' tables only under src/system_accounts/. The names are read
-# from the migrations, so a new table is covered as soon as it exists.
+# Private-tier tables may only be named under src/private_tier/ and
+# src/private_contract/, and the system accounts' tables only under
+# src/system_accounts/. The names are read from the migrations, so a new
+# table is covered as soon as it exists.
 #
 # The match is on substrings of any identifier: no config key, function,
 # metric, index or test elsewhere in src/ may contain one of the names.
@@ -13,6 +14,7 @@ set -eu
 fail() { echo "private-table check: $1"; exit 1; }
 
 test -d src/private_tier || fail "no src/private_tier"
+test -d src/private_contract || fail "no src/private_contract"
 test -d src/system_accounts || fail "no src/system_accounts"
 test -d migrations || fail "no migrations"
 
@@ -33,8 +35,8 @@ refs() {
 }
 
 refs -f "$tmp/names"
-leaks="$(grep -v '^src/private_tier/' "$tmp/refs" || true)"
-[ -z "$leaks" ] || { echo "$leaks"; fail "private-tier table named outside src/private_tier/"; }
+leaks="$(grep -vE '^src/private_(tier|contract)/' "$tmp/refs" || true)"
+[ -z "$leaks" ] || { echo "$leaks"; fail "private-tier table named outside src/private_tier/ and src/private_contract/"; }
 
 refs -e sysacct_
 leaks="$(grep -v '^src/system_accounts/' "$tmp/refs" || true)"

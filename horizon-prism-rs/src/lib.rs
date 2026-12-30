@@ -42,6 +42,7 @@ pub mod microcosm;
 pub mod moderation;
 pub mod net;
 pub mod plural;
+pub mod private_contract;
 pub mod private_tier;
 pub mod public_page;
 pub mod refract;

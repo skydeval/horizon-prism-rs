@@ -23,7 +23,7 @@ use crate::firehose::tier::CopyTier;
 use crate::firehose::writer::{Action, ApplyOptions, RawOp, WriteSource, Writer};
 use crate::indexing::public_mode::{Phase, Transition, now};
 use crate::indexing::{PublicIndexing, PublicModeSettings, ScopeValue};
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_contract::DisabledPrivateTier;
 use crate::test_support::fresh_db;
 
 const MEMBER: &str = "did:plc:example2memberaaaaaaaaaa";

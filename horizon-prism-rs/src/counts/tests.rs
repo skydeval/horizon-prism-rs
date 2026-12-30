@@ -311,7 +311,7 @@ async fn eight_lanes_on_one_hot_post_wait_on_no_lock() {
         let mut guard = scope.write_guard().await;
         scope.set_public(&mut guard, crate::indexing::PublicState { mode: crate::indexing::PublicMode::On, breadth: crate::indexing::Breadth::Full, generation: 1, ..crate::indexing::PublicState::default() });
     }
-    let writer = Writer::new(p.clone(), scope, Arc::new(crate::private_tier::DisabledPrivateTier)).with_bulk_arm(true);
+    let writer = Writer::new(p.clone(), scope, Arc::new(crate::private_contract::DisabledPrivateTier)).with_bulk_arm(true);
     let folder = Folder::new(p.clone(), &crate::config::CountsConfig::default(), Arc::new(FoldStatus::default())).spawn();
     let options = ApplyOptions { advance_applied_rev: true, dead_letter_readiness: true, attempts: 2, live: true, subscription_rules: true, source: WriteSource::Firehose };
     let tid = |n: i64| crate::thread_outline::ops::tid_string(1_700_000_000_000_000 + n);

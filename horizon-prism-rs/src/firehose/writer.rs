@@ -33,7 +33,7 @@ use crate::db::records;
 use crate::db::tombstones::{self, Put};
 use crate::db::locks::{lock_dids_shared, lock_uris, uri_author};
 use crate::hydration::normalize::is_private_uri;
-use crate::private_tier::{IngestError, PrivateDelete, PrivateOp, PrivateTier, PublicNotify, QuoteRef};
+use crate::private_contract::{IngestError, PrivateDelete, PrivateOp, PrivateTier, PublicNotify, QuoteRef};
 use crate::subscriptions::applier::Applier;
 use crate::subscriptions::copy;
 use crate::subscriptions::fetch::{NSID_LIST, NSID_LISTITEM};
@@ -1327,11 +1327,13 @@ impl Writer {
         // idempotent, so a commit applied again keeps each first sighting.
         for p in &preps {
             if !sets.takedowns.refuses(p.item.repo) {
-                crate::private_tier::polls::observe_public_votes(&self.pool, p.item.repo, p.item.ops, now)
+                self.private
+                    .observe_public_votes(&self.pool, p.item.repo, p.item.ops, now)
                     .await
                     .map_err(|e| Transient::new(format!("public poll votes: {e}")))?;
                 // Public posts' links to their own poll records.
-                crate::private_tier::poll_notices::observe_links(&self.pool, p.item.repo, p.item.ops)
+                self.private
+                    .observe_poll_links(&self.pool, p.item.repo, p.item.ops)
                     .await
                     .map_err(|e| Transient::new(format!("poll links: {e}")))?;
             }
@@ -1583,7 +1585,7 @@ impl Writer {
             return None;
         }
         // Public poll votes are always kept.
-        if ops.iter().any(|op| op.collection == crate::private_tier::polls::NSID_VOTE) {
+        if ops.iter().any(|op| op.collection == crate::private_contract::NSID_VOTE) {
             return None;
         }
         let prepared: Vec<Prepared> = ops.iter().map(|op| prepare(repo, op, now)).collect();
@@ -1764,7 +1766,7 @@ impl Writer {
         // may change its owner rows (private-audiences design §11). The
         // later takes inside `ingest` re-enter it.
         if p.owner_rows {
-            crate::private_tier::owners::lock(&mut *tx, repo).await?;
+            self.private.lock_owner(&mut *tx, repo).await?;
             #[cfg(any(test, feature = "testing"))]
             crate::test_support::hooks::pause_in(crate::test_support::hooks::WRITER_AFTER_OWNER_LOCK, &self.pool, repo).await;
         }
@@ -2293,7 +2295,7 @@ impl Writer {
                 OpTarget::GrowOnly(..) | OpTarget::RejectedFollow(..) | OpTarget::RootGate(..) => false,
             };
             if private {
-                crate::private_tier::gauges::note_event();
+                self.private.note_event();
             }
         }
         let mut last_error = String::new();
@@ -3026,8 +3028,8 @@ impl Writer {
         // the write guard, so a task that applies its report late cannot
         // undo a newer one (private-audiences design §11); the report when
         // the read fails.
-        let report = crate::private_tier::Applied { changed: false, owners_joined: eff.owners_joined, owners_left: eff.owners_left };
-        crate::private_tier::audiences::settle_owner_set(&self.scope, &self.pool, &report).await;
+        let report = crate::private_contract::Applied { changed: false, owners_joined: eff.owners_joined, owners_left: eff.owners_left };
+        self.private.settle_owner_set(&self.scope, &self.pool, &report).await;
         let Some(m) = eff.member_follow_removed else {
             return;
         };
@@ -5541,7 +5543,7 @@ mod tests {
         use crate::config::ScopePolicy;
         use crate::db::locks::lock_did_exclusive;
         use crate::indexing::{PublicMode, PublicState};
-        use crate::private_tier::DisabledPrivateTier;
+        use crate::private_contract::DisabledPrivateTier;
         use crate::test_support::fresh_db;
 
         const AUTHOR: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";

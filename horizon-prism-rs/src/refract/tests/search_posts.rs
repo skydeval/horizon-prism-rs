@@ -10,7 +10,7 @@ use crate::firehose::writer::{Action, ApplyOptions, RawOp, WriteSource, Writer};
 use crate::hydration::search::PostSearchParams;
 use crate::hydration::testing::{actor, exec, hydrator};
 use crate::hydration::{Hydrator, Viewer};
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_contract::DisabledPrivateTier;
 use crate::test_support::fresh_db;
 use crate::xrpc::pools::Requester;
 

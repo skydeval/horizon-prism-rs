@@ -24,6 +24,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
@@ -88,7 +89,7 @@ impl Standing {
 /// # Errors
 ///
 /// Database errors.
-pub async fn refill_account(tx: &mut sqlx::PgConnection, private: &dyn crate::private_tier::PrivateTier, did: &str, standing: Standing, sync_min_interval_secs: u32) -> Result<(), sqlx::Error> {
+pub async fn refill_account(tx: &mut sqlx::PgConnection, private: &dyn crate::private_contract::PrivateTier, did: &str, standing: Standing, sync_min_interval_secs: u32) -> Result<(), sqlx::Error> {
     if standing.member || standing.owner {
         clear_readiness(&mut *tx, private, did).await?;
     }
@@ -105,15 +106,50 @@ pub async fn refill_account(tx: &mut sqlx::PgConnection, private: &dyn crate::pr
     Ok(())
 }
 
-/// After a refill commits: the plural fill made due, and the account's
-/// Umbrae posts come back from state at their spaces' next syncs.
+/// A token only this worker makes, for a subject it is removing.
+pub struct Removal(());
+
+/// How a hidden post's restore stands, for the takedown lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restore {
+    /// The row is a post again.
+    Found,
+    /// Not held after the refetch, or its space is gone.
+    NotFound,
+    /// The space has no live credential (or Umbrae is off): wait.
+    Waiting,
+    /// A sync was queued; look again.
+    Queued,
+}
+
+/// What the worker asks of Umbrae's records. The worker takes it as a
+/// required argument, and nothing implements it as doing nothing: a
+/// takedown withholds them whether or not Umbrae runs.
+#[async_trait]
+pub trait HiddenTakedowns: Send + Sync {
+    /// Withhold the Umbrae record at `uri`, whatever space holds it: how
+    /// many rows.
+    async fn withhold(&self, removal: Removal, uri: &str) -> Result<u64, sqlx::Error>;
+
+    /// Withhold every post, like, repost and profile by `did`, in every
+    /// space: how many rows.
+    async fn withhold_author(&self, removal: Removal, did: &str) -> Result<u64, sqlx::Error>;
+
+    /// Whether the Umbrae record at `uri` is held as itself again.
+    async fn restore_state(&self, uri: &str) -> Result<Restore, sqlx::Error>;
+
+    /// `did`'s takedown ended: its spaces sync, which restores its rows.
+    async fn restore_author(&self, did: &str) -> Result<(), sqlx::Error>;
+}
+
+/// After a refill commits: the plural fill made due.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub(crate) async fn refill_after(pool: &PgPool, umbrae: Option<&crate::private_tier::umbrae::Umbrae>, did: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn refill_after(pool: &PgPool, did: &str) -> Result<(), sqlx::Error> {
     let _ = crate::plural::fill::account_event(pool, did).await?;
-    crate::private_tier::umbrae::takedown::restore_author(pool, umbrae, did).await
+    Ok(())
 }
 
 /// One row in work.
@@ -138,8 +174,8 @@ pub struct TakedownWorker {
     copies: Arc<Copies>,
     wake: Wake,
     settings: Settings,
-    /// Umbrae, while it runs: hidden posts' restores sync their spaces.
-    umbrae: Arc<std::sync::OnceLock<Arc<crate::private_tier::umbrae::Umbrae>>>,
+    /// Umbrae's records, withheld and restored.
+    hidden: Arc<dyn HiddenTakedowns>,
 }
 
 /// `last_answer` of a hidden post's restore waiting on Umbrae: a space
@@ -165,7 +201,7 @@ fn parts(uri: &str) -> Option<(&str, &str, &str)> {
 
 impl TakedownWorker {
     #[must_use]
-    pub fn new(pool: PgPool, writer: Writer, purger: Purger, source: Arc<dyn BackfillSource>, reconciler: &super::takedowns::Reconciler, settings: Settings) -> Self {
+    pub fn new(pool: PgPool, writer: Writer, purger: Purger, source: Arc<dyn BackfillSource>, reconciler: &super::takedowns::Reconciler, hidden: Arc<dyn HiddenTakedowns>, settings: Settings) -> Self {
         Self {
             pool,
             writer,
@@ -175,15 +211,8 @@ impl TakedownWorker {
             copies: Arc::clone(reconciler.copies()),
             wake: reconciler.wake().clone(),
             settings,
-            umbrae: Arc::default(),
+            hidden,
         }
-    }
-
-    /// Hidden posts' restores sync their spaces through `umbrae`.
-    #[must_use]
-    pub(crate) fn with_umbrae(mut self, umbrae: Arc<std::sync::OnceLock<Arc<crate::private_tier::umbrae::Umbrae>>>) -> Self {
-        self.umbrae = umbrae;
-        self
     }
 
     /// Delete the dead letters a takedown names from `stream`.
@@ -285,9 +314,8 @@ impl TakedownWorker {
 
     async fn remove_uri(&self, row: &Row) -> Result<(), String> {
         // A hidden post or repost: its row withheld in the private tier.
-        if crate::private_tier::umbrae::duty::hidden_record(&row.subject).is_some() {
-            use crate::private_tier::umbrae::takedown::{Removal, withhold};
-            withhold(&self.pool, Removal::for_lane(), &row.subject).await.map_err(|e| e.to_string())?;
+        if crate::private_contract::uri::hidden_record(&row.subject).is_some() {
+            self.hidden.withhold(Removal(()), &row.subject).await.map_err(|e| e.to_string())?;
             return self.finish_active(row).await;
         }
         let Some((repo, collection, rkey)) = parts(&row.subject) else {
@@ -312,10 +340,7 @@ impl TakedownWorker {
 
     async fn remove_did(&self, row: &Row) -> Result<(), String> {
         self.purger.purge_waiting(&row.subject, PurgeKind::TakenDown).await.map_err(|e| e.to_string())?;
-        {
-            use crate::private_tier::umbrae::takedown::{Removal, withhold_author};
-            withhold_author(&self.pool, Removal::for_lane(), &row.subject).await.map_err(|e| e.to_string())?;
-        }
+        self.hidden.withhold_author(Removal(()), &row.subject).await.map_err(|e| e.to_string())?;
         self.forget_outside(&row.subject).await?;
         self.finish_active(row).await
     }
@@ -377,7 +402,7 @@ impl TakedownWorker {
     }
 
     async fn restore_uri(&self, row: &Row) -> Result<(), String> {
-        if crate::private_tier::umbrae::duty::hidden_record(&row.subject).is_some() {
+        if crate::private_contract::uri::hidden_record(&row.subject).is_some() {
             return self.restore_hidden(row).await;
         }
         let Some((repo, collection, rkey)) = parts(&row.subject) else {
@@ -420,11 +445,10 @@ impl TakedownWorker {
     /// no live credential (or Umbrae off) parked an hour, its not-found
     /// window restarted; otherwise the not-found wait applies.
     async fn restore_hidden(&self, row: &Row) -> Result<(), String> {
-        use crate::private_tier::umbrae::takedown::{Restore, restore_state};
         if self.writer.scope().read_guard().await.takedowns.refuses(&row.subject) {
             return self.finish(row, "uri", "refused", RestoreAnswer::Transient, None).await;
         }
-        let state = restore_state(&self.pool, self.umbrae.get().map(AsRef::as_ref), &row.subject).await.map_err(|e| e.to_string())?;
+        let state = self.hidden.restore_state(&row.subject).await.map_err(|e| e.to_string())?;
         let fetched = match state {
             Restore::Found => Fetched::Found,
             Restore::Waiting => {
@@ -493,7 +517,8 @@ impl TakedownWorker {
         let finished = run.await.map_err(|e| e.to_string())?;
         if finished {
             metrics::counter!(METRIC_RESTORES, "kind" => "did", "outcome" => "restored").increment(1);
-            refill_after(&self.pool, self.umbrae.get().map(AsRef::as_ref), did).await.map_err(|e| e.to_string())?;
+            refill_after(&self.pool, did).await.map_err(|e| e.to_string())?;
+            self.hidden.restore_author(did).await.map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -533,7 +558,7 @@ impl TakedownWorker {
                             crate::firehose::writer::delete_post_gates(&mut tx, author, rkey).await?;
                         }
                     }
-                    Some(NSID_POST_PRIVATE) => crate::private_tier::ingest::delete_canonical_gates(&mut tx, post).await?,
+                    Some(NSID_POST_PRIVATE) => self.writer.private().delete_post_gates(&mut tx, post).await?,
                     _ => {}
                 }
             }

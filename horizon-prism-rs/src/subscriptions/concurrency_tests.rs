@@ -24,7 +24,7 @@ use super::{retryable, retrying};
 use crate::aggregations::{PurgeKind, Purger, ScopeSets, ScopeState};
 use crate::config::ScopePolicy;
 use crate::firehose::backfill::ListedRecord;
-use crate::private_tier::DisabledPrivateTier;
+use crate::private_contract::DisabledPrivateTier;
 use crate::test_support::{fresh_db, holds_advisory, hooks, idle_in_transaction_pid, locked_relations, waits_on_lock};
 
 const BUDGET: Budget = Budget { max_references: 5, max_owners: 5 };
