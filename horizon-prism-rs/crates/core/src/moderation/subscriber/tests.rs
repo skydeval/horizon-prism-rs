@@ -414,6 +414,7 @@ async fn a_restarted_sequence_replays_a_new_generation() {
     assert_eq!(enforced(p, Y).await, ["!takedown"], "the old rows enforce until the tip");
     assert_eq!(enforced(p, X).await, ["!takedown"], "in force throughout");
     until("the tip", || async { !stored(p).await.replaying }).await;
+    until("the hand-on", || async { !run.seen.calls().is_empty() }).await;
     assert_eq!(row(p, Y, "!takedown").await, None, "not issued again: dropped");
     assert_eq!(row(p, &post_of(Y), "!hide").await, None);
     assert_eq!(enforced(p, X).await, ["!takedown"]);
@@ -449,6 +450,7 @@ async fn a_replay_tip_by_its_high_seq_or_by_a_recent_label() {
         stream.then(replay.into_iter().map(Step::Frame).collect());
         let run = start(p, &docs, Arc::clone(&stream), slow);
         until(case, || async { stored(p).await.generation == 1 && !stored(p).await.replaying }).await;
+        until(case, || async { !run.seen.calls().is_empty() }).await;
         assert_eq!(row(p, Y, "!takedown").await, None, "{case}");
         assert_eq!(run.seen.calls().len(), 1, "{case}");
         drop(run);
@@ -671,6 +673,7 @@ async fn a_replay_survives_a_restart() {
     again.then(vec![Step::Frame(labels_frame(2, vec![label(&kp, Z, "!hide", false, OLD)]))]);
     let run = start(p, &docs, Arc::clone(&again), fast());
     until("the resumed replay's tip", || async { !stored(p).await.replaying }).await;
+    until("the hand-on", || async { !run.seen.calls().is_empty() }).await;
     assert!(again.urls()[0].ends_with("cursor=1"));
     assert_eq!(row(p, Y, "!takedown").await, None, "dropped at the tip");
     assert_eq!(run.seen.calls().iter().flat_map(|c| c.1.clone()).collect::<Vec<_>>(), [Y.to_string()]);

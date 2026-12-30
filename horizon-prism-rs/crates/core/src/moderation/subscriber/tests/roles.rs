@@ -281,6 +281,7 @@ async fn a_replay_resumed_above_zero_ends_by_silence() {
     let stream = Arc::new(Stream::default());
     let run = start(p, &docs, Arc::clone(&stream), fast());
     until("the tip", || async { !stored(p).await.replaying }).await;
+    until("the hand-on", || async { !run.seen.calls().is_empty() }).await;
     assert!(Instant::now() - stream.opened()[0] >= fast().idle - Duration::from_millis(30));
     assert_eq!(row(p, Y, "!takedown").await, None, "the older generation's row is dropped");
     assert!(row(p, X, "!takedown").await.is_some());
@@ -312,7 +313,7 @@ async fn a_restart_mid_run_waits_for_its_own_first_frame() {
     let run = start(p, &docs, Arc::clone(&stream), fast());
     until("the older generation's head", || async { run.seen.calls().len() == 1 }).await;
     assert_eq!(status(&run).behind_since, None);
-    until("the restart", || async { stored(p).await.generation == 1 }).await;
+    until("the restart", || async { status(&run).generation == 1 }).await;
     assert!(status(&run).behind_since.is_some(), "behind from the restart");
     until("the replay's connection", || async { stream.opened().len() >= 2 }).await;
     let open = stream.opened()[1];
@@ -322,6 +323,7 @@ async fn a_restart_mid_run_waits_for_its_own_first_frame() {
     assert_eq!(row(p, X, "!takedown").await.map(|r| r.2), Some(0));
     assert_eq!(run.seen.calls().len(), 1, "no takedown handed on");
     until("the replay's tip", || async { !stored(p).await.replaying }).await;
+    until("the hand-on", || async { run.seen.calls().len() == 2 }).await;
     assert!(Instant::now() - open >= quiet + idle - Duration::from_millis(50));
     assert_eq!(row(p, Y, "!takedown").await, None);
     assert_eq!(row(p, X, "!takedown").await.map(|r| r.2), Some(1));
@@ -435,6 +437,7 @@ async fn a_move_reads_the_stream_again_under_the_new_role() {
     stream.then(vec![Step::Frame(labels_frame(1, vec![label(&kp, &kpost(Z), "!takedown", false, OLD), label(&kp, X, "!takedown", false, OLD)]))]);
     let run = start_as(p, &docs, Arc::clone(&stream), fast(), Role::Kryphocron);
     until("the replay's tip", || async { !stored(p).await.replaying }).await;
+    until("the hand-on", || async { !run.seen.calls().is_empty() }).await;
     assert!(stream.urls()[0].ends_with("cursor=0"));
     assert_eq!(row(p, X, "!takedown").await, None);
     assert_eq!(row(p, &kpost(Y), "!takedown").await, None, "not issued again");
