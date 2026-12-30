@@ -14,6 +14,8 @@
 pub mod health;
 #[cfg(all(test, feature = "standin-hosts"))]
 mod standin_tests;
+#[cfg(test)]
+mod startup_tests;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

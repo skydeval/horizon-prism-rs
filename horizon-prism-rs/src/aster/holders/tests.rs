@@ -190,38 +190,6 @@ fn an_answer_is_checked() {
     assert!(matches!(read_answer(error(503, "Unavailable", "x"), C), Read::Failed(_)));
 }
 
-/// Health: fine without a label service and while the list reads well; a
-/// note before the first read, while it is not served, and for a fresh
-/// failure; a warning after an hour of failures, `not_served` excepted.
-#[test]
-fn the_health_check_follows_the_reads() {
-    use crate::admin::health::{Level, reveal_holders_check};
-
-    let now = Utc::now();
-    let check = |h: &RevealHolders| reveal_holders_check(Some(h), now);
-    let kept = |outcome: &str, read: bool, since: Option<DateTime<Utc>>| Kept {
-        service: C.into(),
-        holders: vec![H1.into()],
-        twin: None,
-        updated_at: None,
-        fetched_at: read.then_some(now),
-        checked_at: Some(now),
-        outcome: outcome.into(),
-        failing_since: since,
-    };
-    let long = Some(now - chrono::TimeDelta::hours(2));
-    let fresh = Some(now - chrono::TimeDelta::minutes(10));
-    assert_eq!(check(&RevealHolders::default()).level, Level::Ok);
-    let unread = check(&RevealHolders::new(Some(C), None));
-    assert!(unread.level == Level::Info && unread.text.contains("it grants nobody"), "{unread:?}");
-    assert_eq!(check(&RevealHolders::new(Some(C), Some(kept(outcome::OK, true, None)))).level, Level::Ok);
-    let not_served = check(&RevealHolders::new(Some(C), Some(kept(outcome::NOT_SERVED, false, long))));
-    assert!(not_served.level == Level::Info && not_served.text.contains("it grants nobody"), "{not_served:?}");
-    let failing = check(&RevealHolders::new(Some(C), Some(kept(outcome::REFUSED, true, long))));
-    assert!(failing.level == Level::Amber && failing.text.contains("the last list read is used"), "{failing:?}");
-    assert_eq!(check(&RevealHolders::new(Some(C), Some(kept(outcome::FAILED, true, fresh)))).level, Level::Info);
-}
-
 /// Each source grants on its own. With a label service: one in its copy
 /// is granted (cairn), one in neither is not. A copy kept without a label
 /// service grants nobody. An Umbrae labeler group's list grants after the

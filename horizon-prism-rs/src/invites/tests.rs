@@ -518,7 +518,6 @@ async fn auto_pull_and_its_actor() {
     assert_eq!(disabled(&t).await, (true, true), "pulled");
     let by: Option<String> = sqlx::query_scalar("SELECT requested_by FROM admin_commands WHERE command = 'invites disable'").fetch_one(&t.pool).await.expect("audit");
     assert_eq!(by.as_deref(), Some(SYSTEM_AUTO));
-    assert_eq!(crate::admin::operators::Actor::from_requested_by(by), crate::admin::operators::Actor::System(SYSTEM_AUTO.to_string()));
     assert_eq!(t.count("SELECT count(*) FROM member_invite_actions WHERE kind = 'auto_disabled'").await, 1);
     // On again: the baseline is 2, so a third is needed before the next pull.
     assert!(bank::set_disabled(&t.pool, A, false, "cli").await.expect("enable"));

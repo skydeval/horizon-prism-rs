@@ -515,17 +515,9 @@ async fn tdm4_untracked_cap_and_levels() {
 /// T-DM5: under the fallback the oracles' `last_synced_at` is the oldest
 /// head time of the repos the read depends on: with `head_max_age_secs`
 /// above the bound, a read whose oldest head is past the bound is
-/// `bind_denied`, one whose heads are all within it a hit. The startup
-/// warning names the setting.
+/// `bind_denied`, one whose heads are all within it a hit.
 #[tokio::test]
 async fn tdm5_bind_freshness() {
-    assert!(!crate::serve::warn_head_fallback_bound(&crate::config::FileConfig::default()));
-    let mut file = crate::config::FileConfig::default();
-    file.sync.head_max_age_secs = 600;
-    assert!(crate::serve::warn_head_fallback_bound(&file));
-    file.private_read.head_fallback = false;
-    assert!(!crate::serve::warn_head_fallback_bound(&file));
-
     let Some(mut w) = Walk::new_in("dm5-bind", PublicMode::On, Layout::SamePds, Some("followers"), &[], &[], Arc::new(NoHeads)).await else {
         return;
     };

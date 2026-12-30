@@ -277,6 +277,13 @@ pub async fn host_remove(pool: &PgPool, pattern: &str) -> Result<Value, Result<S
 mod tests {
     use super::*;
 
+    /// What Prism does by itself is recorded as its own, not a person's.
+    #[test]
+    fn an_automatic_pause_is_the_systems() {
+        let by = crate::invites::SYSTEM_AUTO;
+        assert_eq!(Actor::from_requested_by(Some(by.to_string())), Actor::System(by.to_string()));
+    }
+
     /// T-A5: `*.example.com` matches one or more labels before the suffix,
     /// never the bare suffix or a look-alike; matching ignores case and the
     /// endpoint's port.

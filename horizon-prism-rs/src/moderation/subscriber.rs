@@ -267,7 +267,9 @@ pub struct SourceStatus {
 }
 
 impl SourceStatus {
-    fn new(did: &str, role: Role) -> Self {
+    /// Not connected yet.
+    #[must_use]
+    pub fn new(did: &str, role: Role) -> Self {
         let now = Utc::now();
         Self {
             did: did.to_string(),

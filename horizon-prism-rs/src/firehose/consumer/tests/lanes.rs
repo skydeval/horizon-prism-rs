@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::super::*;
-use super::live::{Fixture, Options, drive, recorder};
+use super::super::testing::{Fixture, Options, drive, recorder};
 use super::rendered;
 use crate::config::Dedupe;
 use crate::test_support::{hooks, posts};
@@ -536,7 +536,7 @@ async fn full_sheds_a_strangers_quiet_like_and_never_a_members_commit() {
     let like = json!({"repo": STRANGER, "rev": "3kaaaaaaaaab2", "_relay": BSKY, "time": chrono::Utc::now().to_rfc3339(), "ops": [{"action": "create", "path": "app.bsky.feed.like/3kaaaaaaaaab2", "cid": "bafyop",
         "record": {"$type": "app.bsky.feed.like", "subject": {"uri": format!("at://{OTHER}/app.bsky.feed.post/3kaaaaaaaaaa2"), "cid": "bafyop"}, "createdAt": chrono::Utc::now().to_rfc3339()}}]});
     f.add(&[("type", "commit".to_string()), ("data", like.to_string()), ("seq", "1".to_string())], None).await;
-    f.add(&post_commit(super::live::MEMBER, "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
+    f.add(&post_commit(super::super::testing::MEMBER, "3kaaaaaaaaab2", "3kaaaaaaaaab2", BSKY), None).await;
     let (c, _) = f.consumer().await;
     let mut c = c.with_shedding(true, Duration::from_secs(600));
     let behind = crate::firehose::projection::Projection { at: Instant::now(), input_per_sec: 1000.0, processed_per_sec: 400.0, lag: 900_000, pending: 0, length: 1_000_000, time_to_trim: Some(120.0) };
@@ -547,7 +547,7 @@ async fn full_sheds_a_strangers_quiet_like_and_never_a_members_commit() {
     let p = &pool;
     let likes: i64 = sqlx::query_scalar("SELECT count(*) FROM likes").fetch_one(p).await.expect("likes");
     assert_eq!(likes, 0, "the stranger's like was shed");
-    assert!(posts::stored(p, &post_uri(super::live::MEMBER, "3kaaaaaaaaab2")).await, "the member's post applied");
+    assert!(posts::stored(p, &post_uri(super::super::testing::MEMBER, "3kaaaaaaaaab2")).await, "the member's post applied");
     assert_eq!(rendered(&handle, METRIC_SHED, &["relay=\"bsky\""]), Some(1.0));
     let gap: i64 = sqlx::query_scalar("SELECT count(*) FROM full_gaps WHERE kind = 'shed' AND blocking AND resolved_at IS NULL").fetch_one(p).await.expect("gap");
     assert_eq!(gap, 1);
@@ -557,7 +557,7 @@ async fn full_sheds_a_strangers_quiet_like_and_never_a_members_commit() {
     assert_eq!(pending(&mut f).await, 0);
     // Caught up: the next batch stops shedding and the gap resolves.
     c.test.projection = Some(crate::firehose::projection::Projection { lag: 0, time_to_trim: None, ..behind });
-    f.add(&post_commit(super::live::MEMBER, "3kaaaaaaaaab3", "3kaaaaaaaaab3", BSKY), None).await;
+    f.add(&post_commit(super::super::testing::MEMBER, "3kaaaaaaaaab3", "3kaaaaaaaaab3", BSKY), None).await;
     assert!(c.run_until(|c| c.throughput.processed >= 3, Duration::from_secs(10)).await);
     let open: i64 = sqlx::query_scalar("SELECT count(*) FROM full_gaps WHERE kind = 'shed' AND resolved_at IS NULL").fetch_one(p).await.expect("gap");
     assert_eq!(open, 0);

@@ -1,11 +1,8 @@
 //! The two roles against the stub label stream: the binding at ingest,
 //! the stream's head and the silence rules, a refused connect, a move
-//! between the lists, and the per-role Health check.
-
-use chrono::TimeDelta;
+//! between the lists.
 
 use super::*;
-use crate::admin::health::{Level, ModerationInputs, moderation_check};
 
 /// A kryphocron record of `did`.
 fn kpost(did: &str) -> String {
@@ -74,8 +71,6 @@ async fn a_public_source_drops_kryphocron_subjects() {
     let s = status(&run);
     assert_eq!((s.dropped, s.misrouted, s.rejected), (5, 5, 0));
     assert!(s.last_misrouted_at.is_some());
-    let check = moderation_check(Some(&ModerationInputs { sources: vec![s], ..ModerationInputs::default() }), Role::Public, Utc::now());
-    assert!(check.level == Level::Red && check.text.contains("sent 5 labels for subjects its list does not take"), "{check:?}");
     db.drop_db().await;
 }
 
@@ -205,8 +200,7 @@ async fn a_quiet_first_read_reaches_its_head_late() {
         assert!(Instant::now() - open >= fast().first_idle - Duration::from_millis(30));
         let s = status(&run);
         assert_eq!(s.behind_since, None);
-        let check = moderation_check(Some(&ModerationInputs { sources: vec![s], ..ModerationInputs::default() }), Role::Public, Utc::now());
-        assert_eq!(check.level, Level::Ok, "{check:?}");
+        assert_eq!((s.disconnected_since, s.last_misrouted_at), (None, None));
         drop(run);
     }
     db.drop_db().await;
@@ -496,67 +490,4 @@ async fn each_source_keeps_its_own_state() {
     until("the restart", || async { stored(p).await.generation == 1 }).await;
     assert_eq!(load_state(p, OTHER).await.expect("state"), Stored { cursor: 4, role: Role::Kryphocron, ..Stored::default() });
     db.drop_db().await;
-}
-
-/// The two Health checks: each reads only its own role's sources and
-/// overdue and failing takedowns; behind its head over 5 minutes fails, counted from
-/// when it fell behind (time disconnected included), with the kryphocron
-/// check saying what it means; a misrouted label in the last 24 hours
-/// fails.
-#[test]
-fn the_health_checks_split_by_role() {
-    let now = Utc::now();
-    let public = || SourceStatus { connection: Connection::Connected, disconnected_since: None, behind_since: None, ..SourceStatus::new(X, Role::Public) };
-    let kryphocron = || SourceStatus { connection: Connection::Connected, disconnected_since: None, behind_since: None, ..SourceStatus::new(Y, Role::Kryphocron) };
-    let inputs = |sources: Vec<SourceStatus>, overdue: i64, overdue_k: i64| ModerationInputs {
-        sources,
-        unverified_day: Some(Vec::new()),
-        overdue: Some(overdue),
-        overdue_kryphocron: Some(overdue_k),
-        failing: Some(0),
-        failing_kryphocron: Some(0),
-    };
-    let check = |sources: Vec<SourceStatus>, overdue: i64, overdue_k: i64, role: Role| moderation_check(Some(&inputs(sources, overdue, overdue_k)), role, now);
-    let ok = check(vec![public(), kryphocron()], 0, 0, Role::Kryphocron);
-    assert_eq!((ok.name, ok.level), ("Kryphocron moderation labels", Level::Ok));
-    let none = check(vec![public()], 0, 0, Role::Kryphocron);
-    assert!(none.level == Level::Ok && none.text.contains("No kryphocron moderation service is configured."), "{none:?}");
-    // Disconnected over 5 minutes: only its own role's check.
-    let away = SourceStatus { connection: Connection::Reconnecting, disconnected_since: Some(now - TimeDelta::minutes(6)), behind_since: Some(now - TimeDelta::minutes(6)), last_error: Some("HTTP error: 401 Unauthorized".into()), ..kryphocron() };
-    assert_eq!(check(vec![public(), away.clone()], 0, 0, Role::Kryphocron).level, Level::Red);
-    assert_eq!(check(vec![public(), away], 0, 0, Role::Public).level, Level::Ok);
-    // Behind 6 minutes, connected again 2 of them: red; 4 minutes: not.
-    let behind = SourceStatus { behind_since: Some(now - TimeDelta::minutes(6)), ..kryphocron() };
-    let red = check(vec![behind], 0, 0, Role::Kryphocron);
-    assert!(red.level == Level::Red && red.text.contains("has been behind for 6 minutes: a takedown it has issued may not apply yet."), "{red:?}");
-    let short = SourceStatus { behind_since: Some(now - TimeDelta::minutes(4)), ..kryphocron() };
-    assert_eq!(check(vec![short], 0, 0, Role::Kryphocron).level, Level::Ok);
-    let public_behind = SourceStatus { behind_since: Some(now - TimeDelta::minutes(6)), ..public() };
-    let red = check(vec![public_behind], 0, 0, Role::Public);
-    assert!(red.level == Level::Red && red.text.ends_with("has been behind for 6 minutes."), "{red:?}");
-    // A misrouted label within 24 hours, and not after.
-    let misrouted = SourceStatus { misrouted: 3, last_misrouted_at: Some(now - TimeDelta::hours(2)), ..public() };
-    let red = check(vec![misrouted.clone()], 0, 0, Role::Public);
-    assert!(red.level == Level::Red && red.text.contains("sent 3 labels for subjects its list does not take: check that it is in the right list."), "{red:?}");
-    let old = SourceStatus { last_misrouted_at: Some(now - TimeDelta::hours(25)), ..misrouted };
-    assert_eq!(check(vec![old], 0, 0, Role::Public).level, Level::Ok);
-    // Overdue takedowns, by subject kind.
-    assert_eq!(check(vec![public(), kryphocron()], 0, 1, Role::Kryphocron).level, Level::Red);
-    assert_eq!(check(vec![public(), kryphocron()], 0, 1, Role::Public).level, Level::Ok);
-    assert_eq!(check(vec![public(), kryphocron()], 1, 0, Role::Public).level, Level::Red);
-    // Failing takedowns, by subject kind, each with its own line.
-    let failing = |public_n: i64, kryphocron_n: i64, role: Role| {
-        moderation_check(Some(&ModerationInputs { failing: Some(public_n), failing_kryphocron: Some(kryphocron_n), ..inputs(vec![public(), kryphocron()], 0, 0) }), role, now)
-    };
-    let red = failing(0, 2, Role::Kryphocron);
-    assert!(red.level == Level::Red && red.text.contains("2 takedowns removing or restoring for over an hour failed in Prism on their latest attempt."), "{red:?}");
-    assert!(!red.text.contains("have been removing"), "{red:?}");
-    assert_eq!(red.link.map(|l| l.0), Some("/admin/labels"));
-    assert_eq!(failing(0, 2, Role::Public).level, Level::Ok);
-    let red = failing(1, 0, Role::Public);
-    assert!(red.level == Level::Red && red.text.contains("1 takedown removing or restoring for over an hour failed in Prism on its latest attempt."), "{red:?}");
-    assert_eq!(failing(1, 0, Role::Kryphocron).level, Level::Ok);
-    // A count that did not finish fails nothing.
-    let unknown = moderation_check(Some(&ModerationInputs { failing: None, failing_kryphocron: None, ..inputs(vec![public()], 0, 0) }), Role::Public, now);
-    assert_eq!(unknown.level, Level::Ok);
 }

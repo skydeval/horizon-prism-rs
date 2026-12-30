@@ -1,5 +1,4 @@
 use super::*;
-use crate::admin::settings::registry::{self, Kind};
 use crate::firehose::backfill::ListedRecord;
 use crate::test_support::fresh_db;
 
@@ -91,27 +90,6 @@ fn badges_and_resolution() {
         &mut out,
     );
     assert_eq!(out.len(), 7, "{out:?}");
-}
-
-/// The settings lines: verifiers as `did | own|foreign | stockAs |
-/// theirId=ourId,…` and badges as `id | name | #RRGGBB | description |
-/// icon URL`, both read back as written.
-#[test]
-fn setting_lines() {
-    let ctx = registry::Context::default();
-    let text = format!("{V1} | own\n{V2} | foreign | mods | staff=mods, helper=verified");
-    let v = registry::parse(&Kind::Verifiers, &text, &ctx).expect("parsed");
-    let list: Vec<TrustedVerifier> = serde_json::from_value(v.clone()).expect("list");
-    assert_eq!(list, [verifier(V1, VerifierKind::Own, DEFAULT_BADGE, &[]), verifier(V2, VerifierKind::Foreign, "mods", &[("helper", "verified"), ("staff", "mods")])]);
-    assert_eq!(registry::form_text(&Kind::Verifiers, &v), format!("{V1} | own\n{V2} | foreign | mods | helper=verified,staff=mods"));
-    for bad in [V1.to_string(), format!("{V1} | mine"), format!("{V1} | own | verified | staff"), format!("{V1} | own | verified | a=b,a=c"), "alice | own".to_string()] {
-        assert!(registry::parse(&Kind::Verifiers, &bad, &ctx).is_err(), "{bad}");
-    }
-    let b = registry::parse(&Kind::Badges, "verified | Checked | #000000\nmods | Mods | #112233 | Moderators | https://x.example/i.png", &ctx).expect("badges");
-    let list: Vec<BadgeConfig> = serde_json::from_value(b.clone()).expect("list");
-    assert_eq!((list[1].id.as_str(), list[1].color.as_str(), list[1].icon.as_str()), ("mods", "#112233", "https://x.example/i.png"));
-    assert_eq!(registry::parse(&Kind::Badges, &registry::form_text(&Kind::Badges, &b), &ctx).expect("as JSON"), b, "the box shows JSON that reads back");
-    assert!(registry::parse(&Kind::Badges, "mods | Mods | #112233 | d | https://x.example/i.png | did:plc:x", &ctx).is_err(), "no verifiers part");
 }
 
 /// Validity follows the subject's current handle (any case) and display

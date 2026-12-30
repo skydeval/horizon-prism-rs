@@ -14,10 +14,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::live::{Fixture, MEMBER, OUTSIDER, Options, drive, recorder};
-use crate::public_page::decode::Labels;
-use crate::public_page::live::{FeedSettings, PublicFeed};
-use crate::public_page::reader::{Probe, ReaderSettings};
+use super::decode::Labels;
+use super::live::{FeedSettings, PublicFeed};
+use super::reader::{Probe, ReaderSettings};
+use crate::firehose::consumer::testing::{Fixture, MEMBER, OUTSIDER, Options, drive, recorder};
 use crate::test_support::hooks;
 
 /// What one run published: `(did, entry ms − base, release tick − entry
@@ -46,7 +46,7 @@ async fn run(f: &mut Fixture, entries: &[(i64, Vec<(String, String)>)], delay_me
     let (feed, tasks) = PublicFeed::start(
         f.redis.clone(),
         &f.cfg.stream_key,
-        Labels::new(&crate::public_page::relay_hosts(&f.cfg.relay_labels)),
+        Labels::new(&super::relay_hosts(&f.cfg.relay_labels)),
         summary,
         ReaderSettings::default(),
         FeedSettings::default(),
@@ -56,11 +56,11 @@ async fn run(f: &mut Fixture, entries: &[(i64, Vec<(String, String)>)], delay_me
     tokio::time::sleep(Duration::from_millis(500)).await;
     let now = crate::thread_outline::redis_time_ms(&mut f.redis).await.expect("time");
     let base = (now / 1000 + 2) * 1000;
-    let offset = now - crate::public_page::reader::local_ms();
+    let offset = now - super::reader::local_ms();
     for (d, fl) in entries {
         let at = base + d;
         loop {
-            let redis_now = crate::public_page::reader::local_ms() + offset;
+            let redis_now = super::reader::local_ms() + offset;
             if redis_now >= at - 100 {
                 break;
             }
@@ -144,7 +144,7 @@ async fn t_p17_delivery_does_not_move_with_the_consumer() {
     let (burst, _) = run(&mut f, &blocks, false).await;
     assert_eq!(burst.0.len(), 200);
     assert!(burst.0.iter().all(|(_, ms, tick)| planned(*ms, *tick)), "{:?}", burst.0.iter().find(|(_, ms, tick)| !planned(*ms, *tick)));
-    let late = crate::test_support::series(&handle.render(), crate::public_page::live::METRIC_LATE, &[]).unwrap_or(0.0);
+    let late = crate::test_support::series(&handle.render(), super::live::METRIC_LATE, &[]).unwrap_or(0.0);
     assert!(late == 0.0, "{late} late lines");
     f.cleanup().await;
 }

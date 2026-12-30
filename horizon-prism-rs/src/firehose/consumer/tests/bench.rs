@@ -18,7 +18,7 @@ use redis::Value;
 use serde_json::json;
 
 use super::super::*;
-use super::live::{Fixture, Options, connect};
+use super::super::testing::{Fixture, Options, connect};
 use crate::firehose::stream::parse_entry;
 use crate::indexing::PublicMode;
 use crate::test_support::hooks;

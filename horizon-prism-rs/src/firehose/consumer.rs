@@ -2085,6 +2085,9 @@ fn group_field(groups: &Value, group: &str, name: &str) -> Option<Value> {
     None
 }
 
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2094,9 +2097,6 @@ mod tests {
     mod lanes;
     mod live;
     mod outline;
-    // The public page's live feed beside a running consumer (public-page
-    // design T-P17).
-    mod public_feed;
 
     fn bulk(s: &str) -> Value {
         Value::BulkString(s.as_bytes().to_vec())

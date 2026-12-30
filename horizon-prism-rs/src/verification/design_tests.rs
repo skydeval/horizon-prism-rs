@@ -6,7 +6,6 @@ use std::net::SocketAddr;
 use super::designs::{self, Imports, SHAPES};
 use super::images::{self, IconFetch};
 use super::*;
-use crate::admin::settings::registry::{self, Kind};
 use crate::config::{BadgeDesign, BadgeFill, BadgeMark, BadgeMarkKind, BadgeOutline, BadgeShape, BadgeVariant};
 use crate::test_support::fresh_db;
 
@@ -59,14 +58,6 @@ fn designs_are_validated() {
     }
     assert_eq!(problems(vec![designed_badge("mods", image)]), ["verification.badges: the default badge (verified) must be listed"]);
     assert_eq!(problems(Vec::new()), Vec::<String>::new(), "no list: the shipped default");
-
-    // As the setting reads it: JSON, the colour from the fill when left
-    // out; an unknown field or shape is refused.
-    let ctx = registry::Context::default();
-    let v = registry::parse(&Kind::Badges, r##"[{"id": "verified", "name": "V", "description": "", "design": {"shape": "seal", "fill": {"kind": "gradient", "from": "#AA0000", "to": "#0000AA", "angle": 45}}}]"##, &ctx).expect("json");
-    assert_eq!(v[0]["color"], "#AA0000");
-    assert!(registry::parse(&Kind::Badges, r#"[{"id": "verified", "design": {"shape": "blob"}}]"#, &ctx).is_err());
-    assert!(registry::parse(&Kind::Badges, r##"[{"id": "verified", "colour": "#000000"}]"##, &ctx).is_err());
 }
 
 /// Every shape but `image` has a path that draws inside its 24x24 box, and
@@ -157,18 +148,19 @@ impl IconFetch for Icons {
     }
 }
 
-/// The old one-line badges: parsed as before; the default keeps the stock
-/// look, the others become a check of their colour; an icon URL is
-/// fetched once into a stored image (on failure the badge stays a check
+/// The old one-line badges: the default keeps the stock look, the others
+/// become a check of their colour; an icon URL is fetched once into a stored image (on failure the badge stays a check
 /// and the page notes it); the designer's copy is the migrated list.
 #[tokio::test]
 async fn one_line_badges_migrate() {
-    let ctx = registry::Context::default();
-    let text = "verified | Checked | #000000\nmods | Mods | #112233 | Moderators | https://icons.example/good.svg\nstaff | Staff | #445566 | | https://icons.example/gone.png\nplain | Plain | #778899";
-    let v = registry::parse(&Kind::Badges, text, &ctx).expect("old lines");
-    let list: Vec<BadgeConfig> = serde_json::from_value(v.clone()).expect("list");
-    assert!(list.iter().all(|b| b.design.is_none()));
-    assert_eq!(list[1].icon, "https://icons.example/good.svg");
+    let old = |id: &str, name: &str, color: &str, icon: &str| BadgeConfig { id: id.into(), name: name.into(), color: color.into(), icon: icon.into(), ..BadgeConfig::default() };
+    // As the settings page reads the old lines (its own test).
+    let list = vec![
+        old("verified", "Checked", "#000000", ""),
+        old("mods", "Mods", "#112233", "https://icons.example/good.svg"),
+        old("staff", "Staff", "#445566", "https://icons.example/gone.png"),
+        old("plain", "Plain", "#778899", ""),
+    ];
 
     let none = Imports::new();
     let before = designs::designed(&list, &none);

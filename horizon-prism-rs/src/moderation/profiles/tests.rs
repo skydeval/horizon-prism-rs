@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use super::testing::{Docs, K, P, Records, key, png, twin_answer};
 use super::*;
-use crate::admin::health::{Level, definitions_check};
 use crate::firehose::backfill::ListedRecord;
 use crate::moderation::cairn::testing::{Stub, error, json as answer};
 use crate::moderation::cairn::{Answer, CallError};
@@ -179,8 +178,6 @@ async fn an_unchanged_answer_writes_nothing() {
 }
 
 /// Each failure keeps the answer and sets the outcome and `failingSince`.
-/// Health: a warning after an hour of failures, a note for a service that
-/// does not serve its profile, never a problem.
 #[tokio::test]
 async fn failures_keep_the_answer() {
     let Some(db) = fresh_db("profiles_failures").await else { return };
@@ -208,20 +205,6 @@ async fn failures_keep_the_answer() {
         assert_eq!(k.failing_since, since, "from the first failure in a row");
     }
     assert_eq!(stored(&db.pool, K).await.expect("kept").outcome, outcome::INVALID);
-
-    // Health over hand-set states.
-    let h = Profiles::new(&[(K.to_string(), Role::Kryphocron)]);
-    let failing = |word: &str, ago: i64| Kept { outcome: word.to_string(), checked_at: Some(Utc::now()), failing_since: Some(Utc::now() - TimeDelta::minutes(ago)), ..good.clone() };
-    for word in [outcome::REFUSED, outcome::FAILED, outcome::INVALID, outcome::NO_ENDPOINT] {
-        h.set_for_tests(K, failing(word, 61));
-        assert_eq!(definitions_check(Some(&h), Utc::now()).level, Level::Amber, "{word}");
-        h.set_for_tests(K, failing(word, 5));
-        assert_eq!(definitions_check(Some(&h), Utc::now()).level, Level::Info, "{word} under an hour");
-    }
-    h.set_for_tests(K, failing(outcome::NOT_SERVED, 600));
-    assert_eq!(definitions_check(Some(&h), Utc::now()).level, Level::Info);
-    h.set_for_tests(K, Kept { outcome: outcome::UNCHANGED.into(), failing_since: None, ..good.clone() });
-    assert_eq!(definitions_check(Some(&h), Utc::now()).level, Level::Ok);
     db.drop_db().await;
 }
 

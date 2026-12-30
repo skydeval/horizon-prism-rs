@@ -471,7 +471,7 @@ fn the_feature_and_the_lexicon() {
     assert_eq!(features.iter().filter(|f| **f == "private.moderationLabels").count(), 1);
     let at = |name: &str| features.iter().position(|f| *f == name).expect(name);
     assert!(at("private.moderationLabels") > at("private.audiences"));
-    let defs: Value = serde_json::from_str(crate::admin::lexicons::get("app/nearhorizon/private/defs.json").expect("defs")).expect("json");
+    let defs: Value = serde_json::from_str(&crate::test_support::repo_text("lexicons/app/nearhorizon/private/defs.json").expect("defs")).expect("json");
     let text = defs["defs"]["privatePostView"]["properties"]["labels"]["description"].as_str().expect("description");
     assert!(text.contains("kryphocron moderation services' labels other than !takedown, !suspend and !hide"), "{text}");
     assert!(text.contains("its cts is the view's indexedAt"), "{text}");

@@ -8,6 +8,10 @@ mod feed;
 mod settings_pages;
 // Health, Jobs, Problems, Blocks and Home's tiles.
 mod health_pages;
+// The Health checks over other areas' states.
+mod health_states;
+// Settings lines of the verification settings.
+mod verification_lines;
 // Stats and the fullest-disk tile.
 mod stats_pages;
 // Labels, Look up and the per-member actions.

@@ -54,8 +54,8 @@ fn hundred_and_one() -> Vec<String> {
 
 /// The lexicon's `#restoreState`.
 fn restore_state_def() -> Value {
-    let text = crate::admin::lexicons::get("tools/cairn/appview/getRestoreStates.json").expect("compiled in");
-    let v: Value = serde_json::from_str(text).expect("lexicon");
+    let text = crate::test_support::repo_text("lexicons/tools/cairn/appview/getRestoreStates.json").expect("in the repository");
+    let v: Value = serde_json::from_str(&text).expect("lexicon");
     v["defs"]["restoreState"].clone()
 }
 

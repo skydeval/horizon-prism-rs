@@ -11,7 +11,7 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use super::super::*;
-use super::live::{Fixture, Options, OUTSIDER, connect, drive};
+use super::super::testing::{Fixture, Options, OUTSIDER, connect, drive};
 use crate::config::ThreadOutlineConfig;
 use crate::firehose::classifier::NSID_POST;
 use crate::firehose::writer::{Action, RawOp};

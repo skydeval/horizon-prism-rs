@@ -52,6 +52,19 @@ pub mod noted {
     }
 }
 
+/// A file of the repository, by its path from the root: the nearest folder
+/// above this crate that has it. `None` when it isn't there, unless
+/// `HPRS_REQUIRE_REPO_TEXT=1` says it must be.
+#[must_use]
+pub fn repo_text(rel: &str) -> Option<String> {
+    let found = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().map(|d| d.join(rel)).find(|p| p.is_file());
+    if let Some(p) = found {
+        return Some(std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
+    }
+    assert!(std::env::var("HPRS_REQUIRE_REPO_TEXT").as_deref() != Ok("1"), "{rel} is not in the repository");
+    None
+}
+
 /// Reading Rust source for the checks over it.
 pub mod source {
     /// The attribute lines that keep what follows out of the binary that

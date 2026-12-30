@@ -492,17 +492,9 @@ async fn frames_skipped_dropped_or_stuck() {
     let slow_retry = Timing { backoff_first: Duration::from_millis(400), backoff_max: Duration::from_secs(1), ..fast() };
     let run = start(p, &docs, Arc::clone(&stream), slow_retry);
     until("stuck", || async { matches!(run.statuses.get(SRC).map(|s| s.connection), Some(Connection::Stuck { .. })) }).await;
-    let sources = run.statuses.all();
-    let s = sources[0].clone();
+    let s = run.statuses.all()[0].clone();
     assert_eq!(s.connection, Connection::Stuck { cursor: 3 });
     assert_eq!(s.dropped, 5, "one forged src, one oversize, three subjects");
-    let check = crate::admin::health::moderation_check(
-        Some(&crate::admin::health::ModerationInputs { sources, unverified_day: Some(Vec::new()), overdue: Some(0), overdue_kryphocron: Some(0), failing: Some(0), failing_kryphocron: Some(0) }),
-        Role::Public,
-        Utc::now(),
-    );
-    assert_eq!(check.level, crate::admin::health::Level::Red);
-    assert!(check.text.contains("stuck at cursor 3"), "{}", check.text);
     assert_eq!(rows(p).await, 2, "X's takedown and Y's hide only");
     assert_eq!(row(p, Y, "!hide").await.map(|r| r.3), Some(3));
     // Reconnecting, it asks from the same cursor and skips nothing.
@@ -738,12 +730,7 @@ async fn labels_must_verify() {
     assert!(refused);
     let status = run.statuses.get(SRC).expect("status");
     assert_eq!(status.rejected, 2);
-    let check = crate::admin::health::moderation_check(
-        Some(&crate::admin::health::ModerationInputs { sources: vec![status], unverified_day: None, overdue: None, overdue_kryphocron: None, failing: None, failing_kryphocron: None }),
-        Role::Public,
-        Utc::now(),
-    );
-    assert!(check.level == crate::admin::health::Level::Red && check.text.contains("did not verify"), "{check:?}");
+    assert!(status.last_rejected_at.is_some());
     drop(run);
 
     // A verified negation lifts it.
