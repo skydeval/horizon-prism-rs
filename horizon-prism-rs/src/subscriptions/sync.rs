@@ -417,7 +417,7 @@ async fn one_batch(pool: &PgPool, scope: &ScopeState, snap: &Snapshot, list: &Sn
     if !current(&mut tx, snap).await? {
         return Err(Stopped::Superseded);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause(crate::test_support::hooks::BATCH_HOLDS_LIST_ROW, &list.uri).await;
     let takedowns = scope.takedowns();
     write_batch(&mut tx, &takedowns, snap, list, listing, batch).await?;

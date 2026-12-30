@@ -26,7 +26,7 @@ use crate::aggregations::ScopeSets;
 use crate::appview_clients::{AppViewAuth, AppViewClient};
 use crate::config::ConstellationConfig;
 use crate::constellation::cascade::{METRIC_BUDGET_CUTOFF, METRIC_CALLS};
-use crate::constellation::routing::tests::{StubLookup, table_with_community};
+use crate::constellation::routing::testing::{StubLookup, table_with_community};
 use crate::constellation::{Cascade, DidLookup, ProfileWalk, Router as DidRouter, RoutingTable};
 use crate::microcosm::SlingshotClient;
 use crate::net::{NetClient, Transports};
@@ -386,7 +386,7 @@ async fn t5b_the_author_pass_asks_farsight_nothing() {
     };
     let p = &db.pool;
     members(p).await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     fake.blockers.lock().expect("blockers").insert(FAR.to_string());
     let mut up = FixedUpstream::default();
     up.profiles.insert(FAR.into(), remote_view(FAR, "far.remote"));
@@ -885,12 +885,12 @@ async fn t23_get_profiles_makes_one_call_and_one_farsight_lookup() {
     };
     let p = &db.pool;
     members(p).await;
-    let viewer = crate::farsight::lookup::tests::V;
+    let viewer = crate::farsight::lookup::testing::V;
     actor(p, viewer, "v.test", "V").await;
     exec(p, &format!("INSERT INTO members (did, source, ready_at) VALUES ('{viewer}', 'admin', now())")).await;
     let dids: Vec<String> = (0..10).map(far).collect();
     let (net, a) = serve(Net::named("bluesky").with(&dids)).await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     let mut s = sets();
     s.members.insert(viewer.into());
     s.scope.insert(viewer.into());
@@ -999,7 +999,7 @@ async fn t26_a_slingshot_nodes_author_takes_the_batch() {
         return;
     };
     let p = &db.pool;
-    let viewer = crate::farsight::lookup::tests::V;
+    let viewer = crate::farsight::lookup::testing::V;
     actor(p, viewer, "v.test", "V").await;
     exec(p, &format!("INSERT INTO members (did, source, ready_at) VALUES ('{viewer}', 'admin', now())")).await;
     let uri = format!("at://{FAR}/app.bsky.feed.post/3kslingshot1");
@@ -1019,7 +1019,7 @@ async fn t26_a_slingshot_nodes_author_takes_the_batch() {
         }),
     ))
     .await;
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let mut up = FixedUpstream::default();
     up.profiles.insert(FAR.into(), remote_view(FAR, "far.remote"));
     let mut s = ScopeSets::default();

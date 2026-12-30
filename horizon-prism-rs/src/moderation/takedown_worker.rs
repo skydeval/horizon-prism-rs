@@ -453,7 +453,7 @@ impl TakedownWorker {
 
     /// Whether the author's delete of a public record is remembered.
     async fn tombstone_held(&self, uri: &str) -> Result<bool, sqlx::Error> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::noted::note("takedown_tombstone_probe");
         Ok(crate::db::tombstones::tombstoned(&self.pool, &[uri.to_string()]).await?.contains(uri))
     }

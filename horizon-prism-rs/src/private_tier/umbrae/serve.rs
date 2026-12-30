@@ -1047,7 +1047,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) async fn feed(&self, viewer: &str, space: Option<&str>, limit: u32, cursor: Option<Keyset>) -> Result<Page<Keyset>, sqlx::Error> {
         self.feed_with(viewer, space, None, false, limit, cursor).await
     }

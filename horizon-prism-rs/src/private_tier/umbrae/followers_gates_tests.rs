@@ -1031,7 +1031,7 @@ async fn hidden_profile_v060_fields() {
 /// hidden posts are off.
 #[tokio::test]
 async fn over_http() {
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     let Some(w) = world("umbrae_followers_gates_http").await else { return };
     let (avatar_bytes, banner_bytes) = (b"avatar bytes".to_vec(), b"banner bytes".to_vec());
     let (avatar, banner) = (Cid::for_raw(&avatar_bytes), Cid::for_raw(&banner_bytes));

@@ -5,7 +5,7 @@
 //! pairs are never asked. (A non-member makes no private read of its own.)
 
 use super::*;
-use crate::farsight::lookup::tests::{Fake, engine};
+use crate::farsight::lookup::testing::{Fake, engine};
 use crate::hydration::testing::hydrator_with_farsight;
 
 /// A server over `w`'s fixture whose hydrator has a fresh fake Farsight,

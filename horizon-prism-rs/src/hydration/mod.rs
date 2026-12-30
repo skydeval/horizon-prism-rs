@@ -1659,7 +1659,7 @@ impl Hydrator {
 }
 
 /// Test helpers shared by the hydration and xrpc tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod testing {
     use super::*;
     use crate::aggregations::ScopeSets;

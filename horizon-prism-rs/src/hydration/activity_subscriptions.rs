@@ -131,7 +131,7 @@ impl Hydrator {
                 "this account is not indexed by this service's community, so a subscription would never notify",
             )));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause(crate::test_support::hooks::SUBSCRIBE_HOLDS_GUARD, subject).await;
         sqlx::query(
             "INSERT INTO activity_subscriptions (subscriber_did, subject_did, post, reply) VALUES ($1, $2, $3, $4) \

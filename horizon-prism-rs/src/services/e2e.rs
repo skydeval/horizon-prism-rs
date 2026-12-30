@@ -18,7 +18,7 @@ use crate::aggregations::ScopeSets;
 use crate::config::FileConfig;
 use crate::hydration::testing::hydrator;
 use crate::kryphocron_glue::jwt::IssuerDrainer;
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
 use crate::kryphocron_glue::service_key::multikey;
 use crate::test_support::{TestDb, fresh_db, serve_fake};
 use crate::xrpc::backstop::{Backstop, VerifyLimits};

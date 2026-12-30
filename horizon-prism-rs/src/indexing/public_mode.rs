@@ -887,7 +887,7 @@ pub struct PublicIndexing {
     /// What full indexing shows beyond the switch: its options set aside at
     /// startup, and the crawl's board.
     pub(super) full_board: Arc<Mutex<super::full_status::FullBoard>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) hooks: Arc<hooks::Hooks>,
 }
 
@@ -904,7 +904,7 @@ impl PublicIndexing {
             data_dir: std::path::PathBuf::from("."),
             trial_defaults: super::trial::Bounds::from_config(&crate::config::FullTrialConfig::default()),
             full_board: Arc::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             hooks: Arc::default(),
         }
     }
@@ -1581,24 +1581,24 @@ impl PublicIndexing {
 
     /// Record a startup step (T-14's order hook).
     fn trace(&self, step: &'static str) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.hooks.steps.lock().expect("hooks").push(step);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let _ = step;
     }
 
     pub(super) fn trace_spawn(&self, kind: &'static str) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.hooks.spawned.lock().expect("hooks").push(kind);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let _ = kind;
     }
 
     /// A test pause point (T-11, T-21); nothing outside tests.
     pub(super) async fn pause(&self, point: &'static str) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.hooks.pause(point).await;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let _ = point;
     }
 }
@@ -1682,7 +1682,7 @@ pub async fn public_data_present(pool: &PgPool) -> Result<bool, sqlx::Error> {
 
 /// Test hooks: the startup order, the spawn count, pause points, injected
 /// errors and the sweep's window sizes.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) mod hooks {
     use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;

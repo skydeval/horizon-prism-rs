@@ -133,7 +133,7 @@ impl ReadGate {
     }
 
     /// Put the read breaker in the half-open state, with no probe out.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn force_half_open(&self) {
         self.breaker.force_half_open();
     }

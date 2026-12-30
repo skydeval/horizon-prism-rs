@@ -75,7 +75,7 @@ pub fn stream_url(endpoint: &str, cursor: Option<i64>) -> Option<String> {
     let base = endpoint.trim_end_matches('/');
     let ws = if let Some(rest) = base.strip_prefix("https://") {
         format!("wss://{rest}")
-    } else if cfg!(test)
+    } else if cfg!(any(test, feature = "testing"))
         && let Some(rest) = base.strip_prefix("http://")
     {
         format!("ws://{rest}")

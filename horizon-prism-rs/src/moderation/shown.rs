@@ -70,7 +70,7 @@ pub(crate) async fn kryphocron_labels(pool: &PgPool, posts: &[ShownPost]) -> Res
     if posts.is_empty() {
         return Ok(HashMap::new());
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     {
         use crate::test_support::hooks;
         let _ = hooks::injected_in(hooks::SHOWN_LABELS_RUN, pool, "statement");

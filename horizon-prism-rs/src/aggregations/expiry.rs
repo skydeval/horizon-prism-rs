@@ -90,7 +90,7 @@ impl NeverReadyExpiry {
         .fetch_all(&self.pool)
         .await?;
         let mut report = ExpiryReport { days, candidates: candidates.len(), ..ExpiryReport::default() };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause_in(crate::test_support::hooks::EXPIRY_AFTER_SELECT, &self.pool, "expiry").await;
         let guard = MarkerGuard::Expiry { cutoff };
         for (i, did) in candidates.iter().enumerate() {

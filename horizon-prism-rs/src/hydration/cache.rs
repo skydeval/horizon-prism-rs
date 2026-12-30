@@ -409,7 +409,7 @@ impl ReadCache {
 
     /// The shared keys, without touching their LRU or frequency state
     /// (tests: B-53 "No shared-cache reads").
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub async fn shared_keys(&self) -> Vec<String> {
         self.cache.run_pending_tasks().await;
         let mut keys: Vec<String> = self.cache.iter().map(|(k, _)| k.as_ref().clone()).collect();
@@ -418,7 +418,7 @@ impl ReadCache {
     }
 
     /// `viewer`'s private keys, oldest first (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn private_keys(&self, viewer: &str) -> Vec<String> {
         self.private.entries.run_pending_tasks();
         self.private

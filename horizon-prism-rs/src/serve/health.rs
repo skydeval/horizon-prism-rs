@@ -272,7 +272,7 @@ mod tests {
     /// detail.
     #[tokio::test]
     async fn detail_requires_an_operator_token() {
-        use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+        use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
         use crate::test_support::fresh_db;
 
         const ALICE: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";

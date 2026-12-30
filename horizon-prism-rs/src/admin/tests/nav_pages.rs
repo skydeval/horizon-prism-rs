@@ -241,7 +241,7 @@ async fn returns(h: &Harness, b: &Browser, csrf: &str, c: &Case) {
 /// The configuration of the return tests: a community listed, Refract on,
 /// Farsight answering; an action waits up to `wait` for its command.
 async fn returns_harness_with(name: &str, wait: Duration) -> Option<Harness> {
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let inputs = health::HealthInputs { farsight: Some(farsight), ..health::HealthInputs::default() };
     let mut file = test_support::no_auto_join();
     file.constellation = crate::config::ConstellationConfig::with_example();

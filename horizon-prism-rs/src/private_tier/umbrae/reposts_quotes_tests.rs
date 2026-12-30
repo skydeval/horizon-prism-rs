@@ -501,7 +501,7 @@ async fn indexes_are_used() {
 /// is never sent there; `getPosts` and `getAuthorFeed` the same.
 #[tokio::test]
 async fn public_quotes_over_http() {
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     let Some(w) = world("umbrae_reposts_quotes_http").await else { return };
     let public = crate::hydration::testing::post(&w.u.pool, PUBLIC, "3kpublic", "a public post", None, None).await;
     let gone = format!("at://{PUBLIC}/app.bsky.feed.post/3kgone");

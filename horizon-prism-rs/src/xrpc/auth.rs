@@ -171,7 +171,7 @@ async fn refuse_taken_down(state: &AppState, caller: VerifiedCaller) -> Result<V
         bans.refused(crate::host_bans::Refused::Caller);
         return Err(XrpcError::new(axum::http::StatusCode::BAD_REQUEST, "AccountTakedown", "This account's server is banned here."));
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::noted::note("caller_takedown_probe");
     let down: bool = sqlx::query_scalar(CALLER_TAKEN_DOWN_SQL).bind(&caller.did).fetch_one(state.hydrator.pool()).await?;
     if down { Err(XrpcError::account_takedown()) } else { Ok(caller) }

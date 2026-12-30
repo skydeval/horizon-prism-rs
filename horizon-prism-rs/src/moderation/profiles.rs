@@ -246,13 +246,13 @@ impl Profiles {
     }
 
     /// Set a kept answer directly (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_for_tests(&self, did: &str, kept: Kept) {
         self.set(did, kept);
     }
 
     /// Hold an image directly (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn hold_for_tests(&self, did: &str, cid: &str, mime: &str, bytes: Vec<u8>) {
         self.hold(did, cid, mime, bytes);
     }
@@ -745,5 +745,7 @@ async fn save(pool: &PgPool, did: &str, kept: &Kept) -> Result<(), sqlx::Error> 
     Ok(())
 }
 
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

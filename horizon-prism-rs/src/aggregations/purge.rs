@@ -214,7 +214,7 @@ impl Purger {
             Err(e) => return Err(e),
         }
         self.run_batches(did, kind).await?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause(crate::test_support::hooks::PURGE_BEFORE_END, did).await;
         self.end(did).await
     }
@@ -573,7 +573,7 @@ impl Purger {
             return Err(PurgeError::Busy(running));
         }
         markers.insert(did);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause(crate::test_support::hooks::PURGE_AFTER_MARKER_MAP, did).await;
         let committed = async {
             sqlx::query("INSERT INTO purging_dids (did, kind) VALUES ($1, $2)")

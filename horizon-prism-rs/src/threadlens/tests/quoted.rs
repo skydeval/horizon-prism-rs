@@ -205,7 +205,7 @@ async fn upstream_quote_posts_are_marked_whole() {
     *fake.applied.lock().expect("applied") = format!("{L1};redact");
     let base = fake_appview(Arc::clone(&fake)).await;
     let cache = ReadCache::new(1024 * 1024);
-    let (farsight, _far) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _far) = crate::farsight::lookup::testing::engine("").await;
     crate::test_support::graph::block(p, BLOCKER, VIEWER_A, "3kb").await;
     let h = hydrator_with_upstream_and_farsight(p, ScopeSets::default(), Arc::new(real_upstream(&base, cache.clone())), farsight);
     let l = ladder(h.clone(), &base, Arc::new(StubLookup::default()));
@@ -311,7 +311,7 @@ async fn resolve_marks_by_the_ladder_step() {
     fake.posts.lock().expect("posts").insert(remote.clone(), post_view(&remote, None, Some(quote(view_record(&local)))));
     *fake.applied.lock().expect("applied") = format!("{L1};redact");
     let base = fake_appview(Arc::clone(&fake)).await;
-    let (farsight, _far) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _far) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_upstream_and_farsight(p, ScopeSets::default(), Arc::new(real_upstream(&base, ReadCache::new(1024 * 1024))), farsight);
     let l = ladder(h, &base, Arc::new(StubLookup::default()));
     let (req, viewer, key, cfg) = (Requester::test(), member(VIEWER_A), CursorKey::generated(), ThreadLensConfig::default());
@@ -382,7 +382,7 @@ async fn stubs_and_the_emit_branch_decide_upstream() {
     fake.posts.lock().expect("posts").insert(fetched.clone(), post_view(&fetched, Some(&anchor), Some(quote(view_record(&at(QUOTED, "3kq333333333"))))));
     *fake.applied.lock().expect("applied") = format!("{L1};redact");
     let base = fake_appview(Arc::clone(&fake)).await;
-    let (farsight, _far) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _far) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_upstream_and_farsight(p, ScopeSets::default(), Arc::new(real_upstream(&base, ReadCache::new(1024 * 1024))), farsight);
     let l = ladder(h.clone(), &base, Arc::new(StubLookup::default()));
     let (req, viewer, key, cfg) = (Requester::test(), member(VIEWER_A), CursorKey::generated(), ThreadLensConfig::default());

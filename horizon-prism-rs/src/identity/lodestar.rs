@@ -307,7 +307,7 @@ impl Lodestar {
     }
 
     /// A smaller batch limit (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_batch_max(mut self, n: usize) -> Self {
         self.batch_max = n;

@@ -561,7 +561,7 @@ async fn not_served(s: &PrivateState, caller: &VerifiedCaller, posts: &mut [&mut
     if own.is_empty() {
         return Ok(());
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     {
         use crate::test_support::hooks;
         if hooks::injected_in(hooks::NOT_SERVED_OFF, &s.env.pool, me) {
@@ -1156,7 +1156,7 @@ async fn thread_body(
         wanted.push(claimed.clone());
     }
     let passing: HashSet<String> = schema::prefilter_uris(pool, &caller.did, &wanted, s.chain().await).await?.into_iter().collect();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause(crate::test_support::hooks::THREAD_AFTER_STRUCTURE, uri).await;
     // 3. The watermark, then readiness. An anchor that fails the
     // prefilter, a stale watermark or an anchor that is not ready takes

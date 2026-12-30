@@ -12,12 +12,12 @@ use super::harness::{Harness, OTHER, SUBJECT, tier1, tier2};
 use crate::aggregations::ScopeSets;
 use crate::hydration::testing::{actor, exec, post, test_config};
 use crate::hydration::{HydrationConfig, Hydrator, NoUpstream, ReadCache};
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
 use crate::refract::handlers::{FILL, GET_POST_THREAD, RefractState, router};
 use crate::test_support::fresh_db;
 use crate::xrpc::{AppState, RateLimits};
 
-const VISITOR: &str = crate::farsight::lookup::tests::V;
+const VISITOR: &str = crate::farsight::lookup::testing::V;
 const THIRD: &str = "did:plc:thirdaaaaaaaaaaaaaaaaaaa";
 const FOURTH: &str = "did:plc:fourthaaaaaaaaaaaaaaaaaa";
 
@@ -231,7 +231,7 @@ async fn visitors_unanswered_pairs_are_blocked() {
     };
     let h = Harness::new(&db.pool, ScopeSets::default(), vec![tier1()]).await;
     let uri = restored_subject(&h).await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     *fake.status.lock().expect("status") = 503;
     let base = serve(&h, Some(farsight)).await;
     let q = format!("dids={SUBJECT}&uris={}", urlencode(&uri));
@@ -625,7 +625,7 @@ async fn search_actors_visitor_blocks() {
     };
     let h = Harness::new(&db.pool, ScopeSets::default(), vec![tier1()]).await;
     search_world(&h).await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     *fake.status.lock().expect("status") = 503;
     let base = serve(&h, Some(farsight)).await;
     let (status, body) = call(&base, SEARCH_ACTORS_TYPEAHEAD, "q=ann", None).await;
@@ -645,7 +645,7 @@ async fn search_actors_visitor_blocks() {
 /// Serve over a fresh block service that answers with `status` and says
 /// `blockers` block whoever asks, so no answer is left from another case.
 async fn serve_blocks(h: &Harness, status: u16, blockers: &[&str]) -> String {
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     *fake.status.lock().expect("status") = status;
     fake.blockers.lock().expect("blockers").extend(blockers.iter().map(|d| (*d).to_string()));
     serve(h, Some(farsight)).await

@@ -119,7 +119,7 @@ pub async fn recovery_sweep(pool: &PgPool, scope: &ScopeState, waiting: &Waiting
         .fetch_all(pool)
         .await?;
         for (owner, member, source) in &owed {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             crate::test_support::hooks::pause(crate::test_support::hooks::RECOVERY_SWEEP_BEFORE_ADD, owner).await;
             if sets.purge_kind(member).is_none() {
                 waiting.add_if_absent(owner, member, source);

@@ -1049,8 +1049,8 @@ mod tests {
     use axum::routing::get;
 
     use super::*;
-    use crate::constellation::cascade::tests::{cascade_for, fake_appview};
-    use crate::constellation::routing::tests::{StubLookup, table_with_community};
+    use crate::constellation::cascade::testing::{cascade_for, fake_appview};
+    use crate::constellation::routing::testing::{StubLookup, table_with_community};
     use crate::constellation::{DidLookup, Router as DidRouter};
     use crate::net::NetClient;
     use crate::test_support::serve_fake;

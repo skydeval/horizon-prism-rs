@@ -20,6 +20,8 @@ use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 
+use crate::test_support::source::short_gates;
+
 /// The allowed findings: (check, file under `src/`, how many, why).
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("split_part", "admin/pages/labels.rs", 2, "the operator's and the services' labels keep their subject as text"),
@@ -393,7 +395,7 @@ fn sources() -> Vec<Source> {
     let mut excluded: Vec<PathBuf> = Vec::new();
     for path in files {
         let raw = std::fs::read_to_string(&path).expect("read source");
-        let (text, outlined) = strip_test_modules(&strip_comments(&raw));
+        let (text, outlined) = strip_test_modules(&strip_comments(&short_gates(&raw)));
         // An out-of-line test module `x` is `x.rs` or `x/` beside a `mod.rs`
         // or `lib.rs`, and under the file's own directory otherwise.
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
@@ -693,7 +695,7 @@ fn every_allowance_has_a_reason() {
 #[test]
 fn the_checks_find_their_shapes() {
     let source = |code: &str| {
-        let (text, _) = strip_test_modules(&strip_comments(code));
+        let (text, _) = strip_test_modules(&strip_comments(&short_gates(code)));
         let (sql, at) = sql_stream(&text);
         Source { rel: "x.rs".into(), text, sql, at }
     };
@@ -713,6 +715,8 @@ fn the_checks_find_their_shapes() {
     assert_eq!(count(r#"const Q: &str = "SELECT 1 FROM thread_mutes t WHERE t.root_uri LIKE 'at://%'";"#, uri_like_findings), 1);
     assert_eq!(count(r#"const Q: &str = "SELECT 1 FROM actors a WHERE a.handle ILIKE $2";"#, uri_like_findings), 0);
     assert_eq!(count("#[cfg(test)]\nmod tests {\n const Q: &str = \"SELECT split_part(\"; fn f() { let c = '{'; }\n}\n", split_part_findings), 0);
+    let helper = "#[cfg(any(test, feature = \"testing\"))]\npub(crate) mod testing {\n const Q: &str = \"SELECT split_part(\";\n}\n";
+    assert_eq!(count(helper, split_part_findings), 0);
     let joined = r#"const Q: &str = "x OR EXISTS (SELECT 1 FROM follows f JOIN dids a ON a.id = f.author JOIN dids b ON b.id = f.subject WHERE a.did = $1 AND b.did = n.author_did)";"#;
     let listed = r#"const Q: &str = "NOT EXISTS (SELECT 1 FROM blocks b, dids x, dids y WHERE x.did = $1 AND y.did = n.author_did AND b.author = x.id AND b.subject = y.id)";"#;
     let fixed = r#"const Q: &str = "EXISTS (SELECT 1 FROM follows f WHERE f.author = (SELECT id FROM dids WHERE did = $1) AND f.subject = (SELECT id FROM dids WHERE did = n.author_did))";"#;

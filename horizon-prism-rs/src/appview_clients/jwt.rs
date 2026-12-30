@@ -42,7 +42,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, verifier};
 
     const CALLER_HOST: &str = "prism.example.com";
     const SECRET: [u8; 32] = [11u8; 32];

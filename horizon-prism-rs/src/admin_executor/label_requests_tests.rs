@@ -12,7 +12,7 @@ use crate::firehose::backfill::ListedRecord;
 use crate::moderation::cairn::testing::{Stub, error, json as answer};
 use crate::moderation::cairn::{Answer, CallError};
 use crate::moderation::label_service::{EMIT_EVENT, GET_MY_PERMISSIONS, LabelService};
-use crate::moderation::profiles::tests::{Docs, Records, key};
+use crate::moderation::profiles::testing::{Docs, Records, key};
 
 const C: &str = "did:web:cairn.example";
 const K: &str = "did:web:twin.cairn.example";

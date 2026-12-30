@@ -231,7 +231,7 @@ impl<F: IssuerRefresh> JwtVerifier<F> {
     }
 
     /// Apply the tracker's pending evictions (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn run_pending_tasks(&self) {
         self.tracker.run_pending_tasks();
     }
@@ -487,7 +487,7 @@ impl<F: IssuerRefresh> IssuerDrainer<F> {
     }
 
     /// Handle everything queued now (tests), then check the reset flag.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub async fn drain_now(&mut self) -> usize {
         let mut n = 0;
         while let Ok(did) = self.rx.try_recv() {
@@ -508,8 +508,8 @@ impl<F: IssuerRefresh> IssuerDrainer<F> {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
@@ -618,6 +618,17 @@ pub(crate) mod tests {
             .expect("identity");
         JwtVerifier::new(identity, fetcher, capacity, queue)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use serde_json::json;
+
+    use super::*;
+    use super::testing::*;
+    use crate::kryphocron_glue::service_key::{ServiceKey, multikey};
 
     const METHOD: &str = "app.bsky.feed.getTimeline";
 

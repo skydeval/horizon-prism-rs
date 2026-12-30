@@ -422,7 +422,7 @@ pub const KEPT_METHODS: &[&str] = &[
 /// verb: T-3 checks each is kept, routed and never 501. Each slice adds
 /// its own. The `app.nearhorizon.private.*` ones are routed in the private
 /// router, so their routes are checked in `private_tier`'s tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) const PRIVATE_POSTING_METHODS: &[(&str, Verb)] = &[
     ("app.nearhorizon.actor.getMembership", Verb::Get),
     ("app.nearhorizon.private.createBookmark", Verb::Post),

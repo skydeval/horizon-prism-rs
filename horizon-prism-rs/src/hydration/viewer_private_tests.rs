@@ -279,7 +279,7 @@ fn functions(source: &str) -> Vec<Function<'_>> {
     let mut lines = source.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
         let next = lines.peek().map_or("", |l| l.trim_end());
-        if line.trim_end() == "#[cfg(test)]" && next.contains("mod ") && next.ends_with('{') {
+        if crate::test_support::source::is_gate(line) && next.contains("mod ") && next.ends_with('{') {
             cut = offset;
             break;
         }

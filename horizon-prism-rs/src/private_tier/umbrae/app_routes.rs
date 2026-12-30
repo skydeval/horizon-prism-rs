@@ -438,7 +438,7 @@ async fn put_delegations(State(s): State<UmbraeState>, ConnectInfo(peer): Connec
 }
 
 /// Every method this module serves.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) const SERVED: [&str; 15] = [
     umbrae_lexicons::COMMUNITY_GET_TIMELINE,
     umbrae_lexicons::COMMUNITY_GET_FEED_POSTS,

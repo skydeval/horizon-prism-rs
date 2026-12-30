@@ -441,7 +441,7 @@ impl Selected {
 
     /// A request charged to `ip`'s key whose `authorization` already
     /// verified to `caller` (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn verified_for_tests(ip: IpAddr, authorization: &str, caller: VerifiedCaller) -> Self {
         Self {
@@ -839,7 +839,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_is_charged_to_a_member_only_when_its_key_verifies() {
-        use crate::kryphocron_glue::jwt::tests::{StubFetcher, mint, signing_key, verifier};
+        use crate::kryphocron_glue::jwt::testing::{StubFetcher, mint, signing_key, verifier};
         use crate::kryphocron_glue::service_key::multikey;
 
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();

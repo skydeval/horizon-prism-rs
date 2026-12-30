@@ -232,7 +232,7 @@ fn bind_posts<'q>(
 pub async fn apply(conn: &mut PgConnection, ops: &[(StreamId, Op)], progress: &Progress, takedowns: &Takedowns) -> Result<Committed, FlushError> {
     let started = Instant::now();
     let mut tx = conn.begin().await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     test_failures(&mut tx, ops).await?;
 
     // 1. Actors.
@@ -496,7 +496,7 @@ pub async fn stored_through(conn: &mut PgConnection) -> Result<Option<StreamId>,
 /// Test failures (T-O4): a transient failure keyed by the database's name,
 /// and a deterministic one keyed `<database>/<did>` for a batch that holds a
 /// create by that DID.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 async fn test_failures(conn: &mut PgConnection, ops: &[(StreamId, Op)]) -> Result<(), FlushError> {
     use crate::test_support::hooks;
     let db: String = sqlx::query_scalar("SELECT current_database()::text").fetch_one(&mut *conn).await.unwrap_or_default();

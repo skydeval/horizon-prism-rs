@@ -42,6 +42,11 @@ RUN rc=0; grep -a -q 'HPRS_STANDIN_HOSTS_BUILD' /out/horizon-prism-rs || rc=$?; 
     if [ "$rc" -eq 0 ]; then echo 'refusing: this binary carries the standin-hosts feature'; exit 1; fi; \
     if [ "$rc" -ne 1 ]; then echo "standin check: grep failed ($rc)"; exit 1; fi
 
+# The same for the test helpers' feature.
+RUN rc=0; grep -a -q 'HPRS_TESTING_FEATURE_BUILD' /out/horizon-prism-rs || rc=$?; \
+    if [ "$rc" -eq 0 ]; then echo 'refusing: this binary carries the testing feature'; exit 1; fi; \
+    if [ "$rc" -ne 1 ]; then echo "testing check: grep failed ($rc)"; exit 1; fi
+
 # Writable data dir for kryphocron at-rest state, owned by distroless nonroot (65532).
 RUN mkdir -p /out/data
 

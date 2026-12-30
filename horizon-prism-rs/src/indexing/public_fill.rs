@@ -203,7 +203,7 @@ impl PublicIndexing {
                 }
             }));
         } else {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             self.hooks.repairs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             repair_counts(&self.pool).await?;
             metrics::histogram!(METRIC_REPAIR_SECONDS).record(started.elapsed().as_secs_f64());

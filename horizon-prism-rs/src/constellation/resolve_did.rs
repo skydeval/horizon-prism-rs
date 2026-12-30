@@ -100,10 +100,10 @@ mod tests {
     use super::*;
     use crate::aggregations::ScopeSets;
     use crate::constellation::routing::DidLookup;
-    use crate::constellation::routing::tests::{StubLookup, table_with_community};
+    use crate::constellation::routing::testing::{StubLookup, table_with_community};
     use crate::hydration::testing::{hydrator, set_mode};
     use crate::indexing::PublicMode;
-    use crate::kryphocron_glue::jwt::tests::{StubFetcher, verifier};
+    use crate::kryphocron_glue::jwt::testing::{StubFetcher, verifier};
     use crate::test_support::fresh_db;
     use crate::xrpc::RateLimits;
 

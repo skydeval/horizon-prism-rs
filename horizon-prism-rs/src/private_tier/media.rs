@@ -47,7 +47,7 @@ pub(crate) fn kinds_of_field(kinds: &[Value]) -> u8 {
 
 /// Every embed kind in both `$type` vocabularies, with its bits: the
 /// fixtures T-M6 parses and T-M7 holds the SQL function to.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn embed_fixtures() -> Vec<(&'static str, Value, u8)> {
     use serde_json::json;
     const K: &str = "tools.kryphocron.feed.postPublic";

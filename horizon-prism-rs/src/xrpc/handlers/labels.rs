@@ -61,7 +61,7 @@ pub async fn query_labels(
 }
 
 /// The DIDs whose image request ran the gate (tests).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) static GATED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn image_not_found() -> Response {
@@ -87,7 +87,7 @@ pub async fn labeler_image(
     let Some((mime, bytes)) = s.membership.profiles.image(&did, &cid) else {
         return image_not_found();
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     GATED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(did.clone());
     let req = crate::xrpc::auth::request_handle(None, ip);
     let subjects = [did.clone(), format!("at://{did}/app.bsky.labeler.service/self")];

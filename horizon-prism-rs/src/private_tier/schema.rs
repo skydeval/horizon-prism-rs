@@ -250,7 +250,7 @@ fn blocked(x: &str, y: &str) -> String {
 const BLOCK_MARK: &str = "/*block*/";
 
 /// [`blocked`] for the private-blocks unit checks.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn blocked_for_tests(x: &str, y: &str) -> String {
     blocked(x, y)
 }
@@ -447,7 +447,7 @@ fn follows_verified(owner: &str) -> String {
 /// examined at most this many rows. Kept with HEAD's builders below for the
 /// pre-release counts and the B-5 comparisons (private-threads design §4,
 /// §8).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) const RULE4_MAX_HOPS: u32 = 8;
 
 /// HEAD's rule-4 step test `step_ok(s)` (§3.7) for the walk row `s`, as it
@@ -459,7 +459,7 @@ pub(super) const RULE4_MAX_HOPS: u32 = 8;
 ///   conditions 2 and 3 under the audience (condition 3 under every mode
 ///   since S9, C-6; `following` since S10: the owner's stored follow of
 ///   the step's author, and the owner's flag).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn step_ok(owner: &str, mode: &str, members: &str, reader: &str) -> String {
     format!(
         "NOT {reader_author} \
@@ -483,7 +483,7 @@ fn step_ok(owner: &str, mode: &str, members: &str, reader: &str) -> String {
 
 /// HEAD's rule-4 walk (§3.7) as an SQL boolean, before S12. Every argument
 /// is an SQL expression; the cap is inlined.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn anchored(parent: &str, audience: &str, owner: &str, mode: &str, members: &str, reader: &str) -> String {
     anchored_with_cap(parent, audience, owner, mode, members, reader, RULE4_MAX_HOPS)
 }
@@ -491,7 +491,7 @@ pub(super) fn anchored(parent: &str, audience: &str, owner: &str, mode: &str, me
 /// [`anchored`] with another cap: the pre-S0 count query uses one other
 /// than [`RULE4_MAX_HOPS`], to separate over-cap chains, and the pre-S12
 /// count one to separate depth from every other reason.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn anchored_with_cap(parent: &str, audience: &str, owner: &str, mode: &str, members: &str, reader: &str, cap: u32) -> String {
     let step = step_ok(owner, mode, members, reader);
     format!(
@@ -785,7 +785,7 @@ fn stage1_terms(inside: bool) -> Vec<String> {
 }
 
 /// [`stage1_terms`] for the T-52 like-with-like check, which re-orders them.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn stage1_terms_for_tests() -> Vec<String> {
     stage1_terms(true)
 }
@@ -1036,14 +1036,14 @@ fn walk_ok(e: &str, ctx: &str, o: &str, g: &str) -> String {
 /// walked thread keys; the walk is descent 2 over the climbed rows, with
 /// each author's terms evaluated once per `(author, O, G)`.
 pub(super) fn walked(c: &str, s1_filter: &str, final_: &str, cap: u32) -> String {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if PER_KEY.with(std::cell::Cell::get) {
         return walked_per_key(c, s1_filter, final_, cap);
     }
     walked_with(c, s1_filter, final_, cap, &stage1_ok())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// Tests only (shared-walk T-60): [`walked`] builds the per-key
     /// reference on this thread while set.
@@ -1171,7 +1171,7 @@ fn walked_with(c: &str, s1_filter: &str, final_: &str, cap: u32, stage1: &str) -
 /// S12's statement as built before the shared walk (shared-walk T-60's
 /// reference): one branch-root lookup and one walk per distinct key, as
 /// correlated SubPlans.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn walked_per_key(c: &str, s1_filter: &str, final_: &str, cap: u32) -> String {
     walked_per_key_with(c, s1_filter, final_, cap, &stage1_ok())
 }
@@ -1320,7 +1320,7 @@ fn fact8_with_authors_final() -> String {
 pub(super) async fn fact8_with_authors(pool: &PgPool, reader: &str, uri: &str, cap: impl Into<Chain>) -> Result<(Fact8, Vec<String>), sqlx::Error> {
     let chain = cap.into();
     type Row = (Option<String>, Option<String>, bool, bool, bool, Vec<String>);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::noted::note("fact8_with_authors");
     let row: Option<Row> = sqlx::query_as(&chain.apply(fact8_with_authors_statement(chain.hops))).bind(reader).bind(uri).fetch_optional(pool).await?;
     Ok(row.map_or_else(Default::default, |(owner, gov, s1ok, verdict, anchored, authors)| {
@@ -1399,14 +1399,14 @@ pub(super) async fn climb_authors(pool: &PgPool, uris: &[String], cap: u32) -> R
     let k = climb_keys(cap).max(1);
     let cap = i32::try_from(cap).unwrap_or(i32::MAX);
     let rows: Vec<Row> = if uris.len() <= k {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::noted::note("climb_authors");
         sqlx::query_as(&sql).bind(uris).bind(cap).fetch_all(pool).await?
     } else {
         let mut tx = pool.begin_with(SLICED).await?;
         let mut rows = Vec::new();
         for slice in uris.chunks(k) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             crate::test_support::noted::note("climb_authors");
             let part: Vec<Row> = sqlx::query_as(&sql).bind(slice).bind(cap).fetch_all(&mut *tx).await?;
             rows.extend(part);
@@ -1547,7 +1547,7 @@ pub(super) fn not_served_final(cap: u32) -> String {
 pub(super) fn not_served_statement(cap: u32) -> String {
     let c = format!("SELECT {COLS} FROM private_posts p WHERE p.uri = ANY($2) AND p.author_did = $3");
     let stage1 = stage1_terms(false).join(" AND ");
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if PER_KEY.with(std::cell::Cell::get) {
         return walked_per_key_with(&c, "", &not_served_final(cap), cap, &stage1);
     }
@@ -1714,7 +1714,7 @@ impl ReadBounds {
 ///
 /// A candidate filter only: `bind` stays authoritative. Blocked pairs are
 /// left out so that posts nobody can read do not fill a page's window.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn head_prefilter() -> String {
     format!(
         "({gate} AND (p.author_did = $1 OR ( \
@@ -1755,14 +1755,14 @@ pub(super) fn head_prefilter() -> String {
 /// run read-only against the deployed database before S0 ships. The reader
 /// is `''`, so step test (i) never denies. Printed by the ignored test
 /// `pre_s0_count_query`.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn pre_s0_count_sql() -> String {
     pre_s0_count_sql_with_cap(RULE4_MAX_HOPS)
 }
 
 /// [`pre_s0_count_sql`] with another walk cap (64 separates over-cap
 /// chains from the rest of `stops_unanchored`).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn pre_s0_count_sql_with_cap(cap: u32) -> String {
     format!(
         "WITH x AS (
@@ -1809,7 +1809,7 @@ FROM y;",
 /// [`anchored`] as it stood before S9, for a `list` or NULL audience only:
 /// there, S8's `step_ok` (iii) had no condition 3, so a step by a listed
 /// writer blocked either way with the owner still passed.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn anchored_before_s9_list(parent: &str, audience: &str, owner: &str, mode: &str, members: &str, reader: &str) -> String {
     let condition3 = format!("NOT {} AND CASE", blocked("s.author_did", owner));
     let walk = anchored(parent, audience, owner, mode, members, reader);
@@ -1833,7 +1833,7 @@ fn anchored_before_s9_list(parent: &str, audience: &str, owner: &str, mode: &str
 ///
 /// S9 starts serving nothing. Printed by the ignored test
 /// `pre_s9_count_query`.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn pre_s9_count_sql() -> String {
     format!(
         "WITH x AS (
@@ -1907,7 +1907,7 @@ pub(super) async fn following_facts(pool: &PgPool, owner: &str, requester: &str,
 /// flag's columns do not exist yet, so `follows_verified(owner)` reads as
 /// `true`, an upper bound that assumes every owner's flag gets set. It
 /// appears once in each step test.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn anchored_assuming_verified(parent: &str, audience: &str, owner: &str, mode: &str, members: &str, reader: &str) -> String {
     let verified = follows_verified(owner);
     let walk = anchored(parent, audience, owner, mode, members, reader);
@@ -1930,7 +1930,7 @@ fn anchored_assuming_verified(parent: &str, audience: &str, owner: &str, mode: &
 ///   owner follows) pairs with no block either way.
 ///
 /// Printed by the ignored test `pre_s10_count_query`.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn pre_s10_count_sql() -> String {
     format!(
         "WITH a AS (
@@ -1988,7 +1988,7 @@ SELECT
 ///
 /// Printed, with [`pre_s12_owner_audience_sql`], by the ignored test
 /// `pre_s12_count_query`.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn pre_s12_count_sql() -> String {
     let head_may_write = "CASE COALESCE(a0.mode, 'list') \
            WHEN 'list' THEN p.author_did = ANY(a0.members) \
@@ -2067,7 +2067,7 @@ FROM y;"
 /// The pre-S12 owner-audience count (private-threads design §8), verbatim:
 /// owner thread replies naming another of the owner's audiences than their
 /// root's, and of those under `list` audiences, the narrower and the wider.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn pre_s12_owner_audience_sql() -> String {
     format!(
         "SELECT
@@ -2101,7 +2101,7 @@ pub(super) async fn follows(pool: &PgPool, author: &str, subject: &str) -> Resul
 }
 
 /// HEAD's prefilter joins before S12 (B-5 and T-54 comparisons).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) const PREFILTER_FROM: &str = "private_posts p \
      LEFT JOIN private_audiences a ON a.uri = p.audience_uri \
      LEFT JOIN dids pod ON pod.did = p.author_did LEFT JOIN actors po ON po.id = pod.id \
@@ -2941,7 +2941,7 @@ pub(super) enum AuthorFilter {
 
 impl AuthorFilter {
     /// Every filter, for the tests that run each shape under all four.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) const ALL: [Self; 4] = [Self::Replies, Self::OwnThreads, Self::Media, Self::Video];
 
     /// The `media_kinds` bit a media filter keeps; `None` for the others.
@@ -3335,7 +3335,7 @@ pub(super) fn reply_counts_statement(cap: u32) -> String {
 /// `quoteCount`'s single statement as it stood before the slices
 /// (shared-walk T-60, T-63's reference): `$1` the reader, `$2` the quoted
 /// posts.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn quote_counts_statement(cap: u32) -> String {
     walked(
         &format!("SELECT {COLS}, p.quote_uri FROM private_posts p WHERE p.quote_uri = ANY($2)"),
@@ -3793,10 +3793,10 @@ pub(super) async fn merge_notification_prefs(
     supplied: &serde_json::Value,
 ) -> Result<Option<serde_json::Value>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::NOTIFICATION_PREFS_BEFORE_LOCK, pool, did).await;
     crate::db::locks::lock_dids_shared(&mut tx, &[did.to_string()]).await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::NOTIFICATION_PREFS_AFTER_LOCK, pool, did).await;
     let member: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE did = $1)")
         .bind(did)
@@ -3825,7 +3825,7 @@ const UNSEEN: &str = "n.indexed_at > COALESCE((SELECT seen_at FROM private_notif
 /// (shared-walk T-60, T-63's reference): `$1` the recipient. `c` is the
 /// private-post rows of the unseen notifications, one per notification;
 /// the second term is HEAD's public-record arm unchanged.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn unread_statement(cap: u32) -> String {
     let kept = notification_kept();
     walked(
@@ -3855,7 +3855,7 @@ pub(super) fn unread_statement(cap: u32) -> String {
 /// # Errors
 ///
 /// Database errors.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) async fn unread_count(pool: &PgPool, recipient: &str, cap: u32) -> Result<i64, sqlx::Error> {
     unread_count_sliced(pool, recipient, cap, climb_keys(cap), None).await
 }
@@ -3902,7 +3902,7 @@ pub(super) fn reasons_clause(reasons: &[String]) -> Option<String> {
 /// # Errors
 ///
 /// Database errors.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) async fn unread_count_sliced(
     pool: &PgPool,
     recipient: &str,
@@ -3952,7 +3952,7 @@ async fn unread_count_sliced_for(
 /// candidates (#720, as [`quote_counts_bounded_statement`]): `c` reads at
 /// most `k` + 1, and the count is NULL, with nothing walked, when it holds
 /// more. `$1` the recipient.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn unread_bounded_statement(cap: u32, k: usize) -> String {
     unread_bounded_statement_for(cap, k, "")
 }
@@ -3982,7 +3982,7 @@ fn unread_bounded_statement_for(cap: u32, k: usize, filter: &str) -> String {
 /// The unseen private-post rows of `getUnreadCount`'s recipient `$1`
 /// (shared-walk §2.5): one scan of `private_notifications_recipient`,
 /// without [`notification_kept`].
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn unread_keys_statement() -> String {
     unread_keys_statement_for("")
 }
@@ -3998,7 +3998,7 @@ fn unread_keys_statement_for(filter: &str) -> String {
 /// `$1` the recipient, `$2` the slice of ids; `c` is the private-post rows
 /// of the unseen notifications, one per notification, every condition of
 /// the single statement kept.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn unread_slice_statement(cap: u32) -> String {
     unread_slice_statement_for(cap, "")
 }
@@ -4019,7 +4019,7 @@ fn unread_slice_statement_for(cap: u32, filter: &str) -> String {
 
 /// `getUnreadCount`'s public-record term, HEAD's arm in its own statement:
 /// `$1` the recipient.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn unread_public_statement() -> String {
     unread_public_statement_for("")
 }
@@ -4128,10 +4128,10 @@ pub(super) async fn appearance_put(
     swap: Option<&str>,
 ) -> Result<AppearancePut, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::APPEARANCE_BEFORE_LOCK, pool, did).await;
     crate::db::locks::lock_dids_shared(&mut tx, &[did.to_string()]).await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::APPEARANCE_AFTER_LOCK, pool, did).await;
     let member: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE did = $1)")
         .bind(did)

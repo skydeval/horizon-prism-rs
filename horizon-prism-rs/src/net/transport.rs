@@ -185,13 +185,13 @@ impl Transports {
     /// Test transports for fake upstreams on 127.0.0.1: each intent's
     /// client sends its own `User-Agent` ([`super::client::test_user_agent`])
     /// and every resolver answers "failed".
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub(crate) fn loopback_for_tests() -> Self {
         let build = |intent| Transport {
             client: NetClient::loopback_for_tests_as(intent),
-            dns: Arc::new(tests::NoTxt),
-            addrs: Arc::new(tests::NoTxt),
+            dns: Arc::new(testing::NoTxt),
+            addrs: Arc::new(testing::NoTxt),
         };
         Self {
             public: build(Intent::Public),
@@ -201,7 +201,7 @@ impl Transports {
     }
 
     /// These transports with `dns` as `intent`'s resolver (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub(crate) fn with_dns_for_tests(mut self, intent: Intent, dns: Arc<dyn TxtSource>) -> Self {
         let transport = match intent {
@@ -214,11 +214,11 @@ impl Transports {
     }
 
     /// Guarded transports over a fixed address lookup (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn with_lookup_for_tests<L: super::HostLookup + Clone>(config: &NetConfig, lookup: L) -> Self {
         let build = |intent| Transport {
             client: NetClient::with_lookup(config, intent, lookup.clone()).expect("client builds"),
-            dns: Arc::new(tests::NoTxt),
+            dns: Arc::new(testing::NoTxt),
             addrs: Arc::new(lookup.clone()),
         };
         Self {
@@ -293,8 +293,8 @@ pub fn warnings(cfg: &NetSectionConfig) -> Vec<String> {
     out
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
     use super::*;
     use crate::net::resolver::TxtAnswer;
 
@@ -313,6 +313,11 @@ pub(crate) mod tests {
             Box::pin(async move { Err(crate::net::resolver::BoxError::from(format!("no lookup of {host} in tests"))) })
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     /// The guard on a connection the HTTP client does not make: an address
     /// literal in a blocked range is refused without a lookup, and a name

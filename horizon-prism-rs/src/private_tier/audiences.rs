@@ -267,7 +267,7 @@ pub(crate) async fn settle_owner_set(scope: &ScopeState, pool: &PgPool, applied:
     let reported = applied.owners_joined.iter().map(|d| (d, true)).chain(applied.owners_left.iter().map(|d| (d, false)));
     for (did, joined) in reported {
         let now = owner_now(pool, did).await;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         let now = if crate::test_support::hooks::injected_in(crate::test_support::hooks::OWNER_SET_FROM_REPORT, pool, did) { None } else { now };
         let owner = now.unwrap_or(joined);
         if owner {
@@ -302,7 +302,7 @@ async fn owner_now(pool: &PgPool, did: &str) -> Option<bool> {
 pub(crate) async fn create(pool: &PgPool, scope: &ScopeState, did: &str, record: &Record) -> Result<Written, sqlx::Error> {
     // Between the gate and the write (T-A8), before the guard, so that a
     // removal marker can commit here.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::AUDIENCE_BEFORE_LOCK, pool, did).await;
     let guard = scope.read_guard().await;
     let mut tx = pool.begin().await?;
@@ -344,9 +344,9 @@ pub(crate) async fn create(pool: &PgPool, scope: &ScopeState, did: &str, record:
 ///
 /// Database errors.
 pub(crate) async fn update(pool: &PgPool, scope: &ScopeState, did: &str, uri: &str, record: &Record, swap: &str) -> Result<Written, sqlx::Error> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     let _ = crate::test_support::hooks::injected_in(crate::test_support::hooks::AUDIENCE_UPDATE_REACHED, pool, did);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::AUDIENCE_BEFORE_LOCK, pool, did).await;
     let guard = scope.read_guard().await;
     let mut tx = pool.begin().await?;
@@ -400,11 +400,11 @@ pub(crate) async fn delete(pool: &PgPool, scope: &ScopeState, did: &str, uri: &s
         .rows_affected()
         > 0;
     let applied = if removed { owners::reevaluate(&mut tx, did).await? } else { Applied::default() };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::AUDIENCE_DELETE_BEFORE_COMMIT, pool, did).await;
     tx.commit().await?;
     drop(guard);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::AUDIENCE_BEFORE_WRITE_GUARD, pool, did).await;
     settle_owner_set(scope, pool, &applied).await;
     Ok(true)
@@ -488,7 +488,7 @@ pub(crate) fn next_cursor(rows: &[Listed], limit: usize) -> Option<String> {
 /// # Errors
 ///
 /// Database errors.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) async fn seed(
     conn: &mut PgConnection,
     owner: &str,
@@ -546,7 +546,7 @@ pub(crate) async fn seed(
 /// # Errors
 ///
 /// Database errors.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) async fn unseed(conn: &mut PgConnection, uri: &str, rev: &str) -> Result<Applied, sqlx::Error> {
     let Some(owner) = crate::db::locks::uri_author(uri) else {
         return Ok(Applied::default());

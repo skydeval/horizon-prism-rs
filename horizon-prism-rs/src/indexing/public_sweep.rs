@@ -109,7 +109,7 @@ const fn table(name: &'static str, key: Key, delete_when: &'static str, start: u
     SweepTable { name, key, delete_when, start }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 const URI: Key = Key::Text("uri");
 
 /// §7.4's order, with §7.2's predicates and starting sizes. Every name and
@@ -319,7 +319,7 @@ impl PublicIndexing {
     }
 
     /// One batch of §7.2, steps 1–6 (the pause excluded).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) async fn sweep_batch(&self, generation: u64, table: usize, after: Option<&Cursor>, n: u64) -> Result<Batch, sqlx::Error> {
         self.sweep_batch_in(SweepList::Today, generation, table, after, n).await
     }
@@ -340,7 +340,7 @@ impl PublicIndexing {
         if guard.public.generation != generation {
             return Ok(Batch::Exit);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.hooks.windows.lock().expect("hooks").push((t.name, n));
         let mut tx = self.pool.begin().await?;
         // 2.
@@ -350,7 +350,7 @@ impl PublicIndexing {
         if is_count_table(t.name) && !left_to_triggers(list, t.name) {
             crate::counts::lock(&mut tx).await?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         {
             let code = self.hooks.inject.lock().expect("hooks").pop_front();
             if let Some(code) = code {
@@ -515,7 +515,7 @@ impl PublicIndexing {
     /// §7.5: under the write guard, conditional on the phase and the
     /// generation, Off, or Filling when `pending` is set. The fill pass is
     /// spawned after the commit.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) async fn end_sweep(&self, generation: u64) -> Result<(), sqlx::Error> {
         self.end_sweep_of(SweepList::Today, generation).await
     }

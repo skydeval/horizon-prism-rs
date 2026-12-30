@@ -1292,7 +1292,7 @@ impl Writer {
         let Some(first) = items.first() else {
             return Ok(Vec::new());
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.test_hooks(first.repo).await?;
         // Trusted verifiers' verification records, whatever the scope:
         // idempotent, so a commit applied again writes them again.
@@ -1308,7 +1308,7 @@ impl Writer {
         let sets: &ScopeSets = &guard;
         let mut preps: Vec<Prepped<'_>> = Vec::new();
         for (i, item) in items.iter().enumerate().take(max.max(1)) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             if i > 0 {
                 self.test_hooks(item.repo).await?;
             }
@@ -1410,7 +1410,7 @@ impl Writer {
         let mut entries: Vec<crate::indexing::trial::Entry> = Vec::new();
         let mut outs: Vec<Option<CommitOut>> = (0..preps.len()).map(|_| None).collect();
         for &i in &writing {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             if crate::test_support::hooks::injected_in(crate::test_support::hooks::WRITER_FAIL_IN_BATCH, &self.pool, preps[i].item.repo) {
                 return Err(Transient::new("injected failure inside a writer transaction"));
             }
@@ -1465,7 +1465,7 @@ impl Writer {
         phases.mark(Phase::Ops);
         // 9. A full trial's record, after the row statements, before
         // continuity: one statement, entries merged by key.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         let entries = if crate::test_support::hooks::injected_in(crate::test_support::hooks::TRIAL_RECORD_OFF, &self.pool, "*") { Vec::new() } else { entries };
         crate::indexing::trial::insert_entries(&mut tx, &entries).await?;
         // 10. Full indexing's continuity, after every row write, the
@@ -1600,7 +1600,7 @@ impl Writer {
     }
 
     /// The writer's test hooks for one commit of `repo`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     async fn test_hooks(&self, repo: &str) -> Result<(), Transient> {
         // Firehose throughput design §2.4: a hung database, before the
         // nothing-to-write check so it holds every entry alike.
@@ -1724,10 +1724,10 @@ impl Writer {
         };
         // §5.5 "Nothing to write": a commit whose transaction would run no
         // statement besides its locks opens none.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         let forced = crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_FORCE_TX, repo)
             || crate::test_support::hooks::injected(crate::test_support::hooks::WRITER_FORCE_TX, "*");
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let forced = false;
         let skip = !forced && continuity.is_none() && nothing_to_write(&prepared, &admissions, ops, owner_side, tracked, options);
         // The repo's owner lock is needed when an op may change its owner
@@ -1765,7 +1765,7 @@ impl Writer {
         // later takes inside `ingest` re-enter it.
         if p.owner_rows {
             crate::private_tier::owners::lock(&mut *tx, repo).await?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             crate::test_support::hooks::pause_in(crate::test_support::hooks::WRITER_AFTER_OWNER_LOCK, &self.pool, repo).await;
         }
         let tracked = p.tracked;
@@ -2510,7 +2510,7 @@ impl Writer {
             Body::Like(s) => upsert_subject(conn, OddTable::Likes, subject_keyed()?, s, rev).await?,
             Body::Repost(s) => upsert_subject(conn, OddTable::Reposts, subject_keyed()?, s, rev).await?,
             Body::Follow(g) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testing"))]
                 if crate::test_support::hooks::injected(crate::test_support::hooks::FOLLOW_WRITE_FAILS, &u.uri) {
                     return Err(OpError::Deterministic("injected follow write failure".into()));
                 }
@@ -2826,7 +2826,7 @@ impl Writer {
             RecordKind::Like => delete_keyed(conn, "likes", &d.uri, rev).await?,
             RecordKind::Repost => delete_keyed(conn, "reposts", &d.uri, rev).await?,
             RecordKind::Follow => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testing"))]
                 if crate::test_support::hooks::injected(crate::test_support::hooks::FOLLOW_WRITE_FAILS, &d.uri) {
                     return Err(OpError::Deterministic("injected follow write failure".into()));
                 }
@@ -2975,7 +2975,7 @@ impl Writer {
         sets: &ScopeSets,
     ) -> Result<(OpOutcome, MemoryEffects), OpError> {
         let mut eff = MemoryEffects::default();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if crate::test_support::hooks::injected(crate::test_support::hooks::FOLLOW_WRITE_FAILS, &u.uri) {
             return Err(OpError::Deterministic("injected follow write failure".into()));
         }
@@ -3096,7 +3096,7 @@ fn bulk_ops(preps: &[Prepped<'_>], writing: &[usize], keyed: &[(Vec<Option<OpIds
                 _ => false,
             };
             // A test's injected follow failure is the per-op path's.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             let ok = ok && !matches!(prep, Prepared::Upsert(u) if crate::test_support::hooks::armed(crate::test_support::hooks::FOLLOW_WRITE_FAILS, &u.uri));
             if ok {
                 eligible.push(BulkOp { commit: i, op: j });
@@ -3152,7 +3152,7 @@ impl Writer {
     }
 
     async fn bulk_statements(&self, conn: &mut PgConnection, preps: &[Prepped<'_>], ops: &[BulkOp], keyed: &[(Vec<Option<OpIds>>, Option<AccountId>)], sets: &ScopeSets) -> Result<BulkWritten, sqlx::Error> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if crate::test_support::hooks::injected_in(crate::test_support::hooks::WRITER_BULK_FAILS, &self.pool, "*") {
             return Err(sqlx::Error::Protocol("injected bulk arm failure".into()));
         }
@@ -5170,7 +5170,7 @@ pub async fn raise_listed_rev(
             .fetch_one(&mut *tx)
             .await?;
         if locked {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             let skipped = skipped.filter(|_| !crate::test_support::hooks::injected_in(crate::test_support::hooks::LISTED_REV_CHECK_OFF, writer.pool(), did));
             for s in skipped.unwrap_or_default() {
                 if writer.private().replayed_since_listing(&mut tx, s.nsid, &s.uris, &s.cids, rev).await? {
@@ -5204,7 +5204,7 @@ pub async fn raise_listed_rev(
 
 /// Test fixtures that store rows as the writer does, with their ids
 /// interned first.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod fixtures {
     use chrono::{DateTime, Utc};
     use serde_json::Value;

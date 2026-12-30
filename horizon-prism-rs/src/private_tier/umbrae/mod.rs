@@ -66,7 +66,7 @@ pub(crate) mod takedown;
 pub(crate) mod transport;
 pub(crate) mod writers;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod fake;
 #[cfg(test)]
 pub(crate) mod tests;

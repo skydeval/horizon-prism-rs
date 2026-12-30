@@ -638,7 +638,7 @@ pub struct RestoreState {
 ///
 /// Database errors.
 pub async fn restore_states(pool: &PgPool, caller: &str, subjects: &[String]) -> Result<Vec<RestoreState>, sqlx::Error> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::noted::note("restore_states_statement");
     sqlx::query_as(RESTORE_STATES_SQL).bind(subjects).bind(caller).fetch_all(pool).await
 }
@@ -655,7 +655,7 @@ pub fn answer_word(last_answer: &str) -> &str {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod testing;
 
 #[cfg(test)]

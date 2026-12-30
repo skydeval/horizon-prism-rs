@@ -171,7 +171,7 @@ impl Judge {
     /// A judge that has already judged: the viewer blocks `by_viewer`,
     /// `of_viewer` block the viewer, and `others` have no known block and
     /// are not vouched for. It never reaches a database or Farsight.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn judged(viewer: &str, by_viewer: &[&str], of_viewer: &[&str], others: &[&str]) -> Self {
         let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").expect("lazy pool");
         let mut judge = Self::new(pool, viewer, None, &ThreadLensConfig::default());
@@ -186,7 +186,7 @@ impl Judge {
 
     /// As [`Self::judged`], with bridging on and Farsight vouching for
     /// `clear`: those are `Clear`, the `others` `Undetermined`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn vouching(viewer: &str, by_viewer: &[&str], of_viewer: &[&str], clear: &[&str], others: &[&str]) -> Self {
         let mut judge = Self::judged(viewer, by_viewer, of_viewer, others);
         judge.bridging = true;
@@ -509,7 +509,7 @@ impl Judge {
 mod tests {
     use super::*;
     use crate::farsight::Relation;
-    use crate::farsight::lookup::tests::{LIST, V, engine};
+    use crate::farsight::lookup::testing::{LIST, V, engine};
     use crate::test_support::fresh_db;
     use crate::xrpc::pools::{ChargeKey, Requester};
 

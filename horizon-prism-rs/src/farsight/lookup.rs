@@ -145,7 +145,7 @@ impl Cache {
 
     /// Write `new` for the pair under the merge rule, as a member's
     /// request does, and return what the entry now holds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     fn write(&mut self, viewer: &str, other: &str, new: &PairAnswer, now: Instant, s: &Settings) -> PairAnswer {
         self.merge(Owner { viewer, member: true }, other, new, now, s, true)
     }
@@ -1858,8 +1858,8 @@ mod brief_tests {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
     use std::sync::atomic::AtomicUsize;
 
     use axum::Router;
@@ -1875,9 +1875,7 @@ pub(crate) mod tests {
     use crate::test_support::serve_fake;
 
     pub(crate) const V: &str = "did:plc:vvvvvvvvvvvvvvvvvvvvvvvv";
-    const A: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
-    const B: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
-    const C: &str = "did:plc:cccccccccccccccccccccccc";
+
     pub(crate) const LIST: &str = "at://did:plc:llllllllllllllllllllllll/app.bsky.graph.list/1";
 
     /// A fake Farsight: who list-blocks the actor, and how it misbehaves.
@@ -2040,7 +2038,24 @@ pub(crate) mod tests {
         farsight.enable_fallback(client, &FarsightFallbackConfig::default(), &Shares::for_tests());
         fake
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use super::testing::*;
+    use crate::test_support::serve_fake;
+
+    const A: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+    const C: &str = "did:plc:cccccccccccccccccccccccc";
     /// An account Farsight's grammar accepts, by number.
     fn numbered(i: usize) -> String {
         format!("did:plc:{:e>24}", format!("{i:x}").replace(['0', '1', '8', '9'], "f"))
@@ -2107,7 +2122,7 @@ pub(crate) mod tests {
     /// stays.
     #[tokio::test]
     async fn a_gone_list_is_no_block_for_any_reader() {
-        use crate::farsight::standing::tests::fake_appview;
+        use crate::farsight::standing::testing::fake_appview;
         let none = HashSet::new();
         let (farsight, fake) = engine("").await;
         let (appview, lists) = fake_appview().await;

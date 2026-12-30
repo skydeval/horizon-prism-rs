@@ -30,7 +30,7 @@ use super::thread;
 use crate::aggregations::{ScopeSets, ScopeState};
 use crate::appview_clients::{AppViewAuth, AppViewClient};
 use crate::config::{ConstellationConfig, ScopePolicy, ThreadLensConfig};
-use crate::constellation::routing::tests::StubLookup;
+use crate::constellation::routing::testing::StubLookup;
 use crate::constellation::{Cascade, DidLookup, Router as DidRouter, RoutingTable};
 use crate::hydration::testing::{exec, test_config};
 use crate::hydration::{Hydrator, HydrationConfig, ReadCache, UpstreamSource, Viewer};
@@ -297,13 +297,13 @@ fn ladder(hydrator: Hydrator, base: &str) -> Ladder {
 struct Setup {
     ladder: Ladder,
     calls: Arc<Calls>,
-    farsight: Arc<crate::farsight::lookup::tests::Fake>,
+    farsight: Arc<crate::farsight::lookup::testing::Fake>,
 }
 
 async fn setup(p: &sqlx::PgPool, f: &Fixture, d: Delays, viewer_did: &str) -> Setup {
     let calls = Arc::new(Calls::default());
     let base = sources(Arc::clone(&calls), f, d).await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     *fake.delay_ms.lock().expect("delay") = d.farsight;
     let mut sets = ScopeSets::default();
     sets.members.insert(viewer_did.to_string());

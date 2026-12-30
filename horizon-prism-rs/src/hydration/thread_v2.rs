@@ -623,7 +623,7 @@ mod tests {
     /// are left out.
     #[tokio::test]
     async fn an_inbound_list_blocker_is_a_blocked_item() {
-        use crate::farsight::lookup::tests::{V, engine};
+        use crate::farsight::lookup::testing::{V, engine};
         use crate::hydration::testing::hydrator_with_farsight;
         use crate::xrpc::backstop::{self, Selected};
 

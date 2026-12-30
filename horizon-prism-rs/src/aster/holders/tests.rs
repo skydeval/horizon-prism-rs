@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::moderation::cairn::testing::{Stub, error, json as answer};
-use crate::moderation::profiles::tests::{Docs, Records, key};
+use crate::moderation::profiles::testing::{Docs, Records, key};
 use crate::test_support::fresh_db;
 
 const C: &str = "did:web:cairn.example";

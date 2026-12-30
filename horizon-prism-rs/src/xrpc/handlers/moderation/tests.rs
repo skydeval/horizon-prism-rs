@@ -17,7 +17,7 @@ use crate::config::AppConfig;
 use crate::honest_501::PublicMessages;
 use crate::hydration::testing::{exec, hydrator, set_mode};
 use crate::identity::{IdentityResolver, IdentitySettings};
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, mint_claims, signing_key, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, mint_claims, signing_key, verifier};
 use crate::net::{Intent, Transports};
 use crate::private_tier::KryphocronPrivateTier;
 use crate::test_support::fresh_db;

@@ -14,7 +14,7 @@ use sqlx::postgres::PgListener;
 use super::*;
 use crate::config::PrivatePushConfig;
 use crate::kryphocron_glue::ServiceKey;
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, verifier};
 use crate::net::NetClient;
 use crate::private_tier::push::{self, CHANNEL, LXM, PushSender};
 

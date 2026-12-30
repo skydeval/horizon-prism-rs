@@ -432,7 +432,7 @@ mod tests {
         ];
         let mut seen = 0;
         for (name, src) in files {
-            let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+            let code = crate::test_support::source::before_gate(src);
             for (i, _) in code.match_indices("account_status") {
                 let call = ["hidden_status_sql(", "push_hidden_status("].iter().filter_map(|c| code[..i].rfind(c)).max();
                 let inside = call.is_some_and(|at| !code[at..i].contains(';'));

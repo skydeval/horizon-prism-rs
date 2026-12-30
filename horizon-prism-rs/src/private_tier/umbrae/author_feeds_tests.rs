@@ -585,7 +585,7 @@ async fn indexes_are_used() {
 /// and `InvalidCursor`; a handle actor; all 501 while hidden posts are off.
 #[tokio::test]
 async fn methods_over_http() {
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     let Some(w) = world("umbrae_author_feeds_http").await else { return };
     w.u.unread_count(BOB).await.expect("seed");
     w.host.put(&w.g, ALICE, POST, &tid(200), &reply("alice replies", &w.b1, &w.b1c));

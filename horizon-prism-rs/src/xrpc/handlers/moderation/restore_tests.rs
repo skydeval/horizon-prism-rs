@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::tests::{OTHER, READY, SERVICE, aud, call, dead_pool, fetcher, labeler_iss, serve, state, token};
 use super::*;
 use crate::hydration::testing::{exec, set_mode};
-use crate::kryphocron_glue::jwt::tests::{StubFetcher, mint, mint_claims, signing_key};
+use crate::kryphocron_glue::jwt::testing::{StubFetcher, mint, mint_claims, signing_key};
 use crate::test_support::fresh_db;
 use crate::test_support::noted::Noted;
 use crate::xrpc::RateLimits;

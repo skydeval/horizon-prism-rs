@@ -122,7 +122,7 @@ pub(super) enum Finish {
     /// evaluated yet).
     Retry { rows: u64, pending: Option<Vec<String>> },
     /// The run stopped before it settled the row (tests: a crash).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     Crashed,
 }
 
@@ -171,7 +171,7 @@ impl Fanout {
     }
 
     /// Another poll (tests: none to speak of, so only a notify wakes it).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub(super) fn with_poll(mut self, poll: Duration) -> Self {
         self.poll = poll;
@@ -179,7 +179,7 @@ impl Fanout {
     }
 
     /// Another attempt limit (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub(super) fn with_attempt_limit(mut self, limit: Duration) -> Self {
         self.attempt_limit = limit;
@@ -267,7 +267,7 @@ impl Fanout {
     }
 
     /// Tests: claim the row of `uri` whenever it is due, and run it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) async fn run_uri(&self, uri: &str) -> Result<Option<Finish>, sqlx::Error> {
         let claimed: Option<Claimed> = sqlx::query_as(&format!(
             "UPDATE private_post_fanout SET not_before = now() + interval '60 seconds', attempts = attempts + 1 \
@@ -288,7 +288,7 @@ impl Fanout {
     ///
     /// Database errors settling the row; the lease then makes it due again.
     pub(super) async fn run_claimed(&self, c: Claimed) -> Result<Finish, sqlx::Error> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if crate::test_support::hooks::injected(crate::test_support::hooks::FANOUT_CRASH, &c.uri) {
             return Ok(Finish::Crashed);
         }
@@ -418,7 +418,7 @@ impl Fanout {
         if !schema::following_ready(&env.pool, uri, env.max_chain).await? {
             return Ok(Attempt::PostDeferred("following_unverified"));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause(crate::test_support::hooks::FANOUT_BEFORE_VERDICT, uri).await;
         // Subscriber level.
         let mut passed: Vec<String> = Vec::new();
@@ -440,7 +440,7 @@ impl Fanout {
                 lock(progress).refused.push(did);
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause(crate::test_support::hooks::FANOUT_BEFORE_WRITE, uri).await;
         let rows = if passed.is_empty() { 0 } else { self.write(author, uri, &passed).await? };
         lock(progress).written = passed;
@@ -497,7 +497,7 @@ async fn recv(listener: Option<&mut PgListener>) -> Result<(), sqlx::Error> {
 }
 
 /// A queue row's state (tests).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) async fn queue_row(pool: &PgPool, uri: &str) -> Option<(i32, Option<Vec<String>>, bool)> {
     sqlx::query_as("SELECT attempts, pending, done_at IS NOT NULL FROM private_post_fanout WHERE uri = $1")
         .bind(uri)

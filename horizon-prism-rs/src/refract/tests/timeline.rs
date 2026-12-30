@@ -232,7 +232,7 @@ async fn rf_s7_other_accounts_replies() {
         }),
     );
     let base = crate::test_support::serve_fake(router).await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     fake.pair_blocks.lock().expect("pairs").insert((R1.to_string(), blocked.clone()));
     let h = Hydrator::new(
         p.clone(),

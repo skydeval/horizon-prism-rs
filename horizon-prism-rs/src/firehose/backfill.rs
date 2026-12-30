@@ -1326,7 +1326,7 @@ impl Backfill {
     /// # Errors
     ///
     /// Claiming or settling failed (database).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub async fn run_refract_once(&self) -> Result<Option<(Job, JobOutcome)>, sqlx::Error> {
         let Some(job) = self.claim(ClaimOrder::Refract).await? else {
             return Ok(None);
@@ -1395,7 +1395,7 @@ impl Backfill {
     /// # Errors
     ///
     /// Claiming or settling failed (database).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub async fn run_job(&self, did: &str, depth: Depth) -> Result<Option<(Job, JobOutcome)>, sqlx::Error> {
         let row: Option<(i32, i64, i64, Option<String>)> = sqlx::query_as(
             "UPDATE backfill_jobs SET state = 'running', updated_at = now(), \
@@ -1793,7 +1793,7 @@ impl Backfill {
     /// firehose replay must still fail and clear readiness.
     #[allow(clippy::unused_self)]
     fn may_raise(&self, did: &str, write_failed: bool) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         {
             use crate::test_support::hooks;
             if hooks::injected_in(hooks::LISTED_REV_SKIP_RAISE, &self.pool, did) {
@@ -1810,14 +1810,14 @@ impl Backfill {
     /// Raise one listed rev to R, trying the DID's lock for
     /// [`LISTED_REV_LOCK_DEADLINE`].
     async fn raise(&self, did: &str, rev: &str, which: ListedRevs) -> Result<Raise, String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause_in(crate::test_support::hooks::LISTED_REV_BEFORE_RAISE, &self.pool, did).await;
         let until = std::time::Instant::now() + LISTED_REV_LOCK_DEADLINE;
         let raised = raise_listed_rev(&self.writer, did, rev, which, until, None).await.map_err(|e| e.to_string())?;
         if raised == Raise::Busy {
             tracing::info!(event = "listed_rev_busy", did, "the DID's lock stayed held; the job re-queues a minute on");
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause_in(crate::test_support::hooks::LISTED_REV_AFTER_RAISE, &self.pool, did).await;
         Ok(raised)
     }
@@ -2098,7 +2098,7 @@ impl Backfill {
         // for a DID the owner set still holds until a purge's end.
         let may_set_readiness = readiness_capable && !result.ceiling_hit && !result.auth_write_failed && !result.ineligible;
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause_in(crate::test_support::hooks::SETTLE_BEFORE_GAP_LOCK, &self.pool, &job.did).await;
         // Read guard before the connection (§6.11.7).
         let guard = self.writer.scope().read_guard().await;
@@ -2115,7 +2115,7 @@ impl Backfill {
         // is seen here; one that comes later waits for this commit and then
         // clears what it wrote.
         let epoch = gap::current_epoch_locked(&mut tx).await?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause_in(crate::test_support::hooks::SETTLE_HOLDS_GAP_LOCK, &self.pool, &job.did).await;
         // Ours only while `running` at the claim's generation (§II-5.10):
         // otherwise the run was superseded and writes nothing.
@@ -2137,7 +2137,7 @@ impl Backfill {
         if let Some(f) = follow_up {
             self.queue_follow_up(&mut tx, job, f).await?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause_in(crate::test_support::hooks::SETTLE_AFTER_FOLLOW_UP, &self.pool, &job.did).await;
         let outcome = if may_set_readiness {
             let purging: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM purging_dids WHERE did = $1)")

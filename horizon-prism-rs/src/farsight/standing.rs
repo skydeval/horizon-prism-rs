@@ -290,8 +290,8 @@ impl ListStanding {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::Router;
@@ -307,7 +307,6 @@ pub(crate) mod tests {
     use crate::test_support::serve_fake;
 
     pub(crate) const GONE: &str = "at://did:plc:gggggggggggggggggggggggg/app.bsky.graph.list/3lkwnnbgp5f2w";
-    const UP: &str = "at://did:plc:llllllllllllllllllllllll/app.bsky.graph.list/2";
 
     /// A fake AppView answering `getList`.
     #[derive(Default)]
@@ -353,6 +352,18 @@ pub(crate) mod tests {
         let base = serve_fake(Router::new().route("/xrpc/app.bsky.graph.getList", get(get_list)).with_state(Arc::clone(&fake))).await;
         (AppViewClient::new("bluesky", &base, AppViewAuth::Unauth, NetClient::loopback_for_tests()), fake)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use serde_json::json;
+
+    use super::*;
+    use super::testing::*;
+
+    const UP: &str = "at://did:plc:llllllllllllllllllllllll/app.bsky.graph.list/2";
 
     async fn standing() -> (ListStanding, Arc<FakeLists>) {
         let (client, fake) = fake_appview().await;

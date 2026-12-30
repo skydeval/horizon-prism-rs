@@ -307,7 +307,7 @@ async fn cairn_verifier_has_its_own_poll() {
 
     use crate::moderation::cairn::testing::{Stub as Calls, json as answer};
     use crate::moderation::label_service::LabelService;
-    use crate::moderation::profiles::tests::{Docs, Records, key};
+    use crate::moderation::profiles::testing::{Docs, Records, key};
     use cairn::{CairnVerifier, GET_TRUSTED_VERIFIER, Poller};
     use tokio::time::{Duration, Instant};
 

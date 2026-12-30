@@ -373,7 +373,7 @@ impl ListCursor {
     }
 
     /// The cursor `text` names; `None` when it is not one.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         Self::decode_with(text, false)
@@ -592,14 +592,14 @@ async fn page(pool: &PgPool, listing: &Listing) -> Result<Vec<Listed>, sqlx::Err
 
 /// The listing's statement for `column` with the first page's binding or a
 /// cursor's, for the plan checks.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn listing_for_tests(column: &str, cursor: Option<&ListCursor>) -> (String, String, String) {
     let (at, uri) = bound(cursor);
     (listing_sql(column), at, uri)
 }
 
 /// The listing's filter columns, by parameter.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) const FILTERS_FOR_TESTS: [(&str, &str); 3] = FILTERS;
 
 #[cfg(test)]

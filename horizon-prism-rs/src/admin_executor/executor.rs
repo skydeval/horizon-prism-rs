@@ -771,7 +771,7 @@ pub(crate) mod tests {
         std::fs::write(&path, "").expect("app.toml");
         let deps = crate::admin_executor::SettingsDeps {
             config_path: Some(path),
-            env: Some(crate::admin::settings::tests::env(supervised, false)),
+            env: Some(crate::config::testing::env(supervised, false)),
             live: Some(crate::admin::settings::LiveSettings::default()),
             restart: crate::admin::settings::RestartHandle::default(),
             raised: Some(crate::xrpc::rate_limit::Raised::new(&crate::config::RateLimitsConfig::default())),

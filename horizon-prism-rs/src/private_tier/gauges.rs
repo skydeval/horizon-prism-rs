@@ -100,7 +100,7 @@ pub(crate) async fn sample(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn last_event_ms() -> i64 {
     LAST_EVENT_MS.load(Ordering::Relaxed)
 }

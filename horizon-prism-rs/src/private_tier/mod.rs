@@ -55,7 +55,7 @@ mod stages;
 pub(crate) mod stats;
 pub(crate) mod umbrae;
 pub mod umbrae_bans;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod test_rows;
 pub(crate) mod value;
 #[cfg(test)]

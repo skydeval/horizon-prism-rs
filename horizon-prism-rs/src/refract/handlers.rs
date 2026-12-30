@@ -439,7 +439,7 @@ impl Resolving {
     }
 
     /// Whether `did`'s resolve failed and is remembered now.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn failed(&self, did: &str) -> bool {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -577,7 +577,7 @@ impl Discovery {
     }
 
     /// How many of `cap` are taken for `key` this hour.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn taken(&self, cap: Cap, key: &str) -> u32 {
         let w = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         match cap {
@@ -589,7 +589,7 @@ impl Discovery {
     }
 
     /// A discovery whose failed resolves are remembered for `failed_for`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_failure_memo(failed_for: Duration) -> Self {
         Self { resolving: Resolving::new(failed_for), ..Self::default() }

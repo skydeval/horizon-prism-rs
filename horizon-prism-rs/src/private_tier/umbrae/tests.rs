@@ -69,7 +69,7 @@ fn umbrae_config_is_checked() {
     let parse = |text: &str| crate::config::FileConfig::parse(text).expect("parses");
     let problems = |text: &str| {
         let f = parse(text);
-        crate::config::AppConfig { file: f, env: crate::admin::settings::tests::env(false, false) }.problems()
+        crate::config::AppConfig { file: f, env: crate::config::testing::env(false, false) }.problems()
     };
     let defaults = crate::config::UmbraeConfig::default();
     assert!(!defaults.enabled && defaults.stale_days == 30 && defaults.serve_stale_mins == 60 && defaults.labeler_service.is_empty());
@@ -737,10 +737,10 @@ mod labelers {
         let stub = Arc::new(Stub::default());
         let service = Arc::new(LabelService {
             did: SERVICE.into(),
-            key: crate::moderation::profiles::tests::key(),
+            key: crate::moderation::profiles::testing::key(),
             docs: Arc::new(OnlyService),
             calls: Arc::clone(&stub) as Arc<dyn Calls>,
-            records: Arc::new(crate::moderation::profiles::tests::Records::default()),
+            records: Arc::new(crate::moderation::profiles::testing::Records::default()),
             kryphocron: Vec::new(),
             profiles: None,
         });
@@ -773,7 +773,7 @@ mod labelers {
     }
 
     fn image() -> Vec<u8> {
-        crate::moderation::profiles::tests::png(64)
+        crate::moderation::profiles::testing::png(64)
     }
 
     fn profile(labeler: &str) -> Value {
@@ -1094,10 +1094,10 @@ mod labelers {
         assert!(source(None, None).is_none());
         let other = Arc::new(LabelService {
             did: "did:web:other.example".into(),
-            key: crate::moderation::profiles::tests::key(),
+            key: crate::moderation::profiles::testing::key(),
             docs: Arc::new(OnlyService),
             calls: Arc::clone(&labeler.calls),
-            records: Arc::new(crate::moderation::profiles::tests::Records::default()),
+            records: Arc::new(crate::moderation::profiles::testing::Records::default()),
             kryphocron: Vec::new(),
             profiles: None,
         });
@@ -1239,7 +1239,7 @@ mod bookmarks {
     use super::super::{Umbrae, readers, routes};
     use super::engine::{ALICE, BOB, CAROL, delegate, post, rows, setup};
     use super::serving::people;
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
 
     const DAVE: &str = "did:plc:umbraedaveddddddddddddddd";
     const BOOKMARK: &str = "tools.umbrae.bookmark";

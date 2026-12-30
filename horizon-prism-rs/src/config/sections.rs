@@ -1629,7 +1629,7 @@ pub struct ConstellationConfig {
     pub requester_share_max_entries: u64,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl ConstellationConfig {
     /// The defaults plus a second AppView network, `community-a`, placed
     /// before `community` and last in the cascade. For tests.
@@ -2745,7 +2745,7 @@ pub struct RefractCommunity {
 
 impl RefractCommunity {
     /// A tier-1 example community, for tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn example() -> Self {
         Self {

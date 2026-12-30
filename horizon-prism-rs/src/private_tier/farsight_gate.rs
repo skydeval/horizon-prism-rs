@@ -193,7 +193,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::farsight::lookup::tests::{Fake, fake_client};
+    use crate::farsight::lookup::testing::{Fake, fake_client};
     use crate::test_support::fresh_db;
 
     const M: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
@@ -263,7 +263,7 @@ mod tests {
     /// block is never lifted.
     #[tokio::test]
     async fn a_list_block_is_lifted_by_the_subscribers_follow() {
-        use crate::farsight::lookup::tests::LIST;
+        use crate::farsight::lookup::testing::LIST;
         use crate::test_support::graph;
         let Some((db, checks, fake)) = setup("private_farsight_gate_follows").await else {
             return;
@@ -306,8 +306,8 @@ mod tests {
     /// one whose standing is not known still denies.
     #[tokio::test]
     async fn a_gone_list_does_not_deny_and_an_unknown_one_does() {
-        use crate::farsight::lookup::tests::LIST;
-        use crate::farsight::standing::tests::fake_appview;
+        use crate::farsight::lookup::testing::LIST;
+        use crate::farsight::standing::testing::fake_appview;
         let Some((db, checks, fake)) = setup("private_farsight_gate_standing").await else {
             return;
         };

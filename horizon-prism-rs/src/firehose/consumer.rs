@@ -440,7 +440,7 @@ struct StepStats {
 
 /// Test-only settings and the harness's record (firehose throughput design
 /// §2.4, §5.2).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug)]
 pub(crate) struct TestTuning {
     pub entry_delay: Duration,
@@ -454,7 +454,7 @@ pub(crate) struct TestTuning {
 }
 
 /// One re-anchor, as the harness records it.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone)]
 pub(crate) struct ReanchorRecord {
     pub at: Instant,
@@ -465,7 +465,7 @@ pub(crate) struct ReanchorRecord {
     pub processed_per_added: Option<f64>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Record {
     pub reanchors: Vec<ReanchorRecord>,
@@ -540,7 +540,7 @@ pub struct Consumer {
     shed_margin: Duration,
     shedding: bool,
     shed_repos: Vec<String>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) test: TestTuning,
 }
 
@@ -563,7 +563,7 @@ impl Consumer {
         let cfg_old_filtered = cfg.old_filtered_relays.clone();
         let (dedupe_window, dedupe_repos) = (cfg.dedupe_window_secs, cfg.dedupe_repos);
         Self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             test: TestTuning {
                 entry_delay: Duration::ZERO,
                 paced_until: None,
@@ -620,7 +620,7 @@ impl Consumer {
 
     /// The projection shedding reads; a test may set its own.
     fn projection(&self) -> Option<super::projection::Projection> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if let Some(p) = self.test.projection {
             return Some(p);
         }
@@ -827,7 +827,7 @@ impl Consumer {
                 self.owed = true;
                 self.status.set_gap_blocked(true);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             {
                 use crate::test_support::hooks;
                 let state = (self.prev_reanchor_added, self.throughput.samples());
@@ -843,7 +843,7 @@ impl Consumer {
             if created {
                 tracing::info!(event = "firehose_group_created", group = %self.cfg.group, owed = self.owed, "consumer group created");
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             crate::test_support::hooks::pause(crate::test_support::hooks::AFTER_RECREATION_CREATE, &self.test.db).await;
         }
         if self.owed {
@@ -946,7 +946,7 @@ impl Consumer {
         let took = started.elapsed();
         self.step.gap = true;
         self.step.gap_time += took;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.test.record.lock().expect("record").gaps.push((Instant::now(), cause, _epoch, took));
         if clear_owed {
             self.owed = false;
@@ -993,7 +993,7 @@ impl Consumer {
     /// The harness's driver (firehose throughput design §5.2): `run`'s loop
     /// of timed and booked steps, from the pending drain, until `stop`
     /// holds or `within` has passed. Whether `stop` held.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) async fn run_until(&mut self, stop: impl Fn(&Self) -> bool, within: Duration) -> bool {
         let deadline = Instant::now() + within;
         let mut mode = Mode::Pending;
@@ -1007,12 +1007,12 @@ impl Consumer {
         stop(self)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     fn ring_reset(&self) -> bool {
         self.test.ring_reset
     }
 
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     #[allow(clippy::unused_self)]
     fn ring_reset(&self) -> bool {
         true
@@ -1047,7 +1047,7 @@ impl Consumer {
             // the next step moves on to New.
             Err(ConsumerError::NoGroup(error)) => {
                 tracing::warn!(event = "firehose_group_missing", mode = mode.as_str(), %error, "consumer group missing; recreating");
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testing"))]
                 self.test.record.lock().expect("record").no_groups.push((mode.as_str(), error.clone()));
                 self.ensure_group().await?;
                 *mode = Mode::Pending;
@@ -1123,7 +1123,7 @@ impl Consumer {
         let added = evidence.added();
         let window = self.throughput.delta(Instant::now(), added, self.running());
         let (wanted, mut reason) = reanchor_mode(self.prev_reanchor_added, &evidence, window);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause(crate::test_support::hooks::BEFORE_REANCHOR, &self.test.db).await;
         let re = scripts::reanchor(
             &mut self.redis,
@@ -1154,7 +1154,7 @@ impl Consumer {
         );
         metrics::counter!(METRIC_REANCHOR, "mode" => re.mode.as_str()).increment(1);
         metrics::counter!(METRIC_REANCHOR_DECISIONS, "reason" => reason.as_str()).increment(1);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.test.record.lock().expect("record").reanchors.push(ReanchorRecord {
             at: Instant::now(),
             mode: re.mode,
@@ -1214,7 +1214,7 @@ impl Consumer {
     /// makes harmless. A lane is handed at most `lane_queue` entries at a
     /// time; a batch that would give one more is split.
     async fn process_batch(&mut self, entries: Vec<StreamEntry>) -> Result<(), ConsumerError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.test.record.lock().expect("record").batches.push((Instant::now(), entries.len()));
         let entries = Arc::new(entries);
         let dedupe = self.dedupe_on();
@@ -1554,16 +1554,16 @@ impl Consumer {
         }
         self.step.processed += 1;
         metrics::counter!(METRIC_PROCESSED, "path" => path.as_str()).increment(1);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         self.test.record.lock().expect("record").processed.push((Instant::now(), entry.id.clone()));
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let _ = entry;
     }
 
     /// Read one entry in stream order: decode it, take and remember its
     /// relay's tier, and drop a copy another relay's copy already applied.
     async fn dispatch(&mut self, entry: &StreamEntry, dedupe: bool) -> Result<Work, ConsumerError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         {
             crate::test_support::hooks::delay(crate::test_support::hooks::CONSUMER_STALL, &self.test.db).await;
             // A set apply rate: each entry is due `entry_delay` after the

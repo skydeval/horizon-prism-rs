@@ -112,7 +112,7 @@ pub async fn run_gap_transaction_clearing(
     clear_owed: bool,
     outline_since_ms: Option<i64>,
 ) -> Result<i64, sqlx::Error> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if let Some(db) = pool.connect_options().get_database()
         && crate::test_support::hooks::injected(crate::test_support::hooks::GAP_TX_FAILS, db)
     {

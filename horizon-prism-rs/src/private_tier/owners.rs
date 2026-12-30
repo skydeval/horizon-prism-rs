@@ -116,7 +116,7 @@ pub(crate) async fn is_eligible(conn: &mut PgConnection, did: &str) -> Result<bo
 ///
 /// Database errors.
 pub(crate) async fn lock(conn: &mut PgConnection, did: &str) -> Result<(), sqlx::Error> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if crate::test_support::hooks::injected_on(crate::test_support::hooks::OWNER_LOCK_OFF, &mut *conn, did).await {
         return Ok(());
     }

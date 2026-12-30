@@ -386,7 +386,7 @@ impl Rebuild {
         }
         let candidates = self.candidates(cutoff, &justified).await?;
         self.count_candidates(&mut report, &candidates);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause_in(crate::test_support::hooks::SWEEP_AFTER_COMPUTE, &self.pool, "sweep").await;
         let guard = MarkerGuard::Unjustified { cutoff };
         for (did, _) in candidates {
@@ -943,7 +943,7 @@ async fn repair_range_once(pool: &PgPool, table: CountTable, lo: i32, hi: i32) -
     crate::counts::lock(&mut tx).await?;
     sqlx::query(missing).bind(lo).bind(hi).execute(&mut *tx).await?;
     let _locked: i64 = sqlx::query_scalar(lock).bind(lo).bind(hi).fetch_one(&mut *tx).await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if let Some(db) = pool.connect_options().get_database() {
         crate::test_support::hooks::pause(crate::test_support::hooks::KEYSET_AFTER_LOCK, db).await;
     }

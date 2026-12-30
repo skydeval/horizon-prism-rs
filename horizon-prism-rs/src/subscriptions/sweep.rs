@@ -127,7 +127,7 @@ async fn delete_owner(pool: &PgPool, waiting: &Waiting, owner: &str, sync_min_in
     if locked.is_none() {
         return Ok(false);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause(crate::test_support::hooks::SWEEP_OWNER_LOCKED, owner).await;
     // A new statement: its snapshot follows the lock wait, so a list
     // committed by a list phase that held the row is seen here.

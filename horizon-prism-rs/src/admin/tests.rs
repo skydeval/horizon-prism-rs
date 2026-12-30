@@ -64,7 +64,7 @@ use super::*;
 use crate::aggregations::ScopeSets;
 use crate::config::ScopePolicy;
 use crate::identity::DidDocInfo;
-use crate::kryphocron_glue::jwt::tests::{StubFetcher, verifier};
+use crate::kryphocron_glue::jwt::testing::{StubFetcher, verifier};
 use crate::test_support::{TestDb, fresh_db};
 use crate::xrpc::router::{FinalConfig, finalize_with};
 use crate::xrpc::{AppState, RateLimits};

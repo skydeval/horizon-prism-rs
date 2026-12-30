@@ -316,7 +316,7 @@ impl Statuses {
     }
 
     /// Change one source's status (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_for_tests(&self, did: &str, f: impl FnOnce(&mut SourceStatus)) {
         self.update(did, f);
     }
@@ -670,7 +670,7 @@ impl Subscriber {
     }
 
     /// Set the role over a stub connector (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_role_for_tests(mut self, role: Role) -> Self {
         self.role = role;

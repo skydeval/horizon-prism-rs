@@ -576,7 +576,7 @@ impl Router {
 
     /// The `route` cache's keys, without touching their LRU or frequency
     /// state (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) async fn cached_routes(&self) -> Vec<String> {
         self.cache.run_pending_tasks().await;
         let mut keys: Vec<String> = self.cache.iter().map(|(k, _)| k.as_ref().clone()).collect();
@@ -585,14 +585,13 @@ impl Router {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::config::NetworkConfig;
 
     /// A stub lookup serving fixed PDS endpoints.
     #[derive(Default)]
@@ -620,6 +619,16 @@ pub(crate) mod tests {
         }
         RoutingTable::from_config(&cfg)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use super::testing::*;
+    use crate::config::NetworkConfig;
 
     struct NoHandles;
 

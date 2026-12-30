@@ -15,7 +15,7 @@ use super::*;
 use crate::aggregations::ScopeSets;
 use crate::hydration::testing::hydrator;
 use crate::honest_501::PublicMessages;
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint_claims, signing_key, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint_claims, signing_key, verifier};
 use crate::test_support::{TestDb, fresh_db};
 use crate::xrpc::router::{FinalConfig, finalize};
 use crate::xrpc::{AppState, Authenticator, RateLimits};

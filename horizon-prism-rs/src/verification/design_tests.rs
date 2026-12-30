@@ -229,7 +229,7 @@ async fn serve(app: crate::xrpc::AppState) -> String {
 /// `icon`.
 #[tokio::test]
 async fn image_route_and_get_badges() {
-    use crate::kryphocron_glue::jwt::tests::{StubFetcher, verifier};
+    use crate::kryphocron_glue::jwt::testing::{StubFetcher, verifier};
     let Some(db) = fresh_db("verification_badge_http").await else {
         return;
     };
@@ -290,7 +290,7 @@ async fn image_route_and_get_badges() {
 /// off; 1 to 100 well-formed DIDs; cached for a minute.
 #[tokio::test]
 async fn get_subject_badges_batch() {
-    use crate::kryphocron_glue::jwt::tests::{StubFetcher, verifier};
+    use crate::kryphocron_glue::jwt::testing::{StubFetcher, verifier};
     const V: &str = "did:plc:vvvvvvvvvvvvvvvvvvvvvvvv";
     const ALICE: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
     const BOB: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";

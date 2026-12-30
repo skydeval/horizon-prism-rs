@@ -1197,7 +1197,7 @@ impl PublicIndexing {
 
     /// The live ingest projection the lag cause reads; a test may set it.
     pub(super) fn lag_projection(&self) -> Option<crate::firehose::projection::Projection> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if let Some(p) = *self.hooks.projection.lock().expect("hooks") {
             return Some(p);
         }
@@ -1206,7 +1206,7 @@ impl PublicIndexing {
 
     /// The database volume's free and total bytes; a test may set them.
     pub(super) fn volume_now(&self) -> Option<(u64, u64)> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if let Some(v) = *self.hooks.volume.lock().expect("hooks") {
             return Some(v);
         }
@@ -1352,13 +1352,13 @@ impl PublicIndexing {
                 }
                 last = Some((std::time::Instant::now(), now_totals));
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             if self.hooks.checker_panics.swap(false, Ordering::SeqCst) {
                 panic!("injected checker panic");
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             let stopped = self.hooks.checker_stopped.load(Ordering::SeqCst);
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "testing")))]
             let stopped = false;
             if !stopped {
                 match self.check_trial_bounds("checker").await {

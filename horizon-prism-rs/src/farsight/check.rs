@@ -292,7 +292,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
-    use crate::farsight::lookup::tests::{Fake, LIST, V, fake_client};
+    use crate::farsight::lookup::testing::{Fake, LIST, V, fake_client};
 
     const A: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
@@ -336,7 +336,7 @@ mod tests {
     /// stays, and a flagged pair stays flagged.
     #[tokio::test]
     async fn a_gone_list_blocks_no_one() {
-        use crate::farsight::standing::tests::{GONE, fake_appview};
+        use crate::farsight::standing::testing::{GONE, fake_appview};
         let (check, fake) = engine(100.0, 100).await;
         let (appview, lists) = fake_appview().await;
         check.standing().enable(appview);
@@ -371,7 +371,7 @@ mod tests {
     /// call.
     #[tokio::test]
     async fn a_taken_down_list_blocks_no_one_without_a_call() {
-        use crate::farsight::standing::tests::fake_appview;
+        use crate::farsight::standing::testing::fake_appview;
         let (check, fake) = engine(100.0, 100).await;
         let (appview, lists) = fake_appview().await;
         check.standing().enable(appview);

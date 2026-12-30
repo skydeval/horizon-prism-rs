@@ -251,7 +251,7 @@ async fn hidden_parents() {
 /// posts are off.
 #[tokio::test]
 async fn replies_over_http() {
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     let Some(w) = world("umbrae_replies_http").await else { return };
     let public = crate::hydration::testing::post(&w.u.pool, PUBLIC, "3kpublic", "a public post", None, None).await;
     let mut quoting = reply("quotes it", &public, &w.b1c, &at(1, 0));

@@ -17,7 +17,7 @@ use super::*;
 use crate::aggregations::{ScopeSets, ScopeState};
 use crate::config::{PluralConfig, ScopePolicy};
 use crate::hydration::testing::hydrator;
-use crate::kryphocron_glue::jwt::tests::{StubFetcher, verifier};
+use crate::kryphocron_glue::jwt::testing::{StubFetcher, verifier};
 use crate::net::client::NetClient;
 use crate::test_support::fresh_db;
 use crate::xrpc::{AppState, RateLimits};

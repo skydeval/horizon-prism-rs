@@ -169,7 +169,7 @@ async fn fold_once(pool: &PgPool, wait: bool, slices: i32, tag_slices: i32, slic
         tx.rollback().await?;
         return Ok(None);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if crate::test_support::hooks::injected(crate::test_support::hooks::FOLD_FAILS, pool.connect_options().get_database().unwrap_or_default()) {
         tx.rollback().await?;
         return Err(sqlx::Error::Protocol("injected fold failure".to_string()));
@@ -244,7 +244,7 @@ pub async fn settle_or_go_on(pool: &PgPool, what: &'static str) {
     if let Err(error) = settle(pool).await {
         tracing::warn!(event = "counts_settle_failed", what, %error, "folding the count log first failed; going on");
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause(crate::test_support::hooks::COUNTS_AFTER_SETTLE, pool.connect_options().get_database().unwrap_or_default()).await;
 }
 
@@ -281,7 +281,7 @@ pub async fn final_round(pool: &PgPool) {
 /// [`COUNTS_LAG`](crate::test_support::hooks::COUNTS_LAG) for the database.
 /// So a test reads what production leaves after a fold. Nothing in a
 /// production build.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub async fn before_read(pool: &PgPool) {
     if crate::test_support::hooks::armed(crate::test_support::hooks::COUNTS_LAG, &database(pool)) {
         return;
@@ -290,7 +290,7 @@ pub async fn before_read(pool: &PgPool) {
 }
 
 /// Before a count read in a test build: nothing in a production build.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 #[allow(clippy::unused_async)]
 pub async fn before_read(_pool: &PgPool) {}
 

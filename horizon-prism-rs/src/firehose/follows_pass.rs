@@ -156,7 +156,7 @@ pub async fn run(
         }
         cursor = page.cursor;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::PASS_AFTER_LISTING, writer.pool(), did).await;
     let stored = stored_follows(writer, did).await.map_err(|e| e.to_string())?;
     let newest: Option<HashSet<String>> = settings.newest_only.map(|n| {
@@ -236,7 +236,7 @@ pub async fn run(
             }
             // Found naming another subject or none, or gone at or above R.
             _ => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testing"))]
                 crate::test_support::hooks::pause_in(crate::test_support::hooks::PASS_BEFORE_REREAD, writer.pool(), did).await;
                 let now_rev: Option<String> = sqlx::query_scalar(
                     "SELECT bigint_to_rev(f.rev) FROM follows f, ref_of($1) r WHERE f.author = r.author AND f.rkey = r.rkey",

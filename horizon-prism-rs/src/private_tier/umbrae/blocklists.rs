@@ -137,7 +137,7 @@ pub(crate) async fn involving(pool: &PgPool, viewer: &str, others: &[String]) ->
 
 /// Tests outside the tier: `owner` blocks `blocked` by a held pair, a
 /// block space's when `space`, else a hidden block list's.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) async fn test_hide(pool: &PgPool, owner: &str, blocked: &str, space: bool) {
     let uri = format!("at:space/{owner}/tools.umbrae.space/{}", if space { "blocks" } else { "self" });
     let id: i64 = sqlx::query_scalar("INSERT INTO private_spaces (uri, authority, kind) VALUES ($1, $2, $3) ON CONFLICT (uri) DO UPDATE SET kind = EXCLUDED.kind RETURNING id")
@@ -151,7 +151,7 @@ pub(crate) async fn test_hide(pool: &PgPool, owner: &str, blocked: &str, space: 
 }
 
 /// Tests outside the tier: the held pairs can't be read any more.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) async fn test_break_hidden(pool: &PgPool) {
     sqlx::query("ALTER TABLE private_umbrae_blocks RENAME TO private_umbrae_blocks_gone").execute(pool).await.expect("rename");
 }

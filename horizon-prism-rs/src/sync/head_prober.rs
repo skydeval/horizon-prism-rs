@@ -327,7 +327,7 @@ impl HeadProber {
             tx.commit().await?;
             return Ok(ProbeResult::DivergenceAwaitingAuthz);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause_in(crate::test_support::hooks::PROBER_HOLDS_SYNC_STATE, &self.pool, did).await;
         clear_readiness(&mut tx, self.private.as_ref(), did).await?;
         // Re-arm: a divergence that persists after this authz is detected
@@ -468,7 +468,7 @@ impl HeadProber {
     }
 
     async fn read_head_state_inner(&self, did: &str, allow_fetch: bool) -> Result<Option<HeadState>, sqlx::Error> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::noted::note("read_head_state");
         type Row = (Option<String>, bool, Option<String>, Option<String>, Option<String>, Option<chrono::DateTime<chrono::Utc>>);
         let row: Option<Row> = sqlx::query_as(
@@ -522,7 +522,7 @@ impl HeadProber {
     ///
     /// Database errors.
     pub async fn stored_head(&self, did: &str) -> Result<StoredHead, sqlx::Error> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::noted::note("stored_head");
         type Row = (Option<String>, bool, Option<String>, Option<String>, Option<chrono::DateTime<chrono::Utc>>);
         let row: Option<Row> = sqlx::query_as(

@@ -584,7 +584,7 @@ async fn cairn_appview_check_community_membership() {
     use std::net::SocketAddr;
 
     use super::super::{readers, routes};
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     use crate::xrpc::handlers::membership::MembershipSettings;
 
     const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
@@ -1401,7 +1401,7 @@ async fn space_host_calls_leave_the_ip_backstop() {
     use std::net::SocketAddr;
 
     use super::super::{readers, routes};
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     use crate::xrpc::handlers::membership::MembershipSettings;
 
     const BURST: usize = 12;

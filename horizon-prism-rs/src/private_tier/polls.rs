@@ -342,7 +342,7 @@ impl Checked {
         Value::Array(self.options.iter().map(PollOption::json).collect())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn texts(&self) -> Vec<&str> {
         self.options.iter().map(|o| o.text.as_str()).collect()
     }

@@ -318,7 +318,7 @@ fn only_moderation_and_admin_read_external_labels() {
 }
 
 /// Every `.rs` file under `src/` that is not a test file, as its path under
-/// `src/` and its text before the first `#[cfg(test)]`.
+/// `src/` and its text before the first test gate.
 fn non_test_code() -> Vec<(String, String)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("dir") {
@@ -342,7 +342,7 @@ fn non_test_code() -> Vec<(String, String)> {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("read");
-        let code = text.split("#[cfg(test)]").next().unwrap_or_default().to_string();
+        let code = crate::test_support::source::before_gate(&text).to_string();
         out.push((rel, code));
     }
     out

@@ -33,7 +33,7 @@ pub async fn sync(pool: &PgPool, sources: &[(String, Role)]) -> Result<(), sqlx:
 }
 
 /// `dids` as public sources (tests).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub fn public(dids: &[&str]) -> Vec<(String, Role)> {
     dids.iter().map(|d| ((*d).to_string(), Role::Public)).collect()

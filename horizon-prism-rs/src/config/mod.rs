@@ -10,6 +10,8 @@ pub mod lenient;
 mod sections;
 mod validate;
 
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;
 

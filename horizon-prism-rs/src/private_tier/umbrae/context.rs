@@ -106,7 +106,7 @@ impl Ctx {
     }
 
     /// A snapshot from fixed answers (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn fixed(viewer: &str, active: &[(&str, Tri)], members: &[&str], blocks: &[(&str, &str)]) -> Self {
         let members: HashSet<String> = members.iter().map(|s| s.to_string()).collect();
         let mut out = Self {

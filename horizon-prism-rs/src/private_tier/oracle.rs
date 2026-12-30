@@ -109,7 +109,7 @@ impl OracleSnapshot {
         // candidate statement (private-threads design §3.2): O, G, stage 1
         // and the walk.
         let (f8, walk_authors) = if input.with_authors {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             crate::test_support::hooks::pause(crate::test_support::hooks::FALLBACK_BEFORE_FACT8, input.uri).await;
             schema::fact8_with_authors(pool, input.requester, input.uri, input.chain.clone()).await?
         } else {

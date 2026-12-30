@@ -415,7 +415,7 @@ async fn run_catch_up(
     let Some(left) = deadline.checked_duration_since(Instant::now()) else {
         return Ok(Ended::Unsettled("deadline"));
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     {
         use crate::test_support::hooks;
         hooks::pause_in(hooks::LISTED_REV_BEFORE_RAISE, writer.pool(), did).await;
@@ -423,9 +423,9 @@ async fn run_catch_up(
             return Err("injected failure before the raise".into());
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     let skip = crate::test_support::hooks::injected_in(crate::test_support::hooks::LISTED_REV_SKIP_RAISE, writer.pool(), did);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     let skip = false;
     let raised = if skip {
         Raise::Untracked
@@ -439,7 +439,7 @@ async fn run_catch_up(
         // reconciled or settled, so its correcting op still applies.
         Raise::Replayed => return Ok(Ended::Unsettled("replayed_below")),
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     {
         use crate::test_support::hooks;
         hooks::pause_in(hooks::LISTED_REV_AFTER_RAISE, writer.pool(), did).await;
@@ -528,13 +528,13 @@ async fn run_catch_up(
 
     // 5. Settle: the read guard before the connection (§6.11.7), then the
     // gap lock and the epoch read under it, before anything else (§3.2).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::SETTLE_BEFORE_GAP_LOCK, writer.pool(), did).await;
     let sets = writer.scope().read_guard().await;
     let (is_member, is_owner) = (sets.is_member(did), sets.is_owner(did));
     let mut tx = writer.pool().begin().await.map_err(db)?;
     let settled_epoch = gap::current_epoch_locked(&mut tx).await.map_err(db)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause_in(crate::test_support::hooks::SETTLE_HOLDS_GAP_LOCK, writer.pool(), did).await;
     if settled_epoch != epoch {
         return Ok(Ended::Unsettled("gap_epoch_changed"));

@@ -560,7 +560,7 @@ mod tests {
     use crate::hydration::testing::{exec, hydrator, set_mode};
     use crate::identity::{IdentityResolver, IdentitySettings};
     use crate::indexing::PublicMode;
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     use crate::net::{Intent, Transports};
     use crate::private_tier::{FEATURES, KryphocronPrivateTier};
     use crate::test_support::fresh_db;
@@ -1176,7 +1176,7 @@ mod tests {
     /// hour and another method's token are 401.
     #[tokio::test]
     async fn direct_tokens_reach_get_membership() {
-        use crate::kryphocron_glue::jwt::tests::mint_claims;
+        use crate::kryphocron_glue::jwt::testing::mint_claims;
 
         let Some(db) = fresh_db("xrpc_get_membership_direct").await else {
             return;

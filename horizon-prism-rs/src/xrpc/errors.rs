@@ -210,7 +210,7 @@ impl From<sqlx::Error> for XrpcError {
 /// Test check for a limiter's `429`: `Retry-After` is at least 1 and agrees
 /// with `ratelimit-reset` (a retry after it is no earlier than the reset,
 /// and it is no longer than the reset plus the test's own elapsed time).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn assert_retry_after(retry_after: Option<&str>, reset: Option<&str>) {
     let retry: u64 = retry_after.expect("Retry-After").parse().expect("delta-seconds");
     let reset: u64 = reset.expect("ratelimit-reset").parse().expect("epoch seconds");

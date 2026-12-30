@@ -358,14 +358,14 @@ impl RequestState {
     }
 
     /// The head fetches this request may still make (T-56).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn budget_left(&self) -> usize {
         self.fetch_budget.load(Ordering::SeqCst)
     }
 
     /// The DIDs whose head results this request holds, with step 3's result
     /// (T-56).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) async fn cached(&self) -> HashMap<String, bool> {
         self.heads.lock().await.iter().map(|(d, r)| (d.clone(), r.applied_ok)).collect()
     }
@@ -396,7 +396,7 @@ pub(super) async fn head_ok(env: &PipelineEnv, rs: &RequestState, did: &str) -> 
 /// degraded fallback the same row also gives `chain_rev` and the check time
 /// (degraded-mode design §2.5).
 async fn head_check(env: &PipelineEnv, did: &str, allow: bool, fallback: bool) -> Result<HeadResult, sqlx::Error> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if crate::test_support::hooks::injected(crate::test_support::hooks::HEAD_CHECK_FAILS, did) {
         return Err(sqlx::Error::PoolTimedOut);
     }
@@ -675,7 +675,7 @@ pub(super) async fn read(
     authors: &ProfileContext,
     start: Instant,
 ) -> Result<PrivateEmit<Value>, Miss> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::delay(crate::test_support::hooks::PRIVATE_READ, uri_author(uri).unwrap_or_default()).await;
     // Boxed: the bind and decode futures are large, and a page holds up to
     // `bind_concurrency` of them.
@@ -763,7 +763,7 @@ async fn read_inner(
     // head, shown before the snapshot.
     let certified = if rs.fallback {
         let c = certify(env, rs, &caller.did, uri, owner_s, audience_owner).await?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause(crate::test_support::hooks::FALLBACK_AFTER_CHECK, uri).await;
         Some(c)
     } else {
@@ -853,7 +853,7 @@ async fn read_inner(
         Some(cid) => schema::version_snapshot(&env.pool, &rauth, cid).await?,
     }
     .ok_or(Miss::NoRow)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause(crate::test_support::hooks::PRIVATE_SNAPSHOT_TAKEN, uri).await;
     kryphocron::validate_record_for_read(
         rauth.authz(),
@@ -953,7 +953,7 @@ async fn read_inner(
     // The author's `notServed` (not-served-reason design §4.4): an
     // over-claim misses for every other reader, so the post is not served.
     // `decorate` adds the thread reasons in front of it on a top-level view.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     let over_claim = over_claim && !crate::test_support::hooks::injected_in(crate::test_support::hooks::NOT_SERVED_OFF, &env.pool, &caller.did);
     let over_claim = over_claim && is_author;
     // The author's marker (§8.4): the payload fields this read leaves out.
@@ -961,9 +961,9 @@ async fn read_inner(
     if let Restored::Content { facets, embed, .. } = &restored
         && is_author
     {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         let marker_on = !crate::test_support::hooks::injected(crate::test_support::hooks::DROPPED_MARKER_OFF, uri);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let marker_on = true;
         if marker_on {
             dropped_fields.extend([("facets", facets), ("embed", embed)].into_iter().filter(|(_, f)| f.dropped()).map(|(k, _)| k));

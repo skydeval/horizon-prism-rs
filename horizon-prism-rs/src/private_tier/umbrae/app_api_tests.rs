@@ -14,7 +14,7 @@ use super::super::fake::{Host, tid};
 use super::super::{Umbrae, readers, routes};
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup};
 use super::serving::people;
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
 use crate::test_support::TestDb;
 
 const DAVE: &str = "did:plc:umbraedaveddddddddddddddd";

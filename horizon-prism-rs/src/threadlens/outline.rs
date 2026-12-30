@@ -406,7 +406,7 @@ impl Reader {
 
     /// A reader over a fresh, active outline whose coverage began two hours
     /// ago, so a thread whose root was seen an hour ago is complete.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn fresh_for_tests(cfg: crate::config::ThreadOutlineConfig) -> Self {
         let outline = Outline::new(crate::config::ThreadOutlineConfig { enabled: true, fresh_secs: 3600, ..cfg });
         let shared = outline.shared();

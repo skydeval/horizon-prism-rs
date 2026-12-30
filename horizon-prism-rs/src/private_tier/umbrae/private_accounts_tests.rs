@@ -1319,7 +1319,7 @@ async fn umbrae_admitting_and_timeline_over_http() {
     use std::net::SocketAddr;
 
     use super::super::{readers, routes};
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     use crate::xrpc::handlers::membership::MembershipSettings;
 
     let Some(w) = world("umbrae_pa_timeline_http").await else { return };
@@ -1876,7 +1876,7 @@ async fn umbrae_private_notifications_over_http() {
     use std::net::SocketAddr;
 
     use super::super::{readers, routes};
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     use crate::xrpc::handlers::membership::MembershipSettings;
 
     let Some(w) = world("umbrae_pa_notifications_http").await else { return };

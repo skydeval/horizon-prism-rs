@@ -29,6 +29,9 @@ standin-hosts = []
 # APP_TEST_EXTRA_CA_PEM and trusts that file's certificates beside the
 # webpki roots (net/extra_ca.rs). Never in a deploy build.
 test-extra-ca = []
+# Test helpers other crates' tests use: fixtures, fakes, pause points. Never
+# in a deploy build: docker/Dockerfile refuses one that turns it on.
+testing = []
 
 [profile.standin]
 inherits = "release"

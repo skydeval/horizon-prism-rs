@@ -152,7 +152,7 @@ pub fn user_agent(public_hostname: &str) -> String {
 
 /// The `User-Agent` of [`NetClient::loopback_for_tests_as`]'s client of
 /// `intent`, which a fake upstream records to tell which client called.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub(crate) fn test_user_agent(intent: Intent) -> String {
     format!("prism-test/{}", intent.as_str())
@@ -513,7 +513,7 @@ impl NetClient {
     /// Test-only client for fake upstreams on `http://127.0.0.1:<port>`: no
     /// scheme or address guard, but the same timeouts and body caps. It is
     /// a `public` client.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn loopback_for_tests() -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -534,7 +534,7 @@ impl NetClient {
     }
 
     /// [`Self::loopback_for_tests`] that follows no redirect.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn loopback_without_redirects_for_tests() -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -558,7 +558,7 @@ impl NetClient {
     /// Test-only loopback client of `intent`, telling its calls apart by
     /// its `User-Agent` ([`test_user_agent`]). Every hostname resolves to
     /// 127.0.0.1, so a subject-named host is reached (and refused) locally.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn loopback_for_tests_as(intent: Intent) -> Self {
         struct Loopback;
         impl reqwest::dns::Resolve for Loopback {

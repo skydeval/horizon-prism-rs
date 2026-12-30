@@ -183,7 +183,7 @@ impl Crawler {
 
     /// Live ingest's projection; a test may set its own.
     fn live_projection(&self) -> Option<crate::firehose::projection::Projection> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if let Some(p) = *self.projection.lock().expect("projection") {
             return Some(p);
         }

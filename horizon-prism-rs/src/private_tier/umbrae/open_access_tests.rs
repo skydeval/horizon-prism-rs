@@ -8,7 +8,7 @@ use super::super::Umbrae;
 use super::super::fake::{Host, tid};
 use super::engine::{ALICE, BOB, CAROL, delegate, post, setup, umbrae_over};
 use super::serving::people;
-use crate::farsight::lookup::tests::{Fake, engine};
+use crate::farsight::lookup::testing::{Fake, engine};
 use crate::test_support::TestDb;
 
 /// Non-members, in Farsight's DID form (24 characters after `did:plc:`).
@@ -209,7 +209,7 @@ async fn open_access_opens_no_group() {
 
 /// One call over HTTP: `(status, body)`.
 async fn call(base: &str, method: &str, who: &str, key: u8, get: bool, body: serde_json::Value) -> (u16, serde_json::Value) {
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, mint, signing_key};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, mint, signing_key};
     let nsid = method.split('?').next().unwrap_or(method);
     let token = mint(&signing_key(key), who, &format!("did:web:{AUDIENCE_HOST}"), Some(nsid));
     let client = reqwest::Client::new();
@@ -221,7 +221,7 @@ async fn call(base: &str, method: &str, who: &str, key: u8, get: bool, body: ser
 
 /// A server over `u`, its private bucket `limits`.
 async fn serve(u: &Arc<Umbrae>, keys: &[(&str, u8)], limits: crate::xrpc::RateLimits) -> String {
-    use crate::kryphocron_glue::jwt::tests::{StubFetcher, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{StubFetcher, signing_key, verifier};
     let fetcher = StubFetcher::default();
     for (did, key) in keys {
         fetcher.set_key(did, signing_key(*key));

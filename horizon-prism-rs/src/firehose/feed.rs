@@ -602,9 +602,9 @@ struct Inner {
     backlog: Mutex<Rings>,
     snippets: bool,
     started: DateTime<Utc>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     built: AtomicU64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     built_arriving: AtomicU64,
 }
 
@@ -661,9 +661,9 @@ impl FeedTap {
             backlog: Mutex::new(Rings::default()),
             snippets,
             started: Utc::now(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             built: AtomicU64::new(0),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             built_arriving: AtomicU64::new(0),
         }))
     }
@@ -679,7 +679,7 @@ impl FeedTap {
     }
 
     /// Lines built for the firehose ticker since start (tests: T-F1).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn arriving_built(&self) -> u64 {
         self.0.built_arriving.load(Ordering::Relaxed)
@@ -711,7 +711,7 @@ impl FeedTap {
     }
 
     /// Lines built since start (tests: T-F1).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn lines_built(&self) -> u64 {
         self.0.built.load(Ordering::Relaxed)
@@ -815,7 +815,7 @@ impl FeedTap {
             }
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         {
             inner.built.fetch_add(1, Ordering::Relaxed);
             if lanes.arriving {
@@ -854,7 +854,7 @@ impl FeedTap {
 /// Test-only ops, for the stream tests: the one constructor of a
 /// [`FeedOp`] outside `writer.rs` (T-F10 allows it here, under
 /// `cfg(test)`).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod testing {
     use super::*;
 

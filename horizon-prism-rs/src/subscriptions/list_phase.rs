@@ -168,7 +168,7 @@ async fn apply_taking(pool: &PgPool, list: &str, sync_min_interval_secs: u32, wa
         .bind(&markers)
         .execute(&mut *tx)
         .await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     crate::test_support::hooks::pause(crate::test_support::hooks::LIST_PHASE_BEFORE_COMMIT, list).await;
     tx.commit().await?;
     Ok(Applied::Done { state, waiting })
@@ -285,7 +285,7 @@ pub async fn release_with(pool: &PgPool, list: &str, waiting: &Waiting) -> Resul
         items += deleted;
         if deleted > 0 {
             tx.commit().await?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             crate::test_support::hooks::pause(crate::test_support::hooks::RELEASE_BETWEEN_BATCHES, list).await;
             continue;
         }

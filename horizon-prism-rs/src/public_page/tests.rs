@@ -22,7 +22,7 @@ use crate::xrpc::router::{FinalConfig, finalize};
 pub(super) const HOST: &str = "prism.example.test";
 
 pub(super) fn app_state(pool: &sqlx::PgPool) -> (AppState, impl Sized + use<>) {
-    use crate::kryphocron_glue::jwt::tests::{StubFetcher, verifier};
+    use crate::kryphocron_glue::jwt::testing::{StubFetcher, verifier};
     let (auth, drainer) = verifier(StubFetcher::default(), 10, 4);
     let state = AppState {
         hydrator: crate::hydration::testing::hydrator(pool, ScopeSets::default()),

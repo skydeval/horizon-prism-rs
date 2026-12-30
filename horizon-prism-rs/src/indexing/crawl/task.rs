@@ -77,7 +77,7 @@ pub struct Crawler {
     pub(super) fixed_tail: Option<i64>,
     progress: Arc<std::sync::Mutex<Progress>>,
     /// The projection the claimers' yield reads, in place of the process's.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) projection: Arc<std::sync::Mutex<Option<crate::firehose::projection::Projection>>>,
     /// A counts repair after a group turned complete is running.
     repairing: Arc<AtomicBool>,
@@ -133,7 +133,7 @@ impl Crawler {
             claimers: true,
             fixed_tail: None,
             progress: Arc::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             projection: Arc::default(),
             repairing: Arc::default(),
             export,

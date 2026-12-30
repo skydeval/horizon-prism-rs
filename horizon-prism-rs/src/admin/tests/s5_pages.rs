@@ -37,7 +37,7 @@ async fn bob_member(h: &Harness) {
 
 #[tokio::test]
 async fn member_actions() {
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let inputs = HealthInputs { farsight: Some(farsight), ..HealthInputs::default() };
     let Some(h) = harness_full("admin_s5_member_actions", quick(), true, inputs).await else {
         return;

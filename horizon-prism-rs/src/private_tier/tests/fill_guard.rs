@@ -113,7 +113,7 @@ fn code_of(text: &str) -> String {
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let next = lines.peek().map_or("", |l| l.trim());
-        if line.trim() == "#[cfg(test)]" && next.contains("mod ") && next.ends_with('{') {
+        if crate::test_support::source::is_gate(line) && next.contains("mod ") && next.ends_with('{') {
             break;
         }
         if !line.trim_start().starts_with("//") {

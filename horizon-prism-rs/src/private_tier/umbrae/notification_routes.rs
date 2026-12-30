@@ -36,7 +36,7 @@ use crate::xrpc::auth::Params;
 use crate::xrpc::errors::XrpcError;
 
 /// Every method this module serves.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) const SERVED: [&str; 5] = [
     umbrae_lexicons::NOTIFICATION_LIST,
     umbrae_lexicons::NOTIFICATION_GET_UNREAD_COUNT,

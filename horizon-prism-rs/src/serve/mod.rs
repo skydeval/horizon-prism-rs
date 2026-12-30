@@ -154,6 +154,9 @@ async fn redis_manager(url: &str) -> Result<ConnectionManager, StartupError> {
 ///
 /// A [`StartupError`] carrying the exit code.
 pub async fn run() -> Result<Stopped, StartupError> {
+    if let Some(marker) = crate::test_build::marker() {
+        eprintln!("{marker}: built with the test helpers; never deploy this build");
+    }
     // A Phase B test build says what it is before its config loads, so on
     // every start, a failed one included: on stderr, which no log filter
     // suppresses, and at error level in the log.

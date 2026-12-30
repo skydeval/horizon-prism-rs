@@ -140,7 +140,7 @@ struct Shared {
     framed: AtomicU64,
     /// Ops of entries for seconds already published (T-P18).
     late_ops: AtomicU64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     released: Mutex<Vec<(i64, i64, String)>>,
 }
 
@@ -169,7 +169,7 @@ impl PublicFeed {
             s,
             framed: AtomicU64::new(0),
             late_ops: AtomicU64::new(0),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             released: Mutex::default(),
         }))
     }
@@ -242,7 +242,7 @@ impl PublicFeed {
 
     /// `(entry_ms, the tick it was released at, did)` of every released
     /// line, in order.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn released(&self) -> Vec<(i64, i64, String)> {
         self.0.released.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -626,7 +626,7 @@ impl Publisher {
                     st.c += 1;
                     self.last_line_ms = Some(line.entry_ms);
                     self.lines_since_anchor = true;
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "testing"))]
                     shared.released.lock().unwrap_or_else(PoisonError::into_inner).push((line.entry_ms, now, line.did.clone()));
                     st.ring.push_back(line.clone());
                     while st.ring.len() > s.ring {

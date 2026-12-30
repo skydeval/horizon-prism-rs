@@ -99,7 +99,7 @@ use crate::hydration::HydrationConfig;
 use crate::hydration::testing::{actor, exec, hydrator, hydrator_configured, test_config};
 use crate::indexing::{PublicMode, PublicState};
 use crate::kryphocron_glue::audit::GlueSinks;
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
 use crate::kryphocron_glue::{PipelineGlue, at_rest_hooks};
 use crate::sync::{BudgetRates, HeadProber, HeadSource, HostBudgets};
 use crate::test_support::fresh_db;
@@ -5603,7 +5603,7 @@ async fn t_f6_request_and_stage_times() {
 /// another method's token are 401.
 #[tokio::test]
 async fn t_f1_direct_tokens_read_private_posts() {
-    use crate::kryphocron_glue::jwt::tests::mint_claims;
+    use crate::kryphocron_glue::jwt::testing::mint_claims;
 
     let Some(db) = fresh_db("tf1_direct_tokens").await else {
         return;

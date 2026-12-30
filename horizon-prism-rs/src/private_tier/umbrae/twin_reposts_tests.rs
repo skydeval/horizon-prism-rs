@@ -173,10 +173,10 @@ async fn repost_labels_follow_the_repost_and_its_post() {
     let stub = Arc::new(Stub::default());
     let service = Arc::new(LabelService {
         did: SERVICE.into(),
-        key: crate::moderation::profiles::tests::key(),
+        key: crate::moderation::profiles::testing::key(),
         docs: Arc::new(OnlyService),
         calls: Arc::clone(&stub) as Arc<dyn Calls>,
-        records: Arc::new(crate::moderation::profiles::tests::Records::default()),
+        records: Arc::new(crate::moderation::profiles::testing::Records::default()),
         kryphocron: Vec::new(),
         profiles: None,
     });
@@ -274,10 +274,10 @@ async fn public_twin_is_shown_to_every_ready_member() {
     let stub = Arc::new(Stub::default());
     let service = Arc::new(LabelService {
         did: SERVICE.into(),
-        key: crate::moderation::profiles::tests::key(),
+        key: crate::moderation::profiles::testing::key(),
         docs: Arc::new(OnlyService),
         calls: Arc::clone(&stub) as Arc<dyn Calls>,
-        records: Arc::new(crate::moderation::profiles::tests::Records::default()),
+        records: Arc::new(crate::moderation::profiles::testing::Records::default()),
         kryphocron: Vec::new(),
         profiles: None,
     });

@@ -667,7 +667,7 @@ pub fn router(state: AdminState) -> Router {
     Router::new().nest("/admin", admin)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

@@ -52,6 +52,48 @@ pub mod noted {
     }
 }
 
+/// Reading Rust source for the checks over it.
+pub mod source {
+    /// The attribute lines that keep what follows out of the binary that
+    /// ships: a test module's, and a shared test helper's.
+    pub const GATES: [&str; 2] = ["#[cfg(test)]", "#[cfg(any(test, feature = \"testing\"))]"];
+
+    /// Whether `line` is a test gate and nothing else.
+    #[must_use]
+    pub fn is_gate(line: &str) -> bool {
+        GATES.contains(&line.trim())
+    }
+
+    /// `text` before its first test gate.
+    #[must_use]
+    pub fn before_gate(text: &str) -> &str {
+        let end = GATES.iter().filter_map(|g| text.find(g)).min().unwrap_or(text.len());
+        &text[..end]
+    }
+
+    /// `text` with every gate written the short way, padded to the length
+    /// it had.
+    #[must_use]
+    pub fn short_gates(text: &str) -> String {
+        let [short, long] = GATES;
+        text.replace(long, &format!("{short:<width$}", width = long.len()))
+    }
+
+    #[test]
+    fn both_gates_are_read() {
+        for gate in GATES {
+            let text = format!("fn a() {{}}\n{gate}\nmod x {{}}\n");
+            assert!(is_gate(&format!("    {gate}")));
+            assert_eq!(before_gate(&text), "fn a() {}\n");
+            let short = short_gates(&text);
+            assert_eq!(short.len(), text.len());
+            assert!(short.contains(GATES[0]) && !short.contains(GATES[1]));
+        }
+        assert!(!is_gate("#[cfg(not(test))]"));
+        assert_eq!(before_gate("fn a() {}"), "fn a() {}");
+    }
+}
+
 /// A uniquely named database, dropped by [`TestDb::drop_db`].
 pub struct TestDb {
     admin: PgPool,
@@ -228,7 +270,7 @@ pub async fn holds_advisory(pool: &PgPool, pid: i32, key: &str) -> bool {
 
 /// Pause points and injected errors for forced interleavings (Phase B
 /// B-65, B-74). Production code calls [`hooks::pause`] or
-/// [`hooks::injected`] at a named site, behind `#[cfg(test)]`, so a release
+/// [`hooks::injected`] at a named site, behind the test gate, so a release
 /// build has no trace of them. A site does something only while a test has
 /// armed its name for the key the site passes (an owner, a list, a member):
 /// tests run in parallel, and a key only one test uses keeps a hook from

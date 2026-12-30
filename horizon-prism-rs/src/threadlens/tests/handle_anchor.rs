@@ -93,7 +93,7 @@ async fn a_handle_form_anchor_is_resolved_and_answered_in_did_form() {
         lookups: AtomicUsize::new(0),
         spent: RequesterLimit::new("test", 0.001, 1, 1000),
     });
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_upstream_and_farsight(p, sets, Arc::clone(&handles) as Arc<dyn UpstreamSource>, farsight);
     let base = fake_upstream(Arc::new(Calls::default()), None).await;
     let l = ladder(h.clone(), &base, Arc::new(StubLookup::default()));

@@ -149,7 +149,7 @@ pub fn xrpc_error(body: &[u8]) -> (Option<String>, Option<String>) {
     (text("error"), text("message"))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing {
     //! A stub service: answers queued per method, every call recorded with
     //! its token's claims.

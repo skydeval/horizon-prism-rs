@@ -508,7 +508,7 @@ async fn read_rows(pool: &PgPool, pass: &mut Pass, step: &mut Step) -> Result<()
 }
 
 /// Test views of the tables (the source check keeps their names here).
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod test_rows {
     use sqlx::PgPool;
 

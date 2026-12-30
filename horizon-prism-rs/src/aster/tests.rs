@@ -20,11 +20,11 @@ use super::{AsterState, GET_AUTHOR_FEED, GET_FOLLOWERS, GET_FOLLOWS, GET_POST_TH
 use crate::aggregations::ScopeSets;
 use crate::appview_clients::{AppViewAuth, AppViewClient};
 use crate::config::{ConstellationConfig, RateClassConfig, RateLimitsConfig};
-use crate::constellation::routing::tests::StubLookup;
+use crate::constellation::routing::testing::StubLookup;
 use crate::constellation::{Cascade, DidLookup, Router as DidRouter, RoutingTable};
 use crate::hydration::Hydrator;
 use crate::hydration::testing::{actor, exec, hydrator_with_farsight, post, post_record};
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
 use crate::microcosm::SlingshotClient;
 use crate::net::NetClient;
 use crate::test_support::{fresh_db, serve_fake};
@@ -166,7 +166,7 @@ async fn the_label_services_holders_and_labeler_groups_each_grant() {
     };
     let p = &db.pool;
     let _w = world(p).await;
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, read_sets(), farsight);
     let base = fake_upstream(Arc::new(Upstream::default())).await;
     let input = json!({"actor": OTHER});
@@ -263,7 +263,7 @@ async fn a_holder_reads_past_a_block_as_signed_out() {
     };
     let p = &db.pool;
     let w = world(p).await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     fake.blockers.lock().expect("blockers").insert(BLOCKER.to_string());
     let h = hydrator_with_farsight(p, read_sets(), farsight);
     let base = fake_upstream(Arc::new(Upstream::default())).await;
@@ -333,7 +333,7 @@ async fn a_holder_reads_followers_and_follows_past_a_block() {
     let p = &db.pool;
     world(p).await;
     crate::test_support::graph::follow(p, BLOCKER, OTHER, "3kf1").await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     fake.blockers.lock().expect("blockers").insert(BLOCKER.to_string());
     let h = hydrator_with_farsight(p, read_sets(), farsight);
     let base = fake_upstream(Arc::new(Upstream::default())).await;
@@ -373,7 +373,7 @@ async fn the_reads_refuse_a_caller_not_a_holder() {
     };
     let p = &db.pool;
     let w = world(p).await;
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, read_sets(), farsight);
     let base = fake_upstream(Arc::new(Upstream::default())).await;
     let url = serve(state(h.clone(), ladder(h, &base), holders_with(&[MODERATOR]), roomy())).await;
@@ -406,7 +406,7 @@ async fn the_reads_log_nothing_and_keep_the_moderation_gate() {
     };
     let p = &db.pool;
     let w = world(p).await;
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, read_sets(), farsight);
     let base = fake_upstream(Arc::new(Upstream::default())).await;
     let url = serve(state(h.clone(), ladder(h, &base), holders_with(&[MODERATOR]), roomy())).await;
@@ -574,7 +574,7 @@ async fn a_holder_reads_past_blocks_between_other_accounts() {
         (quoted.clone(), upstream_view(FIFTH, "fifth.test", "3kquoted2222", None, None)),
     ]);
     let base = fake_upstream(Arc::clone(&fake)).await;
-    let (farsight, fake_farsight) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake_farsight) = crate::farsight::lookup::testing::engine("").await;
     let upstream = Arc::new(BlockingUpstream { anchor, parent: parent.clone() });
     let h = crate::hydration::testing::hydrator_with_upstream_and_farsight(p, read_sets(), upstream, farsight);
     let l = ladder(h.clone(), &base);
@@ -657,7 +657,7 @@ async fn the_reads_charge_the_rate_class() {
     };
     let p = &db.pool;
     let w = world(p).await;
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, read_sets(), farsight);
     let base = fake_upstream(Arc::new(Upstream::default())).await;
     let tight = RateLimits::from_config(&RateLimitsConfig { aster: RateClassConfig::new(0.001, 1), ..RateLimitsConfig::default() });

@@ -22,13 +22,13 @@ use super::{Gap, thread};
 use crate::aggregations::ScopeSets;
 use crate::appview_clients::{AppViewAuth, AppViewClient};
 use crate::config::ConstellationConfig;
-use crate::constellation::routing::tests::StubLookup;
+use crate::constellation::routing::testing::StubLookup;
 use crate::constellation::{Cascade, DidLookup, Router as DidRouter, RoutingTable};
 use crate::config::{ThreadLensAccess, ThreadLensConfig};
 use crate::hydration::lens::{Bridging, LensNode};
 use crate::hydration::testing::{actor, exec, hydrator, hydrator_with_farsight, post};
 use crate::hydration::{Hydrator, Viewer};
-use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
 use crate::microcosm::SlingshotClient;
 use crate::net::NetClient;
 use crate::test_support::{fresh_db, serve_fake};
@@ -38,7 +38,7 @@ use crate::xrpc::{AppState, RateLimits};
 const AUTHOR: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
 const R1: &str = "did:plc:rrrrrrrrrrrrrrrrrrrrrrr1";
 const R2: &str = "did:plc:rrrrrrrrrrrrrrrrrrrrrrr2";
-const VIEWER_A: &str = crate::farsight::lookup::tests::V;
+const VIEWER_A: &str = crate::farsight::lookup::testing::V;
 const VIEWER_B: &str = "did:plc:vvvvvvvvvvvvvvvvvvvvvvvb";
 const STRANGER: &str = "did:plc:ssssssssssssssssssssssss";
 const PRIVATE: &str = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3kpriv";
@@ -238,7 +238,7 @@ async fn replies_the_root_hid_are_flagged_on_every_path() {
     crate::test_support::graph::block(p, VIEWER_A, R1, "3kb").await;
     // The root's author blocks viewer B.
     crate::test_support::graph::block(p, AUTHOR, VIEWER_B, "3kb").await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, ScopeSets::default(), farsight);
     let base = fake_upstream(Arc::new(Calls::default()), None).await;
     let l = ladder(h.clone(), &base, Arc::new(StubLookup::default()));
@@ -389,7 +389,7 @@ async fn an_upstream_baselines_gate_flags_its_hidden_replies() {
     for (gv, flags, why) in cases {
         let mut up = FixedUpstream::default();
         up.threads.insert(anchor.clone(), json!({"thread": thread, "threadgate": gv}));
-        let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+        let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
         let h = hydrator_with_upstream_and_farsight(p, sets.clone(), Arc::new(up), farsight);
         set_mode(h.scope(), PublicMode::Off).await;
         let base = fake_upstream(Arc::new(Calls::default()), None).await;
@@ -481,7 +481,7 @@ async fn reply_disabled_comes_from_the_roots_gate_and_local_rows() {
         let mut up = FixedUpstream::default();
         up.threads.insert(anchor.clone(), json!({"thread": thread(with_root, facets), "threadgate": gate(allow.clone())}));
         let up = Arc::new(up);
-        let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+        let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
         let h = hydrator_with_upstream_and_farsight(p, sets.clone(), Arc::clone(&up) as Arc<dyn crate::hydration::UpstreamSource>, farsight);
         set_mode(h.scope(), PublicMode::Off).await;
         let calls = Arc::new(Calls::default());
@@ -544,7 +544,7 @@ async fn a_blocked_by_you_gap_names_the_callers_list() {
     let by_r2 = post(p, R2, "3kbyr2222222", "secret r2", Some(&anchor), Some(&anchor)).await;
     let by_e = post(p, E, "3kbye2222222", "secret e", Some(&anchor), Some(&anchor)).await;
     let farsight_list = format!("at://{VIEWER_A}/app.bsky.graph.list/3kmine");
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     fake.blockers.lock().expect("blockers").insert(R2.to_string());
     fake.blocked_through.lock().expect("through").insert(E.to_string(), vec![farsight_list.clone()]);
     let h = hydrator_with_farsight(p, ScopeSets::default(), farsight);
@@ -570,7 +570,7 @@ async fn a_blocked_by_you_gap_names_the_callers_list() {
         // E: from Farsight alone, the caller's own list it named.
         assert_eq!(list_of(&t.nodes, &by_e), (Some("blocked-by-you"), Some(farsight_list.clone())));
         let body = serde_json::to_string(&crate::hydration::lens::lens_thread(&anchor, &t.nodes, t.bridging, true)).expect("json");
-        for leaked in ["secret", "r1.test", "r2.test", "d.test", "e.test", crate::farsight::lookup::tests::LIST] {
+        for leaked in ["secret", "r1.test", "r2.test", "d.test", "e.test", crate::farsight::lookup::testing::LIST] {
             assert!(!body.contains(leaked), "{leaked} in {body}");
         }
         // `resolve` names the same lists.
@@ -665,7 +665,7 @@ async fn the_thread_lens_429_carries_retry_after() {
 /// 401.)
 #[tokio::test]
 async fn direct_tokens_reach_thread_lens() {
-    use crate::kryphocron_glue::jwt::tests::mint_claims;
+    use crate::kryphocron_glue::jwt::testing::mint_claims;
 
     let Some(db) = fresh_db("threadlens_direct_tokens").await else {
         return;
@@ -763,7 +763,7 @@ async fn threads_are_viewer_relative_and_blocks_are_enforced() {
     for follower in [VIEWER_B, R2] {
         crate::test_support::graph::follow(p, follower, AUTHOR, "3kf").await;
     }
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, ScopeSets::default(), farsight);
     let calls = Arc::new(Calls::default());
     let base = fake_upstream(Arc::clone(&calls), None).await;
@@ -957,7 +957,7 @@ async fn a_response_is_paged_by_a_sealed_cursor() {
         beneath.push(post(p, AUTHOR, rkey, "beneath", Some(&gapped), Some(&anchor)).await);
     }
     crate::test_support::graph::block(p, VIEWER_A, R1, "3kb").await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, ScopeSets::default(), farsight);
     let base = fake_upstream(Arc::new(Calls::default()), None).await;
     let l = ladder(h, &base, Arc::new(StubLookup::default()));
@@ -1038,7 +1038,7 @@ async fn an_s_authors_thread_takes_the_upstream_baseline_in_every_mode() {
     for did in [AUTHOR, R1] {
         sets.scope.insert(did.into());
     }
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_upstream_and_farsight(p, sets, Arc::new(up), farsight);
     let base = fake_upstream(Arc::new(Calls::default()), None).await;
     let l = ladder(h.clone(), &base, Arc::new(StubLookup::default()));
@@ -1101,7 +1101,7 @@ async fn the_parent_walk_goes_past_a_blocked_author() {
     let middle = post(p, R1, "3kmiddle2222", "middle", Some(&root), Some(&root)).await;
     let leaf = post(p, AUTHOR, "3kleaf222222", "leaf", Some(&middle), Some(&root)).await;
     crate::test_support::graph::block(p, VIEWER_A, R1, "3kb").await;
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, ScopeSets::default(), farsight);
     let base = fake_upstream(Arc::new(Calls::default()), None).await;
     let l = ladder(h, &base, Arc::new(StubLookup::default()));
@@ -1223,7 +1223,7 @@ async fn the_walk_goes_past_blocked_posts_with_no_local_row() {
         cases.push((label, root, b1, v1, b2, anchor));
     }
     let up = Arc::new(up);
-    let (farsight, fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_upstream_and_farsight(p, ScopeSets::default(), Arc::clone(&up) as _, farsight);
     let base = fake_upstream(Arc::new(Calls::default()), None).await;
     let l = ladder(h, &base, Arc::new(StubLookup::default()));
@@ -1306,7 +1306,7 @@ async fn the_walk_reads_the_link_above_a_blocked_post_from_its_record() {
                         "replies": []});
     up.threads.insert(anchor.clone(), json!({"thread": thread}));
     let up = Arc::new(up);
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_upstream_and_farsight(p, ScopeSets::default(), Arc::clone(&up) as _, farsight);
     let base = fake_upstream(Arc::new(Calls::default()), None).await;
     let l = ladder(h, &base, Arc::new(StubLookup::default()));
@@ -1355,7 +1355,7 @@ async fn a_missing_parent_reads_as_missing_with_the_root_above() {
                         "replies": []});
     up.threads.insert(anchor.clone(), json!({"thread": thread}));
     let up = Arc::new(up);
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_upstream_and_farsight(p, ScopeSets::default(), Arc::clone(&up) as _, farsight);
     let base = fake_upstream(Arc::new(Calls::default()), None).await;
     let l = ladder(h, &base, Arc::new(StubLookup::default()));
@@ -1476,7 +1476,7 @@ async fn the_readers_labelers_label_the_lens_views() {
     exec(p, &format!("INSERT INTO labels (subject, val) VALUES ('{local}', 'prism-own')")).await;
     // Not stored here: the ladder fetches it.
     let remote = format!("at://{STRANGER}/app.bsky.feed.post/3kremote2222");
-    let (farsight, _fake) = crate::farsight::lookup::tests::engine("").await;
+    let (farsight, _fake) = crate::farsight::lookup::testing::engine("").await;
     let h = hydrator_with_farsight(p, ScopeSets::default(), farsight);
     let calls: Arc<std::sync::Mutex<Vec<LabelledCall>>> = Arc::default();
     let base = labelling_appview(Arc::clone(&calls)).await;

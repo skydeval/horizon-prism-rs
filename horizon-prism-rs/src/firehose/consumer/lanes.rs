@@ -362,7 +362,7 @@ impl Lane {
             if slice.is_empty() {
                 continue;
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             if let Some(db) = self.pool.connect_options().get_database() {
                 for &j in &slice {
                     crate::test_support::hooks::pause(crate::test_support::hooks::LANE_BEFORE_ENTRY, &format!("{db}/{}", run[j].commit.repo)).await;

@@ -356,7 +356,7 @@ impl Shares {
     }
 
     /// Shares for tests: one requester may use a whole pool.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn for_tests() -> Self {
         Self::new(1.0, 0.5, 10_000)
@@ -779,7 +779,7 @@ impl Requester {
     }
 
     /// Whether two handles share one Refract snapshot (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn shares_refract(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.refract, &other.refract) && Arc::ptr_eq(&self.refract_check, &other.refract_check)
@@ -885,7 +885,7 @@ impl Requester {
     }
 
     /// Whether two handles share one profile budget (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn shares_profile_budget(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.profile_budget, &other.profile_budget)
@@ -910,13 +910,13 @@ impl Requester {
     }
 
     /// A request from a fixed test address.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn test() -> Self {
         Self::of(None, IpAddr::from([192, 0, 2, 1]))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_deadline(mut self, deadline: Instant) -> Self {
         self.deadline = deadline;

@@ -120,7 +120,7 @@ impl MemberKeys {
     }
 
     /// Mark `did` a ready member (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn mark_ready(&self, did: &str) {
         self.ready.write().unwrap_or_else(PoisonError::into_inner).insert(did.to_string());
     }

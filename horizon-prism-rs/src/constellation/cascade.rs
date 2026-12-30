@@ -173,7 +173,7 @@ impl SharedBreaker {
 
     /// Put the breaker in the half-open state: its open period has passed
     /// and no probe is out.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn force_half_open(&self) {
         let mut b = self.lock();
         b.open_until = Some(Instant::now());
@@ -412,7 +412,7 @@ impl Cascade {
             .is_some_and(|s| s.breaker.is_open(Instant::now()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn force_half_open(&self, network: &str) {
         if let Some(s) = self.networks.get(network) {
             s.breaker.force_half_open();
@@ -599,9 +599,62 @@ impl Cascade {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    use super::*;
+    use crate::appview_clients::AppViewAuth;
+    use crate::config::ConstellationConfig;
+    use crate::net::NetClient;
+    use crate::test_support::serve_fake;
+
+    /// A fake AppView answering every call with a fixed status, counting
+    /// calls.
+    pub(crate) async fn fake_appview(status: StatusCode, body: Value) -> (String, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let state = (Arc::clone(&calls), status, body);
+        let router = Router::new()
+            .route(
+                "/xrpc/{method}",
+                get(|State((calls, status, body)): State<(Arc<AtomicUsize>, StatusCode, Value)>| async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    (status, axum::Json(body)).into_response()
+                }),
+            )
+            .with_state(state);
+        (serve_fake(router).await, calls)
+    }
+
+    /// A routing table whose outbound networks point at the given bases.
+    pub(crate) fn cascade_for(bases: &[(&str, &str)]) -> Cascade {
+        let mut cfg = ConstellationConfig::with_example();
+        for n in &mut cfg.networks {
+            if let Some((_, base)) = bases.iter().find(|(name, _)| *name == n.name) {
+                n.appview_url = (*base).to_string();
+            }
+        }
+        let table = Arc::new(RoutingTable::from_config(&cfg));
+        let net = NetClient::loopback_for_tests();
+        let clients = table
+            .networks()
+            .iter()
+            .filter(|n| n.callable())
+            .map(|n| AppViewClient::new(&n.name, n.appview_url.as_deref().unwrap_or_default(), AppViewAuth::Unauth, net.clone()))
+            .collect();
+        Cascade::new(table, clients, &Shares::for_tests())
+    }
+}
+
 #[cfg(test)]
-pub(crate) mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use axum::Router;
     use axum::extract::State;
@@ -611,6 +664,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
+    use super::testing::*;
     use crate::appview_clients::AppViewAuth;
     use crate::config::ConstellationConfig;
     use crate::net::NetClient;
@@ -749,42 +803,6 @@ pub(crate) mod tests {
             }
         }
         assert!(!cascade.breaker_open("bluesky"));
-    }
-
-    /// A fake AppView answering every call with a fixed status, counting
-    /// calls.
-    pub(crate) async fn fake_appview(status: StatusCode, body: Value) -> (String, Arc<AtomicUsize>) {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let state = (Arc::clone(&calls), status, body);
-        let router = Router::new()
-            .route(
-                "/xrpc/{method}",
-                get(|State((calls, status, body)): State<(Arc<AtomicUsize>, StatusCode, Value)>| async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    (status, axum::Json(body)).into_response()
-                }),
-            )
-            .with_state(state);
-        (serve_fake(router).await, calls)
-    }
-
-    /// A routing table whose outbound networks point at the given bases.
-    pub(crate) fn cascade_for(bases: &[(&str, &str)]) -> Cascade {
-        let mut cfg = ConstellationConfig::with_example();
-        for n in &mut cfg.networks {
-            if let Some((_, base)) = bases.iter().find(|(name, _)| *name == n.name) {
-                n.appview_url = (*base).to_string();
-            }
-        }
-        let table = Arc::new(RoutingTable::from_config(&cfg));
-        let net = NetClient::loopback_for_tests();
-        let clients = table
-            .networks()
-            .iter()
-            .filter(|n| n.callable())
-            .map(|n| AppViewClient::new(&n.name, n.appview_url.as_deref().unwrap_or_default(), AppViewAuth::Unauth, net.clone()))
-            .collect();
-        Cascade::new(table, clients, &Shares::for_tests())
     }
 
     #[tokio::test]

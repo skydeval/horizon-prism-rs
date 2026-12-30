@@ -979,7 +979,7 @@ mod tests {
     async fn an_inbound_list_block_reads_as_blocked_by() {
         use std::sync::atomic::Ordering;
 
-        use crate::farsight::lookup::tests::{V, engine};
+        use crate::farsight::lookup::testing::{V, engine};
         use crate::hydration::testing::hydrator_with_farsight;
         use crate::xrpc::backstop::{self, Selected};
 

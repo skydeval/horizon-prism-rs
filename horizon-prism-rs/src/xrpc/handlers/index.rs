@@ -118,7 +118,7 @@ mod tests {
     use crate::firehose::backfill::{ListPage, ListedRecord, PrepareError};
     use crate::firehose::index_request::{CATCH_UP_DEADLINE, CatchUpConfig};
     use crate::hydration::testing::{hydrator, post};
-    use crate::kryphocron_glue::jwt::tests::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
+    use crate::kryphocron_glue::jwt::testing::{AUDIENCE_HOST, StubFetcher, mint, signing_key, verifier};
     use crate::microcosm::LinksPage;
     use crate::private_tier::DisabledPrivateTier;
     use crate::test_support::fresh_db;

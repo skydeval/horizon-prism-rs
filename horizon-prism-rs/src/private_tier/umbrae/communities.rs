@@ -47,7 +47,7 @@ pub fn with_app_service(mut doc: serde_json::Value, hostname: &str, on: bool) ->
 }
 
 /// Whether `policy` names `own` as its managing app, exactly.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn names_app(policy: Option<&umbrae_core::policy::Policy>, own: &str) -> bool {
     matches!(policy, Some(umbrae_core::policy::Policy::Managed(m)) if m.managing_app == own)
 }

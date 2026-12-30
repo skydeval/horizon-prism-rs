@@ -8,6 +8,8 @@
 // `#[expect]` lets `kryphocron_glue::bounded_codec` build laquna for the
 // hooks, to set its decode bound (private-embeds design S3).
 #![deny(clippy::disallowed_methods, clippy::disallowed_types)]
+// Built with the test helpers but without the tests that call them.
+#![cfg_attr(all(feature = "testing", not(test)), allow(dead_code, unused_imports))]
 
 // The stand-in exception is test-only: it never builds without debug assertions.
 #[cfg(all(feature = "standin-hosts", not(debug_assertions)))]
@@ -46,10 +48,11 @@ pub mod services;
 pub mod subscriptions;
 pub mod sync;
 pub mod system_accounts;
+pub mod test_build;
 pub mod thread_outline;
 pub mod threadlens;
 pub mod verification;
 pub mod xrpc;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod test_support;

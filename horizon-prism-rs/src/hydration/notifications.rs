@@ -760,7 +760,7 @@ mod tests {
     /// notifications, in the list and in the unread count.
     #[tokio::test]
     async fn an_inbound_list_blocker_is_left_out_of_the_list_and_the_count() {
-        use crate::farsight::lookup::tests::engine;
+        use crate::farsight::lookup::testing::engine;
         use crate::hydration::testing::hydrator_with_farsight;
         use crate::xrpc::backstop::{self, Selected};
 

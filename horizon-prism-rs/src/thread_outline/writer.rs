@@ -85,7 +85,7 @@ pub struct Writer {
     /// The moderation services' takedowns, whose posts' creates and
     /// updates are left out.
     takedowns: Option<Mirror>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     db: String,
 }
 
@@ -94,7 +94,7 @@ impl Writer {
     #[must_use]
     pub fn new(outline: Outline, pool: PgPool, redis: ConnectionManager, stream_key: String, watermarks: Watermarks, rx: mpsc::Receiver<Msg>) -> Self {
         Self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             db: pool.connect_options().get_database().unwrap_or_default().to_string(),
             outline,
             pool,
@@ -125,7 +125,7 @@ impl Writer {
     }
 
     /// Set the lock's retry interval and the replay's chunk size (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub(crate) fn tuned(mut self, lock_retry: Duration, chunk: u32) -> Self {
         self.lock_retry = lock_retry;
@@ -281,7 +281,7 @@ impl Writer {
     }
 
     async fn handle(&mut self, msg: Msg) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         crate::test_support::hooks::pause(crate::test_support::hooks::OUTLINE_WRITER_PAUSE, &self.db).await;
         match msg {
             Msg::Commit { id, ops } => {
@@ -515,7 +515,7 @@ impl Writer {
             }
             self.commit(ops, Progress { through: Some(last), ..Progress::default() }).await?;
             start = last;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             crate::test_support::hooks::pause(crate::test_support::hooks::OUTLINE_REPLAY_BETWEEN_CHUNKS, &self.db).await;
             if !full {
                 break;

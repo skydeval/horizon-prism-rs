@@ -163,7 +163,7 @@ pub async fn settle(
     end: RunEnd<'_>,
     min_interval_secs: u32,
 ) -> Result<bool, sqlx::Error> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if crate::test_support::hooks::injected(crate::test_support::hooks::SETTLE_FAILS, owner) {
         return Err(sqlx::Error::Protocol("injected settle failure".into()));
     }

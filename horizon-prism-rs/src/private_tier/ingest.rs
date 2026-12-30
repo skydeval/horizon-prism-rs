@@ -342,7 +342,7 @@ async fn superseded(conn: &mut PgConnection, op: &PrivateOp) -> Result<bool, sql
     if tombstoned {
         return Ok(true);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if below && crate::test_support::hooks::injected_on(crate::test_support::hooks::LISTED_REV_REFUSAL_OFF, conn, &op.author_did).await {
         return Ok(false);
     }
@@ -427,7 +427,7 @@ pub(crate) async fn enqueue_display_refill(pool: &PgPool, marker: &str) -> Resul
 }
 
 /// The private-ingest insert, for tests that race it against a run.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) async fn enqueue_private_for_tests(conn: &mut PgConnection, did: &str) -> Result<(), sqlx::Error> {
     enqueue_private(conn, did).await
 }

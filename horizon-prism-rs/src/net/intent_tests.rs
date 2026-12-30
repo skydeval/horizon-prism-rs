@@ -40,7 +40,7 @@ fn code_lines(text: &str) -> Vec<String> {
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let next = lines.peek().map_or("", |l| l.trim());
-        if line.trim() == "#[cfg(test)]" && next.contains("mod ") && next.ends_with('{') {
+        if crate::test_support::source::is_gate(line) && next.contains("mod ") && next.ends_with('{') {
             break;
         }
         if !line.trim_start().starts_with("//") {
@@ -487,11 +487,11 @@ fn the_gating_rule_reads_its_fixtures() {
     }
 }
 
-/// Stand-in design §3.6: `docker/Dockerfile` greps the binary that ships
-/// for the marker and fails closed. A crate-only tree skips this, unless
+/// `docker/Dockerfile` greps the binary that ships for the stand-in and the
+/// test-helper markers and fails closed. A crate-only tree skips this, unless
 /// `HPRS_REQUIRE_REPO_TEXT=1`.
 #[test]
-fn the_dockerfile_refuses_a_standin_binary() {
+fn the_dockerfile_refuses_a_standin_or_testing_binary() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/Dockerfile");
     let Ok(text) = std::fs::read_to_string(&path) else {
         assert!(
@@ -510,17 +510,23 @@ fn the_dockerfile_refuses_a_standin_binary() {
     ] {
         assert!(lines.contains(&needed), "the Dockerfile lacks {needed:?}");
     }
-    let quoted = format!("grep -a -q '{MARKER_LITERAL}' ");
-    let grep = lines.iter().find(|l| l.contains(&quoted)).expect("the Dockerfile greps for the marker");
-    let grep_path = grep.split(&quoted).nth(1).and_then(|r| r.split_whitespace().next()).expect("the grep's path");
     let copy = lines
         .iter()
         .find(|l| l.starts_with("COPY --from=builder ") && l.ends_with(" /app/horizon-prism-rs"))
         .expect("the runtime stage copies the binary");
     let source = copy.split_whitespace().nth(2).expect("the copy's source");
-    assert_eq!(grep_path, source, "the grep reads the file that ships");
-    assert!(text.contains(r#"if [ "$rc" -eq 0 ]; then echo 'refusing"#), "a match fails the build");
-    assert!(text.contains(r#"if [ "$rc" -ne 1 ]; then"#), "a grep error fails the build");
+    let markers = [MARKER_LITERAL, "HPRS_TESTING_FEATURE_BUILD"];
+    for marker in markers {
+        let quoted = format!("grep -a -q '{marker}' ");
+        let grep = lines.iter().find(|l| l.contains(&quoted)).unwrap_or_else(|| panic!("the Dockerfile greps for {marker}"));
+        let grep_path = grep.split(&quoted).nth(1).and_then(|r| r.split_whitespace().next()).expect("the grep's path");
+        assert_eq!(grep_path, source, "the grep reads the file that ships");
+    }
+    assert_eq!(text.matches(r#"if [ "$rc" -eq 0 ]; then echo 'refusing"#).count(), markers.len(), "a match fails the build");
+    assert_eq!(text.matches(r#"if [ "$rc" -ne 1 ]; then"#).count(), markers.len(), "a grep error fails the build");
+    if let Some(marker) = crate::test_build::marker() {
+        assert_eq!(marker, markers[1]);
+    }
     #[cfg(feature = "standin-hosts")]
     {
         assert_eq!(MARKER_LITERAL, crate::net::standin::MARKER);
