@@ -65,7 +65,10 @@ jobs:
 
   build-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      # Thin-local LTO holds the whole crate in memory; the tests don't need it.
+      CARGO_PROFILE_RELEASE_LTO: "off"
     steps:
       - name: Free runner disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -95,6 +98,11 @@ jobs:
 
       - name: proto-blue-codegen (the lexicon build runs it)
         run: command -v proto-blue-codegen || cargo install proto-blue-codegen --locked --version 0.3.3
+
+      # On its own first, so it isn't compiled beside the library's tests.
+      - name: Build the library
+        working-directory: horizon-prism-rs
+        run: cargo test --release --locked --bins --no-run
 
       - name: Build the tests once
         working-directory: horizon-prism-rs
