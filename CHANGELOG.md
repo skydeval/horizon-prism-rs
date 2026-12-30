@@ -53,10 +53,31 @@ released.
   from them, and posts linking to them. Banned accounts' posts are still
   indexed, hidden from readers, but their likes, reposts and follows are
   not. Refract still reaches the communities it lists. An account ban can
-  also block, for a
-  limited time, the addresses the account used when calling Prism directly.
-  Prism keeps those addresses for 30 days after last use, only for this. The
-  Bans and Blocks pages show the operator's own bans first.
+  also block, for a limited time, the addresses the account used when
+  calling Prism directly. Prism keeps those addresses for 30 days after last
+  use, only for this. The Bans and Blocks pages show the operator's own bans
+  first. **Upgrade:** migration 0130.
+- **Member invites** (`[invites]`, People > Invites, off by default):
+  members earn invite codes over time; a code redeemed in an app makes its
+  user a member. The operator sees who invited whom, and can turn inviting
+  off for a member or a branch, invalidate codes and give bonus invites
+  (`admin invites`). Methods: `app.nearhorizon.invite.getStatus`,
+  `createCode`, `listCodes` and `redeem`; `invites` is listed in
+  `getMembership` and `getPublicFeatures`. **Upgrade:** migration 0125.
+- **Polls**: `app.nearhorizon.poll.getPolls` serves poll records, and polls
+  inside kryphocron and Umbrae posts to the readers of those posts, with
+  their counts. Votes are read from each voter's only-me Umbrae space, or
+  from their public vote record. Poll notifications (`poll-vote`,
+  `poll-ending`, `poll-ended`) are in the kryphocron and Umbrae feeds, and
+  in `app.nearhorizon.poll.listNotifications` for public polls.
+  **Upgrade:** migrations 0126, 0128 and 0129.
+- **Post edits**: edited kryphocron and Umbrae posts carry `editedAt`, and
+  `getPostVersions` answers their earlier versions.
+  `app.nearhorizon.edits.getEdits` answers members' public posts edited more
+  than 5 minutes after Prism first saw them. **Upgrade:** migration 0127.
+- `getRelationships` answers `blockingByListExcepted` and
+  `blockedByListExcepted` where a follow lifts a list block, and
+  `blockedByLists`, every list that blocks the actor.
 
 ### Changed
 
@@ -101,6 +122,19 @@ released.
 - `[firehose] dedupe = "auto"` is also on outside full once two or more
   relays send whole copies. `firehose_dedupe_relays` and status's
   `dedupe_relays` count them.
+- A public follow lifts a list block in every read, blocks known from
+  Farsight included.
+- A post Prism doesn't hold is asked for upstream in every indexing mode,
+  threads include the replies the upstream AppView shows, and members' posts
+  are backfilled whole.
+- Records read from Slingshot are kept for 5 minutes, and a read waits
+  briefly for its request share instead of failing at once.
+- Compose: Postgres has five minutes to stop, and Redis keeps its
+  append-only file only.
+
+### Removed
+
+- `app.nearhorizon.feed.getAuthorPolls`. Use `app.nearhorizon.poll.getPolls`.
 
 ### Fixed
 
@@ -113,6 +147,7 @@ released.
   the future.
 - A profile's follows and posts counts come from the upstream view where
   this Prism doesn't store the account's public records, instead of 0.
+- A fronter lookup lost to a restart is made again.
 
 ## [0.3.0] (2026-12-01)
 
