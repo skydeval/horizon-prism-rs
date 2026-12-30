@@ -319,6 +319,7 @@ async fn remembered_addresses_record_direct_calls_and_flag_returns() {
     // Deleted: both sides go.
     let mut conn = p.acquire().await.expect("conn");
     addresses::forget(&mut conn, banned).await.expect("forget");
+    drop(conn);
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM returning_accounts").fetch_one(p).await.expect("count");
     assert_eq!(left, 0);
     assert_eq!(addresses::clean(p, 30).await.expect("clean"), 0, "nothing old yet");

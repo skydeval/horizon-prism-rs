@@ -110,7 +110,9 @@ impl TestDb {
     }
 
     pub async fn drop_db(self) {
-        self.pool.close().await;
+        // A connection the test still holds would keep this waiting for
+        // good; the forced drop cuts it.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), self.pool.close()).await;
         let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name))
             .execute(&self.admin)
             .await;
