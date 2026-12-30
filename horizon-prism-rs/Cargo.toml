@@ -2,6 +2,7 @@
 # scripts/check-private-tables.sh read this list, one per line.
 [workspace]
 members = [
+  "crates/core",
 ]
 resolver = "3"
 
@@ -13,47 +14,16 @@ license = "MPL-2.0"
 repository = "https://github.com/skydeval/horizon-prism-rs"
 publish = false
 
-[package]
-name = "horizon-prism-rs"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-publish.workspace = true
+# The public codec surface (`ContentCodec::decode`, `DecodeContext`,
+# `laquna::Codec`) is forbidden by clippy.toml, in every crate.
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
 
-[lib]
-name = "horizon_prism_rs"
-path = "src/lib.rs"
-
-[[bin]]
-name = "horizon-prism-rs"
-path = "src/main.rs"
-
-[features]
-# The B-5 bench's in-process head source (private-threads design §4). Never
-# in a deploy build: serve refuses to start under it without
-# `bench.heads_file`, and a featureless build refuses a `[bench]` section.
-bench-heads = []
-# Phase B stand-ins.
-# Never in a deploy build: it does not compile without debug assertions,
-# docker/Dockerfile refuses a binary that carries it, and serve refuses to
-# start without a [standin] section.
-standin-hosts = []
-# An interop harness's private CA: only a build with it reads
-# APP_TEST_EXTRA_CA_PEM and trusts that file's certificates beside the
-# webpki roots (net/extra_ca.rs). Never in a deploy build.
-test-extra-ca = []
-# Test helpers other crates' tests use: fixtures, fakes, pause points. Never
-# in a deploy build: docker/Dockerfile refuses one that turns it on.
-testing = []
-
-[profile.standin]
-inherits = "release"
-debug-assertions = true
-
-# Versions pinned major/minor per design-v2 §3.1.
-[dependencies]
+# Every version, pinned major/minor; a crate names what it
+# uses.
+[workspace.dependencies]
+horizon-prism-rs-core = { path = "crates/core" }
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "request-id", "cors"] }
@@ -124,7 +94,7 @@ async-trait = "0.1"
 url = "2"
 unicode-normalization = "0.1"
 # The admin UI's pages (admin-ui design §4): HTML templates under
-# src/admin/templates/, checked against their structs at compile time.
+# admin/templates/, checked against their structs at compile time.
 askama = "0.16"
 # The stats page's disk figures (admin-ui design §10.1): `statvfs` of the
 # app's data directory and the read-only volume mounts. Already in the graph.
@@ -153,13 +123,66 @@ proto-blue-lex-data = { git = "https://github.com/dollspace-gay/proto-blue", rev
 proto-blue-lexicon = { git = "https://github.com/dollspace-gay/proto-blue", rev = "e024aec79a23fd420599d0d20ad3d72ee70a99d1" }
 proto-blue-syntax = { git = "https://github.com/dollspace-gay/proto-blue", rev = "e024aec79a23fd420599d0d20ad3d72ee70a99d1" }
 
+[profile.standin]
+inherits = "release"
+debug-assertions = true
+
+[package]
+name = "horizon-prism-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "horizon_prism_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "horizon-prism-rs"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+# The B-5 bench's in-process head source (private-threads design §4). Never
+# in a deploy build: serve refuses to start under it without
+# `bench.heads_file`, and a featureless build refuses a `[bench]` section.
+bench-heads = ["horizon-prism-rs-core/bench-heads"]
+# Phase B stand-ins.
+# Never in a deploy build: it does not compile without debug assertions,
+# docker/Dockerfile refuses a binary that carries it, and serve refuses to
+# start without a [standin] section.
+standin-hosts = ["horizon-prism-rs-core/standin-hosts"]
+# An interop harness's private CA: only a build with it reads
+# APP_TEST_EXTRA_CA_PEM and trusts that file's certificates beside the
+# webpki roots (net/extra_ca.rs). Never in a deploy build.
+test-extra-ca = ["horizon-prism-rs-core/test-extra-ca"]
+# Test helpers other crates' tests use: fixtures, fakes, pause points. Never
+# in a deploy build: docker/Dockerfile refuses one that turns it on.
+testing = ["horizon-prism-rs-core/testing"]
+
+[dependencies]
+horizon-prism-rs-core.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+proto-blue.workspace = true
+redis.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
 [dev-dependencies]
-# The fake labeler's `subscribeLabels` stream in the label tests.
-axum = { version = "0.8", features = ["ws"] }
-# The SQL guards over the crate's own source (db/sql_guard.rs).
-regex = "1"
-# tokio::time::pause for the lag sampler's hang test (firehose throughput §4.5).
-tokio = { version = "1", features = ["test-util"] }
-# The vendored moderation lexicons' byte pin (admin/lexicons.rs). Already in
-# the graph.
-sha2 = "0.11"
+horizon-prism-rs-core = { workspace = true, features = ["testing"] }

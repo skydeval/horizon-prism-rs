@@ -112,7 +112,7 @@ jobs:
         shell: bash
         run: |
           cargo test --release --locked --workspace --doc 2>&1 | tee "$RUNNER_TEMP/doc.log"
-          awk '/^test result: ok/ { n += $4 } END { print n + 0, "ran"; exit n != 9 }' "$RUNNER_TEMP/doc.log"
+          awk '/^test result: ok/ { n += $4 } END { print n + 0, "ran"; exit n != 11 }' "$RUNNER_TEMP/doc.log"
 
       - name: Build the tests once
         working-directory: horizon-prism-rs
