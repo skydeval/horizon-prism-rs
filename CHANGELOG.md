@@ -11,6 +11,10 @@ released.
 
 ## [Unreleased]
 
+## [0.4.0] (2026-12-30)
+
+Member invites, polls, post edits, host bans and Umbrae 0.12.
+
 ### Added
 
 - **Open Umbrae** (`umbrae.open_access.enabled`, Modules > Umbrae): any
@@ -27,20 +31,21 @@ released.
   invitation's state. The inviter is named only when it asked to be.
 - Community moderators (`tools.umbrae.community.cancelInvitation`) and the
   operator (Modules > Communities) cancel a pending invitation.
-- Umbrae 0.11's app methods: the `tools.umbrae.community` reads (timeline,
+- Umbrae's app methods: the `tools.umbrae.community` reads (timeline,
   feed posts, thread, interactions, records, blobs), the
   `tools.umbrae.space` reads, `listSpaces` and `putDelegations`; the
   `tools.umbrae.notification` methods, `tools.umbrae.actor.getProfiles` and
   `tools.umbrae.private.getPostThread`.
 - **Cairn Mod Reveal**, a moderation feature integration with Cairn Mod:
   moderators holding cairn's Reveal permission can view posts, threads,
-  profiles, feeds and follows past blocks, as a signed-out reader sees them
+  profiles, feeds and follows past blocks between any accounts, as a
+  signed-out reader sees them; audiences, mutes and takedowns still apply
   (`app.nearhorizon.aster.*`, request class `rate_limits.aster`). Requires
   a cairn label service (`moderation.label_service`).
 - Any Refract account not already being removed can be removed from the
   Bans page, after an inline Confirm, or with `admin refract end`. A
   removed account is not added again by discovery; adding it back (Add
-  back, or `admin refract check`) clears that. **Upgrade:** migration 0124.
+  back, or `admin refract check`) clears that.
 - `app.nearhorizon.refract.getEngagement`: the restored accounts among the
   likes, reposts, quotes or followers of any subject. `getMembership` lists
   `refract.engagement` while Refract is on.
@@ -56,25 +61,24 @@ released.
   also block, for a limited time, the addresses the account used when
   calling Prism directly. Prism keeps those addresses for 30 days after last
   use, only for this. The Bans and Blocks pages show the operator's own bans
-  first. **Upgrade:** migration 0130.
+  first.
 - **Member invites** (`[invites]`, People > Invites, off by default):
   members earn invite codes over time; a code redeemed in an app makes its
   user a member. The operator sees who invited whom, and can turn inviting
   off for a member or a branch, invalidate codes and give bonus invites
   (`admin invites`). Methods: `app.nearhorizon.invite.getStatus`,
   `createCode`, `listCodes` and `redeem`; `invites` is listed in
-  `getMembership` and `getPublicFeatures`. **Upgrade:** migration 0125.
+  `getMembership` and `getPublicFeatures`.
 - **Polls**: `app.nearhorizon.poll.getPolls` serves poll records, and polls
   inside kryphocron and Umbrae posts to the readers of those posts, with
   their counts. Votes are read from each voter's only-me Umbrae space, or
   from their public vote record. Poll notifications (`poll-vote`,
   `poll-ending`, `poll-ended`) are in the kryphocron and Umbrae feeds, and
   in `app.nearhorizon.poll.listNotifications` for public polls.
-  **Upgrade:** migrations 0126, 0128 and 0129.
 - **Post edits**: edited kryphocron and Umbrae posts carry `editedAt`, and
   `getPostVersions` answers their earlier versions.
   `app.nearhorizon.edits.getEdits` answers members' public posts edited more
-  than 5 minutes after Prism first saw them. **Upgrade:** migration 0127.
+  than 5 minutes after Prism first saw them.
 - `getRelationships` answers `blockingByListExcepted` and
   `blockedByListExcepted` where a follow lifts a list block, and
   `blockedByLists`, every list that blocks the actor.
@@ -83,10 +87,11 @@ released.
 
 - A block list or mute list you subscribe to never applies to an account
   you follow, as on Bluesky: in profiles, threads, feeds, Thread Lens,
-  search, notifications and Refract. A direct block or mute still applies.
-- Umbrae 0.11.0. `tools.umbrae.community.registerProfile` and
+  search, notifications and Refract. A public follow lifts a list block in
+  every read, blocks known from Farsight included. A direct block or mute
+  still applies.
+- Umbrae 0.12.0. `tools.umbrae.community.registerProfile` and
   `registerBlocks`, removed from Umbrae, are still served.
-- Umbrae 0.12.0.
 - kryphocron 0.4.7, from crates.io.
 - proto-blue from its main branch, for RUSTSEC-2026-0387.
 - The `app.nearhorizon.umbrae` methods are deprecated in favour of the
@@ -112,18 +117,14 @@ released.
   one that is open or by request answers anyone who names its key.
 - Admin pages show every account by its current handle, or "handle not
   found" with the DID, never a DID alone.
-- The Refract admin page (Moderation) is called Bans.
 - `unspecced.live_now` takes a handle or a DID on each line and shows its
   accounts by handle.
-- Cairn Mod Reveal reads set aside blocks between any accounts, not only
-  those involving the moderator; audiences, mutes and takedowns still apply.
-- The Bans · Refract page works in place: tabs, filters, paging and every
-  form update without leaving it. Its first tab is Communities.
+- The Refract admin page (Moderation) is called Bans, and works in place:
+  tabs, filters, paging and every form update without leaving it. Its first
+  tab is Communities.
 - `[firehose] dedupe = "auto"` is also on outside full once two or more
   relays send whole copies. `firehose_dedupe_relays` and status's
   `dedupe_relays` count them.
-- A public follow lifts a list block in every read, blocks known from
-  Farsight included.
 - A post Prism doesn't hold is asked for upstream in every indexing mode,
   threads include the replies the upstream AppView shows, and members' posts
   are backfilled whole.
@@ -148,6 +149,10 @@ released.
 - A profile's follows and posts counts come from the upstream view where
   this Prism doesn't store the account's public records, instead of 0.
 - A fronter lookup lost to a restart is made again.
+
+**Upgrade:** migrations 0113 to 0130; start once with
+`APP_ALLOW_STARTUP_MIGRATE=1`. Back up first: going back to 0.3.0 needs the
+database restored from before the upgrade.
 
 ## [0.3.0] (2026-12-01)
 
