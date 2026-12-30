@@ -13,8 +13,8 @@ fn table_check(dir: &Path) -> (bool, String) {
 
 /// T-16: the private-table check passes on the real tree. It fails on a
 /// file outside the tier that names a table, whichever migration made the
-/// table, on a system-accounts table named elsewhere, and on a tree it
-/// can't read the names from.
+/// table, on a system-accounts table named elsewhere, on a tree it can't
+/// read the names from, and on a workspace whose crates it can't all read.
 #[test]
 fn t16_the_table_check_covers_every_private_table() {
     let (ok, out) = table_check(&source::workspace());
@@ -28,6 +28,8 @@ fn t16_the_table_check_covers_every_private_table() {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(path, text).expect("write");
     };
+    let manifest = |members: &str| write("Cargo.toml", &format!("[workspace]\nmembers = [\n{members}]\n"));
+    manifest("");
     write("src/private_tier/mod.rs", "// private_posts");
     write("src/private_contract/mod.rs", "// private_posts");
     write("src/system_accounts/mod.rs", accounts);
@@ -49,6 +51,29 @@ fn t16_the_table_check_covers_every_private_table() {
     write("src/other.rs", "// private_brand_new");
     let (ok, out) = table_check(&dir);
     assert!(!ok && out.contains("private_brand_new"), "a new table is covered: {out}");
+    write("src/other.rs", "");
+
+    // Every crate of the workspace is read, and none may be missed.
+    write("crates/one/src/lib.rs", "");
+    let (ok, out) = table_check(&dir);
+    assert!(!ok && out.contains("crates/one is not a member"), "{out}");
+    manifest("    \"crates/one\",\n");
+    let (ok, out) = table_check(&dir);
+    assert!(ok, "{out}");
+    write("crates/one/src/lib.rs", "// private_posts");
+    let (ok, out) = table_check(&dir);
+    assert!(!ok && out.contains("crates/one/src/lib.rs"), "{out}");
+    write("crates/one/src/lib.rs", "");
+    write("crates/one/src/private_tier/mod.rs", "// private_posts");
+    let (ok, out) = table_check(&dir);
+    assert!(!ok && out.contains("private_tier is in 2 crates"), "{out}");
+    std::fs::remove_dir_all(dir.join("crates/one/src/private_tier")).expect("remove");
+    manifest("    \"crates/one\",\n    \"crates/two\",\n");
+    let (ok, out) = table_check(&dir);
+    assert!(!ok && out.contains("no source in crates/two/src"), "{out}");
+    manifest("    \"crates/one\", \"crates/two\",\n");
+    let (ok, out) = table_check(&dir);
+    assert!(!ok && out.contains("isn't on a line of its own"), "{out}");
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 

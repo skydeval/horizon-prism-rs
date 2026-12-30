@@ -1,8 +1,11 @@
 //! Compiles the custom lexicons in (the admin Instance page serves them at
 //! `/admin/lexicons/<path>`). They live at the repository root, beside this
 //! crate, in `lexicons/`; the image copies them to `/lexicons` before the
-//! build so the same relative path resolves there. A build without the
-//! folder still succeeds, with no lexicons and a warning.
+//! build so the same relative path resolves there. A release build without
+//! the folder fails; any other succeeds, with no lexicons and a warning.
+//!
+//! It also watches `migrations/`, which `sqlx::migrate!` compiles in: a new
+//! file there changes nothing the compiler knows it read.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -27,6 +30,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=migrations");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let root = manifest.join("..").join("lexicons");
     let mut files = Vec::new();
@@ -34,6 +38,8 @@ fn main() {
         println!("cargo:rerun-if-changed={}", root.to_str().expect("the lexicons path must be UTF-8"));
         walk(&root, &mut files);
     } else {
+        let release = std::env::var("PROFILE").is_ok_and(|p| p == "release");
+        assert!(!release, "no lexicons/ folder beside the crate: a release build needs it");
         println!("cargo:warning=no lexicons/ folder beside the crate: the admin Instance page lists no lexicons");
     }
     files.sort();

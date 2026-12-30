@@ -15,7 +15,12 @@
 //!   the same witness.
 //!
 //! Sealed: outside this module, neither the content queries nor the
-//! witness nor the emit types can be named.
+//! witness nor the emit types can be named. (The first example compiles, so
+//! the others don't fail for a wrong path to this module.)
+//!
+//! ```
+//! use horizon_prism_rs::private_tier::KryphocronPrivateTier;
+//! ```
 //!
 //! ```compile_fail
 //! use horizon_prism_rs::private_tier::schema::snapshot;

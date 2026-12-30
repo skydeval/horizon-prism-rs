@@ -473,6 +473,10 @@ fn the_dockerfile_refuses_a_standin_or_testing_binary() {
     for needed in [
         r#"ENV RUSTFLAGS="" CARGO_ENCODED_RUSTFLAGS="" CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false"#,
         "RUN test ! -e .cargo/config.toml && test ! -e .cargo/config",
+        "RUN sh scripts/check-private-tables.sh",
+        "RUN cargo clippy --release --locked --workspace --lib --bins -- -D warnings",
+        "RUN cargo clippy --release --locked --workspace --all-targets -- -D warnings",
+        "RUN sh scripts/check-no-testing.sh",
         "RUN cargo build --release --locked --bin horizon-prism-rs",
     ] {
         assert!(lines.contains(&needed), "the Dockerfile lacks {needed:?}");

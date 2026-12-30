@@ -14,7 +14,7 @@ RUN cargo install proto-blue-codegen --locked --version 0.3.3
 RUN rustup component add clippy
 
 WORKDIR /build
-# Whole crate directory: Cargo.toml, Cargo.lock, src/, migrations/ (embedded by
+# The whole workspace: Cargo.toml, Cargo.lock, crates/, src/, migrations/ (embedded by
 # sqlx::migrate!) and clippy.toml (the disallowed codec surface, enforced by the
 # clippy step below). target/ is excluded by .dockerignore.
 COPY horizon-prism-rs/ ./
@@ -24,8 +24,8 @@ COPY lexicons/ /lexicons/
 
 # Private-table source check: private tables may only be named under
 # src/private_tier/ and src/private_contract/, and the system accounts'
-# tables only under src/system_accounts/. Any other source file naming one
-# fails the build.
+# tables only under src/system_accounts/. Any other source file of any crate
+# naming one fails the build.
 RUN sh scripts/check-private-tables.sh
 
 # A deploy image never carries the stand-in exception: no cargo config or
@@ -34,7 +34,11 @@ ENV RUSTFLAGS="" CARGO_ENCODED_RUSTFLAGS="" CARGO_PROFILE_RELEASE_DEBUG_ASSERTIO
 RUN test ! -e .cargo/config.toml && test ! -e .cargo/config
 
 # Enforces the private-tier codec guard (design §6.3); a violation fails the build.
-RUN cargo clippy --release --locked --all-targets -- -D warnings
+# What ships is linted on its own as well: beside the tests, the libraries
+# are built with their test helpers.
+RUN cargo clippy --release --locked --workspace --lib --bins -- -D warnings
+RUN cargo clippy --release --locked --workspace --all-targets -- -D warnings
+RUN sh scripts/check-no-testing.sh
 RUN cargo build --release --locked --bin horizon-prism-rs
 RUN mkdir -p /out && cp target/release/horizon-prism-rs /out/horizon-prism-rs
 # The lock: the binary that ships is grepped for the feature's marker, and a

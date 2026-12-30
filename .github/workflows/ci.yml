@@ -48,7 +48,21 @@ jobs:
 
       - name: Clippy
         working-directory: horizon-prism-rs
-        run: cargo clippy --release --locked --all-targets -- -D warnings
+        run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+
+      # Beside the tests, the libraries are built with their test helpers.
+      - name: Clippy, what ships
+        working-directory: horizon-prism-rs
+        run: cargo clippy --release --locked --workspace --lib --bins -- -D warnings
+
+      - name: The binary that ships has no test helpers
+        working-directory: horizon-prism-rs
+        run: |
+          sh scripts/check-no-testing.sh
+          if sh scripts/check-no-testing.sh --features testing; then
+            echo "the check misses the testing feature"
+            exit 1
+          fi
 
   build-tests:
     runs-on: ubuntu-24.04
@@ -89,11 +103,20 @@ jobs:
       # On its own first, so it isn't compiled beside the library's tests.
       - name: Build the library
         working-directory: horizon-prism-rs
-        run: cargo test --release --locked --bins --no-run
+        run: cargo test --release --locked --workspace --bins --no-run
+
+      # Examples that must not compile, each beside one on the same path that
+      # must; the count shows that they ran.
+      - name: Documentation examples
+        working-directory: horizon-prism-rs
+        shell: bash
+        run: |
+          cargo test --release --locked --workspace --doc 2>&1 | tee "$RUNNER_TEMP/doc.log"
+          awk '/^test result: ok/ { n += $4 } END { print n + 0, "ran"; exit n != 9 }' "$RUNNER_TEMP/doc.log"
 
       - name: Build the tests once
         working-directory: horizon-prism-rs
-        run: cargo nextest archive --release --locked --all-targets --archive-file "$RUNNER_TEMP/tests.tar.zst"
+        run: cargo nextest archive --release --locked --workspace --all-targets --archive-file "$RUNNER_TEMP/tests.tar.zst"
 
       - uses: actions/upload-artifact@v4
         with:
