@@ -4,6 +4,8 @@
 
 // The live feed.
 mod feed;
+// No kryphocron content on it (T-F4).
+mod private_feed;
 // The settings pages and All settings.
 mod settings_pages;
 // Health, Jobs, Problems, Blocks and Home's tiles.

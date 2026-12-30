@@ -103,7 +103,7 @@ fn test_only(relative: &str) -> bool {
         || file == "test_support.rs"
         || relative.starts_with("test_support/")
         // Modules declared only under `#[cfg(test)]`.
-        || ["db/sql_guard.rs", "private_tier/test_rows.rs"].contains(&relative)
+        || ["db/sql_guard.rs", "private_contract/test_rows.rs"].contains(&relative)
 }
 
 /// The code of `text` before its first inline test module, comment lines

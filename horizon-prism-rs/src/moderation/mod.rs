@@ -364,10 +364,6 @@ pub async fn gate_hidden(pool: &PgPool, items: &[(String, String)]) -> Result<Ha
 mod enforced_tests;
 #[cfg(test)]
 mod role_tests;
-#[cfg(test)]
-mod sources_tests;
-#[cfg(test)]
-mod takedown_tests;
 
 #[cfg(test)]
 mod tests {

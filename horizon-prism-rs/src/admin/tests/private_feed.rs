@@ -7,9 +7,18 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::*;
 use crate::admin::live::Hub;
 use crate::admin::test_support::{OPERATOR, OPERATOR_PDS, Sse, page_id, serve, session};
+use crate::aggregations::ScopeState;
+use crate::config::ScopePolicy;
+use crate::firehose::classifier::{NSID_AUDIENCE, NSID_POST_PRIVATE};
+use crate::firehose::writer::{Action, ApplyOptions, OpOutcome, RawOp, WriteSource};
+use crate::indexing::{PublicMode, PublicState};
+use crate::private_tier::testing::{REV, Records, seed_members};
+use crate::test_support::fresh_db;
+
+const ALICE: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+const BOB: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
 
 /// A private block: skipped since they were removed, and its subject is never on the feed either.
 const NSID_PRIVATE_BLOCK: &str = "tools.kryphocron.graph.block";
@@ -37,7 +46,10 @@ async fn t_f4_private_content_never_in_a_line() {
     let Some(db) = fresh_db("live_feed_t_f4").await else {
         return;
     };
-    let mut f = fixture(&db.pool, "live_feed_t_f4").await;
+    let members = [(ALICE, "alice.test"), (BOB, "bob.test")].map(|(d, h)| (d.to_string(), h.to_string()));
+    let mut sets = seed_members(&db.pool, &members).await;
+    sets.public = PublicState { mode: PublicMode::On, ..PublicState::default() };
+    let mut f = Records::new(&db.pool, ScopeState::new(sets, ScopePolicy::MembersAndOneHop, 10_000), "live_feed_t_f4");
     let hub = Hub::new(true);
     f.writer = f.writer.clone().with_feed(hub.tap());
     let mut served = serve(&f.pool, hub.clone(), None).await;

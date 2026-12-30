@@ -952,6 +952,10 @@ async fn repair_range_once(pool: &PgPool, table: CountTable, lo: i32, hi: i32) -
     Ok((u64::try_from(updated).unwrap_or(0), u64::try_from(deleted).unwrap_or(0)))
 }
 
+#[cfg(any(test, feature = "testing"))]
+#[path = "sweep_testing.rs"]
+pub(crate) mod sweep_testing;
+
 #[cfg(test)]
 #[path = "sweep_tests.rs"]
 mod sweep_tests;

@@ -15,8 +15,6 @@ mod embeds;
 // The read-time clear-field check, the row snapshot and the author's
 // `droppedFields` (private-encode design E2).
 mod index_check;
-// The admin UI's live feed shows no private content (T-F4).
-mod live_feed;
 // S4, plaintext refused while `private_any_pds.enabled` (private-encode E4).
 mod plaintext;
 // Media kinds and the media filters on the author feed (P-30).
@@ -49,6 +47,8 @@ mod appearance;
 mod fronters;
 // Polls: a kryphocron post's inline poll.
 mod inline_polls;
+// Tests of lower areas that need the real private tier.
+mod lower;
 // Audiences held by this AppView (private-audiences design §13).
 mod held_audiences;
 // Moderation services' labels.
@@ -77,7 +77,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use kryphocron::oracle::{AudienceOracle, BlockOracle};
 use kryphocron::{
-    AtUri, AudienceState, BlockState, CorrelationKey, Did, Nsid, RecordContentContext, RecordKey, ResourceId,
+    AudienceState, BlockState, CorrelationKey, Did, Nsid, RecordContentContext, RecordKey, ResourceId,
     StructuralRepresentation, TargetRepresentation, TraceId,
 };
 use serde_json::{Value, json};
@@ -86,6 +86,7 @@ use tokio::net::TcpListener;
 
 use super::handlers::{PrivateState, router};
 use super::oracle::{OracleSnapshot, SnapshotInputs};
+use super::testing::{REV, Records, data_dir, seed_members};
 use super::{KryphocronPrivateTier, PrivateTier, audiences, owners, readiness, schema};
 use crate::aggregations::{ScopeSets, ScopeState};
 use crate::config::{
@@ -109,7 +110,6 @@ const ALICE: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
 const BOB: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
 const CAROL: &str = "did:plc:cccccccccccccccccccccccc";
 const DAVE: &str = "did:plc:dddddddddddddddddddddddd";
-const REV: &str = "3kaaaaaaaaaa2";
 const FLOOR: Duration = Duration::from_millis(400);
 const RELAY: &str = "private-relay";
 /// `private_read.max_chain`'s default, the walk's cap (private-threads
@@ -141,12 +141,6 @@ struct Fixture {
 /// The first signing key of a [`fixture_custom`] extra member.
 const EXTRA_KEYS: u8 = 10;
 
-fn data_dir(test: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("hprs-{test}-{}", rand::random::<u64>()));
-    std::fs::create_dir_all(&dir).expect("data dir");
-    dir
-}
-
 async fn fixture(pool: &PgPool, test: &str) -> Fixture {
     fixture_in(pool, test, PublicMode::On).await
 }
@@ -162,40 +156,11 @@ async fn fixture_custom(pool: &PgPool, test: &str, mode: PublicMode, extra: &[St
     let mut everyone: Vec<(String, String)> =
         [(ALICE, "alice.test"), (BOB, "bob.test"), (CAROL, "carol.test"), (DAVE, "dave.test")].map(|(d, h)| (d.to_string(), h.to_string())).into();
     everyone.extend(extra.iter().map(|d| (d.clone(), format!("{}.test", &d[8..]))));
-    for (did, handle) in &everyone {
-        let (did, handle) = (did.as_str(), handle.as_str());
-        actor(pool, did, handle, handle).await;
-        sqlx::query("INSERT INTO members (did, source, ready_at) VALUES ($1, 'admin', now())")
-            .bind(did)
-            .execute(pool)
-            .await
-            .expect("member");
-        sqlx::query("INSERT INTO scope_dids (did, reasons) VALUES ($1, 1)")
-            .bind(did)
-            .execute(pool)
-            .await
-            .expect("scope");
-        // Heads fresh and applied (§6.11.3).
-        sqlx::query(
-            "INSERT INTO sync_state (did, applied_rev, head_rev, head_checked_at) VALUES ($1, '3kzzzzzzzzzz2', $2, now())",
-        )
-        .bind(did)
-        .bind(REV)
-        .execute(pool)
-        .await
-        .expect("sync_state");
-    }
-    let mut sets = ScopeSets::default();
-    for (d, _) in &everyone {
-        sets.scope.insert(d.clone());
-        sets.members.insert(d.clone());
-    }
+    let mut sets = seed_members(pool, &everyone).await;
     sets.public = PublicState { mode, ..PublicState::default() };
     let scope = ScopeState::new(sets.clone(), ScopePolicy::MembersAndOneHop, 10_000);
     let private: Arc<dyn PrivateTier> = Arc::new(KryphocronPrivateTier);
-    let writer = Writer::new(pool.clone(), scope.clone(), Arc::clone(&private));
-    let hooks = at_rest_hooks(data_dir(test)).expect("at-rest hooks");
-    let glue = PipelineGlue::new(GlueSinks::log(CorrelationKey::from_bytes([9; 32])), hooks);
+    let Records { writer, glue, .. } = Records::new(pool, scope.clone(), test);
     let fetcher = StubFetcher::default();
     for (i, d) in [ALICE, BOB, CAROL, DAVE].into_iter().enumerate() {
         fetcher.set_key(d, signing_key(u8::try_from(i).expect("small") + 3));
@@ -327,45 +292,14 @@ impl Fixture {
         self.encoded_bytes(owner, rkey, text.as_bytes(), audience).await
     }
 
-    /// Encode the payload `bytes` with the real hooks: [`Self::encoded_post`]
-    /// for any payload, text or not (#504's new form).
+    /// The half of this fixture that stores records.
+    fn records(&self) -> Records {
+        Records { pool: self.pool.clone(), writer: self.writer.clone(), glue: self.glue.clone() }
+    }
+
+    /// [`Records::encoded_bytes`].
     async fn encoded_bytes(&self, owner: &str, rkey: &str, bytes: &[u8], audience: Option<&str>) -> Value {
-        let nsid = Nsid::new(NSID_POST_PRIVATE).expect("nsid");
-        let did = Did::new(owner).expect("did");
-        let ctx = RecordContentContext::new(
-            nsid.clone(),
-            RecordKey::new(rkey).expect("rkey"),
-            did.clone(),
-            audience.map(|a| AtUri::new(a).expect("at-uri")),
-            did.clone(),
-            TargetRepresentation::structural_only(StructuralRepresentation::Resource { did, nsid }),
-            TraceId::from_bytes([1; 16]),
-            Default::default(),
-        );
-        let encoded = kryphocron::encode_record_content(
-            self.glue.at_rest_hooks().expect("hooks"),
-            self.glue.user_sink(),
-            bytes,
-            &ctx,
-            Instant::now() + Duration::from_secs(2),
-            SystemTime::now(),
-        )
-        .await
-        .expect("encode");
-        let hex: String = encoded.content.iter().map(|b| format!("{b:02x}")).collect();
-        let mut record = json!({
-            "$type": NSID_POST_PRIVATE,
-            "encodedContent": hex,
-            "encodedContentCodec": encoded.codec.as_str(),
-            "createdAt": "2026-09-26T12:00:00.000Z",
-        });
-        if let Some(g) = &encoded.generation {
-            record["encodedContentGeneration"] = json!(g.as_str());
-        }
-        if let Some(a) = audience {
-            record["audienceList"] = json!(a);
-        }
-        record
+        self.records().encoded_bytes(owner, rkey, bytes, audience).await
     }
 
     /// Ingest one record through the firehose writer.
@@ -391,64 +325,7 @@ impl Fixture {
         rev: &str,
         record: Option<Value>,
     ) {
-        let cid = record.as_ref().map(|_| if rev == REV { format!("bafy{rkey}") } else { format!("bafy{rkey}{rev}") });
-        // Audiences are held here, never ingested (private-audiences
-        // design): the fixture stores and edits them as a repository write
-        // once did, so the read-rule tests keep their meaning.
-        if collection == NSID_AUDIENCE {
-            self.seed_audience(source, repo, action, rkey, rev, cid.as_deref(), record.as_ref()).await;
-            return;
-        }
-        let report = self
-            .writer
-            .apply(
-                repo,
-                rev,
-                &[RawOp {
-                    action,
-                    collection: collection.into(),
-                    rkey: rkey.into(),
-                    cid,
-                    record,
-                }],
-                ApplyOptions {
-                    advance_applied_rev: false,
-                    dead_letter_readiness: false,
-                    attempts: 1,
-                    live: false,
-                    subscription_rules: false,
-                    source,
-                },
-            )
-            .await
-            .expect("apply");
-        assert!(report.failed.is_empty(), "{report:?}");
-    }
-
-    /// An audience op stored as held rows ([`audiences::seed`]), with the
-    /// owner set updated after commit as the writer updates it.
-    #[allow(clippy::too_many_arguments)]
-    async fn seed_audience(
-        &self,
-        source: WriteSource,
-        repo: &str,
-        action: Action,
-        rkey: &str,
-        rev: &str,
-        cid: Option<&str>,
-        record: Option<&Value>,
-    ) {
-        let mut tx = self.pool.begin().await.expect("tx");
-        let applied = match (action, record) {
-            (Action::Delete, _) | (_, None) => {
-                audiences::unseed(&mut tx, &format!("at://{repo}/{NSID_AUDIENCE}/{rkey}"), rev).await.expect("unseed")
-            }
-            (_, Some(record)) => audiences::seed(&mut tx, repo, rkey, cid.unwrap_or("bafy"), rev, record, source == WriteSource::Backfill)
-                .await
-                .expect("seed"),
-        };
-        tx.commit().await.expect("commit");
-        audiences::settle_owner_set(self.writer.scope(), &self.pool, &applied).await;
+        self.records().apply_from(source, repo, action, collection, rkey, rev, record).await;
     }
 
     /// `owner` edits its audience `uri` to `record` through

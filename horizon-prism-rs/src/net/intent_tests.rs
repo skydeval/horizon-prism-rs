@@ -30,6 +30,7 @@ fn test_only(relative: &str) -> bool {
         || file.ends_with("_tests.rs")
         || relative.contains("/tests/")
         || file == "test_support.rs"
+        || file == "testing.rs"
         || relative == "services/e2e.rs"
 }
 

@@ -5214,6 +5214,49 @@ pub(crate) mod fixtures {
 
     use super::*;
 
+    /// The `n`th of a run of valid TID revs, in order.
+    pub fn rev(n: usize) -> String {
+        const ALPHABET: &[u8] = b"234567abcdefghijklmnopqrstuvwxyz";
+        let digit = |d: usize| char::from(ALPHABET[d % 32]);
+        format!("3kaaaaaaaa{}{}{}", digit(n / 1024), digit(n / 32), digit(n))
+    }
+
+    /// `(chain_rev, applied_rev, link revs)` of `did`, asserting
+    /// `chain_rev <= applied_rev` (degraded-mode design §2.4).
+    pub async fn chain_of(p: &PgPool, did: &str) -> (Option<String>, Option<String>, Vec<String>) {
+        let (chain, applied): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT chain_rev, applied_rev FROM sync_state WHERE did = $1")
+                .bind(did)
+                .fetch_optional(p)
+                .await
+                .expect("sync_state")
+                .unwrap_or_default();
+        if let Some(c) = &chain {
+            assert!(applied.as_ref().is_some_and(|a| a >= c), "chain_rev {c} above applied_rev {applied:?}");
+        }
+        let links: Vec<String> = sqlx::query_scalar("SELECT rev FROM sync_chain_links WHERE did = $1 ORDER BY rev")
+            .bind(did)
+            .fetch_all(p)
+            .await
+            .expect("links");
+        (chain, applied, links)
+    }
+
+    /// A covered settle at `r`, as a job's or catch-up's.
+    pub async fn settle_at(p: &PgPool, did: &str, r: &str) {
+        sqlx::query("INSERT INTO sync_state (did) VALUES ($1) ON CONFLICT DO NOTHING").bind(did).execute(p).await.expect("row");
+        sqlx::query("UPDATE sync_state SET post_listed_rev = GREATEST(post_listed_rev, $2) WHERE did = $1")
+            .bind(did)
+            .bind(r)
+            .execute(p)
+            .await
+            .expect("listed revs");
+        let mut tx = p.begin().await.expect("tx");
+        let settled = advance_applied_rev_with_follows(&mut tx, did, r, None).await.expect("settle");
+        tx.commit().await.expect("commit");
+        assert!(settled.covered);
+    }
+
     /// Store a post (no feed item) from its record, at `rev`, created at
     /// `created_at` or the record's own time. Returns its URI.
     ///
@@ -5539,6 +5582,7 @@ mod tests {
     mod pg {
         use std::time::Duration;
 
+        use super::super::fixtures::{chain_of, rev, settle_at};
         use super::*;
         use crate::config::ScopePolicy;
         use crate::db::locks::lock_did_exclusive;
@@ -5577,13 +5621,6 @@ mod tests {
                 cid: (action != Action::Delete).then(|| format!("bafy{text}")),
                 record: (action != Action::Delete).then(|| json!({"text": text, "createdAt": "2026-09-26T00:00:00Z"})),
             }
-        }
-
-        /// The `n`th of a run of valid TID revs, in order.
-        fn rev(n: usize) -> String {
-            const ALPHABET: &[u8] = b"234567abcdefghijklmnopqrstuvwxyz";
-            let digit = |d: usize| char::from(ALPHABET[d % 32]);
-            format!("3kaaaaaaaa{}{}{}", digit(n / 1024), digit(n / 32), digit(n))
         }
 
         async fn post_rev(pool: &PgPool) -> Option<(String, String)> {
@@ -7544,42 +7581,6 @@ mod tests {
             db.drop_db().await;
         }
 
-        /// `(chain_rev, applied_rev, link revs)` of `did`, asserting
-        /// `chain_rev <= applied_rev` (degraded-mode design §2.4).
-        async fn chain_of(p: &PgPool, did: &str) -> (Option<String>, Option<String>, Vec<String>) {
-            let (chain, applied): (Option<String>, Option<String>) =
-                sqlx::query_as("SELECT chain_rev, applied_rev FROM sync_state WHERE did = $1")
-                    .bind(did)
-                    .fetch_optional(p)
-                    .await
-                    .expect("sync_state")
-                    .unwrap_or_default();
-            if let Some(c) = &chain {
-                assert!(applied.as_ref().is_some_and(|a| a >= c), "chain_rev {c} above applied_rev {applied:?}");
-            }
-            let links: Vec<String> = sqlx::query_scalar("SELECT rev FROM sync_chain_links WHERE did = $1 ORDER BY rev")
-                .bind(did)
-                .fetch_all(p)
-                .await
-                .expect("links");
-            (chain, applied, links)
-        }
-
-        /// A covered settle at `r`, as a job's or catch-up's.
-        async fn settle_at(p: &PgPool, did: &str, r: &str) {
-            sqlx::query("INSERT INTO sync_state (did) VALUES ($1) ON CONFLICT DO NOTHING").bind(did).execute(p).await.expect("row");
-            sqlx::query("UPDATE sync_state SET post_listed_rev = GREATEST(post_listed_rev, $2) WHERE did = $1")
-                .bind(did)
-                .bind(r)
-                .execute(p)
-                .await
-                .expect("listed revs");
-            let mut tx = p.begin().await.expect("tx");
-            let settled = advance_applied_rev_with_follows(&mut tx, did, r, None).await.expect("settle");
-            tx.commit().await.expect("commit");
-            assert!(settled.covered);
-        }
-
         fn s(n: usize) -> Option<String> {
             Some(rev(n))
         }
@@ -7712,10 +7713,10 @@ mod tests {
         }
 
         /// T-DM1: a 257th link drops the lowest; dropping only stops the
-        /// chain earlier. Untracking deletes the links, by the in-scope
-        /// reset and by the row's deletion.
+        /// chain earlier. (That untracking deletes the links is tested with
+        /// the private tier, which untracks.)
         #[tokio::test]
-        async fn chain_links_are_capped_and_go_with_the_row() {
+        async fn chain_links_are_capped() {
             let Some(db) = fresh_db("dm1_chain_cap").await else {
                 return;
             };
@@ -7751,29 +7752,6 @@ mod tests {
             tx.commit().await.expect("commit");
             let (chain, _, links) = chain_of(p, AUTHOR).await;
             assert_eq!((chain, links.len()), (s(101), 256));
-
-            // Untracking a DID still in scope keeps its row, without its chain.
-            sqlx::query("INSERT INTO scope_dids (did, reasons) VALUES ($1, 2)").bind(AUTHOR).execute(p).await.expect("scope");
-            // In a transaction, as every caller holds one (the owner lock).
-            let mut tx = p.begin().await.expect("tx");
-            crate::private_tier::owners::reevaluate(&mut tx, AUTHOR).await.expect("reevaluate");
-            tx.commit().await.expect("commit");
-            assert_eq!(chain_of(p, AUTHOR).await, (None, None, vec![]));
-            let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_state WHERE did = $1").bind(AUTHOR).fetch_one(p).await.expect("row");
-            assert_eq!(rows, 1);
-            // Out of scope: the row goes, and its links with it.
-            sqlx::query("DELETE FROM scope_dids").execute(p).await.expect("scope");
-            let mut tx = p.begin().await.expect("tx");
-            advance_applied_rev(&mut tx, AUTHOR, &rev(200), true).await.expect("advance");
-            assert_eq!(chain_commit(&mut tx, AUTHOR, &rev(200), &rev(199)).await.expect("chain"), ChainStep::Linked);
-            tx.commit().await.expect("commit");
-            assert_eq!(chain_of(p, AUTHOR).await.2, vec![rev(200)]);
-            // In a transaction, as every caller holds one (the owner lock).
-            let mut tx = p.begin().await.expect("tx");
-            crate::private_tier::owners::reevaluate(&mut tx, AUTHOR).await.expect("reevaluate");
-            tx.commit().await.expect("commit");
-            let links: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_chain_links").fetch_one(p).await.expect("links");
-            assert_eq!(links, 0);
             db.drop_db().await;
         }
     }

@@ -93,6 +93,27 @@ pub async fn enqueue_at(
     Ok(())
 }
 
+/// Enqueue a `private` job unless one is already queued or running, so a
+/// burst of private posts does not keep resetting it.
+///
+/// # Errors
+///
+/// Any database error.
+pub async fn enqueue_private(conn: &mut PgConnection, did: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO backfill_jobs (did, depth, state, attempts, not_before, updated_at) \
+         VALUES ($1, $2, 'queued', 0, now(), now()) \
+         ON CONFLICT (did, depth) DO UPDATE SET state = 'queued', attempts = 0, generation = backfill_jobs.generation + 1, \
+           not_before = now(), last_error = NULL, updated_at = now() \
+         WHERE backfill_jobs.state NOT IN ('queued', 'running')",
+    )
+    .bind(did)
+    .bind(Depth::Private.as_str())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Enqueue one job due at `not_before`, leaving a `queued` or `running` one
 /// alone (following-audience design §3.5, §4.4): a burst of follow-ups does
 /// not keep resetting it, and a running run is not superseded. A `done`,

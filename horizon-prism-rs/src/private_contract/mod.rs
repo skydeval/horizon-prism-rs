@@ -19,6 +19,8 @@ pub mod blocklists;
 pub mod held;
 pub mod routes;
 pub mod sql;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod test_rows;
 pub mod uri;
 
 use std::collections::{HashMap, HashSet};

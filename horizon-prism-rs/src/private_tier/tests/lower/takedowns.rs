@@ -8,8 +8,8 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::takedowns::testing::{SERVICE, SERVICE_2, StubPds, label, label_from, negate, negate_from, row, run, settle, worker, xrpc};
-use super::takedowns::{Reconciler, Takedowns, at_startup};
+use crate::moderation::takedowns::testing::{SERVICE, SERVICE_2, StubPds, label, label_from, negate, negate_from, row, run, settle, worker, xrpc};
+use crate::moderation::takedowns::{Reconciler, Takedowns, at_startup};
 use crate::aggregations::{ScopeSets, ScopeState};
 use crate::config::ScopePolicy;
 use crate::firehose::backfill::PrepareError;
@@ -359,7 +359,7 @@ async fn t16_dead_letters_of_the_subject_go() {
     let left: Vec<(String, Vec<(String, String)>)> = redis::cmd("XRANGE").arg(&stream).arg("-").arg("+").query_async(&mut redis).await.expect("xrange");
     assert_eq!(left.into_iter().map(|(id, _)| id).collect::<Vec<_>>(), [ids[1].clone()], "Dave's entry keeps its id");
     let text = handle.render();
-    assert_eq!(crate::test_support::series(&text, super::takedowns::METRIC_DEAD_LETTERS, &[]), Some(2.0), "{text}");
+    assert_eq!(crate::test_support::series(&text, crate::moderation::takedowns::METRIC_DEAD_LETTERS, &[]), Some(2.0), "{text}");
     let _: i64 = redis::cmd("DEL").arg(&stream).query_async(&mut redis).await.expect("del");
     e.db.drop_db().await;
 }
@@ -463,7 +463,7 @@ async fn t18_the_start_catches_up_and_reload_keeps_the_set() {
     let replaying = format!("at://{DAVE}/{POST}/3kreplay2222");
     label_from(p, SERVICE_2, &replaying, "!takedown").await;
     sqlx::query("INSERT INTO worker_state (key, value) VALUES ($1, $2)")
-        .bind(super::subscriber::state_key(SERVICE_2))
+        .bind(crate::moderation::subscriber::state_key(SERVICE_2))
         .bind(json!({"cursor": 5, "generation": 1, "replaying": true, "replay_high_seq": 9}))
         .execute(p)
         .await
@@ -520,7 +520,7 @@ async fn t19_each_restore_answer() {
     assert_eq!(row(p, &uris[4]).await, Some(("restoring".into(), Some("transient".into()), false)));
     // Waiting on the PDS is not overdue; a transient failure past an hour is.
     sqlx::query("UPDATE takedowns SET changed_at = now() - interval '2 hours'").execute(p).await.expect("age");
-    assert_eq!(e.count(super::takedowns::OVERDUE_SQL).await, 1);
+    assert_eq!(e.count(crate::moderation::takedowns::OVERDUE_SQL).await, 1);
     // A not-found, then a 500, then a not-found keeps the first wait.
     let first: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT waiting_since FROM takedowns WHERE subject = $1").bind(&uris[2]).fetch_one(p).await.expect("since");
     e.pds.get_fails(&uris[2], Some(xrpc(500, "InternalServerError")));
@@ -542,7 +542,7 @@ async fn t19_each_restore_answer() {
     assert!(error.is_some_and(|e| e.contains("RepoTakendown")));
     assert_eq!(row(p, &uris[2]).await.map(|r| (r.0, r.1)), Some(("restored".into(), Some("not_found".into()))));
     assert_eq!(row(p, &uris[4]).await.map(|r| (r.0, r.1)), Some(("restored".into(), Some("found".into()))));
-    let figures = super::takedowns::figures(p).await.expect("figures");
+    let figures = crate::moderation::takedowns::figures(p).await.expect("figures");
     assert_eq!(figures.abandoned.len(), 1);
     // Finished rows are kept 7 days.
     assert_eq!(e.worker.sweep().await.expect("sweep"), 0);

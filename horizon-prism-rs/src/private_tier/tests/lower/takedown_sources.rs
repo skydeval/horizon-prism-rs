@@ -6,12 +6,12 @@
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::takedown_tests::{ALICE, BOB, DAVE, Env, POST, env, post};
-use super::takedowns::testing::{KRYPHOCRON_SERVICE, SERVICE, SERVICE_2, label, label_from, negate, negate_from, row, run, sources, xrpc};
-use super::takedowns::{SOURCES_UNION, restore_states};
+use super::takedowns::{ALICE, BOB, DAVE, Env, POST, env, post};
+use crate::moderation::takedowns::testing::{KRYPHOCRON_SERVICE, SERVICE, SERVICE_2, label, label_from, negate, negate_from, row, run, sources, xrpc};
+use crate::moderation::takedowns::{SOURCES_UNION, restore_states};
 use crate::firehose::backfill::PrepareError;
 use crate::xrpc::handlers::moderation::state_json;
-use crate::xrpc::handlers::moderation::restore_tests::conforms;
+use crate::xrpc::handlers::moderation::testing::conforms;
 
 async fn exec(pool: &PgPool, sql: &str) {
     sqlx::query(sql).execute(pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -209,9 +209,9 @@ async fn t3b_each_role_reads_its_own_rows() {
     }
 
     // Two kryphocron services on one record.
-    let mut sources_bound = vec![(SERVICE.to_string(), super::subscriber::Role::Public), (KRYPHOCRON_SERVICE.to_string(), super::subscriber::Role::Kryphocron)];
-    sources_bound.push((K2.to_string(), super::subscriber::Role::Kryphocron));
-    super::sources::sync(p, &sources_bound).await.expect("bind");
+    let mut sources_bound = vec![(SERVICE.to_string(), crate::moderation::subscriber::Role::Public), (KRYPHOCRON_SERVICE.to_string(), crate::moderation::subscriber::Role::Kryphocron)];
+    sources_bound.push((K2.to_string(), crate::moderation::subscriber::Role::Kryphocron));
+    crate::moderation::sources::sync(p, &sources_bound).await.expect("bind");
     let k2 = format!("at://{DAVE}/tools.kryphocron.feed.postPrivate/3kkpost32222");
     for src in [KRYPHOCRON_SERVICE, K2] {
         sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, '!takedown', false, now(), true, 1)")
@@ -311,7 +311,7 @@ async fn t3a_the_trigger_and_the_union() {
     let b = dave_post(&e, "3kunionb2222").await;
     label(p, &b, "!takedown").await;
     e.reconciler.reconcile(std::slice::from_ref(&b)).await.expect("reconcile");
-    let working = sqlx::query_as::<_, super::takedown_worker::Row>("SELECT subject, state, turn, attempts, waiting_since FROM takedowns WHERE subject = $1")
+    let working = sqlx::query_as::<_, crate::moderation::takedown_worker::Row>("SELECT subject, state, turn, attempts, waiting_since FROM takedowns WHERE subject = $1")
         .bind(&b)
         .fetch_one(p)
         .await
@@ -335,7 +335,7 @@ async fn t3a_the_migration_fills_sources() {
         return;
     };
     let p = e.pool();
-    super::takedowns::testing::bind(p).await;
+    crate::moderation::takedowns::testing::bind(p).await;
     let put = |src: &'static str, uri: String, neg: bool, verified: bool| async move {
         sqlx::query("INSERT INTO external_labels (src, uri, val, neg, cts, verified, seq) VALUES ($1, $2, '!takedown', $3, now(), $4, 1)")
             .bind(src)
@@ -367,7 +367,7 @@ async fn t3a_the_migration_fills_sources() {
         row_in(s, state).await;
     }
 
-    let migration = include_str!("../../migrations/0073_takedown_sources.sql");
+    let migration = include_str!("../../../../migrations/0073_takedown_sources.sql");
     sqlx::raw_sql(migration).execute(p).await.expect("fill");
     let src = |s: String| async move { sources(p, &s).await.expect("row").1 };
     assert_eq!(src(standing.clone()).await, [SERVICE]);

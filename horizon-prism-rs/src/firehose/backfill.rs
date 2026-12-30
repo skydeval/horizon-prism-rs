@@ -2692,13 +2692,118 @@ async fn touch_last_resync(conn: &mut PgConnection, did: &str) -> Result<(), sql
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
+/// A PDS and a Constellation in memory, for tests of a backfill.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
     use serde_json::json;
 
+    use super::*;
+    use crate::microcosm::LinkingRecord;
+
+    /// One listed record of `did`.
+    pub(crate) fn rec(did: &str, collection: &str, rkey: &str, value: Value) -> ListedRecord {
+        ListedRecord {
+            uri: format!("at://{did}/{collection}/{rkey}"),
+            cid: format!("bafy{rkey}"),
+            value,
+        }
+    }
+
+    /// An in-memory PDS and Constellation.
+    #[derive(Default)]
+    pub(crate) struct FakeSource {
+        pub rev: String,
+        /// collection → listed records, in listing order.
+        pub listings: HashMap<String, Vec<ListedRecord>>,
+        /// URIs that exist but are omitted from listings.
+        pub hidden: HashSet<String>,
+        pub inbound: Vec<LinkingRecord>,
+        pub get_record_calls: Mutex<Vec<String>>,
+        /// `(collection, cursor)` of every listing call.
+        pub list_calls: Mutex<Vec<(String, Option<String>)>>,
+        /// A listing call that fails once.
+        pub fail_once: Mutex<Option<(String, Option<String>)>>,
+    }
+
+    #[async_trait]
+    impl BackfillSource for FakeSource {
+        async fn prepare(&self, _did: &str) -> Result<String, PrepareError> {
+            Ok("https://pds.example".to_string())
+        }
+        async fn latest_rev(&self, _pds: &str, _did: &str) -> Result<String, String> {
+            Ok(self.rev.clone())
+        }
+        async fn list_records(
+            &self,
+            _pds: &str,
+            _did: &str,
+            collection: &str,
+            cursor: Option<&str>,
+        ) -> Result<ListPage, String> {
+            let call = (collection.to_string(), cursor.map(str::to_string));
+            self.list_calls.lock().expect("lock").push(call.clone());
+            {
+                let mut fail = self.fail_once.lock().expect("lock");
+                if fail.as_ref() == Some(&call) {
+                    *fail = None;
+                    return Err("injected listing failure".to_string());
+                }
+            }
+            let all = self.listings.get(collection).cloned().unwrap_or_default();
+            let start: usize = cursor.map_or(0, |c| c.parse().expect("cursor"));
+            let end = (start + 2).min(all.len());
+            Ok(ListPage {
+                records: all[start..end].to_vec(),
+                cursor: (end < all.len()).then(|| end.to_string()),
+            })
+        }
+        async fn get_record(
+            &self,
+            _pds: &str,
+            did: &str,
+            collection: &str,
+            rkey: &str,
+        ) -> Result<Option<ListedRecord>, String> {
+            let uri = format!("at://{did}/{collection}/{rkey}");
+            self.get_record_calls.lock().expect("lock").push(uri.clone());
+            let listed = self
+                .listings
+                .get(collection)
+                .and_then(|l| l.iter().find(|r| r.uri == uri).cloned());
+            if let Some(r) = listed {
+                return Ok(Some(r));
+            }
+            if self.hidden.contains(&uri) {
+                return Ok(Some(rec(did, collection, rkey, json!({"text": "hidden"}))));
+            }
+            Ok(None)
+        }
+        async fn inbound_blocks(&self, _member: &str, _cursor: Option<&str>) -> Result<LinksPage, String> {
+            Ok(LinksPage {
+                total: self.inbound.len() as u64,
+                linking_records: self.inbound.clone(),
+                cursor: None,
+            })
+        }
+    }
+
+    impl Backfill {
+        /// [`Backfill::write_record`], as a run writes each listed record.
+        pub(crate) async fn write_record_for_tests(&self, did: &str, rev: &str, collection: &str, record: &ListedRecord) -> Result<Option<String>, String> {
+            self.write_record(did, rev, collection, record).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    use serde_json::json;
+
+    use super::testing::{FakeSource, rec};
     use super::*;
 
     /// A missing optional record: `RecordNotFound` is absence; a PDS's
@@ -2718,14 +2823,6 @@ mod tests {
     use crate::microcosm::LinkingRecord;
     use crate::private_contract::DisabledPrivateTier;
     use crate::test_support::fresh_db;
-
-    fn rec(did: &str, collection: &str, rkey: &str, value: Value) -> ListedRecord {
-        ListedRecord {
-            uri: format!("at://{did}/{collection}/{rkey}"),
-            cid: format!("bafy{rkey}"),
-            value,
-        }
-    }
 
     #[test]
     fn depth_table() {
@@ -2829,84 +2926,6 @@ mod tests {
         assert_eq!(backoff(2), TimeDelta::minutes(10));
         assert_eq!(backoff(4), TimeDelta::hours(1));
         assert!((0.0..86_400.0).contains(&daily_offset_secs("did:plc:a")));
-    }
-
-    /// An in-memory PDS and Constellation.
-    #[derive(Default)]
-    struct FakeSource {
-        rev: String,
-        /// collection → listed records, in listing order.
-        listings: HashMap<String, Vec<ListedRecord>>,
-        /// URIs that exist but are omitted from listings.
-        hidden: HashSet<String>,
-        inbound: Vec<LinkingRecord>,
-        get_record_calls: Mutex<Vec<String>>,
-        /// `(collection, cursor)` of every listing call.
-        list_calls: Mutex<Vec<(String, Option<String>)>>,
-        /// A listing call that fails once.
-        fail_once: Mutex<Option<(String, Option<String>)>>,
-    }
-
-    #[async_trait]
-    impl BackfillSource for FakeSource {
-        async fn prepare(&self, _did: &str) -> Result<String, PrepareError> {
-            Ok("https://pds.example".to_string())
-        }
-        async fn latest_rev(&self, _pds: &str, _did: &str) -> Result<String, String> {
-            Ok(self.rev.clone())
-        }
-        async fn list_records(
-            &self,
-            _pds: &str,
-            _did: &str,
-            collection: &str,
-            cursor: Option<&str>,
-        ) -> Result<ListPage, String> {
-            let call = (collection.to_string(), cursor.map(str::to_string));
-            self.list_calls.lock().expect("lock").push(call.clone());
-            {
-                let mut fail = self.fail_once.lock().expect("lock");
-                if fail.as_ref() == Some(&call) {
-                    *fail = None;
-                    return Err("injected listing failure".to_string());
-                }
-            }
-            let all = self.listings.get(collection).cloned().unwrap_or_default();
-            let start: usize = cursor.map_or(0, |c| c.parse().expect("cursor"));
-            let end = (start + 2).min(all.len());
-            Ok(ListPage {
-                records: all[start..end].to_vec(),
-                cursor: (end < all.len()).then(|| end.to_string()),
-            })
-        }
-        async fn get_record(
-            &self,
-            _pds: &str,
-            did: &str,
-            collection: &str,
-            rkey: &str,
-        ) -> Result<Option<ListedRecord>, String> {
-            let uri = format!("at://{did}/{collection}/{rkey}");
-            self.get_record_calls.lock().expect("lock").push(uri.clone());
-            let listed = self
-                .listings
-                .get(collection)
-                .and_then(|l| l.iter().find(|r| r.uri == uri).cloned());
-            if let Some(r) = listed {
-                return Ok(Some(r));
-            }
-            if self.hidden.contains(&uri) {
-                return Ok(Some(rec(did, collection, rkey, json!({"text": "hidden"}))));
-            }
-            Ok(None)
-        }
-        async fn inbound_blocks(&self, _member: &str, _cursor: Option<&str>) -> Result<LinksPage, String> {
-            Ok(LinksPage {
-                total: self.inbound.len() as u64,
-                linking_records: self.inbound.clone(),
-                cursor: None,
-            })
-        }
     }
 
     const DID: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -3103,53 +3122,6 @@ mod tests {
         assert_eq!(grown, [new_subject]);
         let snap = scope.snapshot().await;
         assert!(snap.in_scope(new_subject) && !snap.in_scope(old_subject));
-        db.drop_db().await;
-    }
-
-    /// Private posting T-9 (§4.4): a `private` job lists the gates after
-    /// `postPrivate`, and keeps those of the private posts listed in the run
-    /// and of those already stored; a gate of a post it knows nothing of is
-    /// not kept. Read through `PrivateTier`, so this module names no private
-    /// table.
-    #[tokio::test]
-    async fn the_private_plan_keeps_gates_of_postprivate_records() {
-        use crate::private_contract::PrivateTier;
-        use crate::private_tier::KryphocronPrivateTier;
-        let Some(db) = fresh_db("backfill_private_gates").await else {
-            return;
-        };
-        let p = &db.pool;
-        let private = |rkey: &str| format!("at://{DID}/{NSID_POST_PRIVATE}/{rkey}");
-        let gate = |rkey: &str| rec(DID, NSID_THREADGATE, rkey, json!({"post": private(rkey), "allow": []}));
-        let mut source = FakeSource {
-            rev: "3kzzzzzzzzzzz".to_string(),
-            ..FakeSource::default()
-        };
-        source.listings.insert(NSID_POST_PRIVATE.to_string(), vec![rec(DID, NSID_POST_PRIVATE, "3klisted", json!({"text": "listed"}))]);
-        source.listings.insert(NSID_THREADGATE.to_string(), vec![gate("3klisted"), gate("3kstored"), gate("3kunknown")]);
-        // Stored before the run, and still in the repo (not listed here).
-        source.hidden.insert(private("3kstored"));
-        let writer = Writer::new(p.clone(), state(true), Arc::new(KryphocronPrivateTier));
-        let backfill = Backfill::new(writer, Arc::new(source), BackfillConfig::default(), 5);
-        let stored = rec(DID, NSID_POST_PRIVATE, "3kstored", json!({"text": "stored"}));
-        assert_eq!(backfill.write_record(DID, "3kaaaaaaaaaaa", NSID_POST_PRIVATE, &stored).await.expect("write"), None);
-        let mut conn = p.acquire().await.expect("conn");
-        jobs::enqueue(&mut conn, DID, Depth::Private).await.expect("enqueue");
-        drop(conn);
-        loop {
-            let (job, outcome) = backfill.run_once().await.expect("run").expect("a job");
-            if job.depth == Depth::Private {
-                assert_eq!(outcome, JobOutcome::Done);
-                break;
-            }
-        }
-        let mut conn = p.acquire().await.expect("conn");
-        let mut kept = KryphocronPrivateTier.local_uris(&mut conn, DID, NSID_THREADGATE, "zzzzzzzzzzzzz").await.expect("gates");
-        kept.sort();
-        assert_eq!(kept, [format!("at://{DID}/{NSID_THREADGATE}/3klisted"), format!("at://{DID}/{NSID_THREADGATE}/3kstored")]);
-        // Returned before `drop_db`, whose pool close waits for every
-        // connection: held, it hung the suite once.
-        drop(conn);
         db.drop_db().await;
     }
 
@@ -4089,7 +4061,7 @@ mod tests {
         purger.marker(DID, PurgeKind::OutOfScope).await.expect("purge marker");
         assert_eq!(job_and_readiness(p, Depth::Private).await.0, "cancelled");
         let mut conn = p.acquire().await.expect("conn");
-        crate::private_tier::ingest::enqueue_private_for_tests(&mut conn, DID).await.expect("ingest insert");
+        jobs::enqueue_private(&mut conn, DID).await.expect("ingest insert");
         drop(conn);
         assert_eq!(job_and_readiness(p, Depth::Private).await.0, "queued");
         let second = {

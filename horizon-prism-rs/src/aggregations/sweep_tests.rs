@@ -6,126 +6,12 @@ use std::sync::Arc;
 use chrono::TimeZone;
 use serde_json::json;
 
+use super::sweep_testing::*;
 use super::*;
-use crate::aggregations::ScopeSets;
 use crate::config::ScopePolicy;
 use crate::firehose::writer::{Action, ApplyOptions, RawOp, WriteSource, Writer};
 use crate::private_contract::DisabledPrivateTier;
-use crate::private_tier::{KryphocronPrivateTier, test_rows};
-use crate::test_support::{TestDb, fresh_db, hooks};
-
-const M: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
-const M2: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
-const A: &str = "did:plc:cccccccccccccccccccccccc";
-const B: &str = "did:plc:dddddddddddddddddddddddd";
-const C: &str = "did:plc:eeeeeeeeeeeeeeeeeeeeeeee";
-const D: &str = "did:plc:ffffffffffffffffffffffff";
-const E: &str = "did:plc:gggggggggggggggggggggggg";
-const X: &str = "did:plc:hhhhhhhhhhhhhhhhhhhhhhhh";
-const Y: &str = "did:plc:iiiiiiiiiiiiiiiiiiiiiiii";
-const Z: &str = "did:plc:jjjjjjjjjjjjjjjjjjjjjjjj";
-const N: &str = "did:plc:kkkkkkkkkkkkkkkkkkkkkkkk";
-
-struct T {
-    db: TestDb,
-    scope: ScopeState,
-    rebuild: Rebuild,
-}
-
-impl T {
-    fn p(&self) -> &PgPool {
-        &self.db.pool
-    }
-
-    /// A `scope_dids` row justified a day ago, and the DID in memory.
-    async fn row(&self, did: &str, reasons: i16) {
-        sqlx::query("INSERT INTO scope_dids (did, reasons, justified_at) VALUES ($1, $2, now() - interval '1 day')")
-            .bind(did)
-            .bind(reasons)
-            .execute(self.p())
-            .await
-            .expect("row");
-        self.scope.write_guard().await.scope.insert(did.to_string());
-    }
-
-    async fn in_table(&self, did: &str) -> bool {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM scope_dids WHERE did = $1)")
-            .bind(did)
-            .fetch_one(self.p())
-            .await
-            .expect("row")
-    }
-
-    async fn reasons(&self, did: &str) -> i16 {
-        sqlx::query_scalar("SELECT reasons FROM scope_dids WHERE did = $1").bind(did).fetch_one(self.p()).await.expect("reasons")
-    }
-
-    async fn in_memory(&self, did: &str) -> bool {
-        self.scope.snapshot().await.in_scope(did)
-    }
-
-    async fn exec(&self, sql: &str) {
-        sqlx::query(sql).execute(self.p()).await.expect(sql);
-    }
-
-    /// `author` follows `subject`, `minutes_ago` minutes ago.
-    async fn follow(&self, author: &str, subject: &str, minutes_ago: i64) {
-        crate::test_support::graph::Edge::follow(author, subject, &subject[8..16])
-            .at(chrono::Utc::now() - chrono::TimeDelta::minutes(minutes_ago))
-            .put(self.p())
-            .await;
-    }
-
-    async fn unfollow(&self, author: &str, subject: &str) {
-        self.exec(&format!(
-            "DELETE FROM follows WHERE author = (SELECT id FROM dids WHERE did = '{author}') \
-             AND subject = (SELECT id FROM dids WHERE did = '{subject}')"
-        ))
-        .await;
-    }
-
-    /// `author` liked a post of `subject` `days_ago` days ago.
-    async fn like(&self, author: &str, subject: &str, days_ago: i64) {
-        let post = format!("at://{subject}/app.bsky.feed.post/1");
-        crate::test_support::interactions::Interaction::like(author, &subject[8..16], &post)
-            .at(chrono::Utc::now() - chrono::TimeDelta::days(days_ago))
-            .put(self.p())
-            .await;
-    }
-
-    /// `author` replied to a post of `parent` `days_ago` days ago.
-    async fn reply(&self, author: &str, parent: &str, days_ago: i64) {
-        // A TID key per parent: its first letters spelled into the key.
-        let rkey = format!("3k{}22222", &parent[8..14]);
-        let uri = format!("at://{author}/app.bsky.feed.post/{rkey}");
-        crate::test_support::records::post_ref(self.p(), &uri, "3kaaaaaaaaaaa", (Some(parent), Some(parent), None), &format!("now() - interval '{days_ago} days'"))
-            .await;
-    }
-
-    async fn subscribe(&self, subscriber: &str, subject: &str) {
-        self.exec(&format!(
-            "INSERT INTO activity_subscriptions (subscriber_did, subject_did, post, reply) VALUES ('{subscriber}', '{subject}', true, false)"
-        ))
-        .await;
-    }
-
-    fn hook_key(&self) -> String {
-        format!("{}/sweep", self.db.name())
-    }
-}
-
-async fn setup(name: &str, policy: ScopePolicy, cap: u32, private: Arc<dyn PrivateTier>) -> Option<T> {
-    let db = fresh_db(name).await?;
-    let mut sets = ScopeSets::default();
-    for m in [M, M2] {
-        sqlx::query("INSERT INTO members (did, source) VALUES ($1, 'admin')").bind(m).execute(&db.pool).await.expect("member");
-        sets.members.insert(m.into());
-        sets.scope.insert(m.into());
-    }
-    let scope = ScopeState::new(sets, policy, cap);
-    let rebuild = Rebuild::new(db.pool.clone(), scope.clone(), private, 0);
-    Some(T { db, scope, rebuild })
-}
+use crate::test_support::hooks;
 
 async fn plain(name: &str) -> Option<T> {
     setup(name, ScopePolicy::MembersAndOneHop, 10, Arc::new(DisabledPrivateTier)).await
@@ -307,32 +193,6 @@ async fn the_first_sweep_waits_and_late_runs_return_to_the_slot() {
     t.db.drop_db().await;
 }
 
-/// T-R7: a candidate under another kind of purge is skipped at once and
-/// purged by the next sweep; a half-done `out_of_scope` purge is finished.
-#[tokio::test]
-async fn busy_candidates_are_skipped_and_stuck_purges_finished() {
-    let Some(t) = setup("sweep_busy", ScopePolicy::MembersAndOneHop, 10, Arc::new(KryphocronPrivateTier)).await else {
-        return;
-    };
-    t.row(D, REASON_INTERACTED).await;
-    t.exec(&format!("INSERT INTO purging_dids (did, kind) VALUES ('{D}', 'member_removed')")).await;
-    // E's out_of_scope marker committed (its row gone), its batches did not.
-    t.exec(&format!("INSERT INTO purging_dids (did, kind) VALUES ('{E}', 'out_of_scope')")).await;
-    test_rows::insert_post(t.p(), E, "3k", None).await;
-    let r = t.rebuild.sweep(false).await.expect("sweep");
-    assert_eq!(r.skipped.get("busy"), Some(&1), "{r:?}");
-    assert_eq!(r.purged, 1, "the stuck purge is finished: {r:?}");
-    assert!(t.in_table(D).await);
-    let left: Vec<String> = sqlx::query_scalar("SELECT did FROM purging_dids").fetch_all(t.p()).await.expect("purging");
-    assert_eq!(left, [D]);
-    assert!(test_rows::post_rkeys(t.p()).await.is_empty());
-    t.exec("DELETE FROM purging_dids").await;
-    let r = t.rebuild.sweep(false).await.expect("sweep");
-    assert_eq!(r.purged, 1, "{r:?}");
-    assert!(!t.in_table(D).await);
-    t.db.drop_db().await;
-}
-
 /// T-R8: a second sweep waits for the one running.
 #[tokio::test]
 async fn sweeps_run_one_at_a_time() {
@@ -416,24 +276,6 @@ async fn a_reply_holds_its_subjects_for_the_window_under_the_off_rule() {
     // The mode survives a reload of the sets.
     t.scope.reload(t.p(), &DisabledPrivateTier).await.expect("reload");
     assert_eq!(t.scope.snapshot().await.public.mode, PublicMode::Off);
-    t.db.drop_db().await;
-}
-
-/// T-R11: a non-member candidate's private post goes, its private reply to
-/// a member stays (class M); a member's private rows are never touched.
-#[tokio::test]
-async fn the_sweep_purges_private_rows_as_out_of_scope_does() {
-    let Some(t) = setup("sweep_private", ScopePolicy::MembersAndOneHop, 10, Arc::new(KryphocronPrivateTier)).await else {
-        return;
-    };
-    t.row(N, REASON_INTERACTED).await;
-    let member_post = format!("at://{M}/app.bsky.feed.post/1");
-    for (author, rkey, parent) in [(N, "3kpost", None), (N, "3kreply", Some(member_post.as_str())), (M, "3kmine", None)] {
-        test_rows::insert_post(t.p(), author, rkey, parent).await;
-    }
-    let r = t.rebuild.sweep(false).await.expect("sweep");
-    assert_eq!(r.purged, 1, "{r:?}");
-    assert_eq!(test_rows::post_rkeys(t.p()).await, ["3kmine", "3kreply"]);
     t.db.drop_db().await;
 }
 

@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
-use super::tests::{OTHER, READY, SERVICE, aud, call, dead_pool, fetcher, labeler_iss, serve, state, token};
+use super::testing::{OTHER, READY, SERVICE, aud, call, conforms, dead_pool, fetcher, labeler_iss, restore_state_def, serve, state, token};
 use super::*;
 use crate::hydration::testing::{exec, set_mode};
 use crate::kryphocron_glue::jwt::testing::{StubFetcher, mint, mint_claims, signing_key};
@@ -50,62 +50,6 @@ fn query(subjects: &[String]) -> String {
 
 fn hundred_and_one() -> Vec<String> {
     (0..101).map(|i| format!("did:plc:{i:0>24}")).collect()
-}
-
-/// The lexicon's `#restoreState`.
-fn restore_state_def() -> Value {
-    let text = crate::test_support::repo_text("lexicons/tools/cairn/appview/getRestoreStates.json").expect("in the repository");
-    let v: Value = serde_json::from_str(&text).expect("lexicon");
-    v["defs"]["restoreState"].clone()
-}
-
-/// One answer against the lexicon: every key a property, the required keys
-/// there, `state` and `lastAnswer` known values, times ATProto datetimes,
-/// and each state's `lastAnswer` and times as the method sends them.
-pub(crate) fn conforms(v: &Value) {
-    let def = restore_state_def();
-    let props = def["properties"].as_object().expect("properties");
-    let map = v.as_object().expect("object");
-    for key in map.keys() {
-        assert!(props.contains_key(key), "{key} is not in #restoreState: {v}");
-    }
-    for key in def["required"].as_array().expect("required") {
-        assert!(map.contains_key(key.as_str().expect("key")), "{key} missing: {v}");
-    }
-    let known = |field: &str, value: &Value| props[field]["knownValues"].as_array().expect("known").contains(value);
-    assert!(known("state", &v["state"]), "{v}");
-    if let Some(answer) = map.get("lastAnswer") {
-        assert!(known("lastAnswer", answer), "{v}");
-    }
-    for key in ["changedAt", "updatedAt", "waitingSince", "nextAttemptAt"] {
-        if let Some(t) = map.get(key) {
-            let t = t.as_str().expect("text");
-            assert!(chrono::DateTime::parse_from_rfc3339(t).is_ok() && t.ends_with('Z'), "{key}: {t}");
-        }
-    }
-    let answer = map.get("lastAnswer").and_then(Value::as_str);
-    let allowed: &[&str] = match v["state"].as_str().expect("state") {
-        "removing" => &["failed"],
-        "active" => &[],
-        "restoring" => &["takedown", "notFound", "transient", "failed"],
-        "restored" => &["found", "deleted", "gone", "notFound", "refused"],
-        "abandoned" => &["takedown"],
-        _ => {
-            assert_eq!(map.len(), 2, "none carries the subject alone: {v}");
-            &[]
-        }
-    };
-    match v["state"].as_str() {
-        Some("restored" | "abandoned") => assert!(answer.is_some_and(|a| allowed.contains(&a)), "{v}"),
-        _ => assert!(answer.is_none_or(|a| allowed.contains(&a)), "{v}"),
-    }
-    if answer == Some("deleted") {
-        assert!(!crate::moderation::subscriber::kryphocron_subject(v["subject"].as_str().expect("subject")), "no kryphocron row reads deleted: {v}");
-    }
-    let state = v["state"].as_str().expect("state");
-    assert!(state == "restoring" || !map.contains_key("waitingSince"), "{v}");
-    assert_eq!(map.contains_key("nextAttemptAt"), state == "removing" || state == "restoring", "{v}");
-    assert_eq!(map.contains_key("changedAt"), state != "none", "{v}");
 }
 
 /// Every refusal before a statement. Nothing is resolved for no
@@ -436,7 +380,7 @@ async fn t5_none_reveals_nothing() {
     let p = &db.pool;
     const ANOTHER: &str = "did:plc:qqqqqqqqqqqqqqqqqqqqqqqq";
     const MEMBER: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
-    crate::private_tier::test_rows::insert_post(p, READY, "3kprivate222", None).await;
+    crate::private_contract::test_rows::insert_post(p, READY, "3kprivate222", None).await;
     let private = format!("at://{READY}/tools.kryphocron.feed.postPrivate/3kprivate222");
     let public = crate::test_support::posts::plain(p, READY, "3kpublic2222", "held").await;
     let never = format!("at://{READY}/app.bsky.feed.post/3knever22222");

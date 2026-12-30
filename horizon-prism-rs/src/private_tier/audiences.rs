@@ -225,7 +225,7 @@ async fn owner_effects(conn: &mut PgConnection, did: &str, had_rows: bool, follo
     if !had_rows {
         let applied = owners::reevaluate(&mut *conn, did).await?;
         if applied.owners_joined.iter().any(|d| d == did) {
-            ingest::enqueue_private(&mut *conn, did).await?;
+            crate::firehose::jobs::enqueue_private(&mut *conn, did).await?;
         }
         return Ok(applied);
     }

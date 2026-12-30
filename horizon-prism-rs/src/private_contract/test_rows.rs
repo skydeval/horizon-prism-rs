@@ -1,6 +1,5 @@
-//! Test-only private rows for tests outside this module (the scope sweep's,
-//! scope-recency T-R7 and T-R11), so no private table is named outside
-//! `private_tier` (the Dockerfile's source check).
+//! Private rows for tests outside the private tier, so no private table is
+//! named there (the private-table check).
 
 use sqlx::PgPool;
 

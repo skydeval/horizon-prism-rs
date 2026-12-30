@@ -354,6 +354,3 @@ pub async fn outstanding(pool: &PgPool) -> Result<i64, sqlx::Error> {
         .fetch_one(pool)
         .await
 }
-
-#[cfg(test)]
-mod tests;

@@ -206,7 +206,9 @@ pub async fn get_restore_states(State(s): State<AppState>, ConnectInfo(peer): Co
     Ok((AppendHeaders([(CACHE_CONTROL_HEADER, HeaderValue::from_static(CACHE_CONTROL))]), Json(json!({ "states": states }))))
 }
 
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing;
 #[cfg(test)]
-pub(crate) mod restore_tests;
+mod restore_tests;
 #[cfg(test)]
 mod tests;
