@@ -26,7 +26,7 @@ use super::transport::{Net, Wire};
 pub(crate) const PDS: &str = "https://pds.example";
 
 /// One account: its signing and KEM keys.
-pub(crate) struct Account {
+pub struct Account {
     pub signer: Signer,
     pub kem: SecretKey,
 }
@@ -36,7 +36,7 @@ pub(crate) type LoggedOp = (u64, String, String, Option<Cid>, Option<Cid>, Optio
 
 /// One repo in a space.
 #[derive(Default, Clone)]
-pub(crate) struct RepoData {
+pub struct RepoData {
     pub rev: u64,
     /// `(collection, rkey)` → DRISL bytes.
     pub records: BTreeMap<(String, String), Vec<u8>>,
@@ -46,13 +46,13 @@ pub(crate) struct RepoData {
 
 /// One space.
 #[derive(Default, Clone)]
-pub(crate) struct SpaceData {
+pub struct SpaceData {
     pub repos: BTreeMap<String, RepoData>,
     pub deleted: bool,
 }
 
 #[derive(Default)]
-pub(crate) struct State {
+pub struct State {
     pub accounts: HashMap<String, Arc<Account>>,
     pub spaces: HashMap<String, SpaceData>,
     /// Repos whose reads are refused with this XRPC error (a held account).
@@ -88,11 +88,11 @@ pub(crate) struct State {
 }
 
 /// A `confirmRegistration` receiver: the body in, matched out.
-pub(crate) type ConfirmHook = Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, bool> + Send + Sync>;
+pub type ConfirmHook = Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, bool> + Send + Sync>;
 
 /// The fake. Cheap to clone.
 #[derive(Clone, Default)]
-pub(crate) struct Host(pub Arc<Mutex<State>>);
+pub struct Host(pub Arc<Mutex<State>>);
 
 /// A TID-shaped revision from a counter, sortable.
 pub(crate) fn tid(n: u64) -> String {
@@ -121,7 +121,7 @@ fn query<'a>(req: &'a Request, key: &str) -> Option<&'a str> {
 }
 
 impl Host {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let h = Self::default();
         {
             let mut s = h.0.lock().expect("lock");
@@ -132,7 +132,7 @@ impl Host {
     }
 
     /// The wire and directory over this host.
-    pub(crate) fn parts(&self) -> (Wire, Dir) {
+    pub fn parts(&self) -> (Wire, Dir) {
         (Wire::new(Arc::new(self.clone()), 16 * 1024 * 1024), Dir(Arc::new(self.clone())))
     }
 

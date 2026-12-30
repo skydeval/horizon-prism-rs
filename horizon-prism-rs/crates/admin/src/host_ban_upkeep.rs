@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
-use super::{HostBanDeps, addresses, ban_host, store};
 use crate::admin_executor::AdminCommand;
+use crate::host_bans::{HostBanDeps, addresses, ban_host, store};
 
 /// Who an expiry lift is recorded as.
 pub const SYSTEM_EXPIRY: &str = "system:host-bans.expiry";

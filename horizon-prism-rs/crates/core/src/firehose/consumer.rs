@@ -2086,7 +2086,7 @@ fn group_field(groups: &Value, group: &str, name: &str) -> Option<Value> {
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing;
+pub mod testing;
 
 #[cfg(test)]
 mod tests {

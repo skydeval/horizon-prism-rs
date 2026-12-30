@@ -554,7 +554,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn cancel_invitation_in(&self, id: i64, did: &str) -> Result<bool, sqlx::Error> {
+    pub async fn cancel_invitation_in(&self, id: i64, did: &str) -> Result<bool, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let gone = sqlx::query("DELETE FROM private_umbrae_community_members WHERE community_id = $1 AND did = $2 AND state = 'invited'")
             .bind(id)
@@ -634,7 +634,7 @@ impl Umbrae {
 /// For tests outside the private tier, which never name its tables: `did`
 /// invited to community `id` by `by`, as `invite` leaves it.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) async fn invite_for_test(pool: &sqlx::PgPool, id: i64, did: &str, by: &str) {
+pub async fn invite_for_test(pool: &sqlx::PgPool, id: i64, did: &str, by: &str) {
     sqlx::query("INSERT INTO private_umbrae_community_members (community_id, did, role, state, by_did) VALUES ($1, $2, 'reader', 'invited', $3)")
         .bind(id)
         .bind(did)
@@ -648,7 +648,7 @@ pub(crate) async fn invite_for_test(pool: &sqlx::PgPool, id: i64, did: &str, by:
 /// For tests outside the private tier: `did`'s member row state in
 /// community `id`, and its newest invitation's state.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) async fn standing_for_test(pool: &sqlx::PgPool, id: i64, did: &str) -> (Option<String>, Option<String>) {
+pub async fn standing_for_test(pool: &sqlx::PgPool, id: i64, did: &str) -> (Option<String>, Option<String>) {
     let row = sqlx::query_scalar("SELECT state FROM private_umbrae_community_members WHERE community_id = $1 AND did = $2").bind(id).bind(did).fetch_optional(pool).await.expect("row");
     let invite = sqlx::query_scalar("SELECT state FROM private_umbrae_community_invites WHERE community_id = $1 AND did = $2 ORDER BY id DESC LIMIT 1")
         .bind(id)

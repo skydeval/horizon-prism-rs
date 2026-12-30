@@ -34,7 +34,7 @@ pub(crate) trait Net: Send + Sync {
 
 /// The transport the sync crate is given. Cheap to clone.
 #[derive(Clone)]
-pub(crate) struct Wire {
+pub struct Wire {
     net: Arc<dyn Net>,
     repo_max: usize,
 }

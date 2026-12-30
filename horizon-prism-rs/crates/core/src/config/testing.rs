@@ -4,7 +4,7 @@ use super::EnvConfig;
 
 /// An environment for validation; `supervised` and a Farsight token as
 /// asked.
-pub(crate) fn env_lookup(supervised: bool, farsight: bool) -> impl Fn(&str) -> Option<String> {
+pub fn env_lookup(supervised: bool, farsight: bool) -> impl Fn(&str) -> Option<String> {
     move |var: &str| match var {
         "APP_PUBLIC_HOSTNAME" => Some("prism.example.com".to_string()),
         "APP_DATABASE_URL" => Some("postgres://prism@localhost/prism".to_string()),
@@ -17,6 +17,6 @@ pub(crate) fn env_lookup(supervised: bool, farsight: bool) -> impl Fn(&str) -> O
 }
 
 /// [`env_lookup`]'s environment.
-pub(crate) fn env(supervised: bool, farsight: bool) -> EnvConfig {
+pub fn env(supervised: bool, farsight: bool) -> EnvConfig {
     EnvConfig::from_lookup(&env_lookup(supervised, farsight)).expect("env")
 }

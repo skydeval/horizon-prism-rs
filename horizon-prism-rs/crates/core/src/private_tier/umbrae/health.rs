@@ -20,7 +20,7 @@ pub enum UmbraeHealth {
 
 /// Spaces by state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Counts {
+pub struct Counts {
     pub live: i64,
     pub due: i64,
     pub failing: i64,
@@ -32,7 +32,7 @@ pub(crate) struct Counts {
 
 /// One held labeler: its id is shown to the operator here only.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LabelerFacts {
+pub struct LabelerFacts {
     pub local: i64,
     pub id: String,
     pub kind: &'static str,
@@ -45,7 +45,7 @@ pub(crate) struct LabelerFacts {
 /// and held spaces and records by their authority, a member's or an
 /// Umbrae user's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct OpenCounts {
+pub struct OpenCounts {
     pub users: i64,
     pub bans_held: i64,
     pub bans_purged: i64,
@@ -66,7 +66,7 @@ impl OpenCounts {
 
 /// The facts.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Facts {
+pub struct Facts {
     /// `APP_UMBRAE_STATE_KEY_HEX` is set: the hidden-post side runs.
     pub hidden: bool,
     pub client_key: bool,
@@ -118,7 +118,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn facts(&self) -> Result<Facts, sqlx::Error> {
+    pub async fn facts(&self) -> Result<Facts, sqlx::Error> {
         let groups = counts(self).await?;
         for (state, n) in [("live", groups.live), ("due", groups.due), ("failing", groups.failing), ("stale", groups.stale), ("pending", groups.pending)] {
             #[allow(clippy::cast_precision_loss)]
@@ -218,13 +218,13 @@ impl Umbrae {
 
 /// Past `warn_records` (0: never) held Umbrae records, a warning.
 #[must_use]
-pub(crate) fn records_warning(c: &OpenCounts, warn_records: u64) -> Option<String> {
+pub fn records_warning(c: &OpenCounts, warn_records: u64) -> Option<String> {
     let n = u64::try_from(c.records()).unwrap_or(0);
     (warn_records > 0 && n > warn_records).then(|| format!("Prism holds {n} Umbrae records; consider a larger disk, umbrae.repo_max_bytes, or turning open Umbrae off."))
 }
 
 /// A due space over an hour old is worth a warning.
 #[must_use]
-pub(crate) fn due_warning(c: &Counts) -> Option<String> {
+pub fn due_warning(c: &Counts) -> Option<String> {
     (c.due_hour > 0).then(|| format!("{} Umbrae space{} have waited over an hour for a member's delegation.", c.due_hour, if c.due_hour == 1 { "" } else { "s" }))
 }

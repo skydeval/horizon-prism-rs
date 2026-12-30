@@ -1660,7 +1660,7 @@ impl Hydrator {
 
 /// Test helpers shared by the hydration and xrpc tests.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing {
+pub mod testing {
     use super::*;
     use crate::aggregations::ScopeSets;
     use crate::config::ScopePolicy;
@@ -1815,7 +1815,7 @@ pub(crate) mod testing {
         }
     }
 
-    pub(crate) fn hydrator(pool: &PgPool, sets: ScopeSets) -> Hydrator {
+    pub fn hydrator(pool: &PgPool, sets: ScopeSets) -> Hydrator {
         hydrator_with(pool, sets, Arc::new(NoUpstream))
     }
 
@@ -1925,7 +1925,7 @@ pub(crate) mod testing {
         sqlx::query(sql).execute(pool).await.expect(sql);
     }
 
-    pub(crate) async fn actor(pool: &PgPool, did: &str, handle: &str, name: &str) {
+    pub async fn actor(pool: &PgPool, did: &str, handle: &str, name: &str) {
         let (handle, name) = (format!("'{handle}'"), format!("'{}'", name.replace('\'', "''")));
         crate::test_support::actors::put(
             pool,
@@ -1940,7 +1940,7 @@ pub(crate) mod testing {
         .await;
     }
 
-    pub(crate) async fn post(pool: &PgPool, author: &str, rkey: &str, text: &str, parent: Option<&str>, root: Option<&str>) -> String {
+    pub async fn post(pool: &PgPool, author: &str, rkey: &str, text: &str, parent: Option<&str>, root: Option<&str>) -> String {
         let mut record = json!({"$type": "app.bsky.feed.post", "text": text, "createdAt": "2026-09-26T12:00:00.000Z"});
         if let (Some(p), Some(r)) = (parent, root) {
             record["reply"] = json!({"parent": {"uri": p, "cid": "bafyparent"}, "root": {"uri": r, "cid": "bafyroot"}});

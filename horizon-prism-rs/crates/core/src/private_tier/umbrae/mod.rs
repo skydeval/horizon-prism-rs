@@ -20,7 +20,7 @@ pub(crate) mod app_views;
 pub(crate) mod ban_purge;
 pub(crate) mod blob;
 pub(crate) mod blocklists;
-pub(crate) mod client;
+pub mod client;
 pub mod communities;
 pub(crate) mod community_routes;
 pub(crate) mod context;
@@ -37,7 +37,7 @@ pub(crate) mod json;
 pub(crate) mod labelers;
 pub(crate) mod labels;
 pub(crate) mod lists;
-pub(crate) mod membership;
+pub mod membership;
 pub(crate) mod moves;
 pub(crate) mod notification_routes;
 pub(crate) mod notifications;
@@ -53,21 +53,21 @@ pub(crate) mod private_timeline;
 pub(crate) mod profiles;
 pub(crate) mod public_replies;
 pub(crate) mod read_log;
-pub(crate) mod readers;
+pub mod readers;
 pub(crate) mod record_routes;
 pub(crate) mod records;
 pub(crate) mod retention;
 pub mod routes;
-pub(crate) mod seal;
+pub mod seal;
 pub(crate) mod serve;
-pub(crate) mod space_labels;
+pub mod space_labels;
 pub(crate) mod space_uri;
 pub mod takedown;
 pub(crate) mod transport;
-pub(crate) mod writers;
+pub mod writers;
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod fake;
+pub mod fake;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -104,7 +104,7 @@ pub mod metric {
 
 /// What a space is, by its type and key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Group,
     OnlyMe,
     Labeler,
@@ -225,7 +225,7 @@ pub struct Umbrae {
     pub(crate) hostname: String,
     pub(crate) key: StateKey,
     /// `APP_UMBRAE_STATE_KEY_HEX` is set: the hidden-post side runs.
-    pub(crate) hidden: bool,
+    pub hidden: bool,
     pub(crate) wire: Wire,
     pub(crate) dir: Dir,
     pub(crate) client: Option<ClientKeys>,
@@ -240,7 +240,7 @@ pub struct Umbrae {
     /// The labelers from cairn, once started.
     pub(crate) labelers: std::sync::OnceLock<Arc<labelers::Labelers>>,
     /// Who may read hidden posts, once started.
-    pub(crate) readers: std::sync::OnceLock<readers::Readers>,
+    pub readers: std::sync::OnceLock<readers::Readers>,
     /// The mention backfill has run: the mention source is read.
     pub(crate) mentions_ready: std::sync::atomic::AtomicBool,
     /// The public views, once started: scope growth from hidden follows.
@@ -258,7 +258,7 @@ pub struct Umbrae {
     /// Wakes the community renewal round after a change.
     pub(crate) community_kick: tokio::sync::Notify,
     /// The private accounts registered here, by DID.
-    pub(crate) private_owners: ArcSwap<HashSet<String>>,
+    pub private_owners: ArcSwap<HashSet<String>>,
     /// The labelers Prism configures for everyone spaces (Umbrae v0.9.0).
     pub(crate) everyone_labelers: ArcSwap<BTreeSet<String>>,
     /// The Umbrae bans, shared with the admin executor once started.
@@ -266,7 +266,7 @@ pub struct Umbrae {
     /// When each Umbrae user's use was last written (open access).
     pub(crate) open_stamps: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Open access's counts from the last hourly sweep.
-    pub(crate) open_counts: std::sync::Mutex<health::OpenCounts>,
+    pub open_counts: std::sync::Mutex<health::OpenCounts>,
 }
 
 impl Umbrae {
@@ -274,7 +274,7 @@ impl Umbrae {
     /// Without `key` the hidden-post side is off, and a key of the moment
     /// stands in that seals nothing.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(pool: PgPool, cfg: UmbraeConfig, hostname: &str, key: Option<StateKey>, wire: Wire, dir: Dir, client: Option<ClientKeys>, writers: writers::Writers) -> Arc<Self> {
+    pub fn new(pool: PgPool, cfg: UmbraeConfig, hostname: &str, key: Option<StateKey>, wire: Wire, dir: Dir, client: Option<ClientKeys>, writers: writers::Writers) -> Arc<Self> {
         let (queue, rx) = tokio::sync::mpsc::unbounded_channel();
         let hidden = key.is_some();
         Arc::new(Self {

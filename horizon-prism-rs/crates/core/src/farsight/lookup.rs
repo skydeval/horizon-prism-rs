@@ -1859,7 +1859,7 @@ mod brief_tests {
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing {
+pub mod testing {
     use std::sync::atomic::AtomicUsize;
 
     use axum::Router;
@@ -1880,7 +1880,7 @@ pub(crate) mod testing {
 
     /// A fake Farsight: who list-blocks the actor, and how it misbehaves.
     #[derive(Default)]
-    pub(crate) struct Fake {
+    pub struct Fake {
         pub blockers: Mutex<HashSet<String>>,
         /// Accounts that list-block the actor through these lists, in place
         /// of [`LIST`].
@@ -1989,7 +1989,7 @@ pub(crate) mod testing {
     }
 
     /// An engine over a fake Farsight, with `toml` as its `[farsight]`.
-    pub(crate) async fn engine(toml: &str) -> (Farsight, Arc<Fake>) {
+    pub async fn engine(toml: &str) -> (Farsight, Arc<Fake>) {
         let fake = Arc::new(Fake::default());
         let base = serve_fake(Router::new().route(CHECK_BLOCKS_PATH, get(answer)).with_state(Arc::clone(&fake))).await;
         let cfg = crate::config::FileConfig::parse(&format!("[farsight]\n{toml}")).expect("parse").farsight;

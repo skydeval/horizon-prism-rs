@@ -361,7 +361,7 @@ pub async fn run() -> Result<Stopped, StartupError> {
         trusted_proxy: Some(cfg.file.http.trusted_proxy),
         settings: cfg.file.host_bans.clone(),
     };
-    let host_ban_upkeep = crate::host_bans::upkeep::spawn_upkeep(pool.clone(), host_ban_deps.clone(), crate::host_bans::upkeep::services_of(&cfg.file));
+    let host_ban_upkeep = crate::host_ban_upkeep::spawn_upkeep(pool.clone(), host_ban_deps.clone(), crate::host_ban_upkeep::services_of(&cfg.file));
     if !crate::aggregations::policy::grows_on_interaction(cfg.file.scope.policy) {
         tracing::info!(
             event = "scope_windows_unused",

@@ -216,7 +216,7 @@ fn parse_reanchored(reply: Value) -> Result<Reanchored, ScriptError> {
     Ok(Reanchored { id, entries_read, mode, entries })
 }
 
-pub(crate) fn string(v: &Value) -> Option<String> {
+pub fn string(v: &Value) -> Option<String> {
     match v {
         Value::BulkString(b) => String::from_utf8(b.clone()).ok(),
         Value::SimpleString(s) => Some(s.clone()),

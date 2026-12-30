@@ -11,7 +11,7 @@ const NONCE_LEN: usize = 24;
 
 /// The state key. `Debug` never shows it.
 #[derive(Clone)]
-pub(crate) struct StateKey {
+pub struct StateKey {
     cipher: XChaCha20Poly1305,
 }
 
@@ -31,7 +31,7 @@ pub(crate) fn notify_aad(space_id: i64) -> String {
 }
 
 impl StateKey {
-    pub(crate) fn new(key: &[u8; 32]) -> Self {
+    pub fn new(key: &[u8; 32]) -> Self {
         Self { cipher: XChaCha20Poly1305::new(Key::from_slice(key)) }
     }
 

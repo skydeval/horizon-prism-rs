@@ -1,4 +1,5 @@
-//! Everything of horizon-prism-rs but `serve`, which starts it.
+//! What `horizon-prism-rs`'s other crates stand on: everything but `serve`,
+//! which starts it, and the admin UI, its commands and the public page.
 
 // §3.1, §6.3: the public codec surface (`ContentCodec::decode`,
 // `DecodeContext`, `laquna::Codec`) is forbidden by clippy.toml, denied by
@@ -11,12 +12,9 @@
 #[cfg(all(feature = "standin-hosts", not(debug_assertions)))]
 compile_error!("standin-hosts is test-only: build it with --profile standin, never --release");
 
-pub mod admin;
-pub mod admin_executor;
 pub mod aggregations;
 pub mod appview_clients;
 pub mod aster;
-pub mod cli;
 pub mod config;
 pub mod constellation;
 pub mod counts;
@@ -40,7 +38,6 @@ pub mod net;
 pub mod plural;
 pub mod private_contract;
 pub mod private_tier;
-pub mod public_page;
 pub mod refract;
 pub mod services;
 pub mod subscriptions;

@@ -20,8 +20,8 @@ use crate::indexing::{PublicMode, PublicState};
 use crate::private_contract::DisabledPrivateTier;
 use crate::test_support::{TestDb, fresh_db, hooks};
 
-pub(crate) const MEMBER: &str = "did:plc:fhmemberaaaaaaaaaaaaaaaa";
-pub(crate) const OUTSIDER: &str = "did:plc:fhoutsideraaaaaaaaaaaaa";
+pub const MEMBER: &str = "did:plc:fhmemberaaaaaaaaaaaaaaaa";
+pub const OUTSIDER: &str = "did:plc:fhoutsideraaaaaaaaaaaaa";
 const REV: &str = "3kaaaaaaaaa22";
 
 /// Replace any database path in a Redis URL with `/<db>`; never append.
@@ -36,7 +36,7 @@ pub(crate) async fn connect(url: &str) -> ConnectionManager {
     ConnectionManager::new(client).await.expect("connect redis")
 }
 
-pub(crate) struct Options {
+pub struct Options {
     pub batch_size: u32,
     pub window: Duration,
     pub entry_delay: Duration,
@@ -65,7 +65,7 @@ impl Default for Options {
     }
 }
 
-pub(crate) struct Fixture {
+pub struct Fixture {
     pub db: TestDb,
     pub url: String,
     /// The test's own connection, on the fixture's database index.
@@ -252,7 +252,7 @@ pub(crate) fn commit(repo: &str, ops: serde_json::Value) -> Vec<(&'static str, S
     vec![("type", "commit".to_string()), ("data", data.to_string()), ("seq", "1".to_string())]
 }
 
-pub(crate) fn recorder() -> (PrometheusRecorder, PrometheusHandle) {
+pub fn recorder() -> (PrometheusRecorder, PrometheusHandle) {
     let recorder = PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     (recorder, handle)
@@ -260,7 +260,7 @@ pub(crate) fn recorder() -> (PrometheusRecorder, PrometheusHandle) {
 
 /// Startup, retried until it succeeds, then the loop until `stop` is set or
 /// `within` has passed, in a task of its own; the consumer comes back.
-pub(crate) fn drive(mut c: Consumer, stop: Arc<AtomicBool>, within: Duration) -> JoinHandle<Consumer> {
+pub fn drive(mut c: Consumer, stop: Arc<AtomicBool>, within: Duration) -> JoinHandle<Consumer> {
     tokio::spawn(async move {
         let deadline = Instant::now() + within;
         while c.startup().await.is_err() && Instant::now() < deadline {

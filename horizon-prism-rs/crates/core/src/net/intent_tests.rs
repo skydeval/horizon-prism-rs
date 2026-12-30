@@ -422,8 +422,9 @@ fn the_standin_feature_is_named_only_on_gated_lines() {
     let module = &files.iter().find(|(f, _)| f == FEATURE_MODULE).expect("the feature module").1;
     assert!(module.iter().any(|l| l.contains(MARKER_LITERAL)), "the module holds the marker");
     for file in FEATURE_FILES {
-        let lines = &files.iter().find(|(f, _)| f == file).unwrap_or_else(|| panic!("{file}")).1;
-        assert!(lines.iter().any(|l| tokens(l).any(is_feature_token)), "{file} no longer names the feature: update the list");
+        // Each crate has a `lib.rs`: one of them names it.
+        let named = files.iter().filter(|(f, _)| f == file).any(|(_, lines)| lines.iter().any(|l| tokens(l).any(is_feature_token)));
+        assert!(named, "{file} no longer names the feature: update the list");
     }
 }
 

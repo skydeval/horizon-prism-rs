@@ -855,7 +855,7 @@ impl FeedTap {
 /// [`FeedOp`] outside `writer.rs` (T-F10 allows it here, under
 /// `cfg(test)`).
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing {
+pub mod testing {
     use super::*;
 
     /// A written create of `kind`, with `text`.
@@ -1133,7 +1133,7 @@ mod tests {
         assert!(fields.iter().all(|(n, t)| (*n == "text") == t.contains("str")), "{fields:?}");
         // Constructors.
         let literal = format!("{} {{", "FeedOp");
-        let testing_at = me.find("pub(crate) mod testing {").expect("testing module");
+        let testing_at = me.find("pub mod testing {").expect("testing module");
         let mut writer_builds = 0;
         for file in crate::test_support::source::files() {
             for (at, _) in file.text.match_indices(&literal) {

@@ -30,7 +30,7 @@ pub(crate) const RECHECK: TimeDelta = TimeDelta::hours(1);
 const ROUND: usize = 100;
 
 /// The checker's parts and its memory of what it queued.
-pub(crate) struct Writers {
+pub struct Writers {
     resolver: Option<IdentityResolver>,
     client: Option<NetClient>,
     noted: Mutex<HashSet<String>>,
@@ -39,7 +39,7 @@ pub(crate) struct Writers {
 
 impl Writers {
     /// Over `resolver` (made quiet) and `client` (the no-redirect one).
-    pub(crate) fn new(resolver: Option<&IdentityResolver>, client: Option<NetClient>) -> Self {
+    pub fn new(resolver: Option<&IdentityResolver>, client: Option<NetClient>) -> Self {
         Self {
             resolver: resolver.map(|r| r.with_intent(crate::net::Intent::Internal).directory_only().quiet()),
             client,

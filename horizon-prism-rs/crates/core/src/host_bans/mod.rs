@@ -18,8 +18,6 @@ pub mod addresses;
 pub mod inbound;
 pub mod links;
 pub mod store;
-pub mod upkeep;
-
 
 #[cfg(test)]
 mod tests;

@@ -514,7 +514,7 @@ impl NetClient {
     /// scheme or address guard, but the same timeouts and body caps. It is
     /// a `public` client.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn loopback_for_tests() -> Self {
+    pub fn loopback_for_tests() -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)

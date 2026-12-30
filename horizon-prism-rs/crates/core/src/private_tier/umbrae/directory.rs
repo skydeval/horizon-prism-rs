@@ -23,7 +23,7 @@ pub(crate) trait Resolve: Send + Sync {
 
 /// The directory the sync crate is given. Cheap to clone.
 #[derive(Clone)]
-pub(crate) struct Dir(pub(crate) Arc<dyn Resolve>);
+pub struct Dir(pub(crate) Arc<dyn Resolve>);
 
 impl umbrae_sync::Directory for Dir {
     async fn resolve(&self, did: &str, refresh: bool) -> Result<Identity, ResolveError> {

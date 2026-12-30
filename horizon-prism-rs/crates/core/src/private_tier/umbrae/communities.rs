@@ -61,7 +61,7 @@ pub(crate) fn role_word(r: Role) -> &'static str {
 }
 
 /// A role from its word.
-pub(crate) fn role_of(s: &str) -> Option<Role> {
+pub fn role_of(s: &str) -> Option<Role> {
     match s {
         "reader" => Some(Role::Reader),
         "writer" => Some(Role::Writer),
@@ -589,7 +589,7 @@ impl Umbrae {
 /// One community kept here, as the admin page shows it: counts only, never
 /// a member list (v2 §3).
 #[derive(Debug, Clone, sqlx::FromRow)]
-pub(crate) struct AdminRow {
+pub struct AdminRow {
     pub id: i64,
     pub key: String,
     pub name: String,
@@ -610,7 +610,7 @@ pub(crate) struct AdminRow {
 
 /// What the admin page saves for one community.
 #[derive(Debug, Clone)]
-pub(crate) struct Settings {
+pub struct Settings {
     pub name: String,
     pub description: Option<String>,
     pub join_mode: String,
@@ -626,7 +626,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn admin_rows(&self) -> Result<Vec<AdminRow>, sqlx::Error> {
+    pub async fn admin_rows(&self) -> Result<Vec<AdminRow>, sqlx::Error> {
         sqlx::query_as(
             "SELECT c.id, c.key, c.name, c.description, c.join_mode, c.default_role, \
                (SELECT count(*) FROM private_umbrae_community_members m WHERE m.community_id = c.id AND m.state = 'member') AS members, \
@@ -647,7 +647,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn create_community(&self, key: &str, s: &Settings, by: &str) -> Result<Option<i64>, sqlx::Error> {
+    pub async fn create_community(&self, key: &str, s: &Settings, by: &str) -> Result<Option<i64>, sqlx::Error> {
         if self.community_ref(key).is_none() {
             return Ok(None);
         }
@@ -676,7 +676,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn save_community(&self, id: i64, s: &Settings, by: &str) -> Result<bool, sqlx::Error> {
+    pub async fn save_community(&self, id: i64, s: &Settings, by: &str) -> Result<bool, sqlx::Error> {
         let done = sqlx::query("UPDATE private_umbrae_communities SET name = $2, description = $3, join_mode = $4, default_role = $5, labeler_did = $6, listed = $7 WHERE id = $1")
             .bind(id)
             .bind(&s.name)
@@ -723,7 +723,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn admin_set_member(&self, id: i64, did: &str, role: Role, by: &str) -> Result<bool, sqlx::Error> {
+    pub async fn admin_set_member(&self, id: i64, did: &str, role: Role, by: &str) -> Result<bool, sqlx::Error> {
         let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM private_umbrae_communities WHERE id = $1").bind(id).fetch_optional(&self.pool).await?;
         if exists.is_none() {
             return Ok(false);
@@ -749,7 +749,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn admin_remove_member(&self, id: i64, did: &str, by: &str) -> Result<(), sqlx::Error> {
+    pub async fn admin_remove_member(&self, id: i64, did: &str, by: &str) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE private_umbrae_community_members SET state = 'removed', moderator = false, since = now(), by_did = $3 WHERE community_id = $1 AND did = $2")
             .bind(id)
             .bind(did)

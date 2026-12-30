@@ -32,13 +32,13 @@ const TABLE_LABELS: &[(&str, &str)] = &[
 
 /// `(table, label)` for every private table.
 #[must_use]
-pub(crate) fn admin_table_labels() -> &'static [(&'static str, &'static str)] {
+pub fn admin_table_labels() -> &'static [(&'static str, &'static str)] {
     TABLE_LABELS
 }
 
 /// The private posts' table, as the sampler's `table` label names it.
 #[must_use]
-pub(crate) fn admin_posts_table() -> &'static str {
+pub fn admin_posts_table() -> &'static str {
     TABLE_LABELS[0].0
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn admin_posts_table() -> &'static str {
 /// # Errors
 ///
 /// Database errors, the timeout among them.
-pub(crate) async fn media_post_counts(pool: &PgPool) -> Result<(i64, i64), sqlx::Error> {
+pub async fn media_post_counts(pool: &PgPool) -> Result<(i64, i64), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '2s'").execute(&mut *tx).await?;
     let mut counts = [0_i64; 2];
@@ -67,7 +67,7 @@ pub(crate) async fn media_post_counts(pool: &PgPool) -> Result<(i64, i64), sqlx:
 /// One account's private records as the admin UI's Look up shows them
 /// (admin-ui design §6.10).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct AccountCounts {
+pub struct AccountCounts {
     /// Stored private posts by the account.
     pub posts: i64,
     /// Of them, with images (or a gallery).
@@ -82,7 +82,7 @@ pub(crate) struct AccountCounts {
 /// # Errors
 ///
 /// Database errors, the timeout among them.
-pub(crate) async fn account_counts(pool: &PgPool, did: &str) -> Result<AccountCounts, sqlx::Error> {
+pub async fn account_counts(pool: &PgPool, did: &str) -> Result<AccountCounts, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '2s'").execute(&mut *tx).await?;
     let (posts, with_images, with_video): (i64, i64, i64) = sqlx::query_as(&format!(
@@ -99,7 +99,7 @@ pub(crate) async fn account_counts(pool: &PgPool, did: &str) -> Result<AccountCo
 /// The kryphocron posts' lossless values, as Storage shows them. Each count
 /// is `None` when it did not finish in its 2 seconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct PrivateValues {
+pub struct PrivateValues {
     /// Posts whose value is verified.
     pub verified: Option<i64>,
     /// The verified values' size.
@@ -115,11 +115,11 @@ pub(crate) struct PrivateValues {
 
 /// Repairs due for over 24 hours and not given up: the worker is not
 /// keeping up. Read on the due index.
-pub(crate) const OVERDUE_VALUE_REPAIRS_SQL: &str =
+pub const OVERDUE_VALUE_REPAIRS_SQL: &str =
     "SELECT count(*) FROM private_value_repairs WHERE gave_up_at IS NULL AND not_before < now() - interval '24 hours'";
 
 /// [`PrivateValues`] now, each part under a 2-second statement timeout.
-pub(crate) async fn private_values(pool: &PgPool) -> PrivateValues {
+pub async fn private_values(pool: &PgPool) -> PrivateValues {
     async fn timed<T: Send + Unpin + for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>>(pool: &PgPool, sql: &str) -> Option<T> {
         let run = async {
             let mut tx = pool.begin().await?;

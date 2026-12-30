@@ -154,7 +154,7 @@ pub(crate) fn source(label_service: Option<&Arc<LabelService>>, labeler_service:
 
 /// The readers, shared by `getHiddenPost`, the admin pages and the reader.
 #[derive(Clone, Default)]
-pub(crate) struct Readers {
+pub struct Readers {
     service: Option<Arc<LabelService>>,
     listed: Vec<String>,
     copy: Arc<RwLock<Option<Kept>>>,
@@ -167,7 +167,7 @@ impl Readers {
     }
 
     /// Whether `did` may read hidden posts.
-    pub(crate) fn allows(&self, did: &str) -> bool {
+    pub fn allows(&self, did: &str) -> bool {
         match &self.service {
             None => self.listed.iter().any(|d| d == did),
             Some(_) => self.copy.read().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|c| c.read() && c.holders.iter().any(|d| d == did)),
@@ -175,7 +175,7 @@ impl Readers {
     }
 
     /// The copy, when one is kept.
-    pub(crate) fn copy(&self) -> Option<Kept> {
+    pub fn copy(&self) -> Option<Kept> {
         self.copy.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 

@@ -93,7 +93,7 @@ fn datetime(s: &str) -> Option<DateTime<Utc>> {
 
 /// The everyone-space labelers in the order they were added, for the
 /// Communities page.
-pub(crate) async fn everyone_labelers_added(pool: &sqlx::PgPool) -> Result<Vec<String>, sqlx::Error> {
+pub async fn everyone_labelers_added(pool: &sqlx::PgPool) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar("SELECT did FROM private_umbrae_everyone_labelers ORDER BY added_at, did").fetch_all(pool).await
 }
 
@@ -145,7 +145,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn rederive_kind(&self, kind: Kind) -> Result<(), sqlx::Error> {
+    pub async fn rederive_kind(&self, kind: Kind) -> Result<(), sqlx::Error> {
         let ids: Vec<i64> = self.all_held().values().filter(|h| h.kind == kind).map(|h| h.id).collect();
         for id in ids {
             self.rederive(id).await?;
@@ -159,7 +159,7 @@ impl Umbrae {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn set_everyone_labeler(&self, did: &str, on: bool, by: &str) -> Result<bool, sqlx::Error> {
+    pub async fn set_everyone_labeler(&self, did: &str, on: bool, by: &str) -> Result<bool, sqlx::Error> {
         let n = if on {
             sqlx::query("INSERT INTO private_umbrae_everyone_labelers (did, added_by) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(did).bind(by).execute(&self.pool).await?.rows_affected()
         } else {

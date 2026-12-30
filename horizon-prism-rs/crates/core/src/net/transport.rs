@@ -187,7 +187,7 @@ impl Transports {
     /// and every resolver answers "failed".
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
-    pub(crate) fn loopback_for_tests() -> Self {
+    pub fn loopback_for_tests() -> Self {
         let build = |intent| Transport {
             client: NetClient::loopback_for_tests_as(intent),
             dns: Arc::new(testing::NoTxt),

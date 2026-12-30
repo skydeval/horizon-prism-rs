@@ -19,7 +19,7 @@ use crate::kryphocron_glue::audit::GlueSinks;
 use crate::kryphocron_glue::{PipelineGlue, at_rest_hooks};
 
 /// The rev every record is stored at unless a test says otherwise.
-pub(crate) const REV: &str = "3kaaaaaaaaaa2";
+pub const REV: &str = "3kaaaaaaaaaa2";
 
 /// A fresh directory for the at-rest hooks of `test`.
 pub(crate) fn data_dir(test: &str) -> std::path::PathBuf {
@@ -30,7 +30,7 @@ pub(crate) fn data_dir(test: &str) -> std::path::PathBuf {
 
 /// Store `(did, handle)` accounts as ready members with fresh, applied heads;
 /// the scope sets that hold them.
-pub(crate) async fn seed_members(pool: &PgPool, members: &[(String, String)]) -> ScopeSets {
+pub async fn seed_members(pool: &PgPool, members: &[(String, String)]) -> ScopeSets {
     for (did, handle) in members {
         let (did, handle) = (did.as_str(), handle.as_str());
         actor(pool, did, handle, handle).await;
@@ -63,14 +63,14 @@ pub(crate) async fn seed_members(pool: &PgPool, members: &[(String, String)]) ->
 }
 
 /// The real writer, with the real private tier and at-rest hooks.
-pub(crate) struct Records {
+pub struct Records {
     pub pool: PgPool,
     pub writer: Writer,
     pub glue: PipelineGlue,
 }
 
 impl Records {
-    pub(crate) fn new(pool: &PgPool, scope: ScopeState, test: &str) -> Self {
+    pub fn new(pool: &PgPool, scope: ScopeState, test: &str) -> Self {
         let hooks = at_rest_hooks(data_dir(test)).expect("at-rest hooks");
         Self {
             pool: pool.clone(),
@@ -80,7 +80,7 @@ impl Records {
     }
 
     /// Encode `text` with the real hooks, as a PDS would write it.
-    pub(crate) async fn encoded_post(&self, owner: &str, rkey: &str, text: &str, audience: Option<&str>) -> Value {
+    pub async fn encoded_post(&self, owner: &str, rkey: &str, text: &str, audience: Option<&str>) -> Value {
         self.encoded_bytes(owner, rkey, text.as_bytes(), audience).await
     }
 
@@ -126,14 +126,14 @@ impl Records {
     }
 
     /// Ingest one record through the firehose writer.
-    pub(crate) async fn ingest(&self, repo: &str, collection: &str, rkey: &str, record: Value) {
+    pub async fn ingest(&self, repo: &str, collection: &str, rkey: &str, record: Value) {
         self.apply_from(WriteSource::Firehose, repo, Action::Create, collection, rkey, REV, Some(record)).await;
     }
 
     /// Apply one op through the firehose writer at `rev`, as `source` writes
     /// it.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn apply_from(
+    pub async fn apply_from(
         &self,
         source: WriteSource,
         repo: &str,

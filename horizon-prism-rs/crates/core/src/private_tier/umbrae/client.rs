@@ -60,7 +60,7 @@ impl ClientKey {
 
 /// The client's keys.
 #[derive(Debug, Clone)]
-pub(crate) struct ClientKeys {
+pub struct ClientKeys {
     pub(crate) current: ClientKey,
     pub(crate) previous: Option<ClientKey>,
     pub(crate) next: Option<ClientKey>,
@@ -107,7 +107,7 @@ impl ClientKeys {
 }
 
 /// The client ID: its metadata's URL.
-pub(crate) fn client_id(hostname: &str) -> String {
+pub fn client_id(hostname: &str) -> String {
     format!("https://{hostname}{METADATA_PATH}")
 }
 

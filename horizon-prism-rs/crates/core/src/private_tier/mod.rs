@@ -58,12 +58,12 @@ pub mod retention;
 pub mod root_gates;
 mod schema;
 mod stages;
-pub(crate) mod stats;
+pub mod stats;
 pub mod umbrae;
 pub mod umbrae_bans;
 pub mod value;
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing;
+pub mod testing;
 #[cfg(test)]
 mod tests;
 

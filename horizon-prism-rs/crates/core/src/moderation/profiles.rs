@@ -746,6 +746,6 @@ async fn save(pool: &PgPool, did: &str, kept: &Kept) -> Result<(), sqlx::Error> 
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing;
+pub mod testing;
 #[cfg(test)]
 mod tests;
