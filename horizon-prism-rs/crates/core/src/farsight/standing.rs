@@ -291,7 +291,7 @@ impl ListStanding {
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing {
+pub mod testing {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::Router;
@@ -310,7 +310,7 @@ pub(crate) mod testing {
 
     /// A fake AppView answering `getList`.
     #[derive(Default)]
-    pub(crate) struct FakeLists {
+    pub struct FakeLists {
         /// Lists answered `400 NotFound`.
         pub gone: Mutex<HashSet<String>>,
         /// Lists answered `400 InvalidRequest` "List not found".
@@ -347,7 +347,7 @@ pub(crate) mod testing {
     }
 
     /// An unauthenticated client over a fresh fake AppView.
-    pub(crate) async fn fake_appview() -> (AppViewClient, Arc<FakeLists>) {
+    pub async fn fake_appview() -> (AppViewClient, Arc<FakeLists>) {
         let fake = Arc::new(FakeLists::default());
         let base = serve_fake(Router::new().route("/xrpc/app.bsky.graph.getList", get(get_list)).with_state(Arc::clone(&fake))).await;
         (AppViewClient::new("bluesky", &base, AppViewAuth::Unauth, NetClient::loopback_for_tests()), fake)

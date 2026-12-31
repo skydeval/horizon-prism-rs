@@ -18,24 +18,24 @@ use crate::xrpc::handlers::membership::MembershipSettings;
 use crate::xrpc::router::{FinalConfig, finalize, router};
 
 /// The moderation service: repo key seed 20, label key seed 21.
-pub(crate) const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
+pub const SERVICE: &str = "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm";
 /// A labeler that is not configured, with the same two keys.
-pub(crate) const OTHER: &str = "did:plc:oooooooooooooooooooooooo";
-pub(crate) const READY: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
-pub(crate) const INDEXING: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
-pub(crate) const REINDEXING: &str = "did:plc:cccccccccccccccccccccccc";
-pub(crate) const PURGING: &str = "did:plc:dddddddddddddddddddddddd";
-pub(crate) const ABSENT: &str = "did:plc:eeeeeeeeeeeeeeeeeeeeeeee";
+pub const OTHER: &str = "did:plc:oooooooooooooooooooooooo";
+pub const READY: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+pub const INDEXING: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+pub const REINDEXING: &str = "did:plc:cccccccccccccccccccccccc";
+pub const PURGING: &str = "did:plc:dddddddddddddddddddddddd";
+pub const ABSENT: &str = "did:plc:eeeeeeeeeeeeeeeeeeeeeeee";
 
-pub(crate) fn labeler_iss(did: &str) -> String {
+pub fn labeler_iss(did: &str) -> String {
     format!("{did}#atproto_labeler")
 }
 
-pub(crate) fn aud() -> String {
+pub fn aud() -> String {
     format!("did:web:{AUDIENCE_HOST}")
 }
 
-pub(crate) fn fetcher() -> StubFetcher {
+pub fn fetcher() -> StubFetcher {
     let fetcher = StubFetcher::default();
     for did in [SERVICE, OTHER] {
         fetcher.set_key(did, signing_key(20));
@@ -45,11 +45,11 @@ pub(crate) fn fetcher() -> StubFetcher {
 }
 
 /// A labeler-form token from `iss` for `lxm`, signed with the label key.
-pub(crate) fn token(iss: &str, lxm: &str) -> String {
+pub fn token(iss: &str, lxm: &str) -> String {
     mint(&signing_key(21), &labeler_iss(iss), &aud(), Some(lxm))
 }
 
-pub(crate) fn state(pool: &sqlx::PgPool, fetcher: StubFetcher, services: &[&str]) -> (AppState, impl Sized + use<>) {
+pub fn state(pool: &sqlx::PgPool, fetcher: StubFetcher, services: &[&str]) -> (AppState, impl Sized + use<>) {
     let (auth, drainer) = verifier(fetcher, 100, 16);
     let services: Vec<String> = services.iter().map(|s| (*s).to_string()).collect();
     let state = AppState {
@@ -64,7 +64,7 @@ pub(crate) fn state(pool: &sqlx::PgPool, fetcher: StubFetcher, services: &[&str]
     (state, drainer)
 }
 
-pub(crate) async fn serve(state: AppState) -> String {
+pub async fn serve(state: AppState) -> String {
     let app: Router = finalize(router(state.clone()), state, FinalConfig { not_ready_retry_secs: 7, public: PublicMessages::default() });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -75,7 +75,7 @@ pub(crate) async fn serve(state: AppState) -> String {
 }
 
 /// Status, `Cache-Control` and body of one call with `query`.
-pub(crate) async fn call(base: &str, method: &str, query: &str, token: Option<&str>) -> (u16, Option<String>, Value) {
+pub async fn call(base: &str, method: &str, query: &str, token: Option<&str>) -> (u16, Option<String>, Value) {
     let mut req = reqwest::Client::new().get(format!("{base}/xrpc/{method}{query}"));
     if let Some(t) = token {
         req = req.header("authorization", format!("Bearer {t}"));
@@ -88,7 +88,7 @@ pub(crate) async fn call(base: &str, method: &str, query: &str, token: Option<&s
 
 /// A pool whose server does not exist: any statement fails, so the
 /// handler would answer 500. A 401 from it ran no statement.
-pub(crate) fn dead_pool() -> sqlx::PgPool {
+pub fn dead_pool() -> sqlx::PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_secs(2))
         .connect_lazy("postgres://nobody@127.0.0.1:9/nothing")
@@ -96,7 +96,7 @@ pub(crate) fn dead_pool() -> sqlx::PgPool {
 }
 
 /// The lexicon's `#restoreState`.
-pub(crate) fn restore_state_def() -> Value {
+pub fn restore_state_def() -> Value {
     let text = crate::test_support::repo_text("lexicons/tools/cairn/appview/getRestoreStates.json").expect("in the repository");
     let v: Value = serde_json::from_str(&text).expect("lexicon");
     v["defs"]["restoreState"].clone()
@@ -105,7 +105,7 @@ pub(crate) fn restore_state_def() -> Value {
 /// One answer against the lexicon: every key a property, the required keys
 /// there, `state` and `lastAnswer` known values, times ATProto datetimes,
 /// and each state's `lastAnswer` and times as the method sends them.
-pub(crate) fn conforms(v: &Value) {
+pub fn conforms(v: &Value) {
     let def = restore_state_def();
     let props = def["properties"].as_object().expect("properties");
     let map = v.as_object().expect("object");

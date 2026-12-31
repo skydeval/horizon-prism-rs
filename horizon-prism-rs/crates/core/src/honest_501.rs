@@ -423,7 +423,7 @@ pub const KEPT_METHODS: &[&str] = &[
 /// its own. The `app.nearhorizon.private.*` ones are routed in the private
 /// router, so their routes are checked in `private_tier`'s tests.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) const PRIVATE_POSTING_METHODS: &[(&str, Verb)] = &[
+pub const PRIVATE_POSTING_METHODS: &[(&str, Verb)] = &[
     ("app.nearhorizon.actor.getMembership", Verb::Get),
     ("app.nearhorizon.private.createBookmark", Verb::Post),
     ("app.nearhorizon.private.deleteBookmark", Verb::Post),

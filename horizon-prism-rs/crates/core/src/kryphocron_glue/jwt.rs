@@ -602,7 +602,7 @@ pub mod testing {
     }
 
     /// Mint an ES256K JWT with exactly these claims.
-    pub(crate) fn mint_claims(key: &SigningKey, claims: &serde_json::Value) -> String {
+    pub fn mint_claims(key: &SigningKey, claims: &serde_json::Value) -> String {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256K","typ":"JWT"}"#);
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).expect("json"));
         let signing_input = format!("{header}.{payload}");

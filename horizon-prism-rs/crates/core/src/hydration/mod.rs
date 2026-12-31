@@ -430,13 +430,13 @@ type LocalListRow = (String, Vec<u8>, String, Vec<u8>, DateTime<Utc>, Option<Str
 /// has served it, its list is active, and the list is a moderation list.
 /// A reference past the member's budget, not yet synced, or to any other
 /// kind of list has no effect on any view.
-pub(crate) const APPLIES: &str =
+pub const APPLIES: &str =
     "r.admitted AND r.effective AND l.state = 'active' AND l.purpose = 'app.bsky.graph.defs#modlist'";
 
 /// [`APPLIES`] for the reference alias `r` and the list alias `l` given, for
 /// a statement whose outer aliases would capture the usual ones (the private
 /// tier's `blocked`). `applies_as("r", "l")` is [`APPLIES`].
-pub(crate) fn applies_as(r: &str, l: &str) -> String {
+pub fn applies_as(r: &str, l: &str) -> String {
     format!("{r}.admitted AND {r}.effective AND {l}.state = 'active' AND {l}.purpose = 'app.bsky.graph.defs#modlist'")
 }
 
@@ -908,7 +908,7 @@ impl Hydrator {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn gate_many(&self, req: &Requester, subjects: &[String]) -> Result<HashMap<String, crate::moderation::Gate>, sqlx::Error> {
+    pub async fn gate_many(&self, req: &Requester, subjects: &[String]) -> Result<HashMap<String, crate::moderation::Gate>, sqlx::Error> {
         let authors: Vec<String> = subjects.iter().map(|s| uri_author(s).unwrap_or(s).to_string()).collect();
         let readable: HashSet<String> = self.readable_for(req, &authors).await.into_iter().collect();
         let snapshot = self.refract_snapshot(req).await;
@@ -947,7 +947,7 @@ impl Hydrator {
 
     /// A Refract snapshot of its own, for a path with no request handle
     /// (`getRecord`, §4.2).
-    pub(crate) async fn refract_snapshot_now(&self) -> crate::refract::RefractSnapshot {
+    pub async fn refract_snapshot_now(&self) -> crate::refract::RefractSnapshot {
         let captured = {
             let sets = self.scope().read_guard().await;
             crate::refract::Captured::of(&sets)
@@ -1820,12 +1820,12 @@ pub mod testing {
     }
 
     /// A hydrator that asks `farsight` about inbound list blocks.
-    pub(crate) fn hydrator_with_farsight(pool: &PgPool, sets: ScopeSets, farsight: Farsight) -> Hydrator {
+    pub fn hydrator_with_farsight(pool: &PgPool, sets: ScopeSets, farsight: Farsight) -> Hydrator {
         hydrator_with_upstream_and_farsight(pool, sets, Arc::new(NoUpstream), farsight)
     }
 
     /// The same, with an upstream.
-    pub(crate) fn hydrator_with_upstream_and_farsight(pool: &PgPool, sets: ScopeSets, upstream: Arc<dyn UpstreamSource>, farsight: Farsight) -> Hydrator {
+    pub fn hydrator_with_upstream_and_farsight(pool: &PgPool, sets: ScopeSets, upstream: Arc<dyn UpstreamSource>, farsight: Farsight) -> Hydrator {
         Hydrator::new(
             pool.clone(),
             ScopeState::new(sets, ScopePolicy::MembersAndOneHop, 10_000),
@@ -1842,7 +1842,7 @@ pub mod testing {
 
     /// The settings test hydrators run with: small caps, so a test can
     /// reach them.
-    pub(crate) fn test_config() -> HydrationConfig {
+    pub fn test_config() -> HydrationConfig {
         HydrationConfig {
             labeler_did: LABELER.into(),
             counts: CountsConfig::default(),
@@ -1883,7 +1883,7 @@ pub mod testing {
     }
 
     /// A hydrator with no upstream and settings of the test's choosing.
-    pub(crate) fn hydrator_configured(pool: &PgPool, sets: ScopeSets, cfg: HydrationConfig) -> Hydrator {
+    pub fn hydrator_configured(pool: &PgPool, sets: ScopeSets, cfg: HydrationConfig) -> Hydrator {
         Hydrator::new(
             pool.clone(),
             ScopeState::new(sets, ScopePolicy::MembersAndOneHop, 10_000),
@@ -1915,13 +1915,13 @@ pub mod testing {
 
     /// Set the public-indexing mode, as the switch does: under the write
     /// guard, with the mirror in step.
-    pub(crate) async fn set_mode(scope: &ScopeState, mode: crate::indexing::PublicMode) {
+    pub async fn set_mode(scope: &ScopeState, mode: crate::indexing::PublicMode) {
         let mut sets = scope.write_guard().await;
         let public = crate::indexing::PublicState { mode, ..sets.public };
         scope.set_public(&mut sets, public);
     }
 
-    pub(crate) async fn exec(pool: &PgPool, sql: &str) {
+    pub async fn exec(pool: &PgPool, sql: &str) {
         sqlx::query(sql).execute(pool).await.expect(sql);
     }
 
@@ -1949,7 +1949,7 @@ pub mod testing {
     }
 
     /// A stored post with this record, created now, with its feed item.
-    pub(crate) async fn post_record(pool: &PgPool, author: &str, rkey: &str, record: &Value) -> String {
+    pub async fn post_record(pool: &PgPool, author: &str, rkey: &str, record: &Value) -> String {
         let now = Utc::now();
         let uri = crate::firehose::writer::fixtures::put_post(pool, author, rkey, &format!("bafy{rkey}"), "3kaaaaaaaaaaa", record, Some(now)).await;
         let kind = if record.get("reply").is_some() { "reply" } else { "post" };

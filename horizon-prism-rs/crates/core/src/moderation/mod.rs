@@ -30,7 +30,7 @@ pub mod label_service;
 pub mod profiles;
 pub mod records;
 pub mod restore;
-pub(crate) mod shown;
+pub mod shown;
 pub mod sources;
 pub mod subscriber;
 pub mod takedown_worker;

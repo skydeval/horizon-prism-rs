@@ -207,7 +207,7 @@ pub async fn get_restore_states(State(s): State<AppState>, ConnectInfo(peer): Co
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing;
+pub mod testing;
 #[cfg(test)]
 mod restore_tests;
 #[cfg(test)]

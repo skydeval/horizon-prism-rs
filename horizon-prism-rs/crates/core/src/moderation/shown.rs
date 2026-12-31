@@ -25,7 +25,7 @@ use super::sources::BOUND_ROLE;
 
 /// A post the caller was authorized to read: its view's URI, CID and
 /// `indexedAt` as served, and when that CID became the row's current one.
-pub(crate) struct ShownPost {
+pub struct ShownPost {
     pub uri: String,
     pub cid: String,
     pub indexed_at: String,
@@ -66,7 +66,7 @@ fn statement() -> String {
 /// # Errors
 ///
 /// Database errors.
-pub(crate) async fn kryphocron_labels(pool: &PgPool, posts: &[ShownPost]) -> Result<Shown, sqlx::Error> {
+pub async fn kryphocron_labels(pool: &PgPool, posts: &[ShownPost]) -> Result<Shown, sqlx::Error> {
     if posts.is_empty() {
         return Ok(HashMap::new());
     }

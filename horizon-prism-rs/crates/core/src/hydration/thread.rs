@@ -263,7 +263,7 @@ impl Hydrator {
 
     /// The lists a threadgate's `listRule`s name, as `listViewBasic`, under
     /// the locally-servable rule (a private-context request fetches none).
-    pub(super) async fn threadgate_lists(&self, viewer: &Viewer, req: &Requester, allow: Option<&Value>) -> Result<Vec<Value>, sqlx::Error> {
+    pub async fn threadgate_lists(&self, viewer: &Viewer, req: &Requester, allow: Option<&Value>) -> Result<Vec<Value>, sqlx::Error> {
         let mut lists = Vec::new();
         let named = allow
             .and_then(Value::as_array)

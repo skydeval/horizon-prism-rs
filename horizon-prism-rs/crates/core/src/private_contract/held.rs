@@ -40,7 +40,7 @@ pub fn public_kind(collection: &str) -> Option<Public> {
 /// ([`crate::firehose::rows::key_where`]). The gates keep no index time:
 /// their live time is the record's own `createdAt` until their CID first
 /// changes.
-pub(crate) fn keyed_sql(table: &str) -> Option<String> {
+pub fn keyed_sql(table: &str) -> Option<String> {
     let key = crate::firehose::rows::key_where(crate::firehose::rows::key_of(table)?);
     let first = if matches!(table, "threadgates" | "postgates") { "created_at" } else { "indexed_at" };
     Some(format!("SELECT cid, record, COALESCE(updated_at, {first}) FROM {table} WHERE {key}"))

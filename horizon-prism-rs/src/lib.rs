@@ -6,5 +6,6 @@
 
 pub use horizon_prism_rs_admin::{admin, admin_executor, cli, host_ban_upkeep, public_page};
 pub use horizon_prism_rs_core::*;
+pub use horizon_prism_rs_private::{aster, private_tier};
 
 pub mod serve;

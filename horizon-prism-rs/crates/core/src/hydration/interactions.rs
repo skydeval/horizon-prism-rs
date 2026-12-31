@@ -388,7 +388,7 @@ pub(crate) async fn local_pair_blocks(pool: &sqlx::PgPool, of: &str, others: &[S
 
 /// Which follows lift a list block in an answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Follows {
+pub enum Follows {
     /// As the list follow exemption counts a follow
     /// (`private_contract::sql::subscriber_follows`): public, or an Umbrae follow in
     /// the subscriber's only-me space.
@@ -428,7 +428,7 @@ async fn follows_with(pool: &sqlx::PgPool, me: &str, others: &[String], which: F
 /// that follows `me`, as `which` counts a follow. Read on each request,
 /// after any cache, so an unfollow applies the list again at once. A
 /// failed read lifts nothing. Returns what was lifted (blocker → list).
-pub(crate) async fn lift_followed_inbound(pool: &sqlx::PgPool, me: &str, blockers: &mut HashMap<String, String>, which: Follows) -> HashMap<String, String> {
+pub async fn lift_followed_inbound(pool: &sqlx::PgPool, me: &str, blockers: &mut HashMap<String, String>, which: Follows) -> HashMap<String, String> {
     let dids: Vec<String> = blockers.keys().cloned().collect();
     match follows_with(pool, me, &dids, which).await {
         Ok((follow_me, _)) => {

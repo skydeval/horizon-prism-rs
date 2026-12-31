@@ -5,7 +5,7 @@ use sqlx::PgPool;
 
 /// Store a bare private post by `author` at `rkey`, replying to
 /// `reply_parent` (also its root) when given.
-pub(crate) async fn insert_post(pool: &PgPool, author: &str, rkey: &str, reply_parent: Option<&str>) {
+pub async fn insert_post(pool: &PgPool, author: &str, rkey: &str, reply_parent: Option<&str>) {
     sqlx::query(
         "INSERT INTO private_posts (uri, author_did, rkey, cid, rev, reply_root_uri, reply_parent_uri, plaintext_text, created_at) \
          VALUES ($1, $2, $3, 'bafy', '3kaaaaaaaaaa2', $4, $4, 'x', now())",
@@ -20,7 +20,7 @@ pub(crate) async fn insert_post(pool: &PgPool, author: &str, rkey: &str, reply_p
 }
 
 /// The rkeys of every stored private post, sorted.
-pub(crate) async fn post_rkeys(pool: &PgPool) -> Vec<String> {
+pub async fn post_rkeys(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar("SELECT rkey FROM private_posts ORDER BY rkey")
         .fetch_all(pool)
         .await

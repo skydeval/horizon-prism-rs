@@ -1,5 +1,6 @@
 //! What `horizon-prism-rs`'s other crates stand on: everything but `serve`,
-//! which starts it, and the admin UI, its commands and the public page.
+//! which starts it, the admin UI, its commands and the public page, and the
+//! private tier, which is reached from here through `private_contract` only.
 
 // §3.1, §6.3: the public codec surface (`ContentCodec::decode`,
 // `DecodeContext`, `laquna::Codec`) is forbidden by clippy.toml, denied by
@@ -37,7 +38,6 @@ pub mod moderation;
 pub mod net;
 pub mod plural;
 pub mod private_contract;
-pub mod private_tier;
 pub mod refract;
 pub mod services;
 pub mod subscriptions;

@@ -1,0 +1,58 @@
+[package]
+name = "horizon-prism-rs-private"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Each is described in the workspace's manifest, where the binary has it too.
+[features]
+bench-heads = ["horizon-prism-rs-core/bench-heads"]
+standin-hosts = ["horizon-prism-rs-core/standin-hosts"]
+test-extra-ca = ["horizon-prism-rs-core/test-extra-ca"]
+testing = ["horizon-prism-rs-core/testing"]
+
+[dependencies]
+horizon-prism-rs-core.workspace = true
+tokio.workspace = true
+axum.workspace = true
+sqlx.workspace = true
+redis.workspace = true
+reqwest.workspace = true
+kryphocron.workspace = true
+proto-blue.workspace = true
+k256.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+futures.workspace = true
+arc-swap.workspace = true
+rand.workspace = true
+chrono.workspace = true
+hex.workspace = true
+base64.workspace = true
+sha2.workspace = true
+unicode-segmentation.workspace = true
+chacha20poly1305.workspace = true
+blake3.workspace = true
+async-trait.workspace = true
+url.workspace = true
+umbrae-core.workspace = true
+umbrae-lexicons.workspace = true
+umbrae.workspace = true
+umbrae-sync.workspace = true
+p256.workspace = true
+
+[dev-dependencies]
+horizon-prism-rs-core = { workspace = true, features = ["testing"] }
+# The guards that read this crate's own source.
+regex = "1"
+tokio = { workspace = true, features = ["test-util"] }

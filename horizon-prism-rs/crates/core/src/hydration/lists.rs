@@ -206,7 +206,7 @@ impl Hydrator {
     /// # Errors
     ///
     /// Database errors.
-    pub(crate) async fn is_ready_member(&self, did: &str) -> Result<bool, sqlx::Error> {
+    pub async fn is_ready_member(&self, did: &str) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE did = $1 AND ready_at IS NOT NULL)")
             .bind(did)
             .fetch_one(self.pool())

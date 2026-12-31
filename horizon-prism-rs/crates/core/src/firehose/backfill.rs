@@ -2694,7 +2694,7 @@ async fn touch_last_resync(conn: &mut PgConnection, did: &str) -> Result<(), sql
 
 /// A PDS and a Constellation in memory, for tests of a backfill.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing {
+pub mod testing {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -2704,7 +2704,7 @@ pub(crate) mod testing {
     use crate::microcosm::LinkingRecord;
 
     /// One listed record of `did`.
-    pub(crate) fn rec(did: &str, collection: &str, rkey: &str, value: Value) -> ListedRecord {
+    pub fn rec(did: &str, collection: &str, rkey: &str, value: Value) -> ListedRecord {
         ListedRecord {
             uri: format!("at://{did}/{collection}/{rkey}"),
             cid: format!("bafy{rkey}"),
@@ -2714,7 +2714,7 @@ pub(crate) mod testing {
 
     /// An in-memory PDS and Constellation.
     #[derive(Default)]
-    pub(crate) struct FakeSource {
+    pub struct FakeSource {
         pub rev: String,
         /// collection → listed records, in listing order.
         pub listings: HashMap<String, Vec<ListedRecord>>,
@@ -2792,7 +2792,7 @@ pub(crate) mod testing {
 
     impl Backfill {
         /// [`Backfill::write_record`], as a run writes each listed record.
-        pub(crate) async fn write_record_for_tests(&self, did: &str, rev: &str, collection: &str, record: &ListedRecord) -> Result<Option<String>, String> {
+        pub async fn write_record_for_tests(&self, did: &str, rev: &str, collection: &str, record: &ListedRecord) -> Result<Option<String>, String> {
             self.write_record(did, rev, collection, record).await
         }
     }

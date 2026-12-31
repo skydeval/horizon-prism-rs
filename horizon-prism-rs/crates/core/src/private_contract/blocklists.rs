@@ -36,12 +36,12 @@ pub async fn involving(pool: &PgPool, viewer: &str, others: &[String]) -> Result
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing {
+pub mod testing {
     use sqlx::PgPool;
 
     /// Tests outside the tier: `owner` blocks `blocked` by a held pair, a
     /// block space's when `space`, else a hidden block list's.
-    pub(crate) async fn test_hide(pool: &PgPool, owner: &str, blocked: &str, space: bool) {
+    pub async fn test_hide(pool: &PgPool, owner: &str, blocked: &str, space: bool) {
         let uri = format!("at:space/{owner}/tools.umbrae.space/{}", if space { "blocks" } else { "self" });
         let id: i64 = sqlx::query_scalar("INSERT INTO private_spaces (uri, authority, kind) VALUES ($1, $2, $3) ON CONFLICT (uri) DO UPDATE SET kind = EXCLUDED.kind RETURNING id")
             .bind(&uri)

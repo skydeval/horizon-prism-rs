@@ -442,7 +442,7 @@ impl Hydrator {
     /// # Errors
     ///
     /// Database errors.
-    pub(super) async fn public_record_view(
+    pub async fn public_record_view(
         &self,
         viewer: &Viewer,
         req: &Requester,

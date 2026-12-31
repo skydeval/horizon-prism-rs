@@ -5207,7 +5207,7 @@ pub async fn raise_listed_rev(
 /// Test fixtures that store rows as the writer does, with their ids
 /// interned first.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod fixtures {
+pub mod fixtures {
     use chrono::{DateTime, Utc};
     use serde_json::Value;
     use sqlx::PgPool;

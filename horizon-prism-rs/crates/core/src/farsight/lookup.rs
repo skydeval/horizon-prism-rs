@@ -1874,9 +1874,9 @@ pub mod testing {
     use crate::net::NetClient;
     use crate::test_support::serve_fake;
 
-    pub(crate) const V: &str = "did:plc:vvvvvvvvvvvvvvvvvvvvvvvv";
+    pub const V: &str = "did:plc:vvvvvvvvvvvvvvvvvvvvvvvv";
 
-    pub(crate) const LIST: &str = "at://did:plc:llllllllllllllllllllllll/app.bsky.graph.list/1";
+    pub const LIST: &str = "at://did:plc:llllllllllllllllllllllll/app.bsky.graph.list/1";
 
     /// A fake Farsight: who list-blocks the actor, and how it misbehaves.
     #[derive(Default)]
@@ -1976,13 +1976,13 @@ pub mod testing {
     impl Lookup {
         /// Whether no purge has run since this request began, so that it
         /// may still learn.
-        pub(crate) fn learns_for_tests(&self) -> bool {
+        pub fn learns_for_tests(&self) -> bool {
             self.purges == self.farsight.inner.purges.load(Ordering::SeqCst)
         }
     }
 
     /// A client over a fresh fake Farsight.
-    pub(crate) async fn fake_client() -> (FarsightClient, Arc<Fake>) {
+    pub async fn fake_client() -> (FarsightClient, Arc<Fake>) {
         let fake = Arc::new(Fake::default());
         let base = serve_fake(Router::new().route(CHECK_BLOCKS_PATH, get(answer)).with_state(Arc::clone(&fake))).await;
         (FarsightClient::new(&crate::net::Transports::loopback_for_tests(), &base, "fsk_test").expect("client"), fake)

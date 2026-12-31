@@ -6,6 +6,7 @@
 
 // The crates below, under the paths they have there.
 use horizon_prism_rs_core::*;
+use horizon_prism_rs_private::private_tier;
 
 pub mod admin;
 pub mod admin_executor;

@@ -19,19 +19,19 @@
 //! the others don't fail for a wrong path to this module.)
 //!
 //! ```
-//! use horizon_prism_rs_core::private_tier::KryphocronPrivateTier;
+//! use horizon_prism_rs_private::private_tier::KryphocronPrivateTier;
 //! ```
 //!
 //! ```compile_fail
-//! use horizon_prism_rs_core::private_tier::schema::snapshot;
+//! use horizon_prism_rs_private::private_tier::schema::snapshot;
 //! ```
 //!
 //! ```compile_fail
-//! use horizon_prism_rs_core::private_tier::pipeline::RecordAuthz;
+//! use horizon_prism_rs_private::private_tier::pipeline::RecordAuthz;
 //! ```
 //!
 //! ```compile_fail
-//! use horizon_prism_rs_core::private_tier::emit::PrivateEmit;
+//! use horizon_prism_rs_private::private_tier::emit::PrivateEmit;
 //! ```
 
 mod appearance;

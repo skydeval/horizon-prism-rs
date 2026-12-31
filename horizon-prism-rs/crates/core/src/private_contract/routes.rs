@@ -11,7 +11,7 @@ static NOTIFY_MOUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 static MOUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Umbrae's routes are mounted: its direct header is allowed.
-pub(crate) fn set_mounted() {
+pub fn set_mounted() {
     MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -22,7 +22,7 @@ pub fn mounted() -> bool {
 }
 
 /// The notify routes are mounted: they leave the per-IP backstop.
-pub(crate) fn set_notify_mounted() {
+pub fn set_notify_mounted() {
     NOTIFY_MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 

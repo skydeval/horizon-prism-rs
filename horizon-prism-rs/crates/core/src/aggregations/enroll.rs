@@ -281,19 +281,19 @@ impl AutoEnroller {
     /// Steps 2 and 3 and the insert, as if step 1's network checks had
     /// passed (tests: no PDS answers here).
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) async fn admit_for_tests(&self, did: &str) -> Result<Enrollment, sqlx::Error> {
+    pub async fn admit_for_tests(&self, did: &str) -> Result<Enrollment, sqlx::Error> {
         self.admit(did).await
     }
 
     /// Cache a refusal for `did`, as [`AutoEnroller::check`] does (tests).
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) async fn cache_refusal_for_tests(&self, did: &str, reason: &'static str) {
+    pub async fn cache_refusal_for_tests(&self, did: &str, reason: &'static str) {
         self.refused.insert(did.to_string(), reason).await;
     }
 
     /// The cached refusal for `did`, if any (tests).
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) async fn cached_refusal_for_tests(&self, did: &str) -> Option<&'static str> {
+    pub async fn cached_refusal_for_tests(&self, did: &str) -> Option<&'static str> {
         self.refused.get(did).await
     }
 }

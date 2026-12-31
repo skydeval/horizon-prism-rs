@@ -12,13 +12,14 @@ workspace = true
 
 # Each is described in the workspace's manifest, where the binary has it too.
 [features]
-bench-heads = ["horizon-prism-rs-core/bench-heads"]
-standin-hosts = ["horizon-prism-rs-core/standin-hosts"]
-test-extra-ca = ["horizon-prism-rs-core/test-extra-ca"]
-testing = ["horizon-prism-rs-core/testing"]
+bench-heads = ["horizon-prism-rs-core/bench-heads", "horizon-prism-rs-private/bench-heads"]
+standin-hosts = ["horizon-prism-rs-core/standin-hosts", "horizon-prism-rs-private/standin-hosts"]
+test-extra-ca = ["horizon-prism-rs-core/test-extra-ca", "horizon-prism-rs-private/test-extra-ca"]
+testing = ["horizon-prism-rs-core/testing", "horizon-prism-rs-private/testing"]
 
 [dependencies]
 horizon-prism-rs-core.workspace = true
+horizon-prism-rs-private.workspace = true
 tokio.workspace = true
 axum.workspace = true
 sqlx.workspace = true
@@ -51,4 +52,5 @@ umbrae-core.workspace = true
 
 [dev-dependencies]
 horizon-prism-rs-core = { workspace = true, features = ["testing"] }
+horizon-prism-rs-private = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }

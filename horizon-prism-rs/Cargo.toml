@@ -4,6 +4,7 @@
 members = [
   "crates/admin",
   "crates/core",
+  "crates/private",
 ]
 resolver = "3"
 
@@ -26,6 +27,7 @@ disallowed_types = "deny"
 [workspace.dependencies]
 horizon-prism-rs-admin = { path = "crates/admin" }
 horizon-prism-rs-core = { path = "crates/core" }
+horizon-prism-rs-private = { path = "crates/private" }
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "request-id", "cors"] }
@@ -152,23 +154,24 @@ workspace = true
 # The B-5 bench's in-process head source (private-threads design §4). Never
 # in a deploy build: serve refuses to start under it without
 # `bench.heads_file`, and a featureless build refuses a `[bench]` section.
-bench-heads = ["horizon-prism-rs-admin/bench-heads", "horizon-prism-rs-core/bench-heads"]
+bench-heads = ["horizon-prism-rs-admin/bench-heads", "horizon-prism-rs-core/bench-heads", "horizon-prism-rs-private/bench-heads"]
 # Phase B stand-ins.
 # Never in a deploy build: it does not compile without debug assertions,
 # docker/Dockerfile refuses a binary that carries it, and serve refuses to
 # start without a [standin] section.
-standin-hosts = ["horizon-prism-rs-admin/standin-hosts", "horizon-prism-rs-core/standin-hosts"]
+standin-hosts = ["horizon-prism-rs-admin/standin-hosts", "horizon-prism-rs-core/standin-hosts", "horizon-prism-rs-private/standin-hosts"]
 # An interop harness's private CA: only a build with it reads
 # APP_TEST_EXTRA_CA_PEM and trusts that file's certificates beside the
 # webpki roots (net/extra_ca.rs). Never in a deploy build.
-test-extra-ca = ["horizon-prism-rs-admin/test-extra-ca", "horizon-prism-rs-core/test-extra-ca"]
+test-extra-ca = ["horizon-prism-rs-admin/test-extra-ca", "horizon-prism-rs-core/test-extra-ca", "horizon-prism-rs-private/test-extra-ca"]
 # Test helpers other crates' tests use: fixtures, fakes, pause points. Never
 # in a deploy build: docker/Dockerfile refuses one that turns it on.
-testing = ["horizon-prism-rs-admin/testing", "horizon-prism-rs-core/testing"]
+testing = ["horizon-prism-rs-admin/testing", "horizon-prism-rs-core/testing", "horizon-prism-rs-private/testing"]
 
 [dependencies]
 horizon-prism-rs-admin.workspace = true
 horizon-prism-rs-core.workspace = true
+horizon-prism-rs-private.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
@@ -189,3 +192,4 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 horizon-prism-rs-admin = { workspace = true, features = ["testing"] }
 horizon-prism-rs-core = { workspace = true, features = ["testing"] }
+horizon-prism-rs-private = { workspace = true, features = ["testing"] }

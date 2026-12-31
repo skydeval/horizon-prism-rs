@@ -535,7 +535,7 @@ impl NetClient {
 
     /// [`Self::loopback_for_tests`] that follows no redirect.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn loopback_without_redirects_for_tests() -> Self {
+    pub fn loopback_without_redirects_for_tests() -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(redirect::Policy::none())

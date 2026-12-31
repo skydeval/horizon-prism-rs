@@ -586,7 +586,7 @@ impl Router {
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing {
+pub mod testing {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -595,7 +595,7 @@ pub(crate) mod testing {
 
     /// A stub lookup serving fixed PDS endpoints.
     #[derive(Default)]
-    pub(crate) struct StubLookup {
+    pub struct StubLookup {
         pub pds: Mutex<HashMap<String, String>>,
         pub calls: AtomicUsize,
     }

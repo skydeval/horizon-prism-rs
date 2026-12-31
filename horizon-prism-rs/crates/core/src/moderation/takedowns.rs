@@ -656,7 +656,7 @@ pub fn answer_word(last_answer: &str) -> &str {
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing;
+pub mod testing;
 
 #[cfg(test)]
 mod tests {
