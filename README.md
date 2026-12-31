@@ -71,4 +71,6 @@ Horizon-Prism is designed, directed and maintained by skydeval, with AI coding a
 
 [MPL-2.0](LICENSE).
 
+Prism began from a fork of Aurora-Prism, and parts may derive from it. Its licence, and those of the projects used as references, are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 The admin UI's bundled fonts (Atkinson Hyperlegible, JetBrains Mono, IBM Plex Sans and IBM Plex Mono) are under the SIL Open Font License 1.1; each licence file sits beside them in `horizon-prism-rs/crates/admin/src/admin/static/fonts/`.

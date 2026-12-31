@@ -62,6 +62,7 @@ FROM gcr.io/distroless/cc-debian12:nonroot
 WORKDIR /app
 COPY --from=builder /out/horizon-prism-rs /app/horizon-prism-rs
 COPY --from=builder --chown=65532:65532 /out/data /app/data
+COPY LICENSE THIRD-PARTY-NOTICES.md /app/
 
 USER nonroot:nonroot
 EXPOSE 3030 9091
