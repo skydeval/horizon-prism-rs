@@ -56,6 +56,13 @@ RUN rc=0; grep -a -q 'HPRS_TESTING_FEATURE_BUILD' /out/horizon-prism-rs || rc=$?
 # Writable data dir for kryphocron at-rest state, owned by distroless nonroot (65532).
 RUN mkdir -p /out/data
 
+# ---- the libraries' licences ----
+FROM rust:1.90-bookworm AS licences
+RUN cargo install cargo-about --locked --version 0.9.3 --features cli
+WORKDIR /build
+COPY horizon-prism-rs/ ./
+RUN python3 scripts/rust-licenses.py /RUST-LICENSES.txt
+
 # ---- runtime ----
 FROM gcr.io/distroless/cc-debian12:nonroot
 
@@ -63,6 +70,7 @@ WORKDIR /app
 COPY --from=builder /out/horizon-prism-rs /app/horizon-prism-rs
 COPY --from=builder --chown=65532:65532 /out/data /app/data
 COPY LICENSE THIRD-PARTY-NOTICES.md /app/
+COPY --from=licences /RUST-LICENSES.txt /app/RUST-LICENSES.txt
 
 USER nonroot:nonroot
 EXPOSE 3030 9091

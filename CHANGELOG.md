@@ -35,6 +35,9 @@ Prism is now four crates. Same binary, same database.
   or DID. Until now Umbrae bans were made only on the Umbrae posts page.
 - `THIRD-PARTY-NOTICES.md`, with the licences of Aurora-Prism, Aurora-Locus and
   Bluesky's social-app. The image carries it and `LICENSE` in `/app`.
+- The image carries the licences of the Rust libraries it is built with
+  (`/app/RUST-LICENSES.txt`), written at each build. A library under a licence
+  `about.toml` does not accept fails the build.
 
 ### Fixed
 

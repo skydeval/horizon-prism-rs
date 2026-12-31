@@ -1,5 +1,8 @@
 # Third-party notices
 
+The licences of the Rust libraries Horizon-Prism links are in its image, at
+`/app/RUST-LICENSES.txt`.
+
 ## Aurora-Prism
 
 Horizon-Prism began from a fork of
