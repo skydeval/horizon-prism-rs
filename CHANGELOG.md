@@ -11,6 +11,22 @@ released.
 
 ## [Unreleased]
 
+### Breaking (up)
+
+- **It's not you, it's the crate.** One crate had grown so big that its own
+  tests no longer fitted in the machine that runs them, so Prism is seeing
+  other crates: the server (`horizon-prism-rs`), the admin UI
+  (`horizon-prism-rs-admin`), the private tier (`horizon-prism-rs-private`)
+  and what they all stand on (`horizon-prism-rs-core`). They still live
+  together, start as one binary and share the same configuration and
+  database. Nothing to migrate. Building the tests now takes about half the
+  memory (7 GB, from 13).
+- They did divide up the logs. A filter for the whole of Prism
+  (`horizon_prism_rs=debug`) works as before. One that names a module now
+  names its crate: `horizon_prism_rs::firehose=debug` is
+  `horizon_prism_rs_core::firehose=debug`, and `admin` and `private_tier` are
+  under `horizon_prism_rs_admin` and `horizon_prism_rs_private`.
+
 ## [0.4.0] (2026-12-30)
 
 Member invites, polls, post edits, host bans and Umbrae 0.12.
