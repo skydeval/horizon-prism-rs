@@ -25,7 +25,7 @@ It is a stack you run yourself, not a hosted service. This README calls it Horiz
 - Disk for Postgres (set its storage budget in `app.toml`; there is none by default) and about 6 GB of memory for Redis.
 - At least one community PDS whose accounts will be members, crawled by the relays.
 
-Building outside Docker needs Rust 1.90 or newer. The crate is in `horizon-prism-rs/`.
+Building outside Docker needs Rust 1.90 or newer. The code is a Cargo workspace in `horizon-prism-rs/`: the server crate at the top, and the `admin`, `private` and `core` crates in `crates/`.
 
 ## Quick start
 
@@ -69,4 +69,4 @@ Horizon-Prism is designed, directed and maintained by skydeval, with AI coding a
 
 [MPL-2.0](LICENSE).
 
-The admin UI's bundled fonts (Atkinson Hyperlegible, JetBrains Mono, IBM Plex Sans and IBM Plex Mono) are under the SIL Open Font License 1.1; each licence file sits beside them in `horizon-prism-rs/src/admin/static/fonts/`.
+The admin UI's bundled fonts (Atkinson Hyperlegible, JetBrains Mono, IBM Plex Sans and IBM Plex Mono) are under the SIL Open Font License 1.1; each licence file sits beside them in `horizon-prism-rs/crates/admin/src/admin/static/fonts/`.
