@@ -127,6 +127,39 @@ pub enum AdminCmd {
         #[command(subcommand)]
         action: InvitesAction,
     },
+    /// Umbrae posts: bans from Umbrae.
+    Umbrae {
+        #[command(subcommand)]
+        action: UmbraeAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UmbraeAction {
+    /// Ban an account (a handle Prism knows, or a DID) from Umbrae here:
+    /// its Umbrae posts are hidden at once and purged later.
+    Ban { account: String },
+    /// Lift an account's Umbrae ban.
+    Unban { account: String },
+}
+
+impl UmbraeAction {
+    /// The account it names.
+    #[must_use]
+    pub fn account(&self) -> &str {
+        match self {
+            Self::Ban { account } | Self::Unban { account } => account,
+        }
+    }
+
+    /// The command for `did`, the account resolved.
+    #[must_use]
+    pub fn command(&self, did: String) -> AdminCommand {
+        match self {
+            Self::Ban { .. } => AdminCommand::UmbraeBan { did },
+            Self::Unban { .. } => AdminCommand::UmbraeUnban { did },
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -577,6 +610,7 @@ impl AdminCmd {
                 Some(c) => c,
                 None => return Err("read-only commands run in the CLI".to_string()),
             },
+            Self::Umbrae { action } => action.command(action.account().trim().to_string()),
             // They read the saved row's version first: see `settings_change`.
             Self::Settings { action: SettingsAction::Set { .. } | SettingsAction::Reset { .. } } => {
                 return Err("settings set and reset read the database first".to_string());
@@ -966,14 +1000,17 @@ async fn settings_change(cmd: &AdminCmd, cfg: &AppConfig, pool: &PgPool) -> Resu
     AdminCommand::parse(command, &args).map_err(|e| e.to_string())
 }
 
-/// An `invites` change as a command: its account by DID, a handle read from
-/// the accounts Prism stores.
-async fn invites_change(cmd: &AdminCmd, pool: &PgPool) -> Result<AdminCommand, String> {
-    let AdminCmd::Invites { action } = cmd else {
-        return Err("not an invites command".to_string());
+/// An `invites` or `umbrae` change as a command: its account by DID, a
+/// handle read from the accounts Prism stores.
+async fn account_change(cmd: &AdminCmd, pool: &PgPool) -> Result<AdminCommand, String> {
+    let cmd = match cmd {
+        AdminCmd::Invites { action } => {
+            let did = commands::invites::resolve(pool, action.account()).await?;
+            action.command(did).ok_or_else(|| "read-only commands run in the CLI".to_string())?
+        }
+        AdminCmd::Umbrae { action } => action.command(commands::invites::resolve(pool, action.account()).await?),
+        _ => return Err("not a change to one account by handle".to_string()),
     };
-    let did = commands::invites::resolve(pool, action.account()).await?;
-    let cmd = action.command(did).ok_or_else(|| "read-only commands run in the CLI".to_string())?;
     let (command, args) = cmd.to_row();
     AdminCommand::parse(command, &args).map_err(|e| e.to_string())
 }
@@ -1001,7 +1038,7 @@ pub async fn run(args: &AdminArgs) -> u8 {
     }
     // `settings set` and `reset` are built once the database is open.
     let early = match &args.command {
-        AdminCmd::Settings { action: SettingsAction::Set { .. } | SettingsAction::Reset { .. } } | AdminCmd::Invites { .. } => None,
+        AdminCmd::Settings { action: SettingsAction::Set { .. } | SettingsAction::Reset { .. } } | AdminCmd::Invites { .. } | AdminCmd::Umbrae { .. } => None,
         other => match other.to_command() {
             Ok(c) => Some(c),
             Err(e) => {
@@ -1039,7 +1076,7 @@ pub async fn run(args: &AdminArgs) -> u8 {
     }
     let cmd = match early {
         Some(c) => c,
-        None if matches!(args.command, AdminCmd::Invites { .. }) => match invites_change(&args.command, &pool).await {
+        None if matches!(args.command, AdminCmd::Invites { .. } | AdminCmd::Umbrae { .. }) => match account_change(&args.command, &pool).await {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("{e}");
@@ -1089,6 +1126,31 @@ pub async fn run(args: &AdminArgs) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::fresh_db;
+
+    /// `umbrae ban` and `umbrae unban` as typed: a handle Prism knows or a
+    /// DID, queued by DID; an unknown handle or a bad DID is refused.
+    #[tokio::test]
+    async fn umbrae_bans_take_a_handle_or_a_did() {
+        let typed = |action: &str, account: &str| {
+            let cli = <AdminArgs as Args>::augment_args(clap::Command::new("admin"));
+            let matches = cli.try_get_matches_from(["admin", "umbrae", action, account]).expect("parsed");
+            <AdminArgs as clap::FromArgMatches>::from_arg_matches(&matches).expect("args").command
+        };
+        let Some(db) = fresh_db("cli_umbrae_bans").await else {
+            return;
+        };
+        let did = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+        crate::hydration::testing::actor(&db.pool, did, "bob.example.com", "Bob").await;
+        for account in ["@Bob.example.com", "bob.example.com", did] {
+            assert_eq!(account_change(&typed("ban", account), &db.pool).await, Ok(AdminCommand::UmbraeBan { did: did.into() }), "{account}");
+            assert_eq!(account_change(&typed("unban", account), &db.pool).await, Ok(AdminCommand::UmbraeUnban { did: did.into() }), "{account}");
+        }
+        let unknown = account_change(&typed("ban", "nobody.example.com"), &db.pool).await.expect_err("unknown");
+        assert!(unknown.contains("give its DID"), "{unknown}");
+        assert!(account_change(&typed("ban", "did:nope"), &db.pool).await.is_err());
+        db.drop_db().await;
+    }
 
     #[test]
     fn cli_validates_like_the_executor() {

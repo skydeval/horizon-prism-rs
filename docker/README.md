@@ -203,6 +203,7 @@ Commands that change state run inside the running `app`, not in the `docker comp
 - `operator add`, `operator remove`, `operator host add`, `operator host remove`;
 - `settings set`, `settings reset`, `restart`;
 - `invites disable`, `enable`, `disable-branch`, `invalidate`, `grant`;
+- `umbrae ban <handle-or-did>`, `umbrae unban <handle-or-did>`;
 - `label add`, `label remove`, `label service check`;
 - `scope rebuild`, `backfill`, `resync`;
 - `deadletter replay`, `deadletter drop`, `deadletter sweep`;

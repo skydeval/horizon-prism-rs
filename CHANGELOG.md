@@ -11,6 +11,8 @@ released.
 
 ## [Unreleased]
 
+Prism is now four crates. Same binary, same database.
+
 ### Breaking (up)
 
 - **It's not you, it's the crate.** One crate had grown so big that its own
@@ -26,6 +28,11 @@ released.
   names its crate: `horizon_prism_rs::firehose=debug` is
   `horizon_prism_rs_core::firehose=debug`, and `admin` and `private_tier` are
   under `horizon_prism_rs_admin` and `horizon_prism_rs_private`.
+
+### Added
+
+- `admin umbrae ban` and `admin umbrae unban` on the command line, by handle
+  or DID. Until now Umbrae bans were made only on the Umbrae posts page.
 
 ## [0.4.0] (2026-12-30)
 
