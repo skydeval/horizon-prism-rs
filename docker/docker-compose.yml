@@ -103,6 +103,8 @@ services:
       APP_SERVICE_SIGNING_KEY_HEX: ${APP_SERVICE_SIGNING_KEY_HEX:?set APP_SERVICE_SIGNING_KEY_HEX in .env}
       APP_CORRELATION_KEY_HEX: ${APP_CORRELATION_KEY_HEX:?set APP_CORRELATION_KEY_HEX in .env}
       APP_PRIVATE_CURSOR_KEY_HEX: ${APP_PRIVATE_CURSOR_KEY_HEX:?set APP_PRIVATE_CURSOR_KEY_HEX in .env}
+      # Optional: keeps Thread Lens cursors working across restarts.
+      APP_THREADLENS_CURSOR_KEY_HEX: ${APP_THREADLENS_CURSOR_KEY_HEX:-}
       # Optional: switches system accounts on (docker/README.md).
       APP_SYSTEM_ACCOUNTS_KEY_HEX: ${APP_SYSTEM_ACCOUNTS_KEY_HEX:-}
       # Optional: Umbrae ([umbrae] in app.toml).

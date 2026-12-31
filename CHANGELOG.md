@@ -34,6 +34,12 @@ Prism is now four crates. Same binary, same database.
 - `admin umbrae ban` and `admin umbrae unban` on the command line, by handle
   or DID. Until now Umbrae bans were made only on the Umbrae posts page.
 
+### Fixed
+
+- The shipped compose file passes `APP_THREADLENS_CURSOR_KEY_HEX` to `app`.
+  Before, the key `admin keygen` prints had no effect there, and Thread Lens
+  cursors stopped working at every restart. Optional: unset works as before.
+
 ## [0.4.0] (2026-12-30)
 
 Member invites, polls, post edits, host bans and Umbrae 0.12.

@@ -50,6 +50,8 @@ openssl rand -hex 32
 
 It is required: Compose refuses to start without it. With a value that is not 64 hex characters, `app` makes a key at each start, and open cursors stop working at every restart. Give every replica the same value. Rotating it makes open kryphocron feed cursors fail once, and clients start those feeds over.
 
+Optional: set `APP_THREADLENS_CURSOR_KEY_HEX` (from `admin keygen`) to keep open Thread Lens cursors working across restarts. Give every replica the same value.
+
 Optional: set `APP_SYSTEM_ACCOUNTS_KEY_HEX` (from `admin keygen` or `openssl rand -hex 32`) to turn on system accounts. Give every replica the same value and back it up: once lists are stored, a start with another key or none leaves system accounts off until that key is back. See `docs/configuration.md` ("System-accounts key"). A compose override of your own must pass the variable to `app` too.
 
 **5. Community PDS hosts.** Add your community PDS hostnames to the `community` network's `pds_patterns` in `config/app.toml`.

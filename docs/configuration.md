@@ -32,6 +32,7 @@ Only these stop a start (exit 78):
 | `APP_SERVICE_SIGNING_KEY_HEX` | The AppView's signing key, from `admin keygen`. |
 | `APP_CORRELATION_KEY_HEX` | Audit correlation key, from `admin keygen`. Without it a key is made at each start. |
 | `APP_PRIVATE_CURSOR_KEY_HEX` | Cursor key for kryphocron feeds. Same on every replica. Without it a key is made at each start, and cursors stop working at a restart. |
+| `APP_THREADLENS_CURSOR_KEY_HEX` | Optional. Cursor key for Thread Lens, from `admin keygen`. Same on every replica. Without it a key is made at each start, and Thread Lens cursors stop working at a restart. |
 | `APP_SYSTEM_ACCOUNTS_KEY_HEX` | Optional. Switches system accounts on and seals their lists. 64 hex (`admin keygen` or `openssl rand -hex 32`). Same on every replica; keep it once lists exist (below). |
 | `APP_UMBRAE_STATE_KEY_HEX` | Optional. Seals Umbrae's stored credentials and notify tokens. 64 hex (`openssl rand -hex 32`). Without it, `[umbrae]` runs Umbrae labelers only (below). Same on every replica; keep it ([operations](operations.md#umbrae)). |
 | `APP_UMBRAE_CLIENT_KEY_HEX` | Optional. 64 hex: the P-256 key Prism signs its Umbrae client attestations with; its metadata is at `/umbrae/client-metadata.json`. `APP_UMBRAE_CLIENT_KEY_PREVIOUS_HEX` and `APP_UMBRAE_CLIENT_KEY_NEXT_HEX` are published beside it; the next key signs nothing. |
