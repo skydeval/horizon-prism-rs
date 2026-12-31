@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-prism-rs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-prism-rs-admin"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arc-swap",
  "askama",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-prism-rs-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-prism-rs-private"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arc-swap",
  "async-trait",

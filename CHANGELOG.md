@@ -9,7 +9,7 @@ schema migration needs one start with `APP_ALLOW_STARTUP_MIGRATE=1`
 New entries go under `## [Unreleased]` and move into a version when it is
 released.
 
-## [Unreleased]
+## [0.5.0] (2026-12-31)
 
 Prism is now four crates. Same binary, same database.
 
