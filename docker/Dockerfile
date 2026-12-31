@@ -14,9 +14,10 @@ RUN cargo install proto-blue-codegen --locked --version 0.3.3
 RUN rustup component add clippy
 
 WORKDIR /build
-# The whole workspace: Cargo.toml, Cargo.lock, crates/, src/, migrations/ (embedded by
-# sqlx::migrate!) and clippy.toml (the disallowed codec surface, enforced by the
-# clippy step below). target/ is excluded by .dockerignore.
+# The whole workspace: Cargo.toml, Cargo.lock, src/, crates/ (migrations/, which
+# sqlx::migrate! embeds, is in crates/core) and clippy.toml (the disallowed
+# codec surface, enforced by the clippy step below). target/ is excluded by
+# .dockerignore.
 COPY horizon-prism-rs/ ./
 # The custom lexicons, compiled in by build.rs from ../lexicons (the admin
 # Instance page serves them).

@@ -8,7 +8,8 @@ set -eu
 fail() { echo "testing check: $1"; exit 1; }
 
 tree="$(cargo tree --locked -p horizon-prism-rs -e normal,build --prefix none -f '{p} | {f}' "$@")" || fail "cargo tree failed"
-ours="$(echo "$tree" | grep -E '^horizon[-_]prism[-_]rs[a-z_-]* v' | sort -u)" || fail "cargo tree lists none of the workspace's crates"
+ours="$(echo "$tree" | grep -E '^horizon[-_]prism[-_]rs[a-z_-]* v' | sed 's/ (\*)$//' | sort -u)"
+[ -n "$ours" ] || fail "cargo tree lists none of the workspace's crates"
 on="$(echo "$ours" | grep -E '\| ([a-z0-9_-]+,)*testing(,|$| )' || true)"
 [ -z "$on" ] || { echo "$on"; fail "the testing feature is on"; }
 

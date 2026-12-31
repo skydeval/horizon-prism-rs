@@ -311,17 +311,17 @@ mod tests {
         assert_eq!(s.count(), 0, "nothing seen at startup");
         s.observe("bsky", 1_000);
         assert_eq!(s.count(), 1);
-        s.observe("blacksky", 1_100);
+        s.observe("other", 1_100);
         s.observe("bsky", 1_050);
         assert_eq!(s.count(), 2);
-        // blacksky goes quiet; bsky's copies move stream time on.
+        // other goes quiet; bsky's copies move stream time on.
         s.observe("bsky", 1_100 + 600_000);
         assert_eq!(s.count(), 2, "still within the window");
         s.observe("bsky", 1_101 + 600_000);
         assert_eq!(s.count(), 1, "past the window it no longer counts");
         // Its next copy counts it again; an older copy never moves it back.
-        s.observe("blacksky", 1_200 + 600_000);
-        s.observe("blacksky", 5);
+        s.observe("other", 1_200 + 600_000);
+        s.observe("other", 5);
         assert_eq!(s.count(), 2);
     }
 }

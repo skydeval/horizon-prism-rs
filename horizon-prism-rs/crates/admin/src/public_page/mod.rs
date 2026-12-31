@@ -313,7 +313,7 @@ pub fn gated(routes: Router, on: Switch) -> Router {
     routes.layer(middleware::from_fn_with_state(on, gate))
 }
 
-// The live feed beside a running consumer (T-P17).
+// The live feed beside a running consumer.
 #[cfg(test)]
 mod consumer_tests;
 #[cfg(test)]
