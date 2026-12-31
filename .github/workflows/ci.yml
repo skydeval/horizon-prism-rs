@@ -74,8 +74,8 @@ jobs:
       - name: Free runner disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
-      # The release build of the library and its test binaries together
-      # outgrows the runner's memory; extra swap keeps it from being killed.
+      # A margin: built a crate at a time, as below, the tests peak at about
+      # 7 GB; all at once they come near the runner's memory.
       - name: Extra swap for the test build
         run: |
           sudo fallocate -l 12G /mnt/swap-tests
@@ -100,8 +100,8 @@ jobs:
       - name: proto-blue-codegen (the lexicon build runs it)
         run: command -v proto-blue-codegen || cargo install proto-blue-codegen --locked --version 0.3.3
 
-      # On its own first, so it isn't compiled beside the library's tests.
-      - name: Build the library
+      # On their own first, so they aren't compiled beside their tests.
+      - name: Build the libraries
         working-directory: horizon-prism-rs
         run: cargo test --release --locked --workspace --bins --no-run
 
@@ -114,7 +114,17 @@ jobs:
           cargo test --release --locked --workspace --doc 2>&1 | tee "$RUNNER_TEMP/doc.log"
           awk '/^test result: ok/ { n += $4 } END { print n + 0, "ran"; exit n != 11 }' "$RUNNER_TEMP/doc.log"
 
-      - name: Build the tests once
+      # The largest crates' tests one after the other, not side by side; the
+      # last step builds the rest and packs them all.
+      - name: Build the core crate's tests
+        working-directory: horizon-prism-rs
+        run: cargo test --release --locked --workspace --exclude horizon-prism-rs-private --exclude horizon-prism-rs-admin --all-targets --no-run
+
+      - name: Build the private crate's tests
+        working-directory: horizon-prism-rs
+        run: cargo test --release --locked --workspace --exclude horizon-prism-rs-admin --all-targets --no-run
+
+      - name: Build the rest and pack the tests
         working-directory: horizon-prism-rs
         run: cargo nextest archive --release --locked --workspace --all-targets --archive-file "$RUNNER_TEMP/tests.tar.zst"
 
