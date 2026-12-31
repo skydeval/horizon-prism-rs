@@ -146,7 +146,7 @@ sweep_max_purges = 5000
 auto_enroll = false
 max_auto_enroll_per_hour = 50
 max_members = 1000
-# Auto-enrolled members that have never been ready (first_ready_at NULL) this
+# Auto-enrolled and invited members that have never been ready (first_ready_at NULL) this
 # many days after they were added are removed, checked hourly. Admin-added
 # members never expire. 0 = never.
 never_ready_expiry_days = 7
@@ -543,7 +543,7 @@ status_url = ""
 # "app.bsky.feed.getFeed" = "Feeds are coming. See <link>."
 
 # Surfaces this build does not implement cannot be switched on: any `true`
-# here is a startup error in this version.
+# here is set aside, and the surface stays off.
 [features]
 feed_generators = false
 embed_external_view = false
@@ -771,7 +771,7 @@ listing_timeout_ms = 1500
 
 # Accounts Bluesky's AppView took down that a community you list still hosts
 # and has not banned stay readable through this AppView. `enabled` and the
-# communities apply at once when changed in the admin UI's Communities page
+# communities apply at once when changed on the admin UI's Bans page
 # (or `admin settings set`); the other keys at a restart. Off by default.
 [refract]
 enabled = false

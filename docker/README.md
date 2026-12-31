@@ -48,7 +48,7 @@ Then make the cursor key for [kryphocron](https://github.com/skydeval/kryphocron
 openssl rand -hex 32
 ```
 
-It is required: without it, or with a value that is not 64 hex characters, `app` exits with code 78. Give every replica the same value. Rotating it makes open kryphocron feed cursors fail once, and clients start those feeds over.
+It is required: Compose refuses to start without it. With a value that is not 64 hex characters, `app` makes a key at each start, and open cursors stop working at every restart. Give every replica the same value. Rotating it makes open kryphocron feed cursors fail once, and clients start those feeds over.
 
 Optional: set `APP_SYSTEM_ACCOUNTS_KEY_HEX` (from `admin keygen` or `openssl rand -hex 32`) to turn on system accounts. Give every replica the same value and back it up: once lists are stored, a start with another key or none leaves system accounts off until that key is back. See `docs/configuration.md` ("System-accounts key"). A compose override of your own must pass the variable to `app` too.
 
@@ -202,15 +202,19 @@ Commands that change state run inside the running `app`, not in the `docker comp
 - `member add`, `member remove`, `member deny <did> [--reason <text>]`, `member allow <did>`;
 - `operator add`, `operator remove`, `operator host add`, `operator host remove`;
 - `settings set`, `settings reset`, `restart`;
-- `label add`, `label remove`;
+- `invites disable`, `enable`, `disable-branch`, `invalidate`, `grant`;
+- `label add`, `label remove`, `label service check`;
 - `scope rebuild`, `backfill`, `resync`;
-- `deadletter replay`, `deadletter drop`;
-- `farsight status`, `farsight prime`;
-- `indexing public-scope`, `indexing status`.
+- `deadletter replay`, `deadletter drop`, `deadletter sweep`;
+- `lists sync`, `lists purge`;
+- `farsight status`, `farsight prime`, `farsight forget`;
+- `refract check`, `end`, `keep`, `unkeep`;
+- `firehose forget-cap`;
+- `indexing public-scope`, `indexing status`, `indexing full-trial`, `indexing full-complete`.
 
 The CLI waits up to `admin.command_timeout_secs` (600 s). A command that times out keeps running; `admin commands list` shows it.
 
-Read-only commands (`… list`, `settings get`, `stream info`, `migrate status`, `keygen`, `setup-code`, `identity compare`) run directly.
+Read-only commands (`… list`, `invites status`, `invites tree`, `refract status`, `refract show`, `settings get`, `stream info`, `migrate status`, `keygen`, `setup-code`, `identity compare`) run directly.
 
 ### Denying membership
 

@@ -55,7 +55,7 @@ An account a member interacts with again just before removal is kept.
 
 ### Public indexing
 
-`indexing.public_scope` has two working values:
+`indexing.public_scope` has three values:
 
 | Value | What Horizon-Prism stores and serves |
 |---|---|

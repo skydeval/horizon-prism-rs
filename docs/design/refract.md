@@ -6,7 +6,7 @@ Refract keeps accounts readable that Bluesky's AppView has taken down while a co
 
 ## Communities
 
-Listed in `[[refract.communities]]` or on the admin UI's Communities page.
+Listed in `[[refract.communities]]` or on the admin UI's Bans page.
 
 | Field | Meaning |
 |---|---|
@@ -25,7 +25,7 @@ An account qualifies only through the PDS in its DID document, and only its own 
 
 ## Checks
 
-An account is checked only when a client names it in `fill` or the operator adds it (`admin refract check`, or the Refract accounts page). It is restored when:
+An account is checked only when a client names it in `fill` or the operator adds it (`admin refract check`, or the Bans page's Accounts tab). It is restored when:
 
 1. Bluesky's AppView withholds it;
 2. its PDS matches an enabled community;
@@ -53,10 +53,12 @@ All need a signed-in caller and use the `refract` rate class.
 | `getAuthorFeed`, `getAuthorReposts` | A restored account's feed; reposts of restored posts |
 | `getPostThread`, `getReplies` | Threads and replies involving restored posts |
 | `getTimeline` | Restored posts and reposts from accounts a member follows |
-| `listNotifications`, `getUnreadCount` | Notifications from restored authors |
+| `listNotifications`, `getUnreadCount` | Notifications from restored authors, `subscribed-post` included |
 | `searchActors`, `searchActorsTypeahead` | Restored accounts by handle or display-name prefix |
+| `searchPosts` | Restored accounts' posts by text |
+| `getEngagement` | The restored accounts among a subject's likes, reposts, quotes or followers |
 | `getCommunities` | Enabled communities and their PDS patterns (cached an hour) |
 
-`getMembership` lists `refract` and `refract.search` while it is on. Off, the methods answer `NotEnabled`.
+`getMembership` lists `refract`, `refract.search`, `refract.engagement` and `refract.searchPosts` while it is on. Off, the methods answer `NotEnabled`.
 
 See [configuration](../configuration.md) for the `[refract]` keys and [admin](../admin.md) for `admin refract`.

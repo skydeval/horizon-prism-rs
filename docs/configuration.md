@@ -50,6 +50,8 @@ Only these stop a start (exit 78):
 | `[full]`, `[full_crawl]`, `[full_trial]` | Full network indexing: its record groups, where blocks, counts and labels come from, suspended accounts, what full does when live ingest falls behind, the history crawl, and a trial's limits. See [indexing-and-scope.md](design/indexing-and-scope.md#full-network). |
 | `[scope]` | Which accounts beyond members are indexed, and for how long. |
 | `[community]` | Auto-enroll, member cap, readiness retry hints. |
+| `[invites]` | Member invites (off by default). See below. |
+| `[host_bans]` | Upkeep of server, domain and address bans. See below. |
 | `[firehose]` | Stream names, batch size, dead letters, which relays are private relays; for full indexing, writer lanes and the commits they apply in one transaction, dedupe of relay copies, relays whose old reader runs a filter, and fallback URLs of relays. |
 | `[identity]` | PLC directory, caches, optional Lodestar, the identity refresher's concurrency and queue bound. |
 | `[private_read]`, `[private_notify]`, `[private_push]`, `[private_search]`, `[private_any_pds]` | [kryphocron](design/kryphocron.md) reads, notifications, push and search. |
@@ -74,10 +76,15 @@ Only these stop a start (exit 78):
 | `[lists]` | Members' own list mutes and list blocks. |
 | `[search]`, `[suggestions]`, `[trends]` | Search limits; suggestion and trend rules. |
 | `[video]` | How public video embeds play. |
+| `[lookup]` | The admin Look up page: labelers asked live, and its check of Bluesky's view. Set on that page. |
+| `[thread]`, `[thread_v2]`, `[op_thread]`, `[known_followers]`, `[known_likers]` | How much one thread or "people you follow" answer reads. |
+| `[bookmarks]`, `[drafts]`, `[thread_mutes]`, `[activity_subscriptions]`, `[notifications]` | Limits per member; whether bookmark counts show; how old a post may be and still be announced. |
+| `[labels]`, `[labelers]`, `[starter_packs]`, `[unspecced]` | Limits on label queries, starter-pack counts, and what `getConfig` answers. |
+| `[schema_backfill]`, `[schema_index]` | The background work after an upgrade. |
 | `[services.*]` | Forward contact or age assurance to a server you run. |
 | `[honest_501]`, `[features]` | Messages for methods not served; features this build lacks. |
 
-The comments in `app.toml` describe every key it lists. `[umbrae]`, `[verification]` and `[music]` are not in it; they are described below.
+The comments in `app.toml` describe every key it lists. `[umbrae]`, `[verification]`, `[music]`, `[invites]`, `[host_bans]` and `[lookup]` are not in it; all but `[lookup]` are described below.
 
 ## Setting up a new community
 
@@ -137,6 +144,32 @@ Horizon-Prism stores links only, never audio. Turning on `music.share` still mak
 - in the US, register a DMCA designated agent with the Copyright Office.
 
 A member's takedown hides their shared songs, and a member's removal deletes their lists.
+
+## Member invites
+
+`[invites]` lets members invite people with codes (see [membership](design/membership.md#invites)). Every key applies at once and is on the admin page People > Invites.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Members may make codes, and a code makes its user a member. Members earn from the first time this is on. |
+| `first_after_days` | `14` | Days after a member is first ready until their first invite. |
+| `every_days` | `7` | Then one every this many days. |
+| `max_unused` | `5` | The most unspent invites a member holds. |
+| `code_days` | `30` | Days an unused code lasts; then its invite comes back. |
+| `max_per_hour` | `0` | Joins by invite in one hour, within `community.max_auto_enroll_per_hour`. 0: no limit of its own. |
+| `auto_disable_after` | `0` | Turn a member's inviting off once this many of their invitees were sanctioned. 0: never. |
+
+## Host bans
+
+The bans themselves are made on the admin Bans and Blocks pages (see [blocks and moderation](design/blocks-and-moderation.md#host-bans)). `[host_bans]` sets their upkeep; it applies at restart.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `resolve_concurrency` | `16` | PDS hosts resolved at once for an address ban. |
+| `address_refresh_hours` | `6` | Hours before a host's addresses are resolved again. |
+| `ban_address_days` | `30` | Days an account ban's address blocks last. |
+| `address_retention_days` | `30` | Days an address that called Horizon-Prism is kept after it was last seen. |
+| `shared_address_dids` | `5` | An address used by more accounts than this is shared: never blocked by an account ban. |
 
 ## Thread outline
 
@@ -241,6 +274,15 @@ These apply at restart.
 | `takedowns` | `true` | An owner's own `!takedown` label on one of its records hides that record from everyone, the author included, until the label is deleted. |
 | `followers_stale_hours` | `24` | Hours an owner's approved followers are still used while their list cannot be synced; past it, approved followers see nothing. Restart. |
 
+`[umbrae.open_access]` and `[umbrae.bans]` are on the Umbrae posts page and apply at once.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `open_access.enabled` | `false` | Open Umbrae: any signed-in account whose PDS supports spaces may use this Prism as its Umbrae app, member or not. It gets no other member feature. Without Farsight, non-members' Umbrae posts stay hidden. |
+| `open_access.retention_days` | `30` | Days after it is turned off until spaces only non-members kept are dropped (0: never). |
+| `open_access.warn_records` | `5000000` | Health warns past this many Umbrae records held (0: never). |
+| `bans.mod_retention_days` | `30` | Days a banned account's Umbrae posts are kept, for moderators only, before they are purged (0: at once). |
+
 ## Verification
 
 `[verification]` gives verification badges. Off by default; the admin page is Modules > Verification. Every key applies at once.
@@ -255,7 +297,7 @@ With `moderation.label_service` set, cairn's trusted verifier is trusted too, as
 
 ## Rate limits
 
-Each request class is a token bucket: `per_sec` and `burst`. Anonymous callers are keyed by IP, signed-in callers by account, and a global per-IP bucket backs both. Classes: `anon_read`, `auth_read`, `search_anon`, `search_auth`, `write`, `private`, `thread_lens`, `index_request`, `resolve`, `refract`, `plural_anon`, `plural_auth`, `system_accounts`, `moderation`, plus the service-proxy classes. `[rate_limits.endpoint_class]` moves one method to another class.
+Each request class is a token bucket: `per_sec` and `burst`. Anonymous callers are keyed by IP, signed-in callers by account, and a global per-IP bucket backs both. Classes: `anon_read`, `auth_read`, `search_anon`, `search_auth`, `write`, `private`, `thread_lens`, `index_request`, `resolve`, `refract`, `plural_anon`, `plural_auth`, `system_accounts`, `moderation`, `aster` (2/s, burst 10), plus the service-proxy classes. `[rate_limits.endpoint_class]` moves one method to another class.
 
 Accounts on the Raised limits list (the admin Request limits page) get `raised_factor` (default 10, 1 to 1000) times the rate and burst of every class keyed by account, except `moderation`. Classes keyed by IP, and the global per-IP bucket, stay the same. The list and the factor apply at once; each add and removal is in the audit log.
 

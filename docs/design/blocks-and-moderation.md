@@ -44,14 +44,16 @@ Blocks apply for a signed-in, ready member. A direct block applies in both direc
 - the list is a moderation list (`app.bsky.graph.defs#modlist`). A block of a curation or reference list has no effect;
 - the member is within its budget: `subscribed_max_per_member` lists, `max_owners_per_member` owners, and `subscribed_max_items` entries per list. A list block past the budget stays in the member's repo but has no effect.
 
-**Inbound list blocks** (someone blocks a member through a list). Horizon-Prism does not store these. It asks [Farsight](#farsight), the stack's block-list index, as a member loads a page, which accounts on the page block the member through a list, and hides them as it hides a direct inbound block. Farsight's answer is taken as it is: Horizon-Prism does not check the purpose of the lists Farsight reports.
+**Inbound list blocks** (someone blocks a member through a list). Horizon-Prism does not store these. It asks [Farsight](#farsight), the stack's block-list index, as a member loads a page, which accounts on the page block the member through a list, and hides them as it hides a direct inbound block. Kryphocron reads ask it too, and there no answer counts as a block (see [kryphocron](kryphocron.md)). Farsight's answer is taken as it is: Horizon-Prism does not check the purpose of the lists Farsight reports.
+
+**Follows lift list blocks.** A block list or mute list never applies to an account its subscriber follows, in every read, lists known from Farsight included. A direct block or mute still applies. `getRelationships` marks a lifted block with `blockingByListExcepted` or `blockedByListExcepted`.
 
 ### Farsight
 
 Farsight is **optional** (`[farsight] url`, off by default).
 
 - **Without Farsight**, inbound list blocks are not applied. Direct blocks and members' own list blocks still are.
-- **While Farsight does not answer**, pages load as usual without those blocks.
+- **While Farsight does not answer**, pages load as usual without those blocks; kryphocron posts it would have cleared are not shown.
 - **Fallback** (`[farsight.fallback]`, off by default): while Farsight is down, ask one other AppView which accounts on the page block the member through a list. That AppView then sees the member's DID beside the page's accounts, which is why it is off. Its answers are never treated as complete and never override Farsight's.
 - **Memory** (`[farsight.memory]`, off by default): remember, per member, the list blocks Farsight reported, so they keep applying while Farsight gives no answer and across a restart. Kept for members only and for `retention_hours`; a block Farsight later says is gone is forgotten at once. `admin farsight forget <did>` clears one member.
 
@@ -78,12 +80,28 @@ A list mute takes effect once Horizon-Prism has synced its copy of the list. `ge
 |---|---|
 | `!takedown` on the record or its author | treated as not existing; profiles answer `AccountTakedown`; no upstream fetch |
 | author deactivated, taken down, suspended or deleted | treated as not existing |
+| `!takedown` or `!suspend` on the author, from a [moderation service](../api.md#their-labels) | as the operator's `!takedown` |
+| author's server banned (below) | as the operator's `!takedown` |
 | `!hide` on the record | left out of lists and threads; a direct `getPosts` still returns it with the label |
 | otherwise | shown |
 
 [Refract](refract.md) accounts add their own rules to the gate. On public paths, account status is read only for accounts in scope and members.
 
-**Other labelers.** Labels that an upstream AppView attaches are removed from ordinary views; only the operator's labels are shown. [Thread Lens](thread-lens.md) honours `atproto-accept-labelers` and keeps the labels the named labelers applied. Labels from other labelers only add to a view: they never change what the gate hides. `getServices` describes any labeler. `createReport` answers 501 and points to the PDS and a labeler.
+**Other labelers.** Labels that an upstream AppView attaches are removed from ordinary views; only the operator's labels are shown. [Thread Lens](thread-lens.md) honours `atproto-accept-labelers` and keeps the labels the named labelers applied. Labels from other labelers only add to a view: they never change what the gate hides, unless the operator names the labeler as a moderation service. `getServices` describes any labeler. `createReport` answers 501 and points to the PDS and a labeler.
+
+### Host bans
+
+On the admin Bans and Blocks pages the operator bans a server (`pds.example.social`), a domain (`*.example.social`) or an address range (`203.0.113.0/24`). A ban has three switches:
+
+| Switch | Effect |
+|---|---|
+| accounts | accounts on a matching server are taken down here. Their posts are still indexed, hidden; their likes, reposts and follows are not |
+| connections | Horizon-Prism does not connect to it, drops relay events that came through it and refuses requests from a matching address |
+| links | posts linking to it are hidden |
+
+An account that moves to another server is no longer banned. Lifting a ban brings everything back. Refract still reaches the communities it lists.
+
+An account ban can also block the addresses the account called Horizon-Prism from, for `host_bans.ban_address_days`. Those addresses are kept `host_bans.address_retention_days` after last use, only for this.
 
 ### Hidden replies
 
@@ -94,13 +112,13 @@ A thread root's `app.bsky.feed.threadgate` can list replies in `hiddenReplies`. 
 - A ready member's block data is complete: its own blocks and every stored block of it, kept current from the firehose.
 - A block between a member and anyone is enforced on every member surface, in both directions.
 - A taken-down or hidden subject is not fetched from any source.
-- Inbound list blocks never make a page fail: without an answer the page loads without them.
+- Inbound list blocks never make a page fail: without an answer a stock view loads without them.
 - Nothing is remembered for a non-member.
 
 ## Limits
 
 - **Blocks between two non-members are not stored.** Horizon-Prism does not hide a reply because its author and the parent's author block each other (stock "third-party" blocks).
-- **Inbound list blocks need Farsight.** They are best effort, apply only to ready members, and are not applied to kryphocron reads, anonymous callers or non-members.
+- **Inbound list blocks need Farsight.** In stock views they are best effort and apply only to ready members, not to anonymous callers or non-members.
 - **Lists past the budget, unsynced lists and non-moderation lists** do nothing for list blocks and list mutes.
 - **Ordinary views show only the operator's labels**, not those of the labelers a member subscribes to.
-- **No moderation queue and no report intake.** The operator's labels and account status are the only moderation inputs.
+- **No moderation queue and no report intake.** The moderation inputs are the operator's labels and bans, the moderation services' labels and account status.

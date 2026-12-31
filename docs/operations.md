@@ -189,7 +189,7 @@ Related client-visible states:
 
 ## Common issues
 
-**`app` exits with code 78.** A migration is pending and the gate is closed, or a required key is missing or malformed. The log says which. See [running](running.md).
+**`app` exits with code 78.** A migration is pending and the gate is closed, or a setting that stops a start is missing or malformed ([configuration](configuration.md#bad-settings)). The log says which. See [running](running.md).
 
 **A sidecar restarts in a loop.** Usually a stale cursor: the relay no longer has the position the sidecar saved. Run `admin resync --private-and-members` first, then delete that sidecar's cursor key in Redis so it starts from live. The runbook has the exact steps.
 

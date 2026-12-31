@@ -10,7 +10,8 @@ account. Horizon-Prism decides membership itself and checks it on every read.
 
 ### What a member is
 
-An account (a DID) the operator has admitted. Members can be on any PDS.
+An account (a DID) admitted by the operator, by auto-enroll or by an invite.
+Members can be on any PDS.
 
 ### How an account becomes a member
 
@@ -18,6 +19,7 @@ An account (a DID) the operator has admitted. Members can be on any PDS.
 |---|---|---|
 | Operator add | Any account on any PDS | `admin member add <did>`, or the admin UI's members page |
 | Auto-enroll (optional, off by default) | Accounts on PDS hosts the operator names | `community.auto_enroll = true` ("Auto-join" in the admin UI) |
+| Invite (optional, off by default) | Anyone with a member's code | `invites.enabled = true` (People > Invites) |
 
 With auto-enroll on, an account becomes a member on its first `getTimeline`,
 `listNotifications`, `getUnreadCount` or `app.nearhorizon.actor.getMembership`
@@ -32,6 +34,18 @@ call, if:
 
 A refusal is remembered for `community.enroll_refusal_cache_secs` (default
 3 600).
+
+### Invites
+
+With invites on, a ready member earns invites over time and turns each into a
+code. A code works once, and one that expires unused gives its invite back.
+Redeeming it (`app.nearhorizon.invite.redeem`) makes the account a member,
+unless it is denied or `community.max_members` or the hourly cap is reached.
+Joins by invite share auto-enroll's hourly cap.
+
+Who invited whom is kept. The operator can turn inviting off for a member or
+for everyone below them, invalidate codes and give bonus invites. See
+[configuration](../configuration.md#member-invites).
 
 ### Deny and allow
 
@@ -56,7 +70,7 @@ posts) has been read in full.
 A member's own settings (mutes, appearance) work before readiness. See
 [degraded-mode.md](degraded-mode.md) for interruptions.
 
-An **auto-enrolled** member still not ready after
+An **auto-enrolled** or **invited** member still not ready after
 `community.never_ready_expiry_days` (default 7; 0 = never) is removed, checked
 hourly. It may enroll again. Operator-added members never expire.
 
@@ -85,7 +99,9 @@ The caller's own membership. Signed in, no member gate.
 
 The answer also carries:
 - `permissions`: `privateRead` (kryphocron reads serve the caller now),
-  `privateIndexed` (the caller's kryphocron posts are indexed), `threadLens`;
+  `privateIndexed` (the caller's kryphocron posts are indexed), `threadLens`,
+  `umbrae` (the caller may use Umbrae here), `invites` (the caller may make
+  codes now);
 - `features`: the feature ids this instance serves ([api.md](../api.md));
 - `validForSecs`: how long the client may act on the answer.
   `private_read.membership_valid_for_secs` (default 3 600) for `member`, the
@@ -112,6 +128,8 @@ authorized on its own. The auto-enroll hourly cap answers `429` with
 - Read public endpoints while public indexing is on.
 - Use Thread Lens when `threadlens.access = "signed_in"` (the default).
 - Call `getMembership`.
+- Join with an invite code while invites are on.
+- Use Umbrae while Open Umbrae is on.
 - Ask to index their own record with `app.nearhorizon.index.requestRecord`;
   it is stored only if scope admits it.
 - Interact with members: their replies, likes, follows and blocks involving a
@@ -124,7 +142,7 @@ They cannot read kryphocron posts, even when an audience names them.
 - A member's PDS must be crawled by at least one relay Horizon-Prism reads, or
   their kryphocron reads miss or answer `Reindexing` after each commit. See
   [firehose-and-relays.md](firehose-and-relays.md).
-- Only the operator admits accounts.
+- Without auto-enroll or invites, only the operator admits accounts.
 - There is no spam detection. With auto-enroll on for an open-signup host, the
   caps and denials are the only controls.
 - Clients write kryphocron posts to the member's own PDS; Horizon-Prism takes
